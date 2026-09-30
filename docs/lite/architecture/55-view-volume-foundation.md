@@ -69,6 +69,7 @@ export interface ViewVolumeSliceBounds {
 }
 
 export function createViewVolumeGrid(options: ViewVolumeGridOptions): ViewVolumeGrid;
+export function validateViewVolumeDepthMapping(mapping: ViewVolumeDepthMapping): ViewVolumeDepthMapping;
 export function viewDepthToVolumeSlice(grid: ViewVolumeGrid, viewDepth: number): number;
 export function volumeSliceToViewDepth(grid: ViewVolumeGrid, sliceCoordinate: number): number;
 export function getViewVolumeSliceBounds(grid: ViewVolumeGrid, sliceIndex: number): ViewVolumeSliceBounds;
@@ -110,6 +111,7 @@ fn viewVolumeSliceThickness(
 ```
 
 The mapping is specialized when the shader string is composed. There is no runtime mapping-mode branch in froxel hot paths.
+Both grid creation and WGSL composition use `validateViewVolumeDepthMapping`: reject unknown kinds and nonpositive/nonfinite power exponents, and copy the selected state instead of retaining the caller's object. Fog freezes its installed copy because all three pipelines must keep the same mapping.
 
 ### Optical transfer
 
@@ -277,11 +279,11 @@ overlay
 
 Transmission, fog, and AVBOIT will register feature-owned phase callbacks through one task-owned coordinator. The coordinator remains absent from ordinary render tasks, preserving the existing hot path and bundle output for scenes that import none of the features.
 
-The coordinator is intentionally not implemented until the first feature consumes it. The initial foundation introduces no branch into `render-task-base.ts`.
+The first fog increment installs one task-owned `afterOpaque` callback and shared split-pass helpers (`render-task-phase-pass.ts`). Transmission calls the same hook rather than wrapping the fog executor. A multi-consumer phase registry remains future work; V1 rejects a second after-opaque owner. The foundation itself introduces no runtime feature branch into `render-task-base.ts`.
 
 ### Linear HDR ownership
 
-Fog, AVBOIT, and transmission require one shared linear `rgba16float` scene color before image processing. The existing transmission-only retargeting logic will be extracted when the first second consumer lands.
+Fog, AVBOIT, and transmission require one shared linear `rgba16float` scene color before image processing. The shared implementation lives in `frame-graph/linear-scene-color.ts`, extracted when fog became the second consumer.
 
 Requirements:
 

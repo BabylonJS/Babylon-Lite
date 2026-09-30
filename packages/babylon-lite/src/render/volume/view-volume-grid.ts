@@ -39,7 +39,7 @@ export function createViewVolumeGrid(options: ViewVolumeGridOptions): ViewVolume
     if (farDepth <= nearDepth) {
         throw new RangeError(`ViewVolumeGrid: farDepth ${farDepth} must be greater than nearDepth ${nearDepth}.`);
     }
-    const depthMapping = validateDepthMapping(options.depthMapping);
+    const depthMapping = validateViewVolumeDepthMapping(options.depthMapping);
     return {
         targetWidth,
         targetHeight,
@@ -107,12 +107,17 @@ function normalizeViewDepth(grid: ViewVolumeGrid, viewDepth: number): number {
     return clamp((viewDepth - grid.nearDepth) / (grid.farDepth - grid.nearDepth), 0, 1);
 }
 
-function validateDepthMapping(mapping: ViewVolumeDepthMapping): ViewVolumeDepthMapping {
-    if (mapping.kind !== "power") {
-        return mapping;
+export function validateViewVolumeDepthMapping(mapping: ViewVolumeDepthMapping): ViewVolumeDepthMapping {
+    switch (mapping.kind) {
+        case "linear":
+            return { kind: "linear" };
+        case "log":
+            return { kind: "log" };
+        case "power":
+            return { kind: "power", exponent: positiveFinite(mapping.exponent, "depthMapping.exponent") };
+        default:
+            throw new RangeError("ViewVolumeGrid: depthMapping must be linear, log or power.");
     }
-    const exponent = positiveFinite(mapping.exponent, "depthMapping.exponent");
-    return { kind: "power", exponent };
 }
 
 function positiveFinite(value: number, name: string): number {

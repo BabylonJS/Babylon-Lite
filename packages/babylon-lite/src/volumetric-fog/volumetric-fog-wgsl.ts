@@ -1,5 +1,6 @@
 import { opticalTransferWgsl } from "../render/volume/optical-transfer-wgsl.js";
 import { buildViewVolumeDepthWgsl } from "../render/volume/view-volume-grid-wgsl.js";
+import type { ViewVolumeDepthMapping } from "../render/volume/view-volume-grid.js";
 import { wgsl, type WgslSource } from "../shader/wgsl.js";
 
 function fogParamsWgsl(): WgslSource {
@@ -13,18 +14,19 @@ ambient:vec4f,
 sunDirection:vec4f,
 sunColor:vec4f,
 screen:vec4f,
+projection:vec4f,
 };
 @group(0) @binding(0) var<uniform> fogParams:FogParams;
 fn fogRayView(uv:vec2f)->vec3f{
+if(fogParams.screen.w>0.0){return vec3f(0.0,0.0,1.0);}
 let ndc=vec2f(uv.x*2.0-1.0,1.0-uv.y*2.0);
 return normalize(vec3f(ndc.x/fogParams.depth.z,ndc.y/fogParams.depth.w,1.0));
 }`;
 }
 
 function fogFroxelRayWgsl(): WgslSource {
-    return wgsl`fn fogFroxelViewRay(id:vec2u)->vec3f{
-let uv=clamp((vec2f(id.xy)+vec2f(0.5))*fogParams.grid.w/fogParams.screen.xy,vec2f(0.0),vec2f(1.0));
-return fogRayView(uv);
+    return wgsl`fn fogFroxelUv(id:vec2u)->vec2f{
+return clamp((vec2f(id.xy)+vec2f(0.5))*fogParams.grid.w/fogParams.screen.xy,vec2f(0.0),vec2f(1.0));
 }
 fn fogWorldRay(viewRay:vec3f)->vec3f{
 return normalize((fogParams.cameraWorld*vec4f(viewRay,0.0)).xyz);
@@ -42,10 +44,10 @@ return fogParams.ambient.xyz+fogParams.sunColor.xyz*fogParams.sunDirection.w*pha
 }
 
 /** Density provider WGSL defines fogDensityAt(worldPosition) and may use the base-density helpers. */
-export function fogInjectWgsl(source: string | null = null): WgslSource {
+export function fogInjectWgsl(source: string | null = null, depthMapping: ViewVolumeDepthMapping = { kind: "power", exponent: 2 }): WgslSource {
     const model = source ?? wgsl`fn fogDensityAt(worldPosition:vec3f)->f32{return fogBaseDensity(worldPosition);}`;
     return wgsl`${fogParamsWgsl()}
-${buildViewVolumeDepthWgsl({ kind: "power", exponent: 2 })}
+${buildViewVolumeDepthWgsl(depthMapping)}
 ${fogFroxelRayWgsl()}
 fn fogBaseExtinction()->f32{return fogParams.fog.x;}
 fn fogBaseDensity(worldPosition:vec3f)->f32{
@@ -57,10 +59,16 @@ ${fogIncidentLightingWgsl()}
 @compute @workgroup_size(8,8,1) fn main(@builtin(global_invocation_id) id:vec3u){
 let grid=vec3u(fogParams.grid.xyz);
 if(any(id>=grid)){return;}
-let viewRay=fogFroxelViewRay(id.xy);
+let uv=fogFroxelUv(id.xy);
+let viewRay=fogRayView(uv);
 let worldRay=fogWorldRay(viewRay);
 let viewZ=viewVolumeSliceToDepth(f32(id.z)+0.5,fogParams.depth.x,fogParams.depth.y,fogParams.grid.z);
-let worldPosition=fogParams.cameraWorld[3].xyz+worldRay*(viewZ/viewRay.z);
+var worldPosition=fogParams.cameraWorld[3].xyz+worldRay*(viewZ/viewRay.z);
+if(fogParams.screen.w>0.0){
+let ndc=vec2f(uv.x*2.0-1.0,1.0-uv.y*2.0);
+let origin=(ndc-fogParams.projection.xy)/fogParams.depth.zw;
+worldPosition=(fogParams.cameraWorld*vec4f(origin,viewZ,1.0)).xyz;
+}
 let density=clamp(fogDensityAt(worldPosition),0.0,fogParams.fog.w);
 if(density==0.0){
 textureStore(injected,vec3i(id),vec4f(0.0));
@@ -71,9 +79,9 @@ textureStore(injected,vec3i(id),vec4f(source,density));
 }`;
 }
 
-export function fogIntegrateWgsl(): WgslSource {
+export function fogIntegrateWgsl(depthMapping: ViewVolumeDepthMapping = { kind: "power", exponent: 2 }): WgslSource {
     return wgsl`${fogParamsWgsl()}
-${buildViewVolumeDepthWgsl({ kind: "power", exponent: 2 })}
+${buildViewVolumeDepthWgsl(depthMapping)}
 ${opticalTransferWgsl()}
 @group(0) @binding(1) var injected:texture_3d<f32>;
 @group(0) @binding(2) var integrated:texture_storage_3d<rgba16float,write>;
@@ -96,12 +104,12 @@ previousZ=farZ;
 }`;
 }
 
-export function fogCompositeWgsl(multisampled: boolean): WgslSource {
+export function fogCompositeWgsl(multisampled: boolean, depthMapping: ViewVolumeDepthMapping = { kind: "power", exponent: 2 }): WgslSource {
     const depthType = multisampled ? "texture_depth_multisampled_2d" : "texture_depth_2d";
     const sampleArg = multisampled ? ",@builtin(sample_index) sampleIndex:u32" : "";
     const depthLoad = multisampled ? "textureLoad(sceneDepth,coord,i32(sampleIndex))" : "textureLoad(sceneDepth,coord,0)";
     return wgsl`${fogParamsWgsl()}
-${buildViewVolumeDepthWgsl({ kind: "power", exponent: 2 })}
+${buildViewVolumeDepthWgsl(depthMapping)}
 @group(0) @binding(1) var sceneDepth:${depthType};
 @group(0) @binding(2) var integrated:texture_3d<f32>;
 @group(0) @binding(3) var integratedSampler:sampler;
@@ -116,6 +124,9 @@ let deviceDepth=${depthLoad};
 var viewZ=fogParams.depth.y;
 if(deviceDepth>0.0){
 viewZ=fogParams.depth.x*fogParams.screen.z/(fogParams.depth.x+deviceDepth*(fogParams.screen.z-fogParams.depth.x));
+if(fogParams.screen.w>0.0){
+viewZ=fogParams.screen.z-deviceDepth*(fogParams.screen.z-fogParams.depth.x);
+}
 }
 let depthSlices=u32(fogParams.grid.z);
 let slice=viewVolumeDepthToSlice(viewZ,fogParams.depth.x,fogParams.depth.y,fogParams.grid.z);

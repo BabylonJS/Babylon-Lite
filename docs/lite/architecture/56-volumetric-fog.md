@@ -17,6 +17,8 @@ Scene 316 also exposes **Cloud shape: On/Off** and **3D texture size** controls.
 ## Public API Surface
 
 ```ts
+export type VolumetricFogDepthMapping = { readonly kind: "linear" } | { readonly kind: "log" } | { readonly kind: "power"; readonly exponent: number };
+
 export interface VolumetricFogOptions {
     /** Fog extinction per world unit at `height`. Strictly nonnegative. */
     density: number;
@@ -40,6 +42,8 @@ export interface VolumetricFogOptions {
     depthSlices?: number;
     /** View distance at the last slice; default min(camera.farPlane, 100). */
     maxDistance?: number;
+    /** Slice distribution; default {kind:"power",exponent:2}. Fixed at installation. */
+    depthMapping?: VolumetricFogDepthMapping;
     /** Optional spatial density model; without it, use homogeneous/height fog. */
     densitySource?: VolumetricFogDensitySource;
 }
@@ -66,17 +70,46 @@ export interface VolumetricFog {
     ambientRadiance: readonly [number, number, number];
     sun: DirectionalLight | null;
     anisotropy: number;
+    /** Editable axial fog range, clipped to the active camera far plane. */
+    maxDistance: number;
+    readonly tileSize: number;
+    readonly depthSlices: number;
+    readonly depthMapping: VolumetricFogDepthMapping;
 }
 
 export function enableVolumetricFog(scene: SceneContext, engine: EngineContext, options: VolumetricFogOptions): VolumetricFog;
 export function disposeVolumetricFog(fog: VolumetricFog): void;
 ```
 
-The initial API is deliberately restricted to full-viewport perspective cameras on an unregistered scene's single default render task. Floating origin, analytic `scene.fog`, an enabled nonstandard tone mapper, and shadowed directional lights are not supported and fail explicitly. **Only opaque PBR renderables with the linear-output material variant are supported for the entire lifetime of a fog-owned HDR target**, including after fog is disabled or disposed. Standard/Node/Shader materials, hosted billboards/text and transparent PBR surfaces are rejected rather than silently changing their appearance. The retained final image-processing pass runs after blending; admitting transparent PBR while fog is off would change its ordinary alpha-blended output even though no volumetric pass runs. The initial reference/demo therefore uses only PBR meshes and a plain clear color. Initial material families are preflighted before retargeting; transparent bindings and later material changes fail after binding refresh but before issuing a GPU draw.
+The initial API supports full-viewport perspective and orthographic cameras on an unregistered scene's single default render task. Camera identity, projection, off-center orthographic bounds and near/far planes can change between frames without recreating the fog. Floating origin, analytic `scene.fog`, an enabled nonstandard tone mapper, and shadowed directional lights are not supported and fail explicitly. **Only opaque PBR renderables with the linear-output material variant are supported for the entire lifetime of a fog-owned HDR target**, including after fog is disabled or disposed. Standard/Node/Shader materials, hosted billboards/text and transparent PBR surfaces are rejected rather than silently changing their appearance. The retained final image-processing pass runs after blending; admitting transparent PBR while fog is off would change its ordinary alpha-blended output even though no volumetric pass runs. Initial material families are preflighted before retargeting; transparent bindings and later material changes fail after binding refresh but before issuing a GPU draw. These are explicit V1 integration limits, not Scene 316 assumptions.
 
 Fog-owned HDR presentation cannot compose two SceneContexts registered on the same surface. Enabling fog with an already-registered scene fails before changing targets; if a fog-enabled scene was prepared first, the later scene's lazy overlay-configuration path rejects the registration instead of silently overwriting or disabling an overlay. A transmission-only HDR base followed by an ordinary single-sample overlay remains supported: its final present writes the swapchain before the overlay loads it. Existing MSAA transmission-overlay limitations are unchanged.
 
-The initial output has no temporal history. Camera changes or animated fog fields take effect in the next frame. `density`, `height`, `heightFalloff`, `maxDensity`, `albedo`, `ambientRadiance`, `sun`, `anisotropy`, and caller-owned density-source parameters may be changed directly. The density source's WGSL and uniform size are fixed at installation; `tileSize`, `depthSlices`, and `maxDistance` are likewise fixed. A custom shader can call the core's `fogBaseExtinction()` and `fogBaseDensity(worldPosition)` (homogeneous/height fog), and must define `fogDensityAt(worldPosition)`; the core clamps the resulting extinction to `[0,maxDensity]` and multiplies it by `albedo` for per-channel scattering. If a source supplies uniforms, its WGSL owns the `@group(0) @binding(2)` declaration, `uniformFloatCount` is a nonnegative multiple of four, and `writeUniforms` fills every float each enabled frame. `registerScene()` awaits WGSL compilation and a pipeline whose declared binding-2 minimum size matches that uniform; malformed shaders or incompatible layouts reject registration before GPU fog state is published. Invalid non-finite, negative, incomplete or device-unsupported values also fail explicitly. Disposing fog frees its GPU state but does not make the same scene eligible for a second installation: the render task keeps its installed lifecycle wrappers and linear output path. The supported sun source has no volumetric shadowing/light shafts yet.
+The initial output has no temporal history. Camera changes or animated fog fields take effect in the next frame. `density`, `height`, `heightFalloff`, `maxDensity`, `albedo`, `ambientRadiance`, `sun`, `anisotropy`, `maxDistance`, and caller-owned density-source parameters may be changed directly. Changing the range updates slice bounds and uniforms without reallocating textures. The density source's WGSL and uniform size are fixed at installation; `tileSize`, `depthSlices` and `depthMapping` are likewise fixed and readable on the returned state. Mapping options are validated, copied and frozen so caller mutation cannot desynchronize the three shaders. The same specialized mapping is used by injection, integration and depth lookup. A custom shader can call the core's `fogBaseExtinction()` and `fogBaseDensity(worldPosition)` (homogeneous/height fog), and must define `fogDensityAt(worldPosition)`; the core clamps the resulting extinction to `[0,maxDensity]` and multiplies it by `albedo` for per-channel scattering. If a source supplies uniforms, its WGSL owns the `@group(0) @binding(2)` declaration, `uniformFloatCount` is a nonnegative multiple of four, and `writeUniforms` fills every float each enabled frame. `registerScene()` awaits WGSL compilation and a pipeline whose declared binding-2 minimum size matches that uniform; malformed shaders or incompatible layouts reject registration before GPU fog state is published. Invalid non-finite, negative, incomplete or device-unsupported values also fail explicitly. Disposing fog frees its GPU state but does not make the same scene eligible for a second installation: the render task keeps its installed lifecycle wrappers and linear output path. The supported sun source has no volumetric shadowing/light shafts yet.
+
+### Reusing the feature
+
+Import only from `babylon-lite` (workspace) or `@babylonjs/lite` (published package). No Scene 316 module, shader helper subpath, procedural noise, fixed cloud bounds, URL parsing or animation loop is required:
+
+```ts
+const fog = enableVolumetricFog(scene, engine, {
+    density: 0.015,
+    height: 12,
+    heightFalloff: 0.08,
+    albedo: [0.9, 0.95, 1],
+    ambientRadiance: [0.2, 0.25, 0.3],
+    sun: daylight,
+    maxDistance: 500,
+    depthMapping: { kind: "log" },
+    tileSize: 16,
+    depthSlices: 96,
+});
+await registerScene(scene);
+fog.maxDistance = 250;
+fog.enabled = false;
+```
+
+For bounded media, pass a density source with ordinary WGSL text. For example, a reusable sphere source can declare a binding-2 `vec4f` containing a world-space center and radius, then return `fogBaseDensity(p)` inside that sphere and zero outside it. The caller fills all four values through `writeUniforms`. The same seam supports arbitrary world-space shapes, multiple analytic regions or animated fields; the library owns reconstruction, lighting, integration, resizing and recovery regardless of the density model. A source is responsible for finite shader results and any medium-specific animation/validation.
 
 ## Internal Architecture
 
@@ -108,19 +141,21 @@ With MSAA the composite samples `texture_depth_multisampled_2d` at `sample_index
 
 ### Grid
 
-Use `createViewVolumeGrid` with `tileSize=16`, `depthSlices=64`, `nearDepth=camera.nearPlane`, `farDepth=min(camera.farPlane,maxDistance)` and `depthMapping={kind:"power",exponent:2}`. The grid is frustum-aligned and stable with respect to translucent object occupancy.
+Use `createViewVolumeGrid` with defaults `tileSize=16`, `depthSlices=64`, `nearDepth=camera.nearPlane`, `farDepth=min(camera.farPlane,maxDistance)` and `depthMapping={kind:"power",exponent:2}`. Users may select linear, logarithmic (Wronski slide 25's exponential boundary distribution), or any positive power exponent. The grid is frustum-aligned and stable with respect to translucent object occupancy.
 
 Per froxel `(x,y,z)`, evaluate at the screen-tile center and view-Z slice midpoint. For perspective projection, recover a normalized camera ray from camera projection, transform it by camera world orientation, and obtain the world-space center at `viewZ / rayView.z`. For every XY column, true traveled slice length is `deltaViewZ / abs(rayView.z)`. Never use axial thickness alone off-axis.
 
+For orthographic projection, recover the ray's view-space XY origin from `(ndc - projectionTranslation.xy) / projectionScale.xy`. Its direction is `(0,0,1)`; transform the origin and `(origin.xy,viewZ)` with camera world orientation/translation. All columns have traveled length `deltaViewZ`, including off-center bounds. Reverse-Z reconstruction is `far - deviceDepth*(far-near)` for orthographic cameras; perspective retains `near*far/(near + deviceDepth*(far-near))`. These formulas use the camera far plane, not the capped fog range. Clear depth selects the final fog slice in either projection.
+
 GPU volume data:
 
-| Resource   | Format                          | Content                                                      |
-| ---------- | ------------------------------- | ------------------------------------------------------------ |
-| Injected   | `rgba16float` 3D storage/sample | Scattered-light source `sigmaS * Li` in RGB, extinction in A |
-| Integrated | `rgba16float` 3D storage/sample | Accumulated in-scattering RGB, scalar transmittance in A     |
-| Parameters | Persistent uniform buffer       | Camera/grid, medium/lighting, dispatch dimensions            |
+| Resource   | Format                          | Content                                                       |
+| ---------- | ------------------------------- | ------------------------------------------------------------- |
+| Injected   | `rgba16float` 3D storage/sample | Scattered-light source `sigmaS * Li` in RGB, extinction in A  |
+| Integrated | `rgba16float` 3D storage/sample | Accumulated in-scattering RGB, scalar transmittance in A      |
+| Parameters | Persistent uniform buffer       | Camera/grid, medium/lighting, dispatch dimensions, projection |
 
-At 1080p, 16x16 screen tiles and 64 slices require approximately 4 MiB per `rgba16float` volume; two volumes total about 8 MiB. Validate all three dimensions against `maxTextureDimension3D` and the combined 16 bytes/froxel against the safe-integer range before allocation. A custom density source can have a separate, fixed-size uniform buffer; the core's 48-float uniform layout never changes.
+At 1080p, 16x16 screen tiles and 64 slices require approximately 4 MiB per `rgba16float` volume; two volumes total about 8 MiB. Validate all three dimensions against `maxTextureDimension3D` and the combined 16 bytes/froxel against the safe-integer range before allocation. A custom density source can have a separate, fixed-size uniform buffer; the core's 52-float uniform layout never changes.
 
 ### Fused density and lighting injection
 
@@ -132,6 +167,8 @@ sigmaS = sigmaT * albedo
 ```
 
 The shader retains separate `fogDensityAt(worldPosition)` and `fogIncidentLighting(worldRay)` functions. A caller-provided WGSL density model may replace the former while sharing the core's world-position reconstruction, camera-aligned grid, uniform base-density helper and clamping. The core allocates one extra binding-2 uniform only if that model requests it, reuses its staging array, and validates all written floats before the GPU submission. Shader text and buffer size are fixed at installation; caller-owned `validate()` protects mutable model inputs. Asynchronous, device-scoped shader/pipeline validation runs before any fog-volume allocation, not per frame; a failed preload can be retried on the same device and recovery prepares again on the replacement device. No cloud-shaped density law or animation code exists in the library.
+
+The parameter buffer contains 52 floats: camera world matrix (0-15), grid (16-19), depth/XY projection scale (20-23), medium (24-27), albedo/anisotropy (28-31), ambient (32-35), sun direction/intensity (36-39), sun color (40-43), screen size/camera far plane/projection mode (44-47), and projection XY translation/reserved zeros (48-51). Projection mode is 0 for perspective and 1 for orthographic. Core and density-source buffers remain separate.
 
 For nonempty froxels, `fogIncidentLighting` evaluates ambient plus directional radiance:
 
@@ -206,7 +243,7 @@ This initial increment **fails explicitly** for unsupported transparent renderab
 ## Pipeline Configuration
 
 - **Injection:** WGSL compute with an 8x8x1 dispatch (or another validated workgroup shape); evaluate the density model, skip lighting if extinction is zero, otherwise multiply scattering by incident radiance. Store `(sourceRGB,sigmaT)` in one `texture_storage_3d<rgba16float,write>`. Optional density-model uniforms are bound separately; camera/grid and lighting uniforms remain shared.
-- **Integration:** WGSL compute, one invocation per XY column; sample the injected source/extinction volume and integrate true ray length into storage 3D `rgba16float`. Reuse `opticalTransferWgsl()` and `buildViewVolumeDepthWgsl({kind:"power",exponent:2})`.
+- **Integration:** WGSL compute, one invocation per XY column; sample the injected source/extinction volume and integrate true ray length into storage 3D `rgba16float`. Reuse `opticalTransferWgsl()` and specialize `buildViewVolumeDepthWgsl` with the installed mapping.
 - **Composite:** Fullscreen triangle with no depth attachment; a depth texture bound as read-only plus filterable integrated 3D texture and sampler. Separate modules for `texture_depth_2d` and `texture_depth_multisampled_2d` (sample index for the latter). Color attachment is the linear `rgba16float` scene buffer at sampleCount 1 or 4, with color blend `(one,src-alpha)` and alpha blend `(zero,one)`.
 
 ## Shader Logic
@@ -221,6 +258,10 @@ Feature installation, records and disposal follow the steps above; resources are
 
 Babylon Lite `setFog(scene, FogConfig)` remains the analytic fog path and has no volume, lighting injection or compute. This feature implements Wronski's camera-aligned participating-medium integration, not Babylon.js analytic fog. AVBOIT later shares only mathematical and scheduling substrates.
 
+Babylon.js's `FrameGraphVolumetricLightingTask` is a different, mesh-bounded directional-light effect rather than a froxel implementation. Its WGSL uses the same normalized HG phase and homogeneous Beer-Lambert integral, but its volume rasterization and analytic density do not supply a pixel oracle for an arbitrary spatial density field. Wronski's document is the algorithmic reference for this feature.
+
+Wronski slides 24-25 establish fused or separate density/lighting injection, camera-aligned 3D textures and configurable near-focused depth distribution. Slides 37 and 67 explicitly permit independent density models; no particular Perlin noise, wind or scene footprint is required. Slides 39-45 establish the depth-column scan and final `L + T*C` composition. The implementation uses exact homogeneous-segment Beer-Lambert integration and a normalized HG phase function (slides 9-12), with spatial/slice interpolation on the finite grid. This V1 is **not the entire AC4 renderer**: shadowed lighting, multiple punctual lights, transparent material sampling, SH/GI lighting and temporal reprojection are not implemented. They must not be implied by a successful Scene 316 render.
+
 ## Dependencies
 
 - `render/volume/` for validated grid mapping, optical transfer and 3D volume allocation.
@@ -233,6 +274,8 @@ Babylon Lite `setFog(scene, FogConfig)` remains the analytic fog path and has no
 ## Test Specification
 
 - CPU unit: invalid values; spatial density decreases with height and saturates at maxDensity; HG phase normalization and forward/backward ordering; true off-axis distance at 60 degrees is twice axial slice thickness.
+- Generic CPU/GPU: all mapping modes and nonquadratic power exponents use the same boundaries in every fog pass; option objects cannot mutate installed mapping; mutable ranges and camera swaps do not reallocate textures. Perspective/orthographic projection switches and asymmetric orthographic bounds reconstruct world-space samples and traveled lengths correctly.
+- Generic integration, independent of Scene 316: create arbitrary PBR scenes/cameras through the root API, inject a uniform-driven bounded sphere, inspect numeric volume data, change range/camera/viewport dimensions, rebuild after device replacement, and dispose. Check resource identities and validation errors, not screenshots.
 - CPU unit: shared linear HDR retarget is idempotent under fog and transmission enable order, preserves external depth, compare and sample count, and never mutates `surface.scRT`; only one final image-processing task.
 - CPU unit: render phase calls fog after opaque/direct and before sorted transparent; absent phase preserves the original opaque bundle, draw count and pass count.
 - GPU numeric: injected `(sigmaS * Li,sigmaT)` and integrated-volume readbacks for a homogeneous medium match the stated coefficients and `integrateHomogeneousMedium`; include complete directional-light source, extinction and integrated radiance/transmittance, zero extinction, and off-axis ray thickness. Near-plane result is the identity, and motion of a height-fog camera changes view-ray lighting consistently.
@@ -265,6 +308,7 @@ packages/babylon-lite/src/index.ts
 tests/lite/unit/volumetric-fog.test.ts
 tests/lite/unit/scene316-cloud-density.test.ts
 tests/lite/plumbing/volumetric-fog.spec.ts
+tests/lite/plumbing/volumetric-fog-generic.spec.ts
 lab/lite/scene316.html
 lab/lite/bundle-scene316.html
 lab/lite/src/lite/scene316.ts

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createFreeCamera } from "../../../packages/babylon-lite/src/camera/free-camera";
+import { enableOrthographicCamera } from "../../../packages/babylon-lite/src/camera/orthographic";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import { createRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target";
 import { rebuildRegisteredScenes } from "../../../packages/babylon-lite/src/engine/recovery-rebuild";
@@ -17,7 +18,8 @@ import { _t, enableSceneTransmission, executePassWithTransmission, type RenderTa
 import type { RenderTaskBase } from "../../../packages/babylon-lite/src/frame-graph/render-task-base";
 import { beginTaskPass } from "../../../packages/babylon-lite/src/frame-graph/render-task-phase-pass";
 import { disposeVolumetricFog, enableVolumetricFog } from "../../../packages/babylon-lite/src/volumetric-fog/volumetric-fog";
-import type { VolumetricFogDensitySource } from "../../../packages/babylon-lite/src/volumetric-fog/volumetric-fog";
+import type { VolumetricFogDensitySource, VolumetricFogDepthMapping } from "../../../packages/babylon-lite/src/volumetric-fog/volumetric-fog";
+import { fogCompositeWgsl, fogInjectWgsl, fogIntegrateWgsl } from "../../../packages/babylon-lite/src/volumetric-fog/volumetric-fog-wgsl";
 
 function createMockEngine(sampleCount: 1 | 4): EngineContext {
     const device = { createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer) } as unknown as GPUDevice;
@@ -100,6 +102,71 @@ describe("linear PBR image processing", () => {
 });
 
 describe("volumetric fog installation", () => {
+    it.each([{ kind: "linear" }, { kind: "log" }, { kind: "power", exponent: 3 }] as const satisfies readonly VolumetricFogDepthMapping[])(
+        "installs a caller-selected $kind distribution independently of its options object",
+        (mapping) => {
+            const { engine, scene, task } = createFogScene(1);
+            const input = { ...mapping };
+            const fog = enableVolumetricFog(scene, engine, { density: 0.01, tileSize: 32, depthSlices: 24, maxDistance: 250, depthMapping: input });
+            expect(fog.depthMapping).toEqual(mapping);
+            expect(fog.depthMapping).not.toBe(input);
+            expect(Object.isFrozen(fog.depthMapping)).toBe(true);
+            expect(fog.tileSize).toBe(32);
+            expect(fog.depthSlices).toBe(24);
+            const target = task._config.rt;
+            fog.maxDistance = 500;
+            fog._phase.validate?.();
+            expect(task._config.rt).toBe(target);
+            fog.maxDistance = scene.camera!.nearPlane;
+            expect(() => fog._phase.validate?.()).toThrow("maxDistance");
+            fog.maxDistance = NaN;
+            expect(() => fog._phase.validate?.()).toThrow("maxDistance");
+            disposeVolumetricFog(fog);
+        }
+    );
+
+    it("uses the installed distribution in every shader without changing the default", () => {
+        const mapping = { kind: "power", exponent: 3 } as const;
+        for (const shader of [fogInjectWgsl(null, mapping), fogIntegrateWgsl(mapping), fogCompositeWgsl(false, mapping), fogCompositeWgsl(true, mapping)]) {
+            expect(shader).toContain("pow(normalizedSlice,3.0)");
+            expect(shader).not.toContain("pow(normalizedSlice,2.0)");
+        }
+        expect(fogInjectWgsl()).toContain("pow(normalizedSlice,2.0)");
+    });
+
+    it("accepts camera swaps and live off-center orthographic bounds without recreating the fog", () => {
+        const { engine, scene, task } = createFogScene(1);
+        const camera = scene.camera!;
+        const bounds = enableOrthographicCamera(camera, { left: -7, right: 3, bottom: -2, top: 8 });
+        const fog = enableVolumetricFog(scene, engine, { density: 0.1 });
+        const target = task._config.rt;
+        bounds.left = 4;
+        expect(() => fog._phase.validate?.()).toThrow("orthographic bounds");
+        bounds.left = -9;
+        fog._phase.validate?.();
+        scene.camera = createFreeCamera({ x: 51, y: -8, z: 42 }, { x: 48, y: -7, z: 36 });
+        fog._phase.validate?.();
+        expect(task._config.rt).toBe(target);
+        scene.camera.fov = NaN;
+        expect(() => fog._phase.validate?.()).toThrow("camera fov");
+        disposeVolumetricFog(fog);
+    });
+
+    it("rejects unknown distributions and invalid orthographic inputs before installing HDR", () => {
+        const { engine, scene, task } = createFogScene(1);
+        const target = task._config.rt;
+        expect(() => enableVolumetricFog(scene, engine, { density: 0.1, depthMapping: { kind: "power", exponent: 0 } })).toThrow("depthMapping.exponent");
+        const invalid = { kind: "adaptive" } as unknown as VolumetricFogDepthMapping;
+        expect(() => enableVolumetricFog(scene, engine, { density: 0.1, depthMapping: invalid })).toThrow("depthMapping");
+        const bounds = enableOrthographicCamera(scene.camera!, { halfHeight: 0 });
+        expect(() => enableVolumetricFog(scene, engine, { density: 0.1 })).toThrow("halfHeight");
+        bounds.halfHeight = 2;
+        bounds.top = Infinity;
+        expect(() => enableVolumetricFog(scene, engine, { density: 0.1 })).toThrow("orthographic bounds");
+        expect(task._config.rt).toBe(target);
+        expect(task._afterOpaque).toBeUndefined();
+    });
+
     it.each([1, 4] as const)("retargets the default %ix render task and preserves depth ownership", (samples) => {
         const { engine, scene, task } = createFogScene(samples);
         const original = task._config.rt;

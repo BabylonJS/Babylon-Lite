@@ -7,7 +7,13 @@ import { isPbrMaterial } from "../material/material-guards.js";
 import { writeWorldLightDirection } from "../light/light-base.js";
 import { packMat4IntoF32 } from "../math/pack-mat4-into-f32.js";
 import type { OpticalRgb } from "../render/volume/optical-transfer.js";
-import { createViewVolumeGrid, viewVolumeTextureBytes, type ViewVolumeGrid } from "../render/volume/view-volume-grid.js";
+import {
+    createViewVolumeGrid,
+    validateViewVolumeDepthMapping,
+    viewVolumeTextureBytes,
+    type ViewVolumeDepthMapping,
+    type ViewVolumeGrid,
+} from "../render/volume/view-volume-grid.js";
 import { createVolumeTexture3D, disposeVolumeTexture3D, type VolumeTexture3D } from "../render/volume/volume-texture.js";
 import type { SceneContext } from "../scene/scene-core.js";
 import { drawList, type RenderTaskBase } from "../frame-graph/render-task-base.js";
@@ -21,6 +27,9 @@ import {
     trackSceneLinearPbr,
 } from "../frame-graph/linear-scene-color.js";
 import { fogInjectWgsl, fogIntegrateWgsl, fogCompositeWgsl } from "./volumetric-fog-wgsl.js";
+
+/** Distribution of fog slice boundaries along the camera's view-space Z axis. */
+export type VolumetricFogDepthMapping = ViewVolumeDepthMapping;
 
 /** An optional spatial density model. Its WGSL defines `fogDensityAt(worldPosition:vec3f)->f32`
  *  and may call the core's `fogBaseDensity(worldPosition)` or `fogBaseExtinction()`. A model with uniforms declares
@@ -48,6 +57,8 @@ export interface VolumetricFogOptions {
     tileSize?: number;
     depthSlices?: number;
     maxDistance?: number;
+    /** Fixed slice distribution; defaults to a quadratic power curve. */
+    depthMapping?: VolumetricFogDepthMapping;
     /** Optional caller-owned density model; omitted for homogeneous/height fog. */
     densitySource?: VolumetricFogDensitySource;
 }
@@ -63,16 +74,13 @@ export interface VolumetricFog {
     ambientRadiance: readonly [number, number, number];
     sun: DirectionalLight | null;
     anisotropy: number;
-    /** @internal */
-    _scene: SceneContext;
+    /** Axial fog range, clipped to the active camera's far plane. Editable without reallocating textures. */
+    maxDistance: number;
+    readonly tileSize: number;
+    readonly depthSlices: number;
+    readonly depthMapping: VolumetricFogDepthMapping;
     /** @internal */
     _task: RenderTaskBase;
-    /** @internal */
-    _tileSize: number;
-    /** @internal */
-    _depthSlices: number;
-    /** @internal */
-    _maxDistance: number;
     /** @internal Density shader and uniform layout are fixed at installation. */
     _densitySource: VolumetricFogDensitySource | null;
     /** @internal */
@@ -87,8 +95,6 @@ export interface VolumetricFog {
     _disposed: boolean;
     /** @internal */
     _phase: NonNullable<RenderTaskBase["_afterOpaque"]>;
-    /** @internal */
-    _executeFog?: NonNullable<RenderTaskBase["_executeWithTransmission"]>;
 }
 
 interface PreparedFogInjection {
@@ -98,6 +104,7 @@ interface PreparedFogInjection {
 }
 
 interface FogGpuState {
+    readonly device: GPUDevice;
     grid: ViewVolumeGrid;
     readonly injected: VolumeTexture3D;
     readonly integrated: VolumeTexture3D;
@@ -140,12 +147,28 @@ function validateRgb(value: OpticalRgb, name: string, unitRange = false): void {
 }
 
 function fogCamera(fog: VolumetricFog): Camera {
-    const camera = fog._task._config.cam ?? fog._scene.camera;
-    if (!camera || camera.ortho || (camera.viewport && (camera.viewport.x !== 0 || camera.viewport.y !== 0 || camera.viewport.width !== 1 || camera.viewport.height !== 1))) {
-        throw new Error("Volumetric fog requires a full-viewport perspective camera.");
+    const camera = fog._task._config.cam ?? fog._task.scene.camera;
+    if (!camera || (camera.viewport && (camera.viewport.x !== 0 || camera.viewport.y !== 0 || camera.viewport.width !== 1 || camera.viewport.height !== 1))) {
+        throw new Error("Volumetric fog requires a full-viewport camera.");
     }
     if (!Number.isFinite(camera.nearPlane) || !Number.isFinite(camera.farPlane) || camera.nearPlane <= 0 || camera.farPlane <= camera.nearPlane) {
         throw new RangeError("Volumetric fog requires finite camera near/far planes with 0 < near < far.");
+    }
+    if (camera.ortho) {
+        const bounds = camera.ortho;
+        finitePositive(bounds.halfHeight, "camera.ortho.halfHeight");
+        const rt = fog._task._config.rt;
+        const canvas = fog._task.scene.surface.canvas;
+        const aspect = getEffectiveAspectRatio(camera, rt._width || canvas.width, rt._height || canvas.height);
+        const left = bounds.left ?? -bounds.halfHeight * aspect;
+        const right = bounds.right ?? bounds.halfHeight * aspect;
+        const bottom = bounds.bottom ?? -bounds.halfHeight;
+        const top = bounds.top ?? bounds.halfHeight;
+        if (!Number.isFinite(left) || !Number.isFinite(right) || !Number.isFinite(bottom) || !Number.isFinite(top) || left >= right || bottom >= top) {
+            throw new RangeError("Volumetric fog requires finite, ordered orthographic bounds.");
+        }
+    } else if (!Number.isFinite(camera.fov) || camera.fov <= 0 || camera.fov >= Math.PI) {
+        throw new RangeError("Volumetric fog requires a finite camera fov in (0, PI).");
     }
     return camera;
 }
@@ -157,6 +180,7 @@ function validateFogState(fog: VolumetricFog): void {
     }
     finiteNonnegative(fog.heightFalloff, "heightFalloff");
     finitePositive(fog.maxDensity, "maxDensity");
+    finitePositive(fog.maxDistance, "maxDistance");
     validateRgb(fog.albedo, "albedo", true);
     validateRgb(fog.ambientRadiance, "ambientRadiance");
     if (!Number.isFinite(fog.anisotropy) || Math.abs(fog.anisotropy) > 0.95) {
@@ -238,6 +262,7 @@ export function enableVolumetricFog(scene: SceneContext, engine: EngineContext, 
         }
     }
     const maxDistance = finitePositive(options.maxDistance ?? Math.min(scene.camera?.farPlane ?? 100, 100), "maxDistance");
+    const depthMapping = Object.freeze(validateViewVolumeDepthMapping(options.depthMapping ?? { kind: "power", exponent: 2 }));
     const fog: VolumetricFog = {
         enabled: true,
         density: options.density,
@@ -248,11 +273,11 @@ export function enableVolumetricFog(scene: SceneContext, engine: EngineContext, 
         ambientRadiance: options.ambientRadiance ?? [0.1, 0.1, 0.1],
         sun: options.sun ?? null,
         anisotropy: options.anisotropy ?? 0,
-        _scene: scene,
+        maxDistance,
+        tileSize,
+        depthSlices,
+        depthMapping,
         _task: task,
-        _tileSize: tileSize,
-        _depthSlices: depthSlices,
-        _maxDistance: maxDistance,
         _densitySource: densitySource,
         _densityShader: densitySource?.shader ?? null,
         _densityUniformFloatCount: densityUniformFloatCount,
@@ -338,7 +363,6 @@ export function enableVolumetricFog(scene: SceneContext, engine: EngineContext, 
     task._afterOpaque = fog._phase;
     if (!task._transmissionInstalled) {
         const execute = (samples: number): number => executeFogSplitPass(fog, samples);
-        fog._executeFog = execute;
         task._executeWithTransmission = execute;
     }
     ensureLinearScenePresent(task, engine, "volumetric-fog-image-processing");
@@ -394,10 +418,10 @@ function assertFogReady(fog: VolumetricFog): void {
     if (task._transparentBindings.length > 0) {
         throw new Error("Volumetric fog does not yet support transparent renderables.");
     }
-    if (fog._scene.fog) {
+    if (task.scene.fog) {
         throw new Error("Volumetric fog cannot run together with analytic scene.fog.");
     }
-    const farDepth = Math.min(camera.farPlane, fog._maxDistance);
+    const farDepth = Math.min(camera.farPlane, fog.maxDistance);
     if (farDepth <= camera.nearPlane) {
         throw new RangeError("Volumetric fog: camera near plane must remain closer than fog maxDistance.");
     }
@@ -409,12 +433,15 @@ function executeFogPhase(fog: VolumetricFog): number {
     if (!state) {
         throw new Error("Volumetric fog GPU state has not been recorded.");
     }
+    if (state.device !== task.engine._device) {
+        throw new Error("Volumetric fog GPU device changed without a frame-graph rebuild.");
+    }
     const depthTexture = task._config.depth?._depthTexture ?? task._config.rt._depthTexture;
     if (depthTexture !== state.depthTexture || task._config.rt._colorTexture !== state.colorTexture) {
         throw new Error("Volumetric fog render targets changed without a frame-graph rebuild.");
     }
     const camera = fogCamera(fog);
-    const farDepth = Math.min(camera.farPlane, fog._maxDistance);
+    const farDepth = Math.min(camera.farPlane, fog.maxDistance);
     if (state.grid.nearDepth !== camera.nearPlane || state.grid.farDepth !== farDepth) {
         state.grid = createViewVolumeGrid({
             targetWidth: state.grid.targetWidth,
@@ -463,7 +490,7 @@ async function prepareFogInjection(fog: VolumetricFog, device: GPUDevice): Promi
             entries.push({ binding: 2, visibility: SS.COMPUTE, buffer: { type: "uniform", minBindingSize: uniformBytes } });
         }
         const layout = device.createBindGroupLayout({ entries });
-        const shader = device.createShaderModule({ label: "fog-inject", code: fogInjectWgsl(fog._densityShader) });
+        const shader = device.createShaderModule({ label: "fog-inject", code: fogInjectWgsl(fog._densityShader, fog.depthMapping) });
         const compilation = await shader.getCompilationInfo();
         const issue = compilation.messages.find((message) => message.type === "error");
         if (issue) {
@@ -502,11 +529,11 @@ function createFogGpuState(fog: VolumetricFog, engine: EngineContext): FogGpuSta
     const grid = createViewVolumeGrid({
         targetWidth: rt._width,
         targetHeight: rt._height,
-        tileSize: fog._tileSize,
-        depthSlices: fog._depthSlices,
+        tileSize: fog.tileSize,
+        depthSlices: fog.depthSlices,
         nearDepth: camera.nearPlane,
-        farDepth: Math.min(camera.farPlane, fog._maxDistance),
-        depthMapping: { kind: "power", exponent: 2 },
+        farDepth: Math.min(camera.farPlane, fog.maxDistance),
+        depthMapping: fog.depthMapping,
     });
     viewVolumeTextureBytes(grid, 16);
     const maxWorkgroups = engine._device.limits.maxComputeWorkgroupsPerDimension;
@@ -525,7 +552,7 @@ function createFogGpuState(fog: VolumetricFog, engine: EngineContext): FogGpuSta
         injected = createVolumeTexture3D(engine, { label: "fog-injection", width: grid.width, height: grid.height, depth: grid.depth, format: "rgba16float" });
         integrated = createVolumeTexture3D(engine, { label: "fog-integrated", width: grid.width, height: grid.height, depth: grid.depth, format: "rgba16float" });
         const device = engine._device;
-        const paramsData = new Float32Array(48);
+        const paramsData = new Float32Array(52);
         paramsBuffer = device.createBuffer({ label: "fog-params", size: paramsData.byteLength, usage: BU.UNIFORM | BU.COPY_DST });
         let densityParamsData: Float32Array | null = null;
         if (fog._densityUniformFloatCount > 0) {
@@ -550,8 +577,8 @@ function createFogGpuState(fog: VolumetricFog, engine: EngineContext): FogGpuSta
                 { binding: 3, visibility: SS.FRAGMENT, sampler: { type: "filtering" } },
             ],
         });
-        const integrateModule = device.createShaderModule({ label: "fog-integrate", code: fogIntegrateWgsl() });
-        const compositeModule = device.createShaderModule({ label: "fog-composite", code: fogCompositeWgsl(samples > 1) });
+        const integrateModule = device.createShaderModule({ label: "fog-integrate", code: fogIntegrateWgsl(fog.depthMapping) });
+        const compositeModule = device.createShaderModule({ label: "fog-composite", code: fogCompositeWgsl(samples > 1, fog.depthMapping) });
         const integratePipeline = device.createComputePipeline({
             layout: device.createPipelineLayout({ bindGroupLayouts: [integrationLayout] }),
             compute: { module: integrateModule, entryPoint: "main" },
@@ -602,6 +629,7 @@ function createFogGpuState(fog: VolumetricFog, engine: EngineContext): FogGpuSta
         });
         const colorAttachment: GPURenderPassColorAttachment = { view: rt._colorView, loadOp: "load", storeOp: "store" };
         return {
+            device,
             grid,
             injected,
             integrated,
@@ -675,7 +703,10 @@ function writeFogParams(fog: VolumetricFog, state: FogGpuState, camera: Camera):
     data[44] = grid.targetWidth;
     data[45] = grid.targetHeight;
     data[46] = camera.farPlane;
-    data[47] = 0;
+    data[47] = camera.ortho ? 1 : 0;
+    data[48] = projection[12]!;
+    data[49] = projection[13]!;
+    data[50] = data[51] = 0;
     fog._task.engine._device.queue.writeBuffer(state.paramsBuffer, 0, data);
     if (state.densityParamsData && state.densityParamsBuffer) {
         const densityData = state.densityParamsData;

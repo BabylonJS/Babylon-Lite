@@ -1,9 +1,11 @@
 import type { ViewVolumeDepthMapping } from "./view-volume-grid.js";
+import { validateViewVolumeDepthMapping } from "./view-volume-grid.js";
 import { wgsl, type WgslSource } from "../../shader/wgsl.js";
 
 export function buildViewVolumeDepthWgsl(depthMapping: ViewVolumeDepthMapping): WgslSource {
-    const depthToSlice = depthToSliceExpression(depthMapping);
-    const sliceToDepth = sliceToDepthExpression(depthMapping);
+    const mapping = validateViewVolumeDepthMapping(depthMapping);
+    const depthToSlice = depthToSliceExpression(mapping);
+    const sliceToDepth = sliceToDepthExpression(mapping);
     return wgsl`fn viewVolumeDepthToSlice(viewDepth:f32,nearDepth:f32,farDepth:f32,sliceCount:f32)->f32{
 let normalizedDepth=clamp((viewDepth-nearDepth)/(farDepth-nearDepth),0.0,1.0);
 return ${depthToSlice};

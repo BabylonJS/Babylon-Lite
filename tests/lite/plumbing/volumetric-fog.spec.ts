@@ -470,7 +470,7 @@ result[1]=textureLoad(integrated,vec3i(0,0,3),0);
                     cloud?: { eyeX: number; eyeY: number; time: number },
                     sunIntensity = 0
                 ): Promise<{ injected: number[]; integrated: number[] }> => {
-                    const parameters = new Float32Array(48);
+                    const parameters = new Float32Array(52);
                     parameters[0] = parameters[5] = parameters[10] = parameters[15] = 1;
                     const cloudParameters = cloud ? new Float32Array(4) : null;
                     if (cloud) {

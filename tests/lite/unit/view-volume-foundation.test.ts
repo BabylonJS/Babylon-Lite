@@ -72,6 +72,10 @@ describe("view-volume grid", () => {
         expect(() => createViewVolumeGrid({ ...gridOptions(), nearDepth: 0 })).toThrow("nearDepth");
         expect(() => createViewVolumeGrid({ ...gridOptions(), farDepth: 0.05 })).toThrow("farDepth");
         expect(() => createViewVolumeGrid({ ...gridOptions(), depthMapping: { kind: "power", exponent: 0 } })).toThrow("depthMapping.exponent");
+        const unknownMapping = { kind: "adaptive" } as unknown as ViewVolumeDepthMapping;
+        expect(() => createViewVolumeGrid({ ...gridOptions(), depthMapping: unknownMapping })).toThrow("depthMapping");
+        expect(() => buildViewVolumeDepthWgsl(unknownMapping)).toThrow("depthMapping");
+        expect(() => buildViewVolumeDepthWgsl({ kind: "power", exponent: -1 })).toThrow("depthMapping.exponent");
     });
 });
 

@@ -1,11 +1,10 @@
 import type { VolumetricFogDensitySource } from "babylon-lite";
-import { wgsl } from "babylon-lite/shader/wgsl.js";
 
 export interface Scene316CloudState {
     time: number;
 }
 
-const cloudDensityWgsl = wgsl`@group(0) @binding(2) var<uniform> cloudTime:vec4f;
+const cloudDensityWgsl = `@group(0) @binding(2) var<uniform> cloudTime:vec4f;
 fn fogHash3(cell:vec3i,frame:i32)->f32{
 let p=vec3u(cell);
 var h=(p.x*1597334677u)^(p.y*3812015801u)^(p.z*2798796415u)^(bitcast<u32>(frame)*374761393u);

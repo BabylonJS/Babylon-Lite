@@ -181,6 +181,7 @@ stages:
                       npx playwright test tests/lite/plumbing/picking.spec.ts
                       npx playwright test tests/lite/plumbing/view-volume-wgsl.spec.ts
                       npx playwright test tests/lite/plumbing/volumetric-fog.spec.ts
+                      npx playwright test tests/lite/plumbing/volumetric-fog-generic.spec.ts
                   displayName: "Run plumbing tests"
                   env:
                       HEADLESS: "true"
