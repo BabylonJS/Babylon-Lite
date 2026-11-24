@@ -26,12 +26,12 @@ import {
     startParticleSystem,
     animateParticleSystem,
     stopParticleSystem,
-    isParticleSystemStarted,
     createParticleBillboard,
     syncParticleBillboard,
     addBillboardSystemToScene,
+    removeBillboardSystemFromScene,
 } from "babylon-lite";
-import type { ParticleSystem as LiteParticleSystem, Texture2D } from "babylon-lite";
+import type { FacingBillboardSpriteSystem, ParticleSystem as LiteParticleSystem, Texture2D } from "babylon-lite";
 
 import type { Scene } from "../scene/scene.js";
 import type { Texture } from "../textures/textures.js";
@@ -42,7 +42,7 @@ import { unsupported } from "../error.js";
  * by a Lite `ParticleSystem`; the deterministic prewarm-and-freeze pattern used by
  * ported parity scenes (seed RNG → `start()` → N × `animate()` → `updateSpeed = 0`)
  * maps directly onto Lite's `startParticleSystem` / `animateParticleSystem`, with a
- * camera-facing billboard built and synced once the scene starts.
+ * camera-facing billboard built and synced when engine startup registers the scene.
  */
 export class ParticleSystem {
     public name = "";
@@ -52,18 +52,11 @@ export class ParticleSystem {
     /** @internal The compat scene this system was built against. */
     public _scene: Scene | null = null;
 
-    /**
-     * Babylon.js `ParticleSystem.preWarmStepOffset` — the step ratio applied during
-     * prewarm cycles. Multiplies {@link updateSpeed} on every `animate(true)` call,
-     * matching Babylon.js (which uses `updateSpeed * preWarmStepOffset` while
-     * prewarming and the regular animation ratio otherwise).
-     */
-    public preWarmStepOffset = 1;
-
     private _texture: Texture | null = null;
-    private _billboardScheduled = false;
+    private _graphTexture: Texture2D | null = null;
+    private _startupBillboardRequested = false;
     private _billboardOwnedBySet = false;
-    private _started = false;
+    private _billboard: FacingBillboardSpriteSystem | null = null;
 
     /**
      * Babylon.js `new ParticleSystem(name, capacity, scene)`. The imperative
@@ -89,16 +82,31 @@ export class ParticleSystem {
         system.name = lite.name ?? "";
         system._lite = lite;
         system._scene = scene;
-        system.preWarmStepOffset = 1;
         system._texture = null;
-        system._billboardScheduled = false;
+        system._graphTexture = lite.texture;
+        system._startupBillboardRequested = false;
         system._billboardOwnedBySet = false;
-        system._started = isParticleSystemStarted(lite) === true;
+        system._billboard = null;
         return system;
     }
 
     public getClassName(): string {
         return "ParticleSystem";
+    }
+
+    /**
+     * Babylon.js `ParticleSystem.preWarmStepOffset` — the step ratio applied during
+     * prewarm cycles: `start()`'s pre-warm and every `animate(true)` call advance by
+     * `updateSpeed * preWarmStepOffset`. Proxies the Lite system, which a graph's
+     * SystemBlock seeds.
+     */
+    public get preWarmStepOffset(): number {
+        return this._lite?._preWarmStepOffset ?? 1;
+    }
+    public set preWarmStepOffset(value: number) {
+        if (this._lite) {
+            this._lite._preWarmStepOffset = value;
+        }
     }
 
     /** Babylon.js `ParticleSystem.updateSpeed` — simulation advance per frame. Proxies the Lite system. */
@@ -112,32 +120,49 @@ export class ParticleSystem {
     }
 
     /**
-     * Babylon.js `ParticleSystem.particleTexture` — the sprite texture. Recorded and
-     * bound onto the Lite system when the billboard is built at engine start (the
-     * compat `Texture` loads asynchronously, so its GPU handle is read after the
-     * scene's pending texture loads settle).
+     * Babylon.js `ParticleSystem.particleTexture` — the sprite texture. A billboard builds
+     * from the latest assigned texture that has loaded (a compat `Texture` loads
+     * asynchronously), and keeps it: while a replacement is still loading, the system keeps
+     * the texture it had. `null` restores the graph's texture. Nothing subscribes to the
+     * load, so a texture that never loads holds no reference to the system.
      */
     public get particleTexture(): Texture | null {
         return this._texture;
     }
     public set particleTexture(value: Texture | null) {
+        // Keep the outgoing texture if it loaded since its assignment, so a still-loading replacement draws with it.
+        this._bindTexture();
         this._texture = value;
+        this._bindTexture();
+    }
+
+    /**
+     * @internal Bind {@link particleTexture} onto the backing Lite system if it has loaded; `null` binds the graph's
+     * texture, and a texture still loading keeps the current binding. Runs on assignment and before every billboard
+     * build, so a build uses the loaded handle even before the texture's load callbacks have run.
+     */
+    public _bindTexture(): void {
+        const lite = this._lite;
+        const texture = this._texture;
+        if (lite && (!texture || texture._lite)) {
+            lite.texture = (texture?._lite as Texture2D | undefined) ?? this._graphTexture;
+        }
     }
 
     /**
      * Babylon.js `ParticleSystem.start()` — begin emission. Forwards to Lite
      * `startParticleSystem` (which clears the stopped flag and resets the frame
-     * counter, so `start()` → `stop()` → `start()` resumes emission) and schedules
-     * the camera-facing billboard build for engine start. The billboard build is
-     * separately guarded, so it happens exactly once however often `start()` runs.
+     * counter, so `start()` → `stop()` → `start()` resumes emission). Until engine
+     * startup registers the scene, it also requests the one-time camera-facing billboard
+     * snapshot taken at that registration. A `start()` after the scene registers restarts
+     * the simulation but draws no billboard.
      */
     public start(): void {
         if (!this._lite) {
             return;
         }
         startParticleSystem(this._lite);
-        this._started = true;
-        this._scheduleBillboard();
+        this._requestStartupBillboard();
     }
 
     /**
@@ -159,31 +184,37 @@ export class ParticleSystem {
         }
     }
 
-    /** Babylon.js `ParticleSystem.isStarted()` — whether the system is currently emitting. */
+    /**
+     * Babylon.js `ParticleSystem.isStarted()` — whether the system has started and not yet ended. Like Babylon.js, it
+     * stays `true` after `stop()` while live particles drain, and is `false` during a start delay or under the graph's
+     * `doNoStart`.
+     */
     public isStarted(): boolean {
-        return this._started;
-    }
-
-    /** Babylon.js `ParticleSystem.dispose()` — stop the system. */
-    public dispose(): void {
-        this.stop();
-        if (this._lite) {
-            this._scene?._unregisterParticleSystem(this._lite);
-        }
+        return this._lite?._started === true;
     }
 
     /**
-     * @internal Bind the recorded {@link particleTexture}'s GPU handle onto the backing
-     * Lite system. Called from the deferred per-system billboard build and from
-     * {@link ParticleSystemSet.start} before set-level registration, so a
-     * wrapper-assigned texture wins over whatever the graph baked in. A no-op while
-     * the compat `Texture` is still loading (callers run after the scene's pending
-     * texture loads settle).
+     * Babylon.js `ParticleSystem.dispose()` — stop the system and remove it from the scene. Disposal is terminal:
+     * `isStarted()` becomes `false`, a delayed start still pending never runs, a registered system is never animated or
+     * drawn again, and a billboard this handle drew (or has yet to draw) leaves the scene.
      */
-    public _bindTexture(): void {
-        const liteTexture = this._texture?._lite as Texture2D | undefined;
-        if (this._lite && liteTexture) {
-            this._lite.texture = liteTexture;
+    public dispose(): void {
+        this.stop();
+        if (this._lite) {
+            this._lite._disposed = true;
+            this._lite._started = false;
+            this._scene?._unregisterParticleSystem(this._lite);
+        }
+        this._removeBillboard();
+    }
+
+    /** @internal Remove the startup billboard this handle drew, if any. */
+    public _removeBillboard(): void {
+        // Drop the handle before removal notifies scene listeners, so a throwing listener cannot leave it behind.
+        const billboard = this._billboard;
+        this._billboard = null;
+        if (billboard && this._scene) {
+            removeBillboardSystemFromScene(this._scene._lite, billboard);
         }
     }
 
@@ -197,28 +228,29 @@ export class ParticleSystem {
         this._billboardOwnedBySet = true;
     }
 
-    /** @internal Synchronize Babylon.js lifecycle state when the owning set starts this system. */
-    public _markStartedBySet(): void {
-        this._started = true;
-    }
-
     /**
-     * Schedule the one-time billboard build. Deferred to engine start (via the
-     * scene's `_deferAdd`, which runs after pending texture loads settle), so the
-     * particle system is already prewarmed/frozen and its texture GPU handle is
-     * ready. Mirrors the native Lite port's build → sync → add sequence.
+     * Request the one-time billboard snapshot, built when engine startup registers the
+     * scene. Every condition is decided then, from the scene's final startup state, so
+     * whether `start()`, `set.start()`, `dispose()`, or a texture change came first before
+     * registration does not change whether it draws; the request is queued with set
+     * starts, so the scene attaches them in start order, after every `SpriteManager`
+     * billboard attached before registration (Babylon.js draws sprites before particles).
+     * By then the system is prewarmed/frozen. Mirrors the native Lite port's build →
+     * sync → add sequence. Like Babylon.js, nothing is drawn for a system that is not
+     * started at that point (for example one that ended or was disposed), that has no
+     * loaded texture, or whose set has started (the set draws it). Lite attaches a scene billboard
+     * only while the scene registers, which compat does once at startup, so a `start()`
+     * after that requests nothing: its billboard would be listed and pickable but never drawn.
      */
-    private _scheduleBillboard(): void {
-        if (this._billboardScheduled || !this._scene || !this._lite) {
-            return;
-        }
-        this._billboardScheduled = true;
+    private _requestStartupBillboard(): void {
         const scene = this._scene;
         const lite = this._lite;
-        scene._deferAdd(() => {
-            // Re-checked at flush time: the owning set may have claimed billboard
-            // rendering after this build was scheduled.
-            if (this._billboardOwnedBySet) {
+        if (this._startupBillboardRequested || !scene || !lite) {
+            return;
+        }
+        this._startupBillboardRequested = true;
+        scene._beforeLiteRegistration(() => {
+            if (this._billboardOwnedBySet || !lite._started) {
                 return;
             }
             this._bindTexture();
@@ -227,6 +259,8 @@ export class ParticleSystem {
             }
             const billboard = createParticleBillboard(lite);
             syncParticleBillboard(lite, billboard);
+            // Adding notifies scene listeners synchronously; one that disposes this system must find the handle.
+            this._billboard = billboard;
             addBillboardSystemToScene(scene._lite, billboard);
         });
     }

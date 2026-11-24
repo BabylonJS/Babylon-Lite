@@ -78,9 +78,9 @@ All twenty-seven functions listed above, including the graph normalizer, build-o
 
 `ParticleSystem.name?: string` retains a non-empty NPE `SystemBlock` name for both inline JSON and snippet builds. Unnamed systems omit the property. `isParticleSystemStarted(system)` returns `_started && !_stopped`: stopped systems can still contain draining particles in `buffer.alive`. Capacity remains available through `buffer.capacity`; start/stop use the existing standalone functions.
 
-`getParticleSystems(scene)` enumerates only systems registered through the 3D `registerNodeParticleSet`, in first-registration order, deduped by identity. It returns the live readonly array; copy it for a snapshot. `SceneContext` declares an optional `@internal _particleSystems?: ParticleSystem[]` with a type-only import; this adds no emitted code, and the field is stripped from published declarations. The particle module owns allocation and cleanup. In the existing per-system registration loop, the first system lazily allocates the list and installs exactly one scene disposer that clears it with `length = 0`; each system is appended only when not already included. The list is add-only until scene disposal, and existing references observe the clear. Without a list, the getter returns a fresh `[]`.
+`getParticleSystems(scene)` enumerates only systems registered through the 3D `registerNodeParticleSet`, in first-registration order, deduped by identity. It returns the live readonly array; copy it for a snapshot. `SceneContext` declares an optional `@internal _particleSystems?: ParticleSystem[]` with a type-only import; this adds no emitted code, and the field is stripped from published declarations. The particle module owns allocation and cleanup. In the existing per-system registration loop, the first system lazily allocates the list and installs exactly one scene disposer that clears it with `length = 0`; each system is appended only when not already included. Registration only appends and skips an already-disposed system. Apart from a disposed system, which removes itself after its next frame (section 5.9), the list changes only when scene disposal clears it, and existing references observe the clear. Without a list, the getter returns a fresh `[]`.
 
-Enumeration dedupe does **not** dedupe rendering: each registration still builds its billboard and pushes its own frame callback. Existing callback order, mid-frame registration, pick registration, and `autoStart` behavior are unchanged. There is no unregister or scheduler consolidation. 2D bindings are not enumerated, and all listed systems are CPU systems. Costs are a lazy array and cleanup closure per particle scene, an identity `includes` check per registration, and a name reference per named system; non-particle scenes create no such storage.
+Enumeration dedupe does **not** dedupe rendering: each registration still builds its billboard and pushes its own frame callback. Existing callback order, mid-frame registration, pick registration, and `autoStart` behavior are unchanged. There is no public unregister or scheduler consolidation; only a disposed system removes its own registrations (section 5.9). 2D bindings are not enumerated, and all listed systems are CPU systems. Costs are a lazy array and cleanup closure per particle scene, an identity `includes` check per registration, and a name reference per named system; non-particle scenes create no such storage.
 
 Focused tests cover ordered membership, duplicates with duplicate rendering preserved, `autoStart: false`, callback ordering and mid-frame registration, scene isolation, disposal, retained names, and started/stopped state with draining particles.
 
@@ -296,7 +296,7 @@ The private Multiply shader keeps its vertex WGSL local while reusing `makeBillb
 - Texture: `texture/texture-2d.ts`.
 - Sprite: `sprite/shared/sprite-atlas.ts`, `sprite/billboard-sprite.ts`, `sprite/billboard-blend.ts`, `sprite/billboard-scene.ts`, `sprite/billboard-custom-shader.ts`, `sprite/billboard-pipeline.ts`, `sprite/billboard-renderable.ts`, `sprite/sprite-2d.ts`, `sprite/sprite-blend.ts`, `sprite/sprite-custom-shader.ts`, and `sprite/sprite-renderer.ts`.
 
-`billboard-scene.ts` registers the billboard as a scene-owned deferred renderable and pick source. It dynamically imports `sprite/billboard-renderable.ts` when scene renderables are built and `picking/billboard-pick-pipeline.ts` when picking first needs that source.
+`billboard-scene.ts` registers the billboard as a scene-owned deferred renderable and pick source. It dynamically imports `sprite/billboard-renderable.ts` when scene renderables are built and `picking/billboard-pick-pipeline.ts` when picking first needs that source. `registerNodeParticleSet` also imports its `removeBillboardSystemFromScene` to release ended dispose-on-stop systems (section 5.9).
 
 The Sprite2D dependency is one-way: the opt-in particle bridges import sprite modules, while static Sprite2D code never imports particle code. The baseline bridge does not import the advanced bridge. Consequently, scenes that do not import either bridge pay no particle-bridge bytes, and scenes that import only the baseline bridge pay no exact descriptor, custom-shader, or two-pass bytes.
 
@@ -436,6 +436,13 @@ interface ParticleSystem {
     _suppressInitialDirectionCapture?: boolean;
     _seedLocalPosition?: ParticleStep;
     _registerBillboard?: (scene: SceneContext, billboard: FacingBillboardSpriteSystem) => void;
+    _manualEmitCount: number;
+    _preWarmCycles: number;
+    _preWarmStepOffset: number;
+    _startDelay: number;
+    _disposeOnStop: boolean;
+    _doNoStart: boolean;
+    _disposed?: boolean;
 }
 ```
 
@@ -456,14 +463,20 @@ interface ParticleSystem {
 | `_newPartsExcess`         | `0`              |
 | `_started`, `_stopped`    | `false`, `false` |
 | `_actualFrame`            | `0`              |
+| `_manualEmitCount`        | `-1`             |
+| `_preWarmCycles`          | `0`              |
+| `_preWarmStepOffset`      | `1`              |
+| `_startDelay`             | `0`              |
+| `_disposeOnStop`          | `false`          |
+| `_doNoStart`              | `false`          |
 
-Optional internal fields are absent until a feature installs them.
+The six lifecycle fields are the Babylon.js defaults; a SystemBlock copies its serialized settings over them (section 5.9). `_disposed` is absent until a dispose-on-stop system ends or an owner, such as the compat `ParticleSystem.dispose`, sets it. Other optional internal fields are absent until a feature installs them.
 
 ### 5.2 Start and stop
 
-`startParticleSystem(system)` sets `_started = true`, `_stopped = false`, and `_actualFrame = 0`. It does not clear live particles, ids, columns, creation/update steps, `_newPartsExcess`, texture, or feature handles.
+`startParticleSystem(system)` returns without effect when `_doNoStart` is true. When `_startDelay` is nonzero, it schedules one `setTimeout` of `_startDelay` milliseconds that begins the system and changes nothing else now; every start is deferred, including a restart. Otherwise it begins the system at once. Beginning does nothing for a `_disposed` system, which covers a delayed start whose system was disposed while it waited. Otherwise beginning sets `_started = true`, `_stopped = false`, and `_actualFrame = 0`, then runs `_preWarmCycles` calls of `animateParticleSystem(system, _preWarmStepOffset)`. It does not clear live particles, ids, columns, creation/update steps, `_newPartsExcess`, texture, or feature handles.
 
-`stopParticleSystem(system)` sets `_stopped = true`. It does not set `_started = false` and does not clear live particles. Calls to `animateParticleSystem` continue to update and expire live particles while suppressing creation.
+`stopParticleSystem(system)` sets `_stopped = true`. It does not set `_started = false` and does not clear live particles. Calls to `animateParticleSystem` continue to update and expire live particles while suppressing creation, until the end check of a later call sets `_started = false` (section 5.4, step 12).
 
 Starting a stopped system resets simulated time and permits emission while retaining all live particles and fractional emission carry.
 
@@ -492,13 +505,16 @@ One wrapped options object may be reused across builds without coupling them. It
 1. Return when `_started` is false.
 2. Invoke `_prepareFrame?.()` when present.
 3. Compute `scaledUpdateSpeed = updateSpeed * scaledRatio` and assign it to `_scaledUpdateSpeed`.
-4. Evaluate `_emitRateGetter()` when present; otherwise read `emitRate`. A connected getter observes the current `_actualFrame` before this call advances it.
-5. Compute `emission = emitRate * scaledUpdateSpeed` and `newParticles = emission >> 0`.
-6. Add `emission - newParticles` to `_newPartsExcess`. Only when `_newPartsExcess > 1.0`, take `extra = _newPartsExcess >> 0`, add `extra` to `newParticles`, and subtract `extra` from `_newPartsExcess`. Equality with `1.0` does not release a particle.
-7. If `_stopped` was already true, set `newParticles = 0`. The rate getter and fractional-carry calculation have already run.
-8. If `_stopped` was false, add `scaledUpdateSpeed` to `_actualFrame`. When `targetStopDuration` is truthy and `_actualFrame >= targetStopDuration`, call `stopParticleSystem`. The `newParticles` count computed for this call is retained, so the threshold call still creates its computed cohort.
-9. Update all particles that were live at the start of the update loop.
-10. Create up to `newParticles`, subject to capacity.
+4. When `_manualEmitCount > -1`, it is this call's emission count: set `_manualEmitCount = 0` and `_newPartsExcess = 0`, and skip steps 5 and 6, so neither the rate getter nor the fractional carry runs. Otherwise take the emit-rate path.
+5. Evaluate `_emitRateGetter()` when present; otherwise read `emitRate`. A connected getter observes the current `_actualFrame` before this call advances it. Compute `emission = emitRate * scaledUpdateSpeed` and `newParticles = emission >> 0`.
+6. Add `emission - newParticles` to `_newPartsExcess`.
+7. Only when `_newPartsExcess > 1.0`, take `extra = _newPartsExcess >> 0`, add `extra` to `newParticles`, and subtract `extra` from `_newPartsExcess`. Equality with `1.0` does not release a particle. A manual count zeroes the carry first, so this step adds nothing to it.
+8. If `_stopped` was already true, set `newParticles = 0`. The manual count or the rate getter and fractional-carry calculation for this call have already run.
+9. If `_stopped` was false, add `scaledUpdateSpeed` to `_actualFrame`. When `targetStopDuration` is truthy and `_actualFrame >= targetStopDuration`, call `stopParticleSystem`. The `newParticles` count computed for this call is retained, so the threshold call still creates its computed cohort.
+10. Record whether any particle is alive, then update all particles that were live at the start of the update loop.
+11. Create up to `newParticles`, subject to capacity.
+12. When `_stopped` is true and no particle was alive in step 10, set `_started = false`, and with `_disposeOnStop` set `_disposed = true`. A stopped system therefore ends on the call after its last particle dies, matching Babylon.js's pre-update `_alive` check; later calls return at step 1.
+13. When `_manualEmitCount === 0` and `_disposeOnStop` is true, call `stopParticleSystem`.
 
 The `| 0` and `>> 0` operations use JavaScript signed 32-bit conversion. Rates, ratios, and speeds are not clamped or validated.
 
@@ -572,6 +588,32 @@ Babylon.js resets a recycled `Particle` object in `_reset`, before its creation 
 | `metadata` and the classic gradient caches                                                | Not used by any supported block.                                                                                                       |
 
 `_resetParticle` holds the sprite cell, which a renderer or creation getter can observe before the first update step. A random sheet's birth also writes `-1` to its `sprite.randomOffset` column. Nothing reads that offset before the first update, but the column has no id column beside it, so without the birth reset a recycled slot would keep the previous particle's offset and skip the new draw. A lazily filled per-particle cache instead stamps its owner's particle id beside its data, so a new id invalidates it without a spawn callback and systems without the cache pay nothing at spawn. This is the column form of Babylon.js's own caches: OncePerParticle `ParticleRandomBlock` values and Particle-scope LocalVariable snapshots live in maps keyed by particle id, and UpdateNoise draws its coordinates on first use after `_reset` clears them. OncePerParticle random caches use the same id and validity columns (section 9.11).
+
+### 5.9 SystemBlock lifecycle settings
+
+Babylon.js `SystemBlock` serializes six lifecycle fields:
+
+| Field               | Default | Meaning                                                             |
+| ------------------- | ------- | ------------------------------------------------------------------- |
+| `manualEmitCount`   | `-1`    | One-shot birth count that replaces the emit rate when `>= 0`.       |
+| `preWarmCycles`     | `0`     | Frames simulated when a start goes ahead.                           |
+| `preWarmStepOffset` | `1`     | Animation ratio of each pre-warm frame.                             |
+| `startDelay`        | `0`     | Milliseconds by which every start is deferred.                      |
+| `disposeOnStop`     | `false` | Removes the system from its scene once it ends.                     |
+| `doNoStart`         | `false` | Suppresses every start; Babylon.js sets `canStart` to its negation. |
+
+The SystemBlock evaluator copies each numeric `manualEmitCount`, `preWarmCycles`, `preWarmStepOffset`, and `startDelay` onto the matching `_`-prefixed system field, leaving the `createParticleSystem` default for a missing one. It assigns `_disposeOnStop` and `_doNoStart` from the truthiness of the serialized flags. The settings live inline in the shared particle runtime rather than in a lazily loaded module. Babylon.js's own particle presets and its classic-to-node converter set them often, so a lazy split would usually cost an extra fetch and a chunk boundary on top of the same code.
+
+The fields implement these Babylon.js semantics:
+
+- **Start.** A `doNoStart` system ignores every start. With `startDelay`, every start, including a restart, is deferred by one `setTimeout`, as Babylon.js `start(delay = startDelay)` does (section 5.2). Disposal is terminal: beginning a `_disposed` system does nothing, so a delayed start that fires after disposal neither starts nor pre-warms it.
+- **Pre-warm.** Beginning a system runs `preWarmCycles` calls of `animateParticleSystem(system, preWarmStepOffset)`, so each cycle advances `updateSpeed * preWarmStepOffset`, as Babylon.js `animate(true)` does. Each cycle is a whole animation call, including frame preparation, emission, and the end check.
+- **Emission.** A non-negative manual count is emitted by the next started animation call, which sets the count to `0` and zeroes `_newPartsExcess`, so later calls emit nothing (section 5.4, step 4). This path never evaluates the emit-rate graph and consumes no random draw for it.
+- **End.** Every stopped system ends on the call after its last particle dies (section 5.4, step 12), with or without lifecycle settings. A dispose-on-stop system is also marked `_disposed`. When the manual count has been consumed and `disposeOnStop` is set, the call then stops the system. A dispose-on-stop burst therefore stops on its first frame, drains, ends, and is released.
+- **Visibility.** Babylon.js neither animates nor renders a system that is not started ([`scene.pure.ts`](https://github.com/BabylonJS/Babylon.js/blob/087c79263b3709f0eb2c23ea0232345accbf370f/packages/dev/core/src/scene.pure.ts#L5049), [render](https://github.com/BabylonJS/Babylon.js/blob/087c79263b3709f0eb2c23ea0232345accbf370f/packages/dev/core/src/scene.pure.ts#L5639)). A stopped system ends when nothing was alive before the frame's update, even when that update creates a final cohort ([`thinParticleSystem.pure.ts`](https://github.com/BabylonJS/Babylon.js/blob/087c79263b3709f0eb2c23ea0232345accbf370f/packages/dev/core/src/Particles/thinParticleSystem.pure.ts#L2147), [end](https://github.com/BabylonJS/Babylon.js/blob/087c79263b3709f0eb2c23ea0232345accbf370f/packages/dev/core/src/Particles/thinParticleSystem.pure.ts#L2161)). The `registerNodeParticleSet` frame callback therefore syncs the billboard only while `_started` is true and `_disposed` is unset, and otherwise clears its sprites, so an ended system draws nothing even when its buffer still holds that cohort. A system that was never started holds no particles, so hiding it changes nothing.
+- **Release.** The frame callback animates the system only while `_disposed` is unset, and clears the billboard of a disposed system, then checks `_disposed` again. For a disposed system the callback queues one `queueMicrotask` release, because the scene walks `scene._beforeRender` with a live loop and an immediate removal would skip the next callback. The release returns at once when the callback is no longer in `scene._beforeRender`, so repeated queues release once. Otherwise it removes the callback, then the system from `scene._particleSystems`, then the billboard with `removeBillboardSystemFromScene`. The billboard goes last because its removal publishes to scene listeners, and a throwing listener must not leave the callback or the system entry behind. A system an owner disposes between frames draws nothing on its next frame and is released after that frame. Registration skips a system that is already disposed, for example a dispose-on-stop burst that ended by manual stepping: it attaches no billboard, pick source, system entry, or callback, so nothing is left behind in a paused or not-yet-started scene.
+
+Babylon.js disposes a dispose-on-stop system through the scene's deferred disposal list. Lite unregisters it and treats it as terminal: it can never start again, but the system object, its buffer, and the caller-owned texture remain valid to read.
 
 ## 6. Serialized graph and parser
 
@@ -739,7 +781,7 @@ The block manifest maps every supported serialized Babylon.js class name to one 
 
 - Each table is one object literal with a `null` prototype. Each entry is `ClassName: () => import("./blocks/<file>.js")`, where every block module has the uniform export `npeBlock: NpeBlockEvaluator`. The null prototype keeps serialized class names such as `constructor` or `toString` from resolving to inherited `Object.prototype` members.
 - The base table in `npe-manifest.ts` lists exactly the 11 classes that Babylon.js `ConvertToNodeParticleSystemSetAsync` emits for a default box-emitter `ParticleSystem` without gradients: `SystemBlock`, `CreateParticleBlock`, `BoxShapeBlock`, `UpdatePositionBlock`, `UpdateColorBlock`, `ParticleTextureSourceBlock`, `ParticleInputBlock`, `ParticleMathBlock`, `ParticleLerpBlock`, `ParticleConverterBlock`, and `ParticleRandomBlock`. The set also covers the editor's default graph (`NodeParticleSystemSet.setToDefault`). `npe-particle-build.test.ts` checks the table against the converted scene 262 graph.
-- The extension table `NPE_EXTRA_BLOCKS` in `npe-manifest-extra.ts` lists the other 27 classes, including `ParticleLocalVariableBlock`. Every newly supported class is added there. Table membership follows this rule, never a per-class size measurement.
+- The extension table `NPE_EXTRA_BLOCKS` in `npe-manifest-extra.ts` lists the other 31 classes, including `ParticleLocalVariableBlock`. Every newly supported class is added there. Table membership follows this rule, never a per-class size measurement.
 - `loadNpeBlock` reads the base table first and imports the extension table only on a miss. A graph whose reachable classes are all in the base table never fetches the extension chunk. Any other graph fetches it once, then fetches its extension block chunks. The `OPTIONAL_FEATURES` table of `npe-particle-bundle-content.test.ts` lists the canonical scenes allowed to fetch it.
 - `ParticleTeleportInBlock`, `ParticleTeleportOutBlock`, `ParticleElbowBlock`, and `ParticleDebugBlock` have no entry in either table, because `normalizeNodeParticleGraph` removes them before a builder runs (section 9.31).
 - Every class name without an entry in either table throws `NodeParticle: unsupported block "<ClassName>"`. `loadReachableBlocks` calls the loader for every reachable class before the first root is built (section 7.1), so an unsupported class fails the build before any system is created.
@@ -877,7 +919,7 @@ Contextual source has precedence over system source, and system source has prece
 
 ## 9. Supported blocks
 
-Builders support exactly 42 block class names after graph normalization. The 37 ordinary classes work on a directly parsed graph; `ParticleTeleportInBlock`, `ParticleTeleportOutBlock`, `ParticleLocalVariableBlock`, `ParticleElbowBlock`, and `ParticleDebugBlock` are supported only at the normalized boundary. The parser itself can represent arbitrary serialized class names.
+Builders support exactly 46 block class names after graph normalization. The 41 ordinary classes work on a directly parsed graph; `ParticleTeleportInBlock`, `ParticleTeleportOutBlock`, `ParticleLocalVariableBlock`, `ParticleElbowBlock`, and `ParticleDebugBlock` are supported only at the normalized boundary. The parser itself can represent arbitrary serialized class names.
 
 ```text
 SystemBlock                         CreateParticleBlock
@@ -898,7 +940,9 @@ UpdateSpriteCellIndexBlock          UpdatePositionBlock
 UpdateColorBlock                    UpdateDirectionBlock
 UpdateAngleBlock                    UpdateSizeBlock
 UpdateAttractorBlock                UpdateFlowMapBlock
-UpdateNoiseBlock                    ParticleTeleportInBlock
+UpdateNoiseBlock                    UpdateAgeBlock
+UpdateScaleBlock                    BasicPositionUpdateBlock
+BasicColorUpdateBlock               ParticleTeleportInBlock
 ParticleTeleportOutBlock            ParticleLocalVariableBlock
 ParticleElbowBlock                   ParticleDebugBlock
 ```
@@ -914,6 +958,7 @@ The builder has created the system before this evaluator runs. The evaluator:
 - For an unconnected `emitRate`, evaluates the input once at build with fallback `10` and assigns a numeric result.
 - For a connected `emitRate`, installs `_emitRateGetter`. Each call evaluates the graph at particle index `0` and returns its number result, or the system's constant `emitRate` when the result is not numeric. It is not evaluated during build.
 - Evaluates `targetStopDuration` once at build with fallback `0` and assigns a numeric result.
+- Copies the six lifecycle settings onto the system, keeping the Babylon.js default for each missing numeric setting (section 5.9). They schedule no build promise.
 - For a connected `texture`, reads the `NpeTextureValue` descriptor once at build. A nonempty URL adds a build promise that dynamically imports `loadTexture2D`, calls `loadTexture2D(engine, url, { invertY: !descriptor.invertY })`, and assigns the result to `system.texture`. The loader import lives inside that promise, so the block chunk holds no static cross-chunk import and a graph without a texture never requests the loader. A failed loader-module import rejects the build like any other block-local lazy import (section 11). Every rejection from `loadTexture2D` itself is caught and leaves `system.texture` unchanged: image fetch, decode, and upload failures, and also a failure of its own lazy mipmap-generator import, which cannot be reliably told apart from a fetch failure. An empty URL schedules nothing.
 
 `capacity` and `isLocal` are builder fields. `billBoardMode` and `isBillboardBased` are ignored. The evaluator installs no output getter.
@@ -1619,7 +1664,7 @@ Phase 3C raises the normalized-builder class count from 31 to 34 and block evalu
 
 The block manifest (section 7.4) later replaced the registry chain described in these historical slices. `ParticleLocalVariableBlock` now loads through its own manifest entry rather than `npe-registry-extra-values.ts`, the flow-map, noise, and combined texture-update builders became deprecated aliases of the default builder, and `embedded-texture-source-block.ts` and every other registry, variant, and specialized-walk module was removed or folded into its class's block module. That refactor added no Phase 3 behavior and changed no graph-plumbing contract.
 
-The current descriptive sections are synchronized at 42 normalized-builder classes, 11 particle root files, 18 node infrastructure files, and 48 block evaluator/helper files.
+The current descriptive sections are synchronized at 46 normalized-builder classes, 11 particle root files, 20 node infrastructure files, and 52 block evaluator/helper files.
 
 ### 9.32 ParticleClampBlock
 
@@ -1666,6 +1711,39 @@ Operations are `0 Dot` (default) and `1 Distance` on two Vector3 operands. Both 
 An unconnected `cellIndex` input makes the block a no-op: it allocates no column and adds no step. Otherwise it allocates or shares the `sprite.cellIndex` column and appends one `updateSteps` function that stores `Math.floor(cellIndex)`. The column is signed Int32, so a negative intermediate written by one update block keeps its value for a later block that reads `SpriteCellIndex`, as Babylon.js's number does. The atlas validates the final cell when it renders and throws for an out-of-range frame.
 
 Babylon.js `Particle._reset` sets a recycled particle's cell to the sprite sheet's start cell, which is `0` without a sheet. The column's readers own that reset through `_resetParticle`: the sprite sheet (section 9.21) assigns it, and a `SpriteCellIndex` source (section 8.2) installs a zero fallback without a sheet. A column that only this block writes, with neither reader, is never observed. The block installs no output getter.
+
+### 9.40 UpdateAgeBlock
+
+An unconnected `age` input makes the block a no-op. Otherwise it appends one `updateSteps` function that writes the evaluated scalar to `age[i]`, as Babylon.js assigns `particle.age`. The step runs after the frame's age advance and before the death check (section 5.5), so the written age decides whether the particle dies this frame: a graph can extend or shorten particle lives. The block installs no output getter.
+
+### 9.41 UpdateScaleBlock
+
+An unconnected `scale` input makes the block a no-op. Otherwise it appends one `updateSteps` function that evaluates a Vector2 and writes `.x` to `scaleX[i]` and `.y` to `scaleY[i]`, as Babylon.js copies into `particle.scale`. The block installs no output getter.
+
+### 9.42 BasicPositionUpdateBlock
+
+The block has no value input and always appends one `updateSteps` function:
+
+```ts
+posX[i] += dirX[i] * system._scaledStep; // likewise y and z
+```
+
+`_scaledStep` is Babylon.js `_directionScale`, the particle's own step, which is shortened on the step where the particle dies (section 5.5). The block installs no output getter.
+
+On an emitter-local system (`isLocal`), the block adds the local, unrotated direction to the world-space position written at birth, exactly as Babylon.js does: its `isLocal` birth step transforms `particle.position` to world space, and BasicPositionUpdateBlock adds `particle.direction` to that position without applying the emitter matrix. Babylon.js's own classic-to-node converter emits `LocalPositionUpdated` (section 8.3) for local systems instead, and a graph that wants emitter-relative motion uses it.
+
+### 9.43 BasicColorUpdateBlock
+
+The block has no value input and always appends one `updateSteps` function:
+
+```ts
+colorR[i] += colorStepR[i] * system._scaledUpdateSpeed; // likewise g and b
+colorA[i] = Math.max(0, colorA[i] + colorStepA[i] * system._scaledUpdateSpeed);
+```
+
+It uses the frame's `_scaledUpdateSpeed`, which unlike position is never shortened on the dying step, and clamps only a negative alpha, as Babylon.js does. CreateParticle writes the color step (section 9.2). The block installs no output getter.
+
+These four blocks read and write only built-in columns (section 4.1), so they allocate no feature column. They load through the extension table.
 
 ## 10. Rendering and live registration
 
@@ -1744,24 +1822,25 @@ The billboard path uses the transient allocations above and the billboard subsys
 
 ### 10.3 Billboard scene registration
 
-`registerNodeParticleSet(scene, set, options = {})` uses `autoStart = options.autoStart ?? true`. For each system, in `set.systems` order, it:
+`registerNodeParticleSet(scene, set, options = {})` uses `autoStart = options.autoStart ?? true`. It skips a system that is already `_disposed` (section 5.9). For each other system, in `set.systems` order, it:
 
 1. Creates the particle billboard.
 2. Calls `(system._registerBillboard ?? addBillboardSystemToScene)(scene, billboard)`. Only the explicit blend-mode builder installs the particle-blend registrar, and only for descriptors carrying `_particlePasses`.
 3. Calls `startParticleSystem` when auto-start is true.
-4. Appends one internal callback to `scene._beforeRender`.
+4. Appends one internal callback to `scene._beforeRender`. After each animation and sync, the callback releases a disposed system from the scene (section 5.9).
 
 Each callback computes:
 
 ```ts
 const ratio = deltaMs > 0 ? deltaMs / (1000 / 60) : 1;
-animateParticleSystem(system, ratio);
-syncParticleBillboard(system, billboard);
+if (!system._disposed) animateParticleSystem(system, ratio);
+if (system._started && !system._disposed) syncParticleBillboard(system, billboard);
+else clearBillboardSprites(billboard);
 ```
 
 There is no synchronization during registration; the first registered callback performs the first live animation and upload. Internal callbacks append, so camera controls and feature preparation registered before the set run first, and callbacks for a multi-system set preserve system-registration order.
 
-The registration function returns `void`, exposes no billboard, and supplies no callback-unregister handle. With auto-start false, the callback is still registered; animation is a no-op until the system is started, while synchronization still runs every frame.
+The registration function returns `void`, exposes no billboard, and supplies no callback-unregister handle; only a disposed system releases its own registration. With auto-start false, the callback is still registered; until the system is started, animation is a no-op and the callback keeps the billboard empty. Register sets before `registerScene`: like every scene billboard ([01-scene.md](01-scene.md), scene renderable collections), a billboard added to a registered scene builds only at the scene's next registration, so a set registered into a running scene animates but is not drawn until then.
 
 ### 10.4 Sprite2D bridge creation and mapping
 
@@ -1930,7 +2009,7 @@ Additional behavior is observable:
 
 ## 12. Current limitations
 
-- The parser represents arbitrary serialized class names. Builders support the 37 ordinary classes directly and five Phase 3 classes at the required normalized boundary, for 42 supported classes after normalization. Other reachable NPE classes fail with the manifest error in section 11.
+- The parser represents arbitrary serialized class names. Builders support the 41 ordinary classes directly and five Phase 3 classes at the required normalized boundary, for 46 supported classes after normalization. Other reachable NPE classes fail with the manifest error in section 11.
 - `Int` typing truncates only scalar `ParticleMathBlock` results. Babylon.js also applies `| 0` to an `Int` left with a vector or color right, which collapses the result to `0`; Lite keeps the untruncated vector.
 - Sprite cells are stored as Int32, so an `UpdateSpriteCellIndexBlock` value outside the signed 32-bit range wraps instead of keeping Babylon.js's unbounded number.
 - Simulation is CPU-only.
@@ -1945,7 +2024,13 @@ Additional behavior is observable:
 - Mesh emission reads only `cachedVertexData`; mesh `worldSpace` is ignored, and mesh data is not structurally validated.
 - A renderable particle system needs a successfully loaded or manually assigned texture. Neither render target has an untextured fallback.
 - Local-position integration is available only through source `0x0018` on a system whose root has `isLocal === true`.
-- Billboard scene registration provides no unregister handle and does not set `_started` false when a stopped system becomes empty. Sprite2D renderer registration returns an idempotently disposable binding but likewise does not stop caller-owned systems.
+- Billboard scene registration provides no unregister handle. Every stopped system ends once it has no live particle and then draws nothing; with `disposeOnStop` the billboard registration releases it from the scene (section 5.9). Sprite2D renderer registration returns an idempotently disposable binding but likewise does not stop caller-owned systems.
+- The Sprite2D registration functions do not check `_disposed` or `_started`. A Sprite2D system that ends still draws the cohort created on its final step, and a Sprite2D dispose-on-stop system keeps its renderer layer and tick until the caller disposes the binding.
+- Disposal removes registrations only and is terminal. It does not dispose the particle system, its buffer, or the caller-owned texture, unlike Babylon.js, which disposes the system.
+- `manualEmitCount` is read from the serialized SystemBlock only. The count lives in the internal `_manualEmitCount` field, so there is no public property for scheduling another burst.
+- Pre-warm runs synchronously inside start, during registration for auto-started systems. An UpdateFlowMap block applies during pre-warm only if the scene already has an active camera at that point.
+- `startDelay` uses a real `setTimeout`. It is not tied to the scene clock and does not pause with rendering.
+- Particle positions are stored as Float32. Billboards subtract the floating-origin offset at upload, but a system simulated far from the world origin has already lost precision in the buffer; Babylon.js keeps particle positions as Float64 numbers.
 - The simulation structure is allocation-free per indexed step. Live emitter refresh copies into stable matrix/vector/inverse storage and also allocates nothing per call. Billboard synchronization allocates transient values; Sprite2D bridge synchronization is allocation-free per particle and update.
 
 ## 13. Verification contract
@@ -1974,6 +2059,8 @@ The current unit categories are:
 - Moving emitters: translating and rotating provider snapshots, newly returned matrices and in-place mutation, static-option precedence and immutability, world births, all six world/local shape paths, `LocalPositionUpdated`, contextual Emitter, every implicit Cylinder inverse in one system, every builder, Parse-option preservation, unstarted and stopped-but-started calls, independent multi-system sampling, wrapped-options reuse isolation, and provider exception/invalid-result atomicity across matrix, translation, inverse, and particle state.
 - Value correctness: shared-scratch Math, Lerp/Gradient endpoints, Random min/max aliasing, lock modes, Uint32 id edge cases, and capacity-bounded OncePerParticle caches.
 - Value and math blocks: per-component Clamp, Step, and SmoothStep with defaults and no output for an unconnected value; NLerp normalization, zero length, required operands, and alias-safe evaluation order; Trigonometry operations, unknown operations, and unconnected input; VectorMath Dot and Distance; NumberMath Modulo and Pow; shared-scratch aliasing for the multi-input blocks; and `Int` typing from sources through every forwarding block, including scalar-only Math truncation.
+- Core updates: BasicPositionUpdate by direction times the clamped dying step, and by the local, unrotated direction from the world birth position on an emitter-local system; BasicColorUpdate by the unclamped frame update speed with negative alpha clamped to zero; UpdateAge overwriting the age the lifetime check reads; UpdateScale writing both scale columns; and no update step for an unconnected UpdateAge or UpdateScale input.
+- SystemBlock lifecycle: a manual count emitted once without the emit rate or its carry; dispose-on-stop stopping after the burst; no further emission without dispose-on-stop; ending on the frame after the last particle dies; a target-stop frame that still creates its cohort and ends the next frame; pre-warm cycle count and step; doNoStart; startDelay deferring every start, including a restart; dispose-on-stop scene removal after the ending frame; registration of an already-disposed system attaching nothing without a frame; an ended system that stays registered draws nothing; a system disposed between frames drawing nothing on its next frame, before its registration is released; an externally disposed system that a pending delayed start can neither start nor pre-warm; removal of every disposed system's frame callback and system entry even when a billboard listener throws; and SystemBlock copying serialized settings while keeping the Babylon.js defaults for omitted ones.
 - Sprite cells: a recycled slot's birth reset observed by a creation-time `SpriteCellIndex` read without a sheet and with a sheet built before or after the update block, fixed and random start cells still reset at spawn, with the random offset redrawn on the first update, when `createLifeTime` is replaced, the final sheet driving birth, update, and random draws on fresh and recycled slots when a fixed sheet replaces a random one, a random sheet replaces a fixed one, or the sheet builds after BasicSpriteUpdate, cell `0` from BasicSpriteUpdate without a sheet, one reset per system across several readers, signed intermediates between chained UpdateSpriteCellIndex blocks, the unconnected no-op, lazy SpriteCellStart/SpriteCellEnd reads, and `Int` typing of the three sprite-cell sources.
 - Attractors: softened inverse-square attraction, negative-strength repulsion, defaults, coincident-point handling, lifetime-clamped step scaling, and lazy evaluator isolation.
 - Flow maps: projected nearest-neighbor sampling including non-zero row stride, vertical screen mapping, RGBA force decoding, alpha and bounds handling, per-particle strength evaluation, lifetime-clamped step scaling, allocator-selected F32/F64 matrix snapshots, `textureDataUrl` precedence, cached decoding, unsupported-scheme rejection, and lazy texture/evaluator isolation.
@@ -2008,14 +2095,14 @@ A future limited Loop LocalVariable oracle would be an explicit exception to thi
 
 ### 13.3 Visual scenes
 
-The eleven frozen billboard oracle Lite scenes seed after build, synchronize one billboard, and register a frozen scene. Scenes 262 through 281, Scene 305, and Scene 359 use a black clear color; scenes 283 and 284 use the warm destination color specified in section 13.5. Scenes 262, 263, 264, 276, 277, and 305 run 200 ratio-1 steps. Scene 280 runs 300, scene 281 runs 240, scene 283 runs 40, scene 284 runs 20, and scene 359 runs 150 followed by one zero-step frame. Scene 280's Babylon reference calls `scene.updateTransformMatrix(true)` before manual steps because Babylon's UpdateFlowMap reads the scene transform matrix before the first render. Scene 302 is the twelfth billboard oracle and adds a default-live mode plus a deterministic frozen query mode.
+The twelve frozen billboard oracle Lite scenes seed after build, synchronize one billboard per system, and register a frozen scene. Scenes 262 through 281, Scene 305, Scene 359, and Scene 372 use a black clear color; scenes 283 and 284 use the warm destination color specified in section 13.5. Scenes 262, 263, 264, 276, 277, and 305 run 200 ratio-1 steps. Scene 280 runs 300, scene 281 runs 240, scene 283 runs 40, scene 284 runs 20, scene 359 runs 150 followed by one zero-step frame, and scene 372 runs 40 interleaved rounds followed by one zero-step frame. Scene 280's Babylon reference calls `scene.updateTransformMatrix(true)` before manual steps because Babylon's UpdateFlowMap reads the scene transform matrix before the first render. Scene 302 is the thirteenth billboard oracle and adds a default-live mode plus a deterministic frozen query mode.
 
 | Scene                                 | Coverage                                                                      | Camera                                                       | MAD ceiling | Raw ceiling |
 | ------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------ | ----------- | ----------- |
 | 262 `scene262-npe-size`               | Basic Properties - Size, Box                                                  | alpha `-pi/2`, beta `1.2`, radius `4`, target `(0,0.3,0)`    | `0.01`      | `44.1 KB`   |
 | 263 `scene263-npe-sphere`             | Sphere emitter                                                                | alpha `-pi/2`, beta `1.2`, radius `14`, target origin        | `0.01`      | `44.1 KB`   |
 | 264 `scene264-npe-change-size`        | Gradient, GradientValue, UpdateSize                                           | alpha `-pi/2`, beta `1.2`, radius `12`, target `(0,0.7,0)`   | `0.01`      | `44.1 KB`   |
-| 276 `scene276-npe-animations`         | deterministic sprite sheet, cells 0 through 9, 64 by 64 cells, speed 30       | alpha `-pi/2`, beta `1.2`, radius `4`, target `(-1,0,0)`     | `0.01`      | `45.0 KB`   |
+| 276 `scene276-npe-animations`         | deterministic sprite sheet, cells 0 through 9, 64 by 64 cells, speed 30       | alpha `-pi/2`, beta `1.2`, radius `4`, target `(-1,0,0)`     | `0.01`      | `45.5 KB`   |
 | 277 `scene277-npe-attractor`          | UpdateAttractor after position integration, attractor `(0,2,0)`, strength `8` | alpha `-pi/2`, beta `1.2`, radius `5`, target `(0,0.8,0)`    | `0.01`      | `45.0 KB`   |
 | 280 `scene280-npe-flow-map`           | UpdateFlowMap after integration, flipped repel map, strength `15`, size `0.6` | alpha `pi/2`, beta `pi/2`, radius `9`, target `(-5,0,0)`     | `0.01`      | `45.0 KB`   |
 | 281 `scene281-npe-noise-texture`      | UpdateNoise after integration, cached 8x8 noise, strength `(1.5,0.5,1.5)`     | alpha `-pi/2`, beta `1.2`, radius `11`, target `(0,1,0)`     | `0.01`      | `45.0 KB`   |
@@ -2024,10 +2111,11 @@ The eleven frozen billboard oracle Lite scenes seed after build, synchronize one
 | 302 `scene302-npe-moving-emitter`     | local Point, moving provider, `LocalPositionUpdated`, live/frozen modes       | alpha `-pi/2`, beta `1.2`, radius `8.5`, target `(0,0.35,0)` | `0.01`      | `61.5 KB`   |
 | 305 `scene305-npe-teleport`           | Teleport/Elbow/Debug routing plus Particle LocalVariable size snapshot        | alpha `-pi/2`, beta `1.2`, radius `4`, target `(0,0.3,0)`    | `0.01`      | `45.0 KB`   |
 | 359 `scene359-npe-values-math`        | Values/math family driving position, color, size, and sprite cell             | alpha `-pi/2`, beta `1.25`, radius `7`, target `(0,2,0)`     | `0.01`      | `46.5 KB`   |
+| 372 `scene372-npe-lifecycle`          | SystemBlock lifecycle settings and the four core update blocks                | alpha `-pi/2`, beta `1.3`, radius `5.5`, target `(0,1.2,0)`  | `0.02`      | `41.2 KB`   |
 
-Each camera uses near plane `0.1` and far plane `100`. The eleven always-frozen scenes set both `canvas.dataset.animationFrozen` and `canvas.dataset.ready` to `"true"` after engine start. Scene 302 sets `ready` in both modes and sets `animationFrozen` only for a finite nonnegative `seekTime`.
+Each camera uses near plane `0.1` and far plane `100`. The twelve always-frozen scenes set both `canvas.dataset.animationFrozen` and `canvas.dataset.ready` to `"true"` after engine start. Scene 302 sets `ready` in both modes and sets `animationFrozen` only for a finite nonnegative `seekTime`.
 
-Each parity specification waits for its deterministic ready/frozen flag, allows a short GPU settle, screenshots the canvas, and compares full-image MAD against `reference/lite/<scene-slug>/babylon-ref-golden.png`. Specifications 262, 263, 264, 277, 280, 281, 283, 284, and 305 invoke the shared golden-capture helper before opening the Lite page; specifications 276, 302, and 359 read committed goldens directly. Scene 302's parity test must never navigate to its Babylon.js page at runtime. The pass criterion comes from `scene-config.json` and is `MAD <= 0.01` for all twelve scenes.
+Each parity specification waits for its deterministic ready/frozen flag, allows a short GPU settle, screenshots the canvas, and compares full-image MAD against `reference/lite/<scene-slug>/babylon-ref-golden.png`. Specifications 262, 263, 264, 277, 280, 281, 283, 284, and 305 invoke the shared golden-capture helper before opening the Lite page; specifications 276, 302, 359, and 372 open only the Lite page and compare against committed goldens directly. Scene 302's parity test must never navigate to its Babylon.js page at runtime. The pass criterion comes from `scene-config.json` and is `MAD <= 0.01` for twelve scenes and `MAD <= 0.02` for scene 372.
 
 Scene 305 follows the runtime-capture group, not Scene 302's manual committed-only convention. It is a frozen, non-interactive fixture: its Lite camera intentionally has no controls import or attachment because the Babylon.js oracle also leaves its camera unattached. This does not establish a camera policy for other NPE scenes. Its shared graph retains Teleport fan-out and adds Elbow, Debug, and a Particle LocalVariable on the creation-only random-size path. The wrapped value, random consumption, and 200-step state are unchanged; a focused nonvisual test compares that full state to Scene 262 exactly. No Loop block is used. The existing golden and thumbnail are not modified locally; CI owns visual parity.
 
@@ -2039,6 +2127,15 @@ Scene 359 (`scene359-npe-values-math`) is the values/math oracle. It is a frozen
 - Sprite cell is an Int NumberMath Modulo of `SpriteCellStart` plus a FloatToInt Floor of scaled age, over `SpriteCellEnd + 1`, applied by UpdateSpriteCellIndex.
 
 Babylon.js keeps calling `animate()` with `updateSpeed = 0` on every rendered frame after the fixture freezes. That call emits nothing and adds no age, but it re-runs every update block. Frozen oracle graphs must therefore be idempotent at a zero step. The wobble is scaled by `DirectionScale` for that reason. The Lite entry also mirrors one zero-step `animateParticleSystem` call after its 150 steps, so the newest particle receives the same absolute size, color, and cell updates. The local parity run measured `MAD = 0.000`.
+
+Scene 372 (`scene372-npe-lifecycle`) is the lifecycle and core-updates oracle. Both engines parse one set of four systems from `scene372-lifecycle-npe.ts`, each derived from the scene 262 graph with its own ids and SystemBlock settings:
+
+- **Pre-warmed fountain:** `preWarmCycles = 50` with `preWarmStepOffset = 2`. Its update chain is BasicPositionUpdate, BasicColorUpdate, an UpdateAge that adds `DirectionScale * 0.5` to the age, and an UpdateScale that lerps from `(1,1)` to `(0.4,1.6)` by `AgeGradient`. The anisotropic death scale makes swapped scale axes visible.
+- **Manual burst:** `manualEmitCount = 150` with `disposeOnStop`. It is still draining when the fixture freezes.
+- **Never started:** `doNoStart`, drawn large and red, so any start shows.
+- **Delayed start:** `startDelay = 600000` ms, drawn magenta, so it never starts within the test.
+
+Both engines seed the generator, start every system, which pre-warms the fountain, then run 40 rounds that step each system once with ratio 1 in set order. Babylon.js resets `preWarmStepOffset` to `1` after `start()` because its `animate(true)` calls reuse that offset. Both then set `updateSpeed = 0`, and Lite mirrors Babylon.js's per-frame zero-step animation once, which the fountain's absolute age and scale updates need. The specification opens only the Lite page, compares against the committed golden, and never captures one at runtime. The local run measured `MAD = 0.000`; the CI renderer measured `0.014`, so the scene's threshold is `0.02`. The start-delay timer, restart deferral, and dispose-on-stop removal are timing paths that unit tests cover instead of pixels.
 
 Scene 300 (`scene300-npe-sprite2d`) is a separate deterministic Lite-native integration fixture. It advances an authored NPE graph for 200 seeded ratio-1 steps, freezes simulation, registers the set through `registerNodeParticleSet2D`, and keeps the renderer hook sampling the stable packed layer. `scene-config.json` marks it `skipParity: true` because Babylon.js has no equivalent pure-2D SpriteRenderer path. Its Playwright specification verifies active binding state, live sampling, equal particle/layer counts, frozen particle age, one renderer layer, draw calls, and visible flare pixels; it does not use a Babylon golden or MAD comparison. The fixture uses a two-cell 128 by 64 atlas. Deterministic slot 0 is isolated as an unrotated 64 px marker sprite centered at canvas coordinates `(96,96)` on cell 1; an upper-versus-lower marker-band assertion detects vertical texture or UV inversion. `demo-npe-sprite2d` is the interactive counterpart and mutates the bridge origin from pointer/touch input while the renderer-managed simulation remains live.
 
@@ -2084,21 +2181,21 @@ Scene 305 fetches the thin helper, heavy runtime, and LocalVariable block module
 
 The Phase 3B run originally measured `43,936` raw bytes while the same 2,924-byte Scene 305 graph payload had a noncanonical filename and was counted. The comparison column subtracts that payload from the Phase 3B raw result as well (`43,936 - 2,924 = 41,012`) so the `+3,815` raw delta remains an honest engine/runtime comparison. Gzip subsets cannot be removed from a mixed chunk, so the measured gzip values remain unadjusted.
 
-Local `*-npe.ts` graph payload modules are excluded from engine runtime-byte accounting and appear in ignored bytes. The general bundle-size specification identifies scene ids 262, 263, 264, 276, 277, 280, 281, 283, 284, 300, 301, 302, 305, and 359 as sprite users. Scenes 262 through 284, 302, 305, and 359 in that list render through billboard sprite modules. Scene 300 requires `particle-sprite-2d.ts` and `sprite-renderer.ts` while rejecting the exact Sprite2D module, custom-shader path, particle billboard, particle scene-registration, depth-hosted Sprite2D, and billboard rendering paths. Scene 301 requires `particle-sprite-2d-blend-modes.ts`, `particle-blend.ts`, `sprite-custom-shader.ts`, and `sprite-renderer.ts` while rejecting `particle-billboard-renderable.ts`, `particle-billboard-scene.ts`, and the scene-rendered sprite path. Representative unrelated Sprite2D scene 50 also rejects every particle exact-blend and custom-shader module. CI-published baselines and generated bundle-info are comparison inputs, and no per-scene manifest is committed.
+Local `*-npe.ts` graph payload modules are excluded from engine runtime-byte accounting and appear in ignored bytes. The general bundle-size specification identifies scene ids 262, 263, 264, 276, 277, 280, 281, 283, 284, 300, 301, 302, 305, 359, and 372 as sprite users. Scenes 262 through 284, 302, 305, 359, and 372 in that list render through billboard sprite modules. Scene 300 requires `particle-sprite-2d.ts` and `sprite-renderer.ts` while rejecting the exact Sprite2D module, custom-shader path, particle billboard, particle scene-registration, depth-hosted Sprite2D, and billboard rendering paths. Scene 301 requires `particle-sprite-2d-blend-modes.ts`, `particle-blend.ts`, `sprite-custom-shader.ts`, and `sprite-renderer.ts` while rejecting `particle-billboard-renderable.ts`, `particle-billboard-scene.ts`, and the scene-rendered sprite path. Representative unrelated Sprite2D scene 50 also rejects every particle exact-blend and custom-shader module. CI-published baselines and generated bundle-info are comparison inputs, and no per-scene manifest is committed.
 
 Scene 302 is the positive moving-emitter bundle fixture. Its fetched module list must contain `npe-emitter-provider.ts`, `invert-mat4-to-ref-or-identity.ts`, `particle-scene.ts`, `particle-billboard.ts`, `billboard-scene.ts`, and `billboard-renderable.ts`. It must not contain the deleted `npe-live-emitter.ts`, ordinary allocating `invert-mat4.ts`, `npe-texture-content.ts`, the flow-map and noise update blocks, advanced particle blend modules, either graph-plumbing module, or either Sprite2D bridge/render path. The final filtered build measures `56,705` raw bytes (`55.4 KB`) and `22,761` gzip bytes (`22.2 KB`). The shared fixture and scene entry do not match the `*-npe.ts` payload exclusion and are intentionally counted, so this measurement is conservative and not directly comparable to sibling payload-excluded scenes.
 
 The particle bundle-content test applies one table-driven unused-feature rule to the nine canonical billboard parity scenes. Every block class is its own lazy chunk, so a canonical scene that fetches an optional block or helper its graph does not use is a tree-shaking leak. The `OPTIONAL_FEATURES` table pairs each optional pattern with the scenes allowed to fetch it:
 
-| Optional chunk or module pattern                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Allowed canonical scenes     |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `particle-blend`, `particle-billboard-renderable`, `particle-billboard-scene`, `npe-blend-modes`                                                                                                                                                                                                                                                                                                                                                                                                         | 283, 284                     |
-| `update-attractor-block`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | 277                          |
-| `update-flow-map-block`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 280                          |
-| `update-noise-block`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | 281                          |
-| `npe-texture-content`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | 280, 281                     |
-| `npe-manifest-extra` (extension table)                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 263, 264, 276, 277, 280, 281 |
-| UpdateDirection, UpdateAngle, and UpdateSpriteCellIndex blocks; `npe-contextual-extra`, emitter provider, graph plumbing, live emitter, and local position; typed once-random; random sprite columns; Condition, FloatToInt, LocalVariable, VectorLength, Clamp, Step, SmoothStep, NLerp, NumberMath, VectorMath, Trigonometry, and local-position input modules; the `particle-component-map` helper; every local shape body; the Point, Cone, Cylinder, and Mesh shape blocks; and `math/invert-mat4*` | none                         |
+| Optional chunk or module pattern                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Allowed canonical scenes     |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `particle-blend`, `particle-billboard-renderable`, `particle-billboard-scene`, `npe-blend-modes`                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | 283, 284                     |
+| `update-attractor-block`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | 277                          |
+| `update-flow-map-block`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | 280                          |
+| `update-noise-block`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | 281                          |
+| `npe-texture-content`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 280, 281                     |
+| `npe-manifest-extra` (extension table)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 263, 264, 276, 277, 280, 281 |
+| UpdateDirection, UpdateAngle, UpdateSpriteCellIndex, UpdateAge, UpdateScale, BasicPositionUpdate, and BasicColorUpdate blocks; `npe-contextual-extra`, emitter provider, graph plumbing, live emitter, and local position; typed once-random; random sprite columns; Condition, FloatToInt, LocalVariable, VectorLength, Clamp, Step, SmoothStep, NLerp, NumberMath, VectorMath, Trigonometry, and local-position input modules; the `particle-component-map` helper; every local shape body; the Point, Cone, Cylinder, and Mesh shape blocks; and `math/invert-mat4*` | none                         |
 
 Each canonical scene must have a nonempty runtime chunk list, and every fetched chunk name is checked against the table. Scene 277 must fetch `update-attractor-block`, scene 280 must fetch `update-flow-map-block` and `npe-texture-content`, and scene 281 must fetch `update-noise-block` and `npe-texture-content`. These required features are matched against the module ids inside the fetched runtime chunks when bundle-info exists, because a valid build may fold a required module into another fetched chunk; without bundle-info the check falls back to chunk names. A pure-helper test proves the table accepts an allowed feature chunk and rejects every other optional chunk.
 
@@ -2106,9 +2203,9 @@ Scenes 1 and 12 are non-particle glTF controls. When their manifests exist, each
 
 When `lab/public/bundle/bundle-info/sceneN.json` exists, the same test also applies the table to every `particle/` and `math/` module inside the scene's fetched runtime chunks, so a feature folded into a shared chunk is still rejected. It requires scenes 283 and 284 to fetch `particle-blend`, `npe-blend-modes`, `particle-billboard-scene`, and `particle-billboard-renderable`, whether Rollup emits named chunks or folds them into the scene entry. When bundle-info is absent, this module-level branch is skipped while the runtime-chunk assertions still run.
 
-`npe-emitter-provider.ts` is optional content. A separate provider-isolation check requires a nonempty runtime chunk list for scene 12 and every configured particle scene. When bundle-info exists, scene 302 must fetch the provider module. Scene 12 and every other configured particle scene (262, 263, 264, 276, 277, 280, 281, 283, 284, 300, 301, and 359) reject both provider and live-emitter module/chunk names. Filtered bundle builds and the authoritative Bundle Size job measure actual output; generated runtime chunk manifests, fetched-module checks, and provider isolation are the regression guards, without a unit assertion that compares a manifest byte value to a duplicated constant.
+`npe-emitter-provider.ts` is optional content. A separate provider-isolation check requires a nonempty runtime chunk list for scene 12 and every configured particle scene. When bundle-info exists, scene 302 must fetch the provider module. Scene 12 and every other configured particle scene (262, 263, 264, 276, 277, 280, 281, 283, 284, 300, 301, 359, and 372) reject both provider and live-emitter module/chunk names. Filtered bundle builds and the authoritative Bundle Size job measure actual output; generated runtime chunk manifests, fetched-module checks, and provider isolation are the regression guards, without a unit assertion that compares a manifest byte value to a duplicated constant.
 
-Phase 3 bundle guards filter generated bundle-info through each scene's `runtimeChunks`, because Vite may build a lazy runtime chunk without fetching it. Existing canonical direct scenes, Scene 302, and Scene 359 reject both `npe-graph-plumbing.ts` and `npe-graph-plumbing-runtime.ts`, plus `particle-local-variable-block.ts`; Scene 305 requires all three while rejecting `arc-rotate-controls`, the provider, `npe-texture-content`, the flow-map and noise update blocks, exact-blend, and Sprite2D modules. A source guard also rejects any Scene 305 `attachControl` import or call. The detached malformed unit fixture proves marked shared block/root storage and build success but deliberately makes no false no-import assertion after an explicit helper hit. No existing lab scene uses `parseNodeParticleSetFromSnippet`, so no representative snippet scene is added to the filtered bundle list; inline/network unit coverage and the helper's dynamic-import source guard cover that boundary. No bundle may contain a Teleport, Elbow, or Debug evaluator module because those files do not exist.
+Phase 3 bundle guards filter generated bundle-info through each scene's `runtimeChunks`, because Vite may build a lazy runtime chunk without fetching it. Existing canonical direct scenes, Scene 302, Scene 359, and Scene 372 reject both `npe-graph-plumbing.ts` and `npe-graph-plumbing-runtime.ts`, plus `particle-local-variable-block.ts`; Scene 305 requires all three while rejecting `arc-rotate-controls`, the provider, `npe-texture-content`, the flow-map and noise update blocks, exact-blend, and Sprite2D modules. A source guard also rejects any Scene 305 `attachControl` import or call. The detached malformed unit fixture proves marked shared block/root storage and build success but deliberately makes no false no-import assertion after an explicit helper hit. No existing lab scene uses `parseNodeParticleSetFromSnippet`, so no representative snippet scene is added to the filtered bundle list; inline/network unit coverage and the helper's dynamic-import source guard cover that boundary. No bundle may contain a Teleport, Elbow, or Debug evaluator module because those files do not exist.
 
 The parser, builder, and block manifest contain no graph-plumbing source. The thin helper is retained only by an explicit helper/snippet import; the heavy runtime is reached only by its dynamic import after a candidate hit. Against the exact Phase 3B raw totals, all nine canonical direct graph scenes moved by `0 B` and fetched neither graph-plumbing module nor the local evaluator. Scene 305 fetches the thin helper, heavy runtime, and LocalVariable block module, fetches no camera controls, and remains below its approved `45.0 KB` ceiling after excluding checked-in `*-npe.ts` graph payloads.
 
@@ -2123,6 +2220,10 @@ Scene 359 is not a canonical scene. It deliberately fetches value/math block chu
 It fetches no emitter provider, no graph-plumbing module, no LocalVariable evaluator, and no camera controls. A focused filtered build measures `46,861` raw bytes and `27.3 KB` gzip, below its approved `46.5 KB` (`47,616` byte) ceiling.
 
 Its non-payload runtime is about the same size as Scene 276's: the value/math chunks replace the random, lerp, converter, box-shape, and basic sprite-update chunks. The raw totals still differ because bundle accounting subtracts each `*-npe.ts` payload's unminified esbuild size. That subtraction is larger than the payload's real minified size. Scene 359's graph is therefore a data-only serialized literal, like the other NPE payloads. A helper-function encoding of the same graph is smaller unminified, so it would get a smaller discount and measure about `52.8 KB` raw for identical shipped code.
+
+Scene 372 is not a canonical scene either. It is the only scene that fetches the four core-update block chunks: UpdateAge, UpdateScale, BasicPositionUpdate, and BasicColorUpdate. The table rejects them in the canonical scenes. Scene 372 fetches no emitter provider, no graph-plumbing module, and no LocalVariable evaluator. A focused filtered build measures `41,000` raw bytes, below its `41.2 KB` ceiling.
+
+The lifecycle settings are part of the shared particle runtime, so every billboard NPE scene pays for the field defaults, the start, pre-warm, manual-emission, and end paths, and the SystemBlock copy, about 0.5 KB raw. Scenes that register through `registerNodeParticleSet` also pay about 0.5 KB for the dispose-on-stop release path, including billboard and scene-renderable removal; Sprite2D scenes 300 and 301 already fetch that removal code. Scenes that fetch the extension class table pay about 0.3 KB more for the four core-update entries. Scene 276 needed its ceiling raised from `45.0 KB` to `45.5 KB`; the ceilings of the other scenes absorb the cost.
 
 The provider implementation is synchronous because its public options helper must install the callback before a builder starts. Tree shaking removes the entire module, including its matrix validation and inverse-refresh dependencies, from non-provider scenes.
 
@@ -2173,7 +2274,7 @@ packages/babylon-lite/src/particle/sprite-columns-random.ts
 packages/babylon-lite/src/particle/sprite-columns.ts
 ```
 
-### 14.2 Node infrastructure: 19 files
+### 14.2 Node infrastructure: 20 files
 
 ```text
 packages/babylon-lite/src/particle/node/node-particle.ts
@@ -2199,11 +2300,13 @@ packages/babylon-lite/src/particle/node/npe-value.ts
 
 The block manifest replaced the eight `npe-registry*.ts` tiers and the flow-map, noise, and texture-update runtime modules with `npe-manifest.ts` and its single extension table `npe-manifest-extra.ts`. `npe-flow-map.ts`, `npe-noise.ts`, and `npe-texture-updates.ts` remain only as `@deprecated` builder aliases.
 
-### 14.3 Block evaluators and helpers: 48 files
+### 14.3 Block evaluators and helpers: 52 files
 
-Thirty-eight files are manifest block modules that export `npeBlock`. The other ten are block-local helpers and lazy paths: `particle-component-map.ts`, the shared per-component scratch helper statically imported by the Clamp, Step, SmoothStep, and Trigonometry blocks; six `*-shape-local.ts` bodies; `particle-input-local-position.ts`; `particle-random-once.ts`; and `particle-random-once-typed.ts`. The block manifest removed the old variant and wrapper modules: compact math, CPU and embedded texture sources, dynamic emit rate, the extra and local input variants, random-sprite setup, the once-random wrapper blocks, and the `*-shape-local-block.ts` wrappers.
+Forty-two files are manifest block modules that export `npeBlock`. The other ten are block-local helpers and lazy paths: `particle-component-map.ts`, the shared per-component scratch helper statically imported by the Clamp, Step, SmoothStep, and Trigonometry blocks; six `*-shape-local.ts` bodies; `particle-input-local-position.ts`; `particle-random-once.ts`; and `particle-random-once-typed.ts`. The block manifest removed the old variant and wrapper modules: compact math, CPU and embedded texture sources, dynamic emit rate, the extra and local input variants, random-sprite setup, the once-random wrapper blocks, and the `*-shape-local-block.ts` wrappers.
 
 ```text
+packages/babylon-lite/src/particle/node/blocks/basic-color-update-block.ts
+packages/babylon-lite/src/particle/node/blocks/basic-position-update-block.ts
 packages/babylon-lite/src/particle/node/blocks/basic-sprite-update-block.ts
 packages/babylon-lite/src/particle/node/blocks/box-shape-block.ts
 packages/babylon-lite/src/particle/node/blocks/box-shape-local.ts
@@ -2243,6 +2346,7 @@ packages/babylon-lite/src/particle/node/blocks/sphere-shape-block.ts
 packages/babylon-lite/src/particle/node/blocks/sphere-shape-local.ts
 packages/babylon-lite/src/particle/node/blocks/system-block.ts
 packages/babylon-lite/src/particle/node/blocks/texture-source-block.ts
+packages/babylon-lite/src/particle/node/blocks/update-age-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-angle-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-attractor-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-color-block.ts
@@ -2250,6 +2354,7 @@ packages/babylon-lite/src/particle/node/blocks/update-direction-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-flow-map-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-noise-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-position-block.ts
+packages/babylon-lite/src/particle/node/blocks/update-scale-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-size-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-sprite-cell-index-block.ts
 ```
@@ -2307,9 +2412,11 @@ lab/lite/src/lite/scene301.ts
 lab/lite/src/lite/scene302.ts
 lab/lite/src/lite/scene305.ts
 lab/lite/src/lite/scene359.ts
+lab/lite/src/lite/scene372.ts
 lab/lite/src/bjs/scene302.ts
 lab/lite/src/bjs/scene305.ts
 lab/lite/src/bjs/scene359.ts
+lab/lite/src/bjs/scene372.ts
 lab/lite/src/shared/scene262-npe.ts
 lab/lite/src/shared/scene263-npe.ts
 lab/lite/src/shared/scene264-npe.ts
@@ -2322,11 +2429,13 @@ lab/lite/src/shared/scene284-npe-multiply-add-blend.ts
 lab/lite/src/shared/scene302-npe-moving-emitter.ts
 lab/lite/src/shared/scene305-teleport-npe.ts
 lab/lite/src/shared/scene359-values-math-npe.ts
+lab/lite/src/shared/scene372-lifecycle-npe.ts
 lab/lite/src/shared/npe-sprite2d-fixture.ts
 lab/public/thumbnails/scene301.jpg
 lab/public/thumbnails/scene302.jpg
 lab/public/thumbnails/scene305.jpg
 lab/public/thumbnails/scene359.jpg
+lab/public/thumbnails/scene372.jpg
 lab/lite/bundle-scene301.html
 lab/lite/scene301.html
 lab/lite/babylon-ref-scene302.html
@@ -2338,9 +2447,13 @@ lab/lite/scene305.html
 lab/lite/babylon-ref-scene359.html
 lab/lite/bundle-scene359.html
 lab/lite/scene359.html
+lab/lite/babylon-ref-scene372.html
+lab/lite/bundle-scene372.html
+lab/lite/scene372.html
 reference/lite/scene302-npe-moving-emitter/babylon-ref-golden.png
 reference/lite/scene305-npe-teleport/babylon-ref-golden.png
 reference/lite/scene359-npe-values-math/babylon-ref-golden.png
+reference/lite/scene372-npe-lifecycle/babylon-ref-golden.png
 tests/lite/parity/scenes/scene262-npe-size.spec.ts
 tests/lite/parity/scenes/scene263-npe-sphere.spec.ts
 tests/lite/parity/scenes/scene264-npe-change-size.spec.ts
@@ -2355,10 +2468,13 @@ tests/lite/parity/scenes/scene301-npe-sprite2d-blend-modes.spec.ts
 tests/lite/parity/scenes/scene302-npe-moving-emitter.spec.ts
 tests/lite/parity/scenes/scene305-npe-teleport.spec.ts
 tests/lite/parity/scenes/scene359-npe-values-math.spec.ts
+tests/lite/parity/scenes/scene372-npe-lifecycle.spec.ts
 tests/lite/parity/bundle-size.spec.ts
 tests/lite/unit/npe-particle-flow-map.test.ts
 tests/lite/unit/npe-particle-noise-texture.test.ts
 tests/lite/unit/npe-particle-bundle-content.test.ts
+tests/lite/unit/npe-particle-core-updates.test.ts
+tests/lite/unit/npe-particle-lifecycle.test.ts
 tests/lite/unit/npe-particle-305-graph.test.ts
 tests/lite/unit/npe-particle-graph-plumbing.test.ts
 tests/lite/unit/npe-particle-graph-plumbing-phase3c.test.ts
