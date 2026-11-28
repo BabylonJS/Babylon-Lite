@@ -3,6 +3,8 @@ import { createFakeDevice, createMesh, createScene, createTexture, decodePng, ex
 import type { ParsedGlb } from "./export-test-utils";
 import { createPbrMaterial } from "../../../../packages/babylon-lite/src/material/pbr/pbr-material";
 import type { PbrMaterialProps } from "../../../../packages/babylon-lite/src/material/pbr/pbr-material";
+import { setPbrAlphaCutoff } from "../../../../packages/babylon-lite/src/material/pbr/set-alpha-cutoff";
+import { setPbrEmissive } from "../../../../packages/babylon-lite/src/material/pbr/set-emissive";
 import { createMaterialView } from "../../../../packages/babylon-lite/src/material/material-view";
 import type { Material } from "../../../../packages/babylon-lite/src/material/material";
 import { linearToSrgbByte, srgbByteToLinear } from "../../../../packages/babylon-lite/src/math/color";
@@ -44,13 +46,22 @@ describe("PBR material export", () => {
     it.each<[Partial<PbrMaterialProps>, string | undefined, number | undefined]>([
         [{ alphaBlend: true }, "BLEND", undefined],
         [{ alpha: 0.5 }, "BLEND", undefined],
-        [{ alphaBlend: true, _alphaCutOff: 0.3 }, "MASK", 0.3],
+        [{ alpha: 0.5, _alphaCutOff: 0.3 }, "MASK", 0.3],
         [{ _alphaCutOff: 0.5 }, "MASK", undefined],
         [{}, undefined, undefined],
     ])("preserves alpha precedence and culling for %j", async (props, mode, cutoff) => {
         const r = await run({ baseColorFactor: [0.5, 0.25, 1, 0.8], metallicFactor: 0.25, roughnessFactor: 0.75, doubleSided: true, ...props });
         expect(r.mat.pbrMetallicRoughness).toEqual({ baseColorFactor: [0.5, 0.25, 1, 0.8 * (props.alpha ?? 1)], metallicFactor: 0.25, roughnessFactor: 0.75 });
         expect([r.mat.alphaMode, r.mat.alphaCutoff, r.mat.doubleSided]).toEqual([mode, cutoff, true]);
+        expect(r.warnings).toEqual([]);
+    });
+
+    it("warns when explicit blending and alpha test export as MASK", async () => {
+        const material = createPbrMaterial({ name: "cutout", alpha: 0.75, alphaBlend: true });
+        setPbrAlphaCutoff(material, 0.3);
+        const { json, warnings } = await exportAndParse(createScene({ meshes: [createMesh("m", { material })] }));
+        expect(json.materials[0]).toMatchObject({ alphaMode: "MASK", alphaCutoff: 0.3 });
+        expect(warnings).toEqual(['Material "cutout" both alpha-tests and blends, which glTF cannot represent; exporting it as MASK.']);
     });
 
     it.each<[GPUTextureFormat, boolean]>([
@@ -68,6 +79,18 @@ describe("PBR material export", () => {
         expect(mr.baseColorTexture.index).not.toBe(mr.metallicRoughnessTexture.index);
         expect(r.mat.occlusionTexture).toEqual(mr.metallicRoughnessTexture);
         expect(r.mat.emissiveFactor).toEqual([1, 1, 1]);
+    });
+
+    it.each(["null-engine", "lost-uv1"] as const)("omits texture-only emissive white when the map cannot export (%s)", async (variant) => {
+        const lost = variant === "lost-uv1";
+        const emissiveTexture = tex();
+        const textureOnly = createPbrMaterial({ emissiveTexture, _uv2Mask: lost ? 8 : undefined });
+        const withColor = createPbrMaterial({ emissiveTexture, _uv2Mask: lost ? 8 : undefined });
+        setPbrEmissive(withColor, [0.5, 0.25, 0.125]);
+        const meshes = [textureOnly, withColor].map((material, i) => createMesh(`glow-${i}`, { material, gpuOnly: lost ? ["uv2"] : [] }));
+        const r = await exportAndParse(createScene({ meshes, device: lost ? createFakeDevice().device : undefined }));
+        expect(r.json.materials.map((m: { emissiveTexture?: unknown }) => m.emissiveTexture)).toEqual([undefined, undefined]);
+        expect(r.json.materials.map((m: { emissiveFactor?: number[] }) => m.emissiveFactor)).toEqual([undefined, [0.5, 0.25, 0.125]]);
     });
 
     it.each<[GPUTextureFormat, boolean, "OPAQUE" | "MASK" | "BLEND"]>([

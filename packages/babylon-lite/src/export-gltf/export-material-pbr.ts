@@ -15,7 +15,6 @@ import {
     isSrgb,
     materialLabel,
     pbrCoreSlot,
-    samplesUv1,
     strengthExtra,
     UV2_BASE_COLOR,
     UV2_EMISSIVE,
@@ -41,34 +40,55 @@ import { transmissionWriter } from "./ext/export-ext-transmission.js";
 import { unlitWriter } from "./ext/export-ext-unlit.js";
 import { volumeWriter } from "./ext/export-ext-volume.js";
 
-/** The material extension writers, in output-contract order: it fixes the member order of each
- *  material's `extensions` object and the order of `afterResolve` callbacks. */
-const MATERIAL_EXTENSION_WRITERS: readonly MaterialExtensionWriter[] = [
-    unlitWriter,
-    emissiveStrengthWriter,
-    clearcoatWriter,
-    sheenWriter,
-    iridescenceWriter,
-    anisotropyWriter,
-    iorWriter,
-    specularWriter,
-    transmissionWriter,
-    volumeWriter,
-    dispersionWriter,
-    diffuseTransmissionWriter,
-    specGlossWriter,
+/* These writers extend metallic-roughness only. The predicates identify which active extensions
+ * need a diagnostic when another material model is selected. Keep the payload order stable. */
+const METALLIC_ROUGHNESS_EXTENSIONS: readonly [name: string, writer: MaterialExtensionWriter, enabled: (m: PbrMaterialProps) => boolean][] = [
+    ["clearcoat", clearcoatWriter, (m) => m._clearCoat?.isEnabled === true],
+    ["sheen", sheenWriter, (m) => m._sheen?.isEnabled === true],
+    ["iridescence", iridescenceWriter, (m) => m._iridescence?.isEnabled === true],
+    ["anisotropy", anisotropyWriter, (m) => m._anisotropy?.isEnabled === true],
+    [
+        "ior",
+        iorWriter,
+        (m) => {
+            const ior = m._subsurface?.refraction?.indexOfRefraction;
+            return ior === undefined ? !m.specGlossTexture && (m.reflectance ?? 0.04) !== 0.04 : Math.abs(ior - 1.5) > 1e-9;
+        },
+    ],
+    [
+        "specular",
+        specularWriter,
+        (m) =>
+            (m._specularWeight ?? m._metallicF0Factor ?? 1) !== 1 ||
+            m._metallicReflectanceColor?.some((c) => c !== 1) === true ||
+            !!m._metallicReflectanceTexture ||
+            !!m._reflectanceTexture,
+    ],
+    ["transmission", transmissionWriter, (m) => m._transmissive === true],
+    ["volume", volumeWriter, (m) => hasVolume(m)],
+    ["dispersion", dispersionWriter, (m) => (m._subsurface?.refraction?.dispersion ?? 0) > 0],
+    ["diffuse_transmission", diffuseTransmissionWriter, (m) => hasDiffuseTransmission(m)],
 ];
+
+function hasVolume(m: PbrMaterialProps): boolean {
+    const ss = m._subsurface;
+    return ss?.thickness?.useGlTFChannel === true || (ss?.tint !== undefined && ss.thickness === undefined);
+}
+
+function hasDiffuseTransmission(m: PbrMaterialProps): boolean {
+    const ss = m._subsurface;
+    return ss?.translucency !== undefined && ss.thickness?.min === 0 && ss.thickness.max === 0;
+}
 
 /** `_uv2Mask` bits for exported slots (bit 64, the lightmap, does not export). */
 const EXPORTED_UV2_BITS = UV2_BASE_COLOR | UV2_ORM | UV2_NORMAL | UV2_EMISSIVE | UV2_SPEC_GLOSS | UV2_OCCLUSION;
 
 /** @internal Whether any exported PBR slot samples the second UV set. */
 export function pbrSelectsUv1(m: PbrMaterialProps): boolean {
-    const iri = m._iridescence;
-    return ((m._uv2Mask ?? 0) & EXPORTED_UV2_BITS) !== 0 || samplesUv1(iri?.texture) || samplesUv1(iri?.thicknessTexture);
+    return ((m._uv2Mask ?? 0) & EXPORTED_UV2_BITS) !== 0;
 }
 
-/** @internal Emit the PBR core and every extension writer's payload onto `out`. */
+/** @internal Emit the PBR core and compatible extension payloads onto `out`. */
 export function exportPbrMaterial(ctx: ExportContext, m: PbrMaterialProps, out: GltfMaterial, uvState: UvState): void {
     const name = materialLabel(m);
     const obj = out as unknown as GltfJsonObject;
@@ -81,6 +101,9 @@ export function exportPbrMaterial(ctx: ExportContext, m: PbrMaterialProps, out: 
     const alpha = m.alpha ?? 1;
     const cutoff = m._alphaCutOff ?? 0;
     const alphaMode = cutoff > 0 ? "MASK" : m.alphaBlend === true || alpha < 1 ? "BLEND" : undefined;
+    if (alphaMode === "MASK" && m.alphaBlend === true) {
+        ctx.warn(`Material "${name}" both alpha-tests and blends, which glTF cannot represent; exporting it as MASK.`);
+    }
     const baseFactor = [f[0], f[1], f[2], f[3] * alpha];
     if (isOneByOne(m.baseColorTexture)) {
         const tex = m.baseColorTexture!;
@@ -158,7 +181,7 @@ export function exportPbrMaterial(ctx: ExportContext, m: PbrMaterialProps, out: 
 
     // Emissive. A peak above 1 inverts the loader's emissive-strength premultiplication; the
     // emissive-strength writer emits the peak.
-    capturePbrSlot(ctx, m, uvState, obj, { ...pbrCoreSlot(m, "emissiveTexture", m.emissiveTexture, UV2_EMISSIVE), colorDecode: "linear" });
+    const emissiveSlot = capturePbrSlot(ctx, m, uvState, obj, { ...pbrCoreSlot(m, "emissiveTexture", m.emissiveTexture, UV2_EMISSIVE), colorDecode: "linear" });
     const e = m._emissiveColor;
     if (e) {
         const peak = Math.max(e[0], e[1], e[2]);
@@ -166,7 +189,7 @@ export function exportPbrMaterial(ctx: ExportContext, m: PbrMaterialProps, out: 
         if (!nearlyEqual(factor, [0, 0, 0], OMIT_EPSILON)) {
             out.emissiveFactor = factor;
         }
-    } else if (m.emissiveTexture) {
+    } else if (emissiveSlot) {
         out.emissiveFactor = [1, 1, 1];
     }
 
@@ -180,8 +203,33 @@ export function exportPbrMaterial(ctx: ExportContext, m: PbrMaterialProps, out: 
         out.doubleSided = true;
     }
 
-    for (const writer of MATERIAL_EXTENSION_WRITERS) {
-        writer(ctx, m, out, uvState);
+    writeMaterialExtensions(ctx, m, out, uvState, name);
+}
+
+function writeMaterialExtensions(ctx: ExportContext, m: PbrMaterialProps, out: GltfMaterial, uvState: UvState, name: string): void {
+    const alternative = m._unlit === true ? "KHR_materials_unlit" : m.specGlossTexture ? "KHR_materials_pbrSpecularGlossiness" : undefined;
+    const transmission = m._transmissive === true;
+    const volume = hasVolume(m) && (transmission || hasDiffuseTransmission(m));
+    unlitWriter(ctx, m, out, uvState);
+    emissiveStrengthWriter(ctx, m, out, uvState);
+    for (const [extension, writer, enabled] of METALLIC_ROUGHNESS_EXTENSIONS) {
+        if (!enabled(m)) {
+            continue;
+        }
+        if (alternative) {
+            ctx.warn(`Material "${name}" uses ${alternative}, which cannot be combined with KHR_materials_${extension}; omitting KHR_materials_${extension}.`);
+        } else if (extension === "volume" && !volume) {
+            ctx.warn(`Material "${name}": KHR_materials_volume requires a transmission extension; omitting KHR_materials_volume.`);
+        } else if (extension === "dispersion" && !(volume && transmission)) {
+            ctx.warn(`Material "${name}": KHR_materials_dispersion requires KHR_materials_volume and KHR_materials_transmission; omitting KHR_materials_dispersion.`);
+        } else {
+            writer(ctx, m, out, uvState);
+        }
+    }
+    if (m._unlit === true && m.specGlossTexture) {
+        ctx.warn(`Material "${name}" uses both unlit and specular-glossiness; omitting KHR_materials_pbrSpecularGlossiness in favor of KHR_materials_unlit.`);
+    } else {
+        specGlossWriter(ctx, m, out, uvState);
     }
 }
 

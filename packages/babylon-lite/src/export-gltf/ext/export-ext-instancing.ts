@@ -2,12 +2,13 @@
 
 import type { Mat4 } from "../../math/types.js";
 import { decomposeMat4 } from "../../math/decompose-mat4.js";
+import { composeMat4 } from "../../math/compose-mat4.js";
 import type { Mesh } from "../../mesh/mesh.js";
 import { FLOAT } from "../export-buffers.js";
 import type { ExportContext } from "../export-context.js";
 import { attachExtension } from "../export-context.js";
 import type { GltfAttributes, GltfNode } from "../export-gltf-types.js";
-import { convertRotation, OMIT_EPSILON } from "../export-handedness.js";
+import { convertRotation, nearlyEqual, OMIT_EPSILON } from "../export-handedness.js";
 
 const EXT = "EXT_mesh_gpu_instancing";
 
@@ -28,7 +29,11 @@ export function writeInstancing(ctx: ExportContext, node: GltfNode, mesh: Mesh, 
     let rotated = false;
     let scaled = false;
     for (let i = 0; i < count; i++) {
-        const { translation: t, rotation: r, scale: s } = decomposeMat4(thin.matrices.subarray(i * 16, i * 16 + 16) as unknown as Mat4);
+        const matrix = thin.matrices.subarray(i * 16, i * 16 + 16) as unknown as Mat4;
+        const { translation: t, rotation: r, scale: s } = decomposeMat4(matrix);
+        if (!nearlyEqual(composeMat4(t.x, t.y, t.z, r.x, r.y, r.z, r.w, s.x, s.y, s.z), matrix)) {
+            ctx.warn(`Mesh "${mesh.name}" has a sheared thin-instance transform, which glTF cannot represent; exporting the nearest TRS.`);
+        }
         const q = convert ? convertRotation(r.x, r.y, r.z, r.w) : [r.x, r.y, r.z, r.w];
         translations.set([convert ? -t.x : t.x, t.y, t.z], i * 3);
         rotations.set(q, i * 4);

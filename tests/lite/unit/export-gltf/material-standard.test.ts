@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { createFakeDevice, createMesh, createScene, createTexture, decodePng, expectClose, exportAndParse, readBufferView } from "./export-test-utils";
 import type { ParsedGlb } from "./export-test-utils";
 import { createStandardMaterial } from "../../../../packages/babylon-lite/src/material/standard/create-standard-material";
+import { setStandardEmissiveTexture } from "../../../../packages/babylon-lite/src/material/standard/set-std-emissive";
+import { setStandardOpacityTexture } from "../../../../packages/babylon-lite/src/material/standard/set-std-opacity";
 import type { StandardMaterialProps } from "../../../../packages/babylon-lite/src/material/standard/standard-material";
 import { stdUvTransformExt } from "../../../../packages/babylon-lite/src/material/standard/fragments/std-uv-transform-fragment";
 import type { EngineContext } from "../../../../packages/babylon-lite/src/engine/engine";
@@ -147,7 +149,21 @@ describe("Standard material export", () => {
     ])("preserves Standard alpha-test/blend precedence for %j", async (props, mode, cutoff, warnings) => {
         const r = await run({ backFaceCulling: false, ...props });
         expect([r.mat.alphaMode, r.mat.alphaCutoff, r.mat.doubleSided]).toEqual([mode, cutoff, true]);
-        expect(r.warnings).toEqual(warnings ? [expect.stringContaining("both alpha-tests and blends")] : []);
+        expect(r.warnings).toEqual([
+            ...(props._opacityTexture ? [expect.stringContaining("omitting the opacity map")] : []),
+            ...(warnings ? [expect.stringContaining("both alpha-tests and blends")] : []),
+        ]);
+    });
+
+    it("warns when an opacity-only material loses its varying alpha", async () => {
+        const material = std({ name: "decal", diffuseColor: [1, 1, 1], alpha: 1 });
+        setStandardOpacityTexture(material, createTexture(2, 1, [255, 255, 255, 0, 255, 255, 255, 255]));
+        const { json, warnings } = await exportAndParse(createScene({ meshes: [createMesh("m", { material })], device: createFakeDevice().device }));
+        const mat = json.materials[0];
+        expect(mat.alphaMode).toBe("BLEND");
+        expect(mat.pbrMetallicRoughness.baseColorTexture).toBeUndefined();
+        expect(json.images).toBeUndefined();
+        expect(warnings).toEqual(['Standard material "decal" uses a separate opacity map, which glTF does not support; omitting the opacity map.']);
     });
 
     it.each<[Partial<StandardMaterialProps>, number[]]>([
@@ -179,5 +195,19 @@ describe("Standard material export", () => {
         const r = await run({ name: "glow", emissiveColor, _emissiveTexture: column() });
         expectClose(r.mat.emissiveFactor, expected, 6);
         expect(r.warnings).toEqual(warnings ? ['Material "glow" has factors outside [0, 1], which glTF cannot represent; exporting them clamped.'] : []);
+    });
+
+    it("omits texture-only emissive white on the null engine but keeps explicit emissive color", async () => {
+        const textureOnly = std({ name: "texture only" });
+        const withColor = std({ name: "explicit color", emissiveColor: [0.5, 0, 1] });
+        for (const material of [textureOnly, withColor]) {
+            setStandardEmissiveTexture(material, column());
+        }
+        const meshes = [textureOnly, withColor].map((material, i) => createMesh(`glow-${i}`, { material }));
+        const { json } = await exportAndParse(createScene({ meshes }));
+        expect(json.materials[0].emissiveTexture).toBeUndefined();
+        expect(json.materials[0].emissiveFactor).toBeUndefined();
+        expect(json.materials[1].emissiveTexture).toBeUndefined();
+        expectClose(json.materials[1].emissiveFactor, [0.5 ** 2.2, 0, 1], 6);
     });
 });

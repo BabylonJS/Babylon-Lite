@@ -3,6 +3,12 @@ import { createFakeDevice, createMesh, createScene, createTexture, decodePng, ex
 import type { ParsedGlb } from "./export-test-utils";
 import { createPbrMaterial } from "../../../../packages/babylon-lite/src/material/pbr/pbr-material";
 import type { PbrMaterialProps } from "../../../../packages/babylon-lite/src/material/pbr/pbr-material";
+import { setPbrClearCoat } from "../../../../packages/babylon-lite/src/material/pbr/set-clearcoat";
+import { setPbrDispersion } from "../../../../packages/babylon-lite/src/material/pbr/set-dispersion";
+import { setPbrIridescence } from "../../../../packages/babylon-lite/src/material/pbr/set-iridescence";
+import { setPbrSubsurface } from "../../../../packages/babylon-lite/src/material/pbr/set-subsurface";
+import { setPbrTransmission } from "../../../../packages/babylon-lite/src/material/pbr/set-transmission";
+import { setPbrUnlit } from "../../../../packages/babylon-lite/src/material/pbr/set-unlit";
 import { linearToSrgbByte, srgbByteToLinear } from "../../../../packages/babylon-lite/src/math/color";
 
 const PIXELS = [128, 64, 32, 79, 16, 8, 4, 143];
@@ -27,6 +33,43 @@ async function pixels(r: ParsedGlb, info: { index: number }): Promise<number[]> 
 }
 
 describe("material extension writers", () => {
+    it.each(["unlit", "pbrSpecularGlossiness"] as const)("keeps %s and omits incompatible clearcoat before capturing textures", async (model) => {
+        const material = createPbrMaterial({ name: "coat", specGlossTexture: model === "pbrSpecularGlossiness" ? createTexture(2, 1, PIXELS) : undefined });
+        setPbrClearCoat(material, { isEnabled: true, useF0Remap: false, texture: tex() });
+        if (model === "unlit") {
+            setPbrUnlit(material);
+        }
+        const { json, warnings } = await exportAndParse(createScene({ meshes: [createMesh("m", { material })], device: createFakeDevice().device }));
+        const selected = `KHR_materials_${model}`;
+        expect(Object.keys(json.materials[0].extensions)).toEqual([selected]);
+        expect(json.extensionsUsed).toEqual([selected]);
+        expect(json.images?.length ?? 0).toBe(model === "unlit" ? 0 : 1);
+        expect(warnings).toContain(`Material "coat" uses ${selected}, which cannot be combined with KHR_materials_clearcoat; omitting KHR_materials_clearcoat.`);
+    });
+
+    it.each(["no-volume", "no-transmission", "complete"] as const)("only exports dispersion with both transmission and volume (%s)", async (variant) => {
+        const material = createPbrMaterial({ name: "glass" });
+        if (variant !== "no-volume") {
+            setPbrSubsurface(material, { thickness: { useGlTFChannel: true, max: 1 } });
+        } else {
+            setPbrSubsurface(material, { thickness: { min: 0.1, max: 1 } });
+        }
+        if (variant !== "no-transmission") {
+            setPbrTransmission(material, { intensity: 1 });
+        }
+        setPbrDispersion(material, 4);
+        const { json, warnings } = await exportAndParse(createScene({ meshes: [createMesh("m", { material })] }));
+        expect(json.materials[0].extensions?.KHR_materials_dispersion).toEqual(variant === "complete" ? { dispersion: 5 } : undefined);
+        expect(json.extensionsUsed ?? []).toEqual(
+            variant === "complete"
+                ? ["KHR_materials_transmission", "KHR_materials_volume", "KHR_materials_dispersion"]
+                : variant === "no-volume"
+                  ? ["KHR_materials_transmission"]
+                  : []
+        );
+        expect(warnings.some((w) => w.includes("KHR_materials_dispersion requires KHR_materials_volume and KHR_materials_transmission"))).toBe(variant !== "complete");
+    });
+
     it.each<[string, Partial<PbrMaterialProps>, object]>([
         ["emissive_strength", { _emissiveColor: [4, 2, 1] }, { emissiveStrength: 4 }],
         ["clearcoat", { _clearCoat: { isEnabled: true, intensity: 0.5, roughness: 0.2, useF0Remap: false } }, { clearcoatFactor: 0.5, clearcoatRoughnessFactor: 0.2 }],
@@ -50,12 +93,11 @@ describe("material extension writers", () => {
         ],
         [
             "volume",
-            { _subsurface: { thickness: { useGlTFChannel: true, max: 2 }, tint: { color: [0.5, 0.2, 0.1], atDistance: 3 } } },
+            { _transmissive: true, _subsurface: { thickness: { useGlTFChannel: true, max: 2 }, tint: { color: [0.5, 0.2, 0.1], atDistance: 3 } } },
             { thicknessFactor: 2, attenuationColor: [0.5, 0.2, 0.1], attenuationDistance: 3 },
         ],
-        ["volume", { _subsurface: { thickness: { useGlTFChannel: true, max: 2 }, tint: { color: [1, 1, 1], atDistance: 1 } } }, { thicknessFactor: 2 }],
-        ["volume", { _subsurface: { tint: { color: [0.5, 0.5, 0.25], atDistance: 2 } } }, { attenuationColor: [0.5, 0.5, 0.25], attenuationDistance: 2 }],
-        ["dispersion", { _subsurface: { thickness: { useGlTFChannel: true, max: 1 }, refraction: { dispersion: 4 } } }, { dispersion: 5 }],
+        ["volume", { _transmissive: true, _subsurface: { thickness: { useGlTFChannel: true, max: 2 }, tint: { color: [1, 1, 1], atDistance: 1 } } }, { thicknessFactor: 2 }],
+        ["volume", { _transmissive: true, _subsurface: { tint: { color: [0.5, 0.5, 0.25], atDistance: 2 } } }, { attenuationColor: [0.5, 0.5, 0.25], attenuationDistance: 2 }],
         [
             "diffuse_transmission",
             { _subsurface: { translucency: { intensity: 0.5, color: [0.5, 0.25, 1] }, thickness: { min: 0, max: 0 } } },
@@ -156,36 +198,26 @@ describe("material extension writers", () => {
         expect(r.json.images).toHaveLength(2);
     });
 
-    it.each<[GPUTextureFormat, number[]]>([
-        ["rgba8unorm-srgb", PIXELS],
-        ["rgba8unorm", PIXELS.map((v, i) => (i % 4 === 3 ? v : linearToSrgbByte(v / 255)))],
-    ])("encodes iridescence intensity and thickness textures for the loader's sRGB upload (%s)", async (format, expected) => {
-        const texture = createTexture(2, 1, PIXELS, { format });
-        const r = await run({ _iridescence: { isEnabled: true, texture, thicknessTexture: texture } });
-        const ir = extension(r, "iridescence");
-        expect(ir.iridescenceTexture).toEqual(ir.iridescenceThicknessTexture);
-        expect(r.json.images).toHaveLength(1);
-        expect(await pixels(r, ir.iridescenceTexture)).toEqual(expected);
-    });
-
-    it("preserves iridescence-only UV1 available/missing/lost material variants", async () => {
-        const texture = createTexture(2, 1, PIXELS, { wrapper: { _texCoord: 1, _hasTx: true, uScale: 2 } });
-        const material = createPbrMaterial({ _iridescence: { isEnabled: true, texture, thicknessTexture: texture } });
+    it.each(["texture", "thicknessTexture", "both"] as const)("omits unsupported iridescence maps (%s) and keeps scalar parameters", async (maps) => {
+        const texture = createTexture(2, 1, [128, 128, 0, 255, 0, 255, 0, 255], { wrapper: { _texCoord: 1, _hasTx: true, uScale: 2 } });
+        const material = createPbrMaterial({ name: "film" });
+        setPbrIridescence(material, {
+            isEnabled: true,
+            intensity: 0.5,
+            maximumThickness: 500,
+            texture: maps === "thicknessTexture" ? undefined : texture,
+            thicknessTexture: maps === "texture" ? undefined : texture,
+        });
         const meshes = [createMesh("uv1", { material, uv2s: new Float32Array(8) }), createMesh("uv0", { material }), createMesh("lost", { material, gpuOnly: ["uv2"] })];
         const r = await exportAndParse(createScene({ meshes, device: createFakeDevice().device }));
-        expect(r.json.materials).toHaveLength(3);
-        for (const [i, mat] of r.json.materials.entries()) {
-            const ir = mat.extensions.KHR_materials_iridescence;
-            for (const slot of ["iridescenceTexture", "iridescenceThicknessTexture"]) {
-                expect(ir[slot]).toEqual(
-                    i === 2
-                        ? undefined
-                        : { index: 0, ...(i === 0 ? { texCoord: 1 } : {}), extensions: { KHR_texture_transform: { scale: [2, 1], ...(i === 0 ? { texCoord: 1 } : {}) } } }
-                );
-            }
-        }
-        expect(r.json.images).toHaveLength(1);
-        expect(r.warnings.filter((w) => w.includes("samples TEXCOORD_1"))).toHaveLength(1);
+        expect(r.json.materials[0].extensions.KHR_materials_iridescence).toEqual({ iridescenceFactor: 0.5, iridescenceThicknessMaximum: 500 });
+        expect(r.json.materials).toHaveLength(1);
+        expect(r.json.extensionsUsed).toEqual(["KHR_materials_iridescence"]);
+        expect(r.json.images).toBeUndefined();
+        expect(r.warnings.filter((w) => w.includes("iridescence textures"))).toEqual([
+            'Material "film" uses iridescence textures, which Lite cannot round-trip with glTF linear channels; exporting iridescence factors without the textures.',
+        ]);
+        expect(r.warnings.some((w) => w.includes("samples TEXCOORD_1"))).toBe(false);
     });
 
     it.each(["rgba8unorm", "rgba8unorm-srgb"] as const)("preserves diffuse-transmission color and shares alpha-only specular/intensity images from %s", async (format) => {

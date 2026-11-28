@@ -1,6 +1,7 @@
 /** Per-call state and internal contract types shared by every glTF export module. */
 
 import type { EngineContext } from "../engine/engine.js";
+import type { AnimationChannel, MorphTargetData } from "../animation/types.js";
 import type { Material } from "../material/material.js";
 import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
 import { createBufferBuilder } from "./export-buffers.js";
@@ -107,6 +108,7 @@ export interface ExportContext {
     /** Exported scene object → whether its glTF node holds converted (left-handed source) data
      *  (true) or pass-through right-handed data (false). Same keys as {@link ExportContext.nodeIndex}. */
     readonly nodeConvert: Map<object, boolean>;
+    readonly morphAnimations: Map<MorphTargetData, Set<AnimationChannel>>;
     /** Source material (after `getMaterialSource`) → glTF material index, per mesh UV state. */
     readonly materialIndex: Map<Material, Map<UvState, number>>;
     /** GPUTexture → its mip-0 pixels in storage row order, read back once per call. Submitted
@@ -176,6 +178,7 @@ export function createExportContext(engine: EngineContext, generator: string): E
         buffers: createBufferBuilder(),
         nodeIndex: new Map(),
         nodeConvert: new Map(),
+        morphAnimations: new Map(),
         materialIndex: new Map(),
         pixelCache: new Map(),
         resolvedPixels: new Map(),

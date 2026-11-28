@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attach, createMesh, createScene, expectClose, exportAndParse, loaderRoot, rotate, setParent } from "./export-test-utils";
+import { attach, createMesh, createScene, expectClose, exportAndParse, loaderRoot, reloadUntexturedGlb, rotate, setParent } from "./export-test-utils";
 import { createTransformNode } from "../../../../packages/babylon-lite/src/scene/transform-node";
 import type { SceneNode } from "../../../../packages/babylon-lite/src/scene/scene-node";
 import { createFreeCamera } from "../../../../packages/babylon-lite/src/camera/free-camera";
@@ -12,6 +12,7 @@ describe("camera", () => {
         { far: 500, width: 800, height: 400, zfar: 500, aspectRatio: 2 },
         { far: 999999, width: 0, height: 400, zfar: 999999, aspectRatio: undefined },
         { far: 1e6, width: 800, height: 0, zfar: undefined, aspectRatio: undefined },
+        { far: 2e6, width: 800, height: 400, zfar: 2e6, aspectRatio: 2 },
         { far: 2, width: -10, height: 400, zfar: undefined, aspectRatio: undefined },
         { far: Number.NaN, width: 0, height: 0, zfar: undefined, aspectRatio: undefined },
     ])("exports perspective fields with valid far/aspect bounds ($far, $width × $height)", async ({ far, width, height, zfar, aspectRatio }) => {
@@ -31,6 +32,8 @@ describe("camera", () => {
         { projection: { left: -1, right: 3, bottom: -2, top: 2 }, canvas: undefined, xmag: 2, ymag: 2, warning: "off-center bounds" },
         { projection: { halfHeight: 3 }, canvas: { width: 800, height: 400 }, xmag: 6, ymag: 3, warning: undefined },
         { projection: { halfHeight: 3 }, canvas: undefined, xmag: 3, ymag: 3, warning: "aspect is unavailable" },
+        { projection: { halfHeight: 3, left: 0 }, canvas: { width: 800, height: 400 }, xmag: 3, ymag: 3, warning: "off-center bounds" },
+        { projection: { halfHeight: 3, top: 0 }, canvas: { width: 800, height: 400 }, xmag: 6, ymag: 1.5, warning: "off-center bounds" },
     ])("exports orthographic forms and documented fallbacks ($xmag, $ymag)", async ({ projection, canvas, xmag, ymag, warning }) => {
         const camera = lookingAlongZ();
         camera.nearPlane = 0.5;
@@ -58,6 +61,7 @@ describe("camera", () => {
     it.each(["pristine", "residual", "unparented"])("strips a %s camera fixup without losing placement", async (kind) => {
         const holder = createTransformNode("holder");
         const fixup = createTransformNode("cam_fixup", kind === "residual" ? 1 : 0, 0, 0, 0, 0, 0, 1, -1, 1, 1);
+        Object.assign(fixup, { _gltfScaffolding: "camera" });
         const mesh = attach(createMesh("m"), holder);
         if (kind !== "unparented") {
             attach(fixup, holder);
@@ -91,6 +95,7 @@ describe("camera", () => {
         const holder = attach(createTransformNode("holder", 0, 1, 0, 0, 0, 0, 1, passThrough ? -1 : 1, 1, 1), root);
         const mesh = attach(createMesh("m"), holder);
         const fixup = attach(createTransformNode("cam_fixup", 0, 0, 0, 0, 0, 0, 1, -1, 1, 1), holder);
+        Object.assign(fixup, { _gltfScaffolding: "camera" });
         const camera = createFreeCamera({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
         setParent(camera, fixup);
         const glb = await exportAndParse(createScene({ meshes: [mesh], camera }));
@@ -119,5 +124,21 @@ describe("camera", () => {
         const node = glb.json.nodes.find((node: { camera?: number }) => node.camera === 0);
         expectClose(rotate(node.rotation ?? [0, 0, 0, 1], [0, 1, 0]), [0, 1, 0]);
         expectClose(rotate(node.rotation ?? [0, 0, 0, 1], [0, 0, -1]), [0, 0, 1]);
+    });
+
+    it("world-places a camera under nonuniform scale so its GLB reloads with cameras enabled", async () => {
+        const parent = createTransformNode("nonuniform", 1, 2, 3, 0, 0, 0, 1, 2, 3, 1);
+        const mesh = attach(createMesh("mesh"), parent);
+        const camera = lookingAlongZ();
+        setParent(camera, parent);
+        const glb = await exportAndParse(createScene({ meshes: [mesh], camera }));
+        const index = glb.json.nodes.findIndex((node: { camera?: number }) => node.camera === 0);
+        expect(glb.json.scenes[0].nodes).toContain(index);
+        expect(glb.warnings.some((warning) => warning.includes("non-uniform"))).toBe(true);
+        const { enableGltfCameras } = await import("../../../../packages/babylon-lite/src/loader-gltf/gltf-feature-camera");
+        enableGltfCameras();
+        const loaded = await reloadUntexturedGlb(glb);
+        expect((loaded.entities[0] as SceneNode).children[0]?.children[0]).toHaveProperty("_gpu");
+        expect(loaded.cameras).toHaveLength(1);
     });
 });

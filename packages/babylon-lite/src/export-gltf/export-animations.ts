@@ -2,7 +2,7 @@
 
 import type { AnimationGroup } from "../animation/animation-group.js";
 import { INTERP_CUBICSPLINE, INTERP_STEP, PATH_POINTER, PATH_ROTATION, PATH_SCALE, PATH_TRANSLATION, PATH_WEIGHTS } from "../animation/types.js";
-import type { AnimationSampler } from "../animation/types.js";
+import type { AnimationChannel, AnimationSampler } from "../animation/types.js";
 import { computeMinMax, FLOAT } from "./export-buffers.js";
 import type { ExportContext } from "./export-context.js";
 import { cachedAccessor } from "./export-context.js";
@@ -45,6 +45,35 @@ export function collectAnimatedNodes(groups: readonly AnimationGroup[]): Set<obj
         }
     }
     return out;
+}
+
+/** Capture retained runtime morph bindings before mesh folding. */
+export function captureMorphAnimations(ctx: ExportContext, groups: readonly AnimationGroup[]): void {
+    for (const group of groups) {
+        const mixer = group._gltfMixer;
+        if (!mixer) {
+            continue;
+        }
+        const channels = new Map<number, AnimationChannel[]>();
+        for (const channel of mixer[0].channels) {
+            if (channel.path === PATH_WEIGHTS) {
+                const list = channels.get(channel.nodeIdx) ?? [];
+                list.push(channel);
+                channels.set(channel.nodeIdx, list);
+            }
+        }
+        for (const binding of mixer[3] ?? []) {
+            const data = binding.runtimeMorphTargets;
+            if (!data) {
+                continue;
+            }
+            for (const channel of channels.get(binding.nodeIdx) ?? []) {
+                const bound = ctx.morphAnimations.get(data) ?? new Set<AnimationChannel>();
+                bound.add(channel);
+                ctx.morphAnimations.set(data, bound);
+            }
+        }
+    }
 }
 
 /** The output array as exported: a converting target's translations get X negated and rotations the
@@ -92,19 +121,19 @@ function morphTargetCount(ctx: ExportContext, node: number): number {
     return meshIdx === undefined ? 0 : (ctx.doc.meshes[meshIdx]?.primitives[0]?.targets?.length ?? 0);
 }
 
-/** The exported nodes with morph targets that a weights channel on `target` drives: the target's
- *  own node and, when the target holds mesh children, the nodes of those that did not fold into it. */
-function morphOwners(ctx: ExportContext, target: object, node: number): number[] {
-    const owners = new Set([node]);
-    if (isExportableNode(target) && !isMesh(target)) {
-        for (const child of target.children) {
-            const index = ctx.nodeIndex.get(child);
-            if (index !== undefined && isMesh(child)) {
-                owners.add(index);
-            }
+function morphOwners(ctx: ExportContext): Map<AnimationChannel, Set<number>> {
+    const owners = new Map<AnimationChannel, Set<number>>();
+    for (const [mesh, index] of ctx.nodeIndex) {
+        if (!isMesh(mesh) || !mesh.morphTargets || morphTargetCount(ctx, index) === 0) {
+            continue;
+        }
+        for (const channel of ctx.morphAnimations.get(mesh.morphTargets) ?? []) {
+            const nodes = owners.get(channel) ?? new Set<number>();
+            nodes.add(index);
+            owners.set(channel, nodes);
         }
     }
-    return [...owners].filter((owner) => morphTargetCount(ctx, owner) > 0);
+    return owners;
 }
 
 function interpolationOf(sampler: AnimationSampler): GltfAnimationSampler["interpolation"] {
@@ -113,6 +142,7 @@ function interpolationOf(sampler: AnimationSampler): GltfAnimationSampler["inter
 
 /** @internal Emit one glTF animation per glTF-clip animation group (synchronous, capture phase). */
 export function exportAnimations(ctx: ExportContext, groups: readonly AnimationGroup[]): void {
+    const morphNodes = morphOwners(ctx);
     for (const group of groups) {
         if (!group._gltfMixer) {
             ctx.warn(`Animation group "${group.name}" has no glTF-clip data; skipping.`);
@@ -132,7 +162,7 @@ export function exportAnimations(ctx: ExportContext, groups: readonly AnimationG
             }
             const target = group.targetedAnimations[i]?.target;
             const node = target === undefined ? undefined : ctx.nodeIndex.get(target);
-            if (target === undefined || node === undefined) {
+            if (channel.path !== PATH_WEIGHTS && (target === undefined || node === undefined)) {
                 ctx.warn(`Animation channel target (node ${channel.nodeIdx}) is not in the exported scene; skipping channel.`);
                 continue;
             }
@@ -141,14 +171,14 @@ export function exportAnimations(ctx: ExportContext, groups: readonly AnimationG
             if (pathName === undefined || clipSampler === undefined) {
                 continue;
             }
-            const owners = pathName === "weights" ? morphOwners(ctx, target, node) : [node];
+            const owners = pathName === "weights" ? [...(morphNodes.get(channel) ?? [])] : [node!];
             if (owners.length === 0) {
                 ctx.warn(`Animation "${group.name}" animates morph weights on a node without morph targets; skipping channel.`);
                 continue;
             }
             const cubic = clipSampler.interpolation === INTERP_CUBICSPLINE;
             const keys = clipSampler.input.length;
-            const convert = ctx.nodeConvert.get(target) === true;
+            const convert = target !== undefined && ctx.nodeConvert.get(target) === true;
             for (const owner of owners) {
                 const targetCount = pathName === "weights" ? morphTargetCount(ctx, owner) : 1;
                 // glTF needs at least one key and exactly (keys × values per key × 3 for splines) outputs.

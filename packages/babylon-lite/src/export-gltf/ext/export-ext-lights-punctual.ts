@@ -1,6 +1,7 @@
 /** KHR_lights_punctual: scene lights → document-level light list and their node placement. */
 
 import type { DirectionalLight } from "../../light/directional-light.js";
+import { _rightHanded } from "#coordinate-system";
 import type { PointLight } from "../../light/point-light.js";
 import type { SpotLight } from "../../light/spot-light.js";
 import type { LightBase } from "../../light/types.js";
@@ -129,7 +130,7 @@ export function exportLights(ctx: ExportContext, lights: readonly LightBase[]): 
 
         // No exported parent: place as a scene root from world state, in the converting frame.
         const w = light.worldMatrix;
-        const t = convertTranslation(w[12]!, w[13]!, w[14]!);
+        const t = _rightHanded ? [w[12]!, w[13]!, w[14]!] : convertTranslation(w[12]!, w[13]!, w[14]!);
         let q: number[] = [0, 0, 0, 1];
         if (light.lightType !== "point") {
             const ld = light.direction;
@@ -137,7 +138,7 @@ export function exportLights(ctx: ExportContext, lights: readonly LightBase[]): 
             const wy = w[1]! * ld.x + w[5]! * ld.y + w[9]! * ld.z;
             const wz = w[2]! * ld.x + w[6]! * ld.y + w[10]! * ld.z;
             const len = Math.hypot(wx, wy, wz) || 1;
-            q = rotationToDirection(-wx / len, wy / len, wz / len);
+            q = rotationToDirection((_rightHanded ? wx : -wx) / len, wy / len, wz / len);
         }
         const node = makeNode(light, q, t);
         const nodeIdx = ctx.doc.nodes.length;
@@ -145,7 +146,7 @@ export function exportLights(ctx: ExportContext, lights: readonly LightBase[]): 
         ctx.doc.nodes.push(node);
         ctx.doc.sceneNodes.push(nodeIdx);
         ctx.nodeIndex.set(light, nodeIdx);
-        ctx.nodeConvert.set(light, true);
+        ctx.nodeConvert.set(light, !_rightHanded);
     }
 
     if (blocks.length > 0) {

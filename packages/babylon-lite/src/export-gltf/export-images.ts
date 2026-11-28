@@ -104,7 +104,14 @@ function submitReadback(ctx: ExportContext, gpu: GPUTexture): Promise<PixelData>
     const direct = readbackPath(gpu) === "direct";
     let target: GPUTexture | null = null;
     let staging: GPUBuffer | null = null;
+    const errors: Promise<GPUError | null>[] = [];
+    let scopes = 0;
+    let failure: { reason: Error } | undefined;
     try {
+        for (const filter of ["out-of-memory", "internal", "validation"] as const) {
+            device.pushErrorScope(filter);
+            scopes++;
+        }
         const encoder = device.createCommandEncoder({ label: "gltf-export-readback" });
         let source = gpu;
         if (!direct) {
@@ -121,25 +128,55 @@ function submitReadback(ctx: ExportContext, gpu: GPUTexture): Promise<PixelData>
         encoder.copyTextureToBuffer({ texture: source, mipLevel: 0 }, { buffer: staging, bytesPerRow, rowsPerImage: height }, { width, height, depthOrArrayLayers: 1 });
         device.queue.submit([encoder.finish()]);
     } catch (error) {
-        // A synchronous failure must not leak the transient GPU objects created so far.
-        staging?.destroy();
-        target?.destroy();
-        throw error;
+        failure = { reason: error instanceof Error ? error : new Error(String(error)) };
+    } finally {
+        while (scopes-- > 0) {
+            errors.push(device.popErrorScope());
+        }
     }
     const swapRB = direct && gpu.format.startsWith("bgra");
-    return finishReadback(staging, target, width, height, bytesPerRow, swapRB);
+    return finishReadback(staging, target, width, height, bytesPerRow, swapRB, errors, failure);
 }
 
-async function finishReadback(staging: GPUBuffer, target: GPUTexture | null, width: number, height: number, bytesPerRow: number, swapRB: boolean): Promise<PixelData> {
+async function finishReadback(
+    staging: GPUBuffer | null,
+    target: GPUTexture | null,
+    width: number,
+    height: number,
+    bytesPerRow: number,
+    swapRB: boolean,
+    errors: Promise<GPUError | null>[],
+    failure: { reason: Error } | undefined
+): Promise<PixelData> {
+    const checked = Promise.allSettled(errors);
+    let mapped = false;
     try {
-        await staging.mapAsync(GPUMapMode.READ);
+        if (failure) {
+            await checked;
+            throw failure.reason;
+        }
+        if (!staging) {
+            throw new Error("Texture readback has no staging buffer");
+        }
+        const [mapping] = await Promise.allSettled([staging.mapAsync(GPUMapMode.READ)]);
+        mapped = mapping!.status === "fulfilled";
+        for (const error of await checked) {
+            if (error.status === "rejected") {
+                throw error.reason;
+            }
+            if (error.value) {
+                throw new Error(`Texture readback failed: ${error.value.message}`);
+            }
+        }
+        if (mapping!.status === "rejected") {
+            throw mapping!.reason;
+        }
         const src = new Uint8Array(staging.getMappedRange());
         const rgba = new Uint8Array(width * height * 4);
         const rowBytes = width * 4;
         for (let y = 0; y < height; y++) {
             rgba.set(src.subarray(y * bytesPerRow, y * bytesPerRow + rowBytes), y * rowBytes);
         }
-        staging.unmap();
         if (swapRB) {
             for (let i = 0; i < rgba.length; i += 4) {
                 const b = rgba[i]!;
@@ -149,7 +186,10 @@ async function finishReadback(staging: GPUBuffer, target: GPUTexture | null, wid
         }
         return { width, height, rgba };
     } finally {
-        staging.destroy();
+        if (mapped) {
+            staging?.unmap();
+        }
+        staging?.destroy();
         target?.destroy();
     }
 }

@@ -29,6 +29,49 @@ function gltfLocalMatrix(node: { translation?: number[]; rotation?: number[]; sc
 }
 
 describe("root collection", () => {
+    it("retains an ordinary root identical in name and transform to loader scaffolding", async () => {
+        const root = createTransformNode("__root__", 0, 0, 0, 0, 0, 0, 1, -1, 1, 1);
+        const glb = await exportAndParse(createScene({ meshes: [attach(createMesh("native"), root)] }));
+        expect(glb.json.nodes[0]).toMatchObject({ name: "__root__", scale: [-1, 1, 1] });
+    });
+
+    it("walks shared mesh-bearing ancestor chains only once", async () => {
+        const meshes = Array.from({ length: 40 }, (_, i) => createMesh(`m${i}`));
+        for (let i = 1; i < meshes.length; i++) {
+            attach(meshes[i]!, meshes[i - 1]!);
+        }
+        let reads = 0;
+        for (const mesh of meshes) {
+            const parent = mesh.parent;
+            Object.defineProperty(mesh, "parent", {
+                get: () => {
+                    reads++;
+                    return parent;
+                },
+            });
+        }
+        const glb = await exportAndParse(createScene({ meshes }));
+        expect(glb.json.nodes).toHaveLength(meshes.length);
+        expect(reads).toBeLessThanOrEqual(meshes.length * 6);
+    });
+    it("preserves a camera's mirror parent and its parent-only mesh child", async () => {
+        const parent = createTransformNode("ordinary mirror", 0, 0, 0, 0, 0, 0, 1, -1, 1, 1);
+        const mesh = createMesh("linked mesh");
+        mesh.parent = parent;
+        const camera = createFreeCamera({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
+        setParent(camera, parent);
+        const glb = await exportAndParse(createScene({ meshes: [mesh], camera }));
+        expect(glb.json.nodes.some((node: { name?: string }) => node.name === "ordinary mirror")).toBe(true);
+        expect(glb.json.meshes).toHaveLength(1);
+    });
+
+    it("retains a loader root with a small real translation", async () => {
+        const root = loaderRoot();
+        root.position.x = 0.0005;
+        const glb = await exportAndParse(createScene({ meshes: [attach(createMesh("mesh", { authoredSign: -1 }), root)] }));
+        expect(glb.json.nodes[0]).toMatchObject({ name: "__root__", translation: [-0.0005, 0, 0], scale: [-1, 1, 1] });
+    });
+
     it("strips a renamed loader root, preserving asset extras and right-handed geometry", async () => {
         const root = loaderRoot();
         root.name = "renamed";

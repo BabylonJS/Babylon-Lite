@@ -178,6 +178,13 @@ describe("morph targets", () => {
 });
 
 describe("thin instances", () => {
+    it.each([false, true])("diagnoses sheared instance matrices instead of silently approximating (pass-through: %s)", async (passThrough) => {
+        const matrix = identity();
+        matrix[4] = 0.25;
+        const glb = await exportMesh(instanced({ matrices: new Float32Array(matrix), count: 1 }), passThrough);
+        expect(glb.warnings).toContain('Mesh "inst" has a sheared thin-instance transform, which glTF cannot represent; exporting the nearest TRS.');
+        expect(instancing(glb).ROTATION).toBeDefined();
+    });
     it("round-trips colored identity-instance count, ignoring spare capacity and warning about alpha", async () => {
         const matrices = new Float32Array([...identity(), ...identity(), ...identity()]);
         const colors = new Float32Array([1, 0, 0, 1, 0, 1, 0, 0.5, 0, 0, 1, 1]);

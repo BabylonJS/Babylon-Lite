@@ -44,26 +44,24 @@ export function exportStandardMaterial(ctx: ExportContext, m: StandardMaterialPr
     }
 
     const flippedMaterialWide = isStandardUvInverted(m);
-    const slot = (owner: GltfJsonObject, key: string, tex: Texture2D | null | undefined, coordIndex: number, bump: boolean, extra?: Readonly<Record<string, number>>): void => {
+    const slot = (owner: GltfJsonObject, key: string, tex: Texture2D | null | undefined, coordIndex: number, bump: boolean, extra?: Readonly<Record<string, number>>) => {
         if (!tex) {
-            return;
+            return null;
         }
         const mapping = standardMapping(ctx, m, tex, coordIndex === 1, flippedMaterialWide, bump, uvState, name);
-        if (mapping) {
-            captureTextureSlot(ctx, owner, key, tex, mapping, name, extra);
-        }
+        return mapping ? captureTextureSlot(ctx, owner, key, tex, mapping, name, extra) : null;
     };
     slot(pmr, "baseColorTexture", m.diffuseTexture, m.diffuseCoordIndex ?? 0, false);
     if (!unlit) {
         const bumpLevel = m.bumpLevel ?? 1;
         slot(obj, "normalTexture", m._bumpTexture, 0, true, bumpLevel !== 1 ? { scale: bumpLevel } : undefined);
         slot(obj, "occlusionTexture", m._ambientTexture, m.ambientCoordIndex ?? 0, false);
-        slot(obj, "emissiveTexture", m._emissiveTexture, 0, false);
+        const emissiveSlot = slot(obj, "emissiveTexture", m._emissiveTexture, 0, false);
         // Emissive: the texture alone needs a white factor; a non-black color (added in gamma space
         // by the Standard shader) overrides it, converted to linear.
         if (emissive[0] !== 0 || emissive[1] !== 0 || emissive[2] !== 0) {
             out.emissiveFactor = clampFactors(ctx, [gammaToLinear(emissive[0]), gammaToLinear(emissive[1]), gammaToLinear(emissive[2])], name);
-        } else if (m._emissiveTexture) {
+        } else if (emissiveSlot) {
             out.emissiveFactor = [1, 1, 1];
         }
     }
@@ -71,6 +69,9 @@ export function exportStandardMaterial(ctx: ExportContext, m: StandardMaterialPr
     // Alpha. Lite's alpha test runs only on the diffuse texture's alpha, and its output alpha is the
     // material alpha (times an opacity texture), so MASK is exact only for an opaque textured material.
     const cutoff = m.alphaCutOff ?? 0;
+    if (m._opacityTexture) {
+        ctx.warn(`Standard material "${name}" uses a separate opacity map, which glTF does not support; omitting the opacity map.`);
+    }
     const blends = alpha < 1 || !!m._opacityTexture;
     if (cutoff > 0 && m.diffuseTexture && !blends) {
         out.alphaMode = "MASK";

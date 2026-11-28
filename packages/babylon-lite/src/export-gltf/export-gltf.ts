@@ -2,7 +2,7 @@
 
 import { VERSION } from "../engine/version.js";
 import type { SceneContext } from "../scene/scene-core.js";
-import { collectAnimatedNodes, exportAnimations } from "./export-animations.js";
+import { captureMorphAnimations, collectAnimatedNodes, exportAnimations } from "./export-animations.js";
 import { cameraFixupOf, exportCamera } from "./export-cameras.js";
 import type { ExportContext } from "./export-context.js";
 import { createExportContext, snapshotExtras } from "./export-context.js";
@@ -23,6 +23,9 @@ import { exportLights } from "./ext/export-ext-lights-punctual.js";
  *  synchronously before the first `await`, so the render loop cannot change the result while the
  *  export is in flight. Valid before or after `registerScene`, but after `addToScene` (which sets
  *  parent links). Under a null engine, textured slots are omitted.
+ *  Geometry comes from retained CPU arrays. GPU-only updates such as `updateMeshPositions`
+ *  and `updateMeshNormals` leave those arrays stale; use `updateMeshGeometry` or
+ *  `resizeMeshGeometry` when the updated geometry must export.
  *
  *  Unsupported content is omitted or converted according to the limitations and diagnostics in
  *  `docs/lite/architecture/60-gltf-exporter.md`.
@@ -34,6 +37,7 @@ export async function exportSceneAsGlb(scene: SceneContext): Promise<Blob> {
 
     // 1. Capture (synchronous): read the scene, emit JSON and geometry, submit texture readbacks.
     const animated = collectAnimatedNodes(scene.animationGroups);
+    captureMorphAnimations(ctx, scene.animationGroups);
     const fixup = cameraFixupOf(scene.camera);
     const sweep = collectRoots(ctx, scene, animated, fixup);
     const assetExtras = snapshotExtras(ctx, sweep.assetExtras, "asset");
@@ -41,7 +45,7 @@ export async function exportSceneAsGlb(scene: SceneContext): Promise<Blob> {
         ctx.doc.asset.extras = assetExtras;
     }
     exportNodeTrees(ctx, sweep);
-    exportCamera(ctx, scene, fixup);
+    exportCamera(ctx, scene, fixup && sweep.skipped.has(fixup) ? fixup : null);
     exportLights(ctx, scene.lights);
     exportAnimations(ctx, scene.animationGroups);
 

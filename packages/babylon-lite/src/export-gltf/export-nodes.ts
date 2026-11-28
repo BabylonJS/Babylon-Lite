@@ -1,6 +1,7 @@
 /** Scene-graph export: root collection and partitioning, node traversal, transforms, mesh grouping. */
 
 import type { Mat4 } from "../math/types.js";
+import { _rightHanded } from "#coordinate-system";
 import { composeMat4 } from "../math/compose-mat4.js";
 import { decomposeMat4 } from "../math/decompose-mat4.js";
 import type { Mesh } from "../mesh/mesh.js";
@@ -85,6 +86,7 @@ export function collectRoots(ctx: ExportContext, scene: SceneContext, animated: 
     };
     const recorded = new Set<SceneNode>();
     const cycleRoots = new Set<SceneNode>();
+    const resolvedRoots = new Map<SceneNode, SceneNode>();
 
     const addRoot = (node: SceneNode): void => {
         if (!seen.has(node)) {
@@ -94,23 +96,33 @@ export function collectRoots(ctx: ExportContext, scene: SceneContext, animated: 
     };
     // Walk to the topmost exportable ancestor. Membership is defined by `parent`: a parent that
     // does not list the child records it as an extra child, so the sweep still visits it.
-    const topmost = (start: SceneNode, recordExtras: boolean): SceneNode => {
+    const topmost = (start: SceneNode): SceneNode => {
         let node = start;
-        const path = new Set<SceneNode>([node]);
+        const path = new Set<SceneNode>();
+        const resolve = (root: SceneNode): SceneNode => {
+            for (const ancestor of path) {
+                resolvedRoots.set(ancestor, root);
+            }
+            return root;
+        };
         for (;;) {
+            const resolved = resolvedRoots.get(node);
+            if (resolved) {
+                return resolve(resolved);
+            }
+            path.add(node);
             const parent = node.parent as object | null;
             if (!isExportableNode(parent)) {
-                return node;
+                return resolve(node);
             }
             if (path.has(parent)) {
                 // A cycle has no world matrix (computing it would recurse forever): export the cycle from
                 // this node with its local transform.
                 ctx.warn(`Node "${node.name}" is part of a parent cycle; exporting the cycle from this node.`);
                 cycleRoots.add(node);
-                return node;
+                return resolve(node);
             }
-            path.add(parent);
-            if (recordExtras && !recorded.has(node) && !isListed(parent, node)) {
+            if (!recorded.has(node) && !isListed(parent, node)) {
                 recorded.add(node);
                 let list = extras.get(parent);
                 if (!list) {
@@ -124,24 +136,28 @@ export function collectRoots(ctx: ExportContext, scene: SceneContext, animated: 
     };
 
     for (const mesh of scene.meshes) {
-        addRoot(topmost(mesh, true));
+        addRoot(topmost(mesh));
     }
     for (const light of scene.lights) {
         const parent = light.parent as object | null;
         if (isExportableNode(parent)) {
-            addRoot(topmost(parent, false));
+            addRoot(topmost(parent));
         }
     }
     // A camera under its fixup node contributes no root: it attaches to the fixup's parent only
     // when that parent exports through another seed (see Cameras).
     const cameraParent = (scene.camera as { parent?: object | null } | null)?.parent ?? null;
     if (cameraParent !== cameraFixup && isExportableNode(cameraParent)) {
-        addRoot(topmost(cameraParent, false));
+        addRoot(topmost(cameraParent));
     }
     for (const target of animated) {
         if (isExportableNode(target)) {
-            addRoot(topmost(target, true));
+            addRoot(topmost(target));
         }
+    }
+    if (cameraFixup && (extras.has(cameraFixup) || animated.has(cameraFixup))) {
+        skipped.delete(cameraFixup);
+        addRoot(topmost(cameraFixup));
     }
 
     const roots: ExportRoot[] = [];
@@ -161,7 +177,7 @@ export function collectRoots(ctx: ExportContext, scene: SceneContext, animated: 
             }
             continue;
         }
-        roots.push({ node, convert: true, world });
+        roots.push({ node, convert: !_rightHanded, world });
     }
     return { roots, extras, animated, skipped, assetExtras };
 }
@@ -170,13 +186,17 @@ export function collectRoots(ctx: ExportContext, scene: SceneContext, animated: 
  *  identity rotation and scaling (−1, 1, 1), not bound by any animation channel. Detected by shape
  *  only; inverts `createTransformNode("__root__", 0,0,0, 0,0,0,1, −1,1,1)`. */
 function isLoaderRoot(node: SceneNode, animated: ReadonlySet<object>): boolean {
-    if (isMesh(node) || node._localMatrix || animated.has(node)) {
+    if (node._gltfScaffolding !== "root" || isMesh(node) || node._localMatrix || animated.has(node)) {
         return false;
     }
     const p = node.position;
     const q = node.rotationQuaternion;
     const s = node.scaling;
-    return nearlyEqual([p.x, p.y, p.z], [0, 0, 0]) && nearlyEqual([q.x, q.y, q.z, q.w], [0, 0, 0, 1]) && nearlyEqual([s.x, s.y, s.z], [-1, 1, 1]);
+    return (
+        nearlyEqual([p.x, p.y, p.z], [0, 0, 0], OMIT_EPSILON) &&
+        nearlyEqual([q.x, q.y, q.z, q.w], [0, 0, 0, 1], OMIT_EPSILON) &&
+        nearlyEqual([s.x, s.y, s.z], [_rightHanded ? 1 : -1, 1, 1], OMIT_EPSILON)
+    );
 }
 
 /** A node's children as the sweep visits them: listed children whose `parent` is the node, then
@@ -250,7 +270,7 @@ function exportNode(ctx: ExportContext, sweep: NodeSweep, node: SceneNode, conve
         contributors = [];
         rest = [];
         for (const child of children) {
-            if (isMesh(child) && canFold(child, contributors[0], sweep)) {
+            if (isMesh(child) && canFold(ctx, child, contributors[0], sweep)) {
                 contributors.push(child);
                 ctx.nodeIndex.set(child, index);
                 ctx.nodeConvert.set(child, convert);
@@ -278,7 +298,7 @@ function exportNode(ctx: ExportContext, sweep: NodeSweep, node: SceneNode, conve
 }
 
 /** Whether a mesh child folds into its non-mesh parent's glTF mesh (see "Mesh assembly"). */
-function canFold(mesh: Mesh, first: Mesh | undefined, sweep: NodeSweep): boolean {
+function canFold(ctx: ExportContext, mesh: Mesh, first: Mesh | undefined, sweep: NodeSweep): boolean {
     if (mesh._localMatrix || mesh.children.length > 0 || sweep.extras.has(mesh) || sweep.animated.has(mesh) || !isIdentityTrs(mesh)) {
         return false;
     }
@@ -302,6 +322,16 @@ function canFold(mesh: Mesh, first: Mesh | undefined, sweep: NodeSweep): boolean
     for (let i = 0; i < ma.weights.length; i++) {
         if (ma.weights[i] !== mb.weights[i]) {
             return false;
+        }
+        const aBindings = ctx.morphAnimations.get(ma);
+        const bBindings = ctx.morphAnimations.get(mb);
+        if ((aBindings?.size ?? 0) !== (bBindings?.size ?? 0)) {
+            return false;
+        }
+        for (const channel of aBindings ?? []) {
+            if (!bBindings?.has(channel)) {
+                return false;
+            }
         }
     }
     return true;

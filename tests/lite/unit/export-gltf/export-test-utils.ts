@@ -115,6 +115,8 @@ export function createFakeDevice(options: { failMap?: boolean; maxBufferSize?: n
         createBindGroup(desc: { entries: { resource: { __texture: FakeGpuTexture } }[] }) {
             return { __source: desc.entries[0]!.resource.__texture };
         },
+        pushErrorScope() {},
+        popErrorScope: () => Promise.resolve(null),
         queue: { submit() {} },
     };
     return { device: device as unknown as GPUDevice, stats };
@@ -293,7 +295,7 @@ export async function reloadUntexturedGlb(glb: ParsedGlb): Promise<AssetContaine
             return { getMappedRange: () => storage, unmap() {}, destroy() {} };
         },
         createSampler: () => ({}),
-        createTexture: () => ({ createView: () => ({}), destroy() {} }),
+        createTexture: (descriptor: GPUTextureDescriptor) => ({ format: descriptor.format, usage: descriptor.usage, createView: () => ({}), destroy() {} }),
         queue: { writeTexture() {} },
     } as unknown as GPUDevice;
     const container = await loadGltf({ _device: device } as EngineContext, glb.bytes.slice().buffer);
@@ -343,7 +345,9 @@ export function rotate(q: ArrayLike<number>, v: number[]): number[] {
 
 /** The glTF loader's conversion root: `__root__` with scaling (−1, 1, 1). */
 export function loaderRoot(): SceneNode {
-    return createTransformNode("__root__", 0, 0, 0, 0, 0, 0, 1, -1, 1, 1);
+    const root = createTransformNode("__root__", 0, 0, 0, 0, 0, 0, 1, -1, 1, 1);
+    Object.assign(root, { _gltfScaffolding: "root" });
+    return root;
 }
 
 /** Set a parent link directly, for parents the typed API does not accept (cameras, lights, foreign objects). */

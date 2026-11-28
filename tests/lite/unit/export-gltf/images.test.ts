@@ -23,6 +23,26 @@ function sceneWithTextures(device: GPUDevice | undefined, ...textures: Texture2D
 }
 
 describe("image readback", () => {
+    it.each([COPY_SRC, TEXTURE_BINDING])("rejects reported GPU errors even when staging mapping succeeds (usage %s)", async (usage) => {
+        const { device, stats } = createFakeDevice();
+        const scopes: GPUErrorFilter[] = [];
+        const pushed = vi.spyOn(device, "pushErrorScope").mockImplementation((filter) => {
+            scopes.push(filter);
+        });
+        const popped = vi.spyOn(device, "popErrorScope").mockImplementation(() => {
+            const filter = scopes.pop();
+            return Promise.resolve(filter === "validation" ? { message: "copy source was destroyed" } : null);
+        });
+        const pending = exportAndParse(sceneWithTextures(device, createTexture(2, 2, PATTERN, { usage })));
+        expect(scopes).toEqual([]);
+        await expect(pending).rejects.toThrow("copy source was destroyed");
+        expect(pushed).toHaveBeenCalledWith("validation");
+        expect(pushed).toHaveBeenCalledWith("out-of-memory");
+        expect(popped).toHaveBeenCalledTimes(pushed.mock.calls.length);
+        expect(stats.buffersDestroyed).toBe(stats.buffersCreated);
+        expect(stats.texturesDestroyed).toBe(stats.texturesCreated);
+    });
+
     it.each([
         ["rgba8unorm", COPY_SRC, 0],
         ["rgba8unorm-srgb", COPY_SRC, 0],

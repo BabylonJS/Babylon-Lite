@@ -12,6 +12,8 @@ import {
     PATH_WEIGHTS,
 } from "../../../../packages/babylon-lite/src/animation/types";
 import type { SceneContext } from "../../../../packages/babylon-lite/src/scene/scene-core";
+import type { Mesh } from "../../../../packages/babylon-lite/src/mesh/mesh";
+import { isMesh } from "../../../../packages/babylon-lite/src/export-gltf/export-nodes";
 
 type AnimationGroup = SceneContext["animationGroups"][number];
 type Path = "translation" | "rotation" | "scale" | "weights" | "pointer";
@@ -20,6 +22,7 @@ interface Channel {
     path: Path;
     samplerIdx?: number;
     boundPath?: string;
+    morphs?: Mesh[];
 }
 interface Sampler {
     input: number[];
@@ -42,7 +45,31 @@ function group(name: string, channels: Channel[], samplers: Sampler[]): Animatio
     return {
         name,
         targetedAnimations: channels.map(({ target, path, boundPath }) => ({ target, path: boundPath ?? path })),
-        _gltfMixer: [clip, [], []],
+        _gltfMixer: [
+            clip,
+            [],
+            [],
+            channels.flatMap((channel, index) => {
+                if (channel.path !== "weights") {
+                    return [];
+                }
+                const meshes =
+                    channel.morphs ?? (isMesh(channel.target) ? [channel.target] : "children" in channel.target ? (channel.target.children as object[]).filter(isMesh) : []);
+                return meshes.flatMap((mesh) =>
+                    mesh.morphTargets
+                        ? [
+                              {
+                                  nodeIdx: index,
+                                  weights: mesh.morphTargets.weights,
+                                  weightsBuffer: mesh.morphTargets.weightsBuffer,
+                                  targetCount: mesh.morphTargets.targets.length,
+                                  runtimeMorphTargets: mesh.morphTargets,
+                              },
+                          ]
+                        : []
+                );
+            }),
+        ],
     } as unknown as AnimationGroup;
 }
 
@@ -52,6 +79,36 @@ function morphMesh() {
 }
 
 describe("animations", () => {
+    it("follows retained weight bindings after reparenting and ignores new equal-count siblings", async () => {
+        const oldParent = createTransformNode("old");
+        const newParent = createTransformNode("new");
+        const bound = attach(morphMesh(), oldParent);
+        bound.name = "bound";
+        const animation = group("weights", [{ target: oldParent, path: "weights" }], [{ input: [0], output: [0.25, 0.5] }]);
+        const unrelated = attach(morphMesh(), oldParent);
+        unrelated.name = "unrelated";
+        attach(bound, newParent);
+        const glb = await exportAndParse(createScene({ meshes: [unrelated, bound], animationGroups: [animation] }));
+        const channels = glb.json.animations[0].channels;
+        expect(channels).toHaveLength(1);
+        expect(glb.json.meshes[glb.json.nodes[channels[0].target.node].mesh].name).toBe("bound");
+        expect(readAccessor(glb, glb.json.animations[0].samplers[0].output)).toEqual([0.25, 0.5]);
+    });
+
+    it.each([false, true])("does not fold morph primitives with incompatible bindings (second bound: %s)", async (secondBound) => {
+        const holder = createTransformNode("holder");
+        const a = attach(morphMesh(), holder);
+        const b = attach(morphMesh(), holder);
+        const animations = [group("a", [{ target: holder, path: "weights", morphs: [a] }], [{ input: [0], output: [0.25, 0.5] }])];
+        if (secondBound) {
+            animations.push(group("b", [{ target: holder, path: "weights", morphs: [b] }], [{ input: [0], output: [0.75, 1] }]));
+        }
+        const glb = await exportAndParse(createScene({ meshes: [a, b], animationGroups: animations }));
+        expect(glb.json.meshes.every((mesh: { primitives: unknown[] }) => mesh.primitives.length === 1)).toBe(true);
+        if (secondBound) {
+            expect(glb.json.animations[0].channels[0].target.node).not.toBe(glb.json.animations[1].channels[0].target.node);
+        }
+    });
     it("serializes translation, scale and quaternion clips together, and excludes removed groups", async () => {
         const target = createMesh("box");
         const input = [0, 20 / 30, 40 / 30];
