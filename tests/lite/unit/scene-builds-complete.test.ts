@@ -133,17 +133,43 @@ describe("whenSceneBuildsComplete", () => {
         expect(() => scene._beforeRender.forEach((callback) => callback(0))).toThrow("runtime build failed");
     });
 
-    it("leaves a rebuild that throws while draining the queue to the next frame", async () => {
+    /** Queues the scene's mesh with a rebuild closure that throws on its first `failures` calls. */
+    async function makeSceneWithThrowingRebuild(failures: number) {
         const scene = await makeBuiltScene();
         const [mesh] = scene.meshes as Mesh[];
+        let calls = 0;
         // The mesh's group is already built, so the drain rebuilds it synchronously through this closure.
-        scene._groups.get(mesh!.material!._buildGroup)!.r = () => {
-            throw new Error("rebuild failed");
+        scene._groups.get(mesh!.material!._buildGroup)!.r = (_s, rebuilt) => {
+            if (calls++ < failures) {
+                throw new Error("rebuild failed");
+            }
+            return { mesh: rebuilt, order: 100, isTransparent: false } as Renderable;
         };
         scene._materialSwapQueue.push(mesh!);
+        return { scene, mesh: mesh! };
+    }
+
+    it("throws a rebuild error caught while draining from the next frame, even if the retry succeeds", async () => {
+        // E.g. an onBeforeRender callback binds the missing resource before the frame's drain retries.
+        const { scene, mesh } = await makeSceneWithThrowingRebuild(1);
 
         await expect(whenSceneBuildsComplete(scene)).resolves.toBeUndefined();
-        // Still queued, so the next frame's drain throws the same error, as with continuous rendering.
+        expect(scene._materialSwapQueue).toEqual([mesh]);
+
+        // The next frame: its before-render callbacks run first and deliver the caught error, once.
+        expect(() => scene._beforeRender.forEach((callback) => callback(0))).toThrow("rebuild failed");
+        expect(() => scene._beforeRender.forEach((callback) => callback(0))).not.toThrow();
+        // The retry succeeds, so without the delivery above the error would never have surfaced.
+        processMaterialSwaps(scene);
+        expect(scene._materialSwapQueue).toHaveLength(0);
+        expect(rendered(scene, mesh)).toBe(true);
+    });
+
+    it("keeps a mesh whose rebuild throws queued, so a failing retry throws again", async () => {
+        const { scene, mesh } = await makeSceneWithThrowingRebuild(Infinity);
+
+        await expect(whenSceneBuildsComplete(scene)).resolves.toBeUndefined();
+        expect(() => scene._beforeRender.forEach((callback) => callback(0))).toThrow("rebuild failed");
         expect(scene._materialSwapQueue).toEqual([mesh]);
         expect(() => processMaterialSwaps(scene)).toThrow("rebuild failed");
     });

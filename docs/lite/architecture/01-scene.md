@@ -297,8 +297,10 @@ rendering:
   build's) has no `_runtimeBuilds` to report to. `_reportRuntimeBuildError` (`scene-material-swap.ts`) then
   installs a before-render callback that throws the error once; with hooks present it uses `_x()`.
 - A rebuild that throws synchronously while the helper drains the queue stops its draining (draining again
-  would only repeat the error). The queue still holds the meshes, so the next frame's drain throws the same
-  error.
+  would only repeat the error). The caught error is passed to `_reportRuntimeBuildError`, so the next frame
+  throws it once from its before-render callbacks. The queue still holds the meshes, and that frame's drain
+  retries them only afterwards: the retry may succeed (e.g. an `onBeforeRender` callback fixed the cause),
+  so the frame cannot rely on it to surface the original error.
 
 `removeFromScene` mirrors this asymmetry on the teardown side: scene bookkeeping (list splices, group and
 frame-graph eviction, renderable-version bump) is synchronous, but **GPU teardown is deferred** —
