@@ -54,7 +54,7 @@ has not been prepared. Registration prepares it.
 
 ```typescript
 setShadowTaskCasterMeshes(light.shadowGenerator, casters);
-await registerSceneWithShadowSupport(engine, scene); // prepares the initial casters
+await registerSceneWithShadowSupport(scene); // prepares the initial casters
 
 // Later, at runtime (e.g. a new model):
 setShadowTaskCasterMeshes(light.shadowGenerator, modelMeshes);
