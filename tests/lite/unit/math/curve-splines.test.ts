@@ -105,6 +105,16 @@ describe("curve spline sampling", () => {
         expect(() => sampleArcThroughThreePoints({ x: Number.NaN, y: 0, z: 0 }, second, third)).toThrow(RangeError);
     });
 
+    it("keeps the opening point for extremely small positive partial resolutions", () => {
+        const first = { x: 1, y: 0, z: 0 };
+        const third = { x: -1, y: 0, z: 0 };
+        const points = sampleArcThroughThreePoints(first, { x: 0, y: 1, z: 0 }, third, 1e-309);
+
+        expect(points).toEqual([first, third]);
+        expect(points[0]).not.toBe(first);
+        expect(points[1]).toBe(third);
+    });
+
     it("samples a major arc through the ordered middle point even when its endpoints are nearby", () => {
         const degrees = (value: number) => (value * Math.PI) / 180;
         const point = (angle: number) => ({ x: Math.cos(degrees(angle)), y: Math.sin(degrees(angle)), z: 0 });
@@ -116,9 +126,14 @@ describe("curve spline sampling", () => {
     });
 
     it("keeps small and far-translated well-conditioned circles finite", () => {
-        const small = sampleArcThroughThreePoints({ x: 1e-6, y: 0, z: 0 }, { x: 0, y: 1e-6, z: 0 }, { x: -1e-6, y: 0, z: 0 });
-        expect(small.length).toBeGreaterThan(0);
-        expect(small.flatMap((value) => [value.x, value.y, value.z]).every(Number.isFinite)).toBe(true);
+        const small = sampleArcThroughThreePoints({ x: 1e-6, y: 0, z: 0 }, { x: 0, y: 1e-6, z: 0 }, { x: -1e-6, y: 0, z: 0 }, 4, false, true);
+        expect(small).toHaveLength(5);
+        expect(small[1]!.x).toBeCloseTo(0, 20);
+        expect(small[1]!.y).toBeCloseTo(1e-6, 16);
+        expect(small[2]!.x).toBeCloseTo(-1e-6, 16);
+        expect(small[2]!.y).toBeCloseTo(0, 20);
+        expect(small[3]!.x).toBeCloseTo(0, 20);
+        expect(small[3]!.y).toBeCloseTo(-1e-6, 16);
 
         const offset = 1e9;
         const translated = sampleArcThroughThreePoints(

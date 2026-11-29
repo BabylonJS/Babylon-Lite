@@ -1,7 +1,6 @@
 import type { Vec3 } from "./types.js";
 import { crossVec3 } from "./cross-vec3.js";
 import { lengthVec3 } from "./length-vec3.js";
-import { normalizeVec3 } from "./normalize-vec3.js";
 
 const MAX_ARC_SAMPLES = 65536;
 
@@ -101,10 +100,15 @@ export function sampleArcThroughThreePoints(first: Vec3, second: Vec3, third: Ve
     };
     const firstRadius = subtract(first, center);
     const radius = lengthVec3(firstRadius);
-    const xAxis = normalizeVec3(firstRadius);
-    const yAxis = normalizeVec3(crossVec3(zAxis, xAxis));
-    if (![center.x, center.y, center.z, radius, xAxis.x, xAxis.y, xAxis.z, yAxis.x, yAxis.y, yAxis.z].every(Number.isFinite)) {
+    const normalLength = Math.sqrt(crossLengthSquared);
+    if (![center.x, center.y, center.z, radius, normalLength].every(Number.isFinite) || radius <= 0 || normalLength <= 0) {
         throw new RangeError("Arc points must define finite circular geometry");
+    }
+    const xAxis = scale(firstRadius, 1 / radius);
+    const yAxis = crossVec3(scale(zAxis, 1 / normalLength), xAxis);
+    const yAxisLengthSquared = dot(yAxis, yAxis);
+    if (![xAxis.x, xAxis.y, xAxis.z, yAxis.x, yAxis.y, yAxis.z, yAxisLengthSquared].every(Number.isFinite) || yAxisLengthSquared <= Number.EPSILON) {
+        throw new RangeError("Arc points must define a finite orthonormal basis");
     }
 
     if (fullCircle) {
@@ -125,8 +129,9 @@ export function sampleArcThroughThreePoints(first: Vec3, second: Vec3, third: Ve
     const targetAngle = positiveAngle(Math.atan2(dot(thirdRadius, yAxis), dot(thirdRadius, xAxis)));
     const step = 1 / steps;
     const generatedSampleCount = Math.ceil(targetAngle / step);
-    assertArcSampleCount(generatedSampleCount + 1 + Number(closed));
-    for (let index = 0; index < generatedSampleCount; index++) {
+    assertArcSampleCount(Math.max(1, generatedSampleCount) + 1 + Number(closed));
+    arc.push(copyVec3(first));
+    for (let index = 1; index < generatedSampleCount; index++) {
         arc.push(pointOnCircle(center, xAxis, yAxis, radius, index * step));
     }
     arc.push(third);
@@ -142,6 +147,10 @@ function subtract(a: Vec3, b: Vec3): Vec3 {
 
 function dot(a: Vec3, b: Vec3): number {
     return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+function scale(value: Vec3, factor: number): Vec3 {
+    return { x: value.x * factor, y: value.y * factor, z: value.z * factor };
 }
 
 function pointOnCircle(center: Vec3, xAxis: Vec3, yAxis: Vec3, radius: number, theta: number): Vec3 {
