@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import type * as ExportNodes from "../../../packages/babylon-lite/src/export-gltf/export-nodes";
 import { bothBuilds, resetBuild, SRC } from "./right-handed-builds";
 
 afterEach(resetBuild);
@@ -101,6 +102,104 @@ describe("right-handed exporter", () => {
             expect(glb.json.nodes[rigIndex].children).toContain(fixupIndex);
             expect(glb.json.animations[0].channels[0].target).toEqual({ node: rigIndex, path: "translation" });
             expect(glb.json.scenes[0].nodes).not.toContain(cameraIndex);
+        });
+    });
+
+    it.each([
+        { name: "retained fixup", path: "translation", step: false },
+        { name: "constant LINEAR scale", path: "scale", step: false },
+        { name: "constant STEP scale", path: "scale", step: true },
+    ] as const)("preserves the full camera view through load-export-reload with $name", async ({ path, step }) => {
+        await bothBuilds(async (rightHanded) => {
+            const [utils, { createTransformNode }, { createFreeCamera }, { getViewMatrix }, { enableGltfCameras }, { createSceneContext, addToScene }, { frameGlb }, animation] =
+                await Promise.all([
+                    import("./export-gltf/export-test-utils"),
+                    import(`${SRC}scene/transform-node`),
+                    import(`${SRC}camera/free-camera`),
+                    import(`${SRC}camera/camera`),
+                    import(`${SRC}loader-gltf/gltf-feature-camera`),
+                    import(`${SRC}scene/scene-core`),
+                    import(`${SRC}export-gltf/export-glb`),
+                    import(`${SRC}animation/types`),
+                ]);
+            const rig = createTransformNode("rig", 2, 3, 4, 0, Math.sin(0.2), 0, Math.cos(0.2), 2, 2, 2);
+            const camera = createFreeCamera({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: rightHanded ? -1 : 1 });
+            utils.setParent(camera, rig);
+            const output = path === "scale" ? [2, 2, 2, 2, 2, 2] : [2, 3, 4, 5, 6, 7];
+            const source = await utils.exportAndParse(
+                utils.createScene({
+                    meshes: [utils.attach(utils.createMesh("mesh"), rig)],
+                    camera,
+                    animationGroups: [
+                        {
+                            name: "rig animation",
+                            duration: 1,
+                            isPlaying: false,
+                            currentTime: 0,
+                            speedRatio: 1,
+                            loopAnimation: true,
+                            weight: 1,
+                            targetedAnimations: [{ target: rig, path }],
+                            _gltfMixer: [
+                                {
+                                    name: "rig animation",
+                                    duration: 1,
+                                    channels: [{ nodeIdx: 0, samplerIdx: 0, path: path === "scale" ? animation.PATH_SCALE : animation.PATH_TRANSLATION }],
+                                    samplers: [
+                                        {
+                                            input: new Float32Array([0, 1]),
+                                            output: new Float32Array(output),
+                                            interpolation: step ? animation.INTERP_STEP : animation.INTERP_LINEAR,
+                                        },
+                                    ],
+                                },
+                                [],
+                                [],
+                            ],
+                            _stopped: true,
+                        },
+                    ],
+                })
+            );
+            if (path === "scale") {
+                const accessor = source.json.accessors[source.json.animations[0].samplers[0].output];
+                accessor.min = [2, 2, 2];
+                accessor.max = [2, 2, 2];
+                source.bytes = new Uint8Array(await new Blob(frameGlb(JSON.stringify(source.json), source.bin.slice())).arrayBuffer());
+            }
+            enableGltfCameras();
+            const loaded = await utils.reloadUntexturedGlb(source);
+            expect(loaded.cameras).toHaveLength(1);
+            const scene = createSceneContext(utils.createScene().surface, { defaultRenderTask: false });
+            addToScene(scene, loaded);
+            scene.camera = loaded.cameras![0]!;
+            const before = Array.from<number>(getViewMatrix(scene.camera));
+            if (path === "translation") {
+                const { cameraFixupOf } = await import(`${SRC}export-gltf/export-cameras`);
+                const fixup = cameraFixupOf(scene.camera);
+                expect(fixup).not.toBeNull();
+                const mesh = utils.createMesh("fixup mesh");
+                utils.setParent(mesh, fixup);
+                scene.meshes.push(mesh);
+            }
+            const exported = await utils.exportAndParse(scene);
+            const reloaded = await utils.reloadUntexturedGlb(exported);
+            expect(reloaded.cameras).toHaveLength(1);
+            utils.expectClose(getViewMatrix(reloaded.cameras![0]!), before);
+            expect(reloaded.animationGroups).toHaveLength(1);
+            expect(exported.json.animations[0].channels[0].target.path).toBe(path);
+            const { isExportableNode }: typeof ExportNodes = await import(`${SRC}export-gltf/export-nodes`);
+            const originalRig = scene.animationGroups[0]!.targetedAnimations[0]!.target;
+            const reloadedRig = reloaded.animationGroups![0]!.targetedAnimations[0]!.target;
+            if (!isExportableNode(originalRig) || !isExportableNode(reloadedRig)) {
+                throw new Error("Expected animation targets to remain scene nodes.");
+            }
+            originalRig.position.y += 1;
+            reloadedRig.position.y += 1;
+            utils.expectClose(getViewMatrix(reloaded.cameras![0]!), Array.from(getViewMatrix(scene.camera)));
+            if (path === "scale") {
+                expect(exported.json.accessors[exported.json.animations[0].samplers[0].output]).toMatchObject({ min: [2, 2, 2], max: [2, 2, 2] });
+            }
         });
     });
 

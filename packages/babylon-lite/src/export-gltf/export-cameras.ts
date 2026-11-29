@@ -94,6 +94,7 @@ export function exportCamera(ctx: ExportContext, scene: SceneContext, fixup: Sce
     }
     let translation: number[];
     let rotation: number[];
+    let compensateFixupMirror = false;
     if (convert || _rightHanded) {
         if (mat4Determinant3(relative) < 0) {
             // A mirrored view would fold into −Y scale and flip the camera upside down; negating the X
@@ -119,7 +120,10 @@ export function exportCamera(ctx: ExportContext, scene: SceneContext, fixup: Sce
         // flip has det < 0; negating the third column turns it into a proper glTF camera frame.
         const m = Array.from(relative as ArrayLike<number>);
         if (mat4Determinant3(relative) > 0) {
-            ctx.warn("cameraMirroredView", camera.name ?? "");
+            compensateFixupMirror = fixup !== null && parent === fixup && !stripFixup && ctx.cameraParentInSourceFrame;
+            if (!compensateFixupMirror) {
+                ctx.warn("cameraMirroredView", camera.name ?? "");
+            }
             m[0] = -m[0]!;
             m[1] = -m[1]!;
             m[2] = -m[2]!;
@@ -136,6 +140,10 @@ export function exportCamera(ctx: ExportContext, scene: SceneContext, fixup: Sce
     }
     if (!nearlyEqual(translation, [0, 0, 0], OMIT_EPSILON)) {
         node.translation = translation;
+    }
+    if (compensateFixupMirror) {
+        // Cancel the loader mirror without changing the retained fixup's mesh or animation.
+        node.scale = [-1, 1, 1];
     }
     node.camera = cameraIndex;
     const index = ctx.doc.nodes.push(node) - 1;

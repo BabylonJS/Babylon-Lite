@@ -138,7 +138,7 @@ describe("animations", () => {
         const keys = [0.1, 0.1, 0.1, 1, 1, 1, 0.1, 0.1, 0.1];
         const cases: { path: Path; output: number[]; expected?: number[]; type: string }[] = [
             { path: "translation", output: keys, expected: keys.map((v, i) => (i % 3 === 0 ? -v : v)), type: "VEC3" },
-            { path: "scale", output: keys, type: "VEC3" },
+            { path: "scale", output: [0.1, 2, -3, 1, 1, -4, 0.2, 3, -2], type: "VEC3" },
             { path: "rotation", output: [0.707, 0, 0, 0.707, 0, 0, 0, 1, 0.707, 0, 0, 0.707], type: "VEC4" },
         ];
         const scene = createScene({
@@ -158,6 +158,10 @@ describe("animations", () => {
             expect(glb.json.accessors[sampler.output]).toMatchObject({ componentType: 5126, count: 3, type: data.type });
             expectClose(readAccessor(glb, sampler.input), input);
             expectClose(readAccessor(glb, sampler.output), data.expected ?? data.output);
+            if (data.path === "scale") {
+                expectClose(glb.json.accessors[sampler.output].min, [0.1, 1, -4]);
+                expect(glb.json.accessors[sampler.output].max).toEqual([1, 3, -2]);
+            }
         }
         scene.animationGroups.length = 0;
         expect((await exportAndParse(scene)).json.animations).toBeUndefined();

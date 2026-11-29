@@ -111,7 +111,13 @@ function outputAccessor(ctx: ExportContext, output: Float32Array, pathName: Anim
         const components = componentsOf(pathName);
         const type: GltfAccessorType = components === 4 ? "VEC4" : components === 1 ? "SCALAR" : "VEC3";
         const bufferView = ctx.buffers.addBufferView(exportedOutput(output, pathName, convert, cubic));
-        return ctx.buffers.addAccessor({ bufferView, componentType: FLOAT, count: output.length / components, type });
+        return ctx.buffers.addAccessor({
+            bufferView,
+            componentType: FLOAT,
+            count: output.length / components,
+            type,
+            ...(pathName === "scale" ? computeMinMax(output, components) : {}),
+        });
     });
 }
 
