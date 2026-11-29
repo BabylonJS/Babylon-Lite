@@ -5,6 +5,7 @@ import type { ShadowGenerator } from "./shadow-generator.js";
 import { acquireTexture } from "../resource/texture-acquire.js";
 import { createUniformBuffer } from "../resource/uniform-buffer.js";
 import { createShadowParamsUBO } from "./shadow-base.js";
+import { _preloadRegisteredShadowCasters } from "../frame-graph/shadow-inputs.js";
 
 /**
  * @internal Rebuild scene shadow generators on the replacement device while preserving each
@@ -26,8 +27,6 @@ export async function rebuildSceneShadowGenerators(engine: EngineContext, scene:
         }
         generator._shadowTaskState?._task.dispose();
         generator._shadowTaskState = undefined;
-        generator._preloadPending = generator._preloadReady = undefined;
-        generator._onPreloadChange?.();
 
         if (generator._shadowType === "csm") {
             // Match the CSM factory's eager resources without replacing its generator-bound hooks.
@@ -85,5 +84,16 @@ export async function rebuildSceneShadowGenerators(engine: EngineContext, scene:
         generator._shadowUBO = replacement._shadowUBO;
         generator._version++;
         esm.setEsmShadowTaskResources(generator, newResources);
+    }
+    for (const generator of generators) {
+        // Prepare the registered casters again on the replacement device. The generator stayed parked while its
+        // resources were rebuilt; clearing the park only lets the re-supply through, which installs a real new
+        // preparation and wakes the readiness waiters onto it. Only a generator without registered casters has
+        // nothing left to prepare, so its waiters are woken directly.
+        generator._preloadPending = generator._preloadReady = undefined;
+        _preloadRegisteredShadowCasters(generator);
+        if (!generator._preloadPending) {
+            generator._onPreloadChange?.();
+        }
     }
 }

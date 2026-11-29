@@ -92,8 +92,9 @@ export interface ShadowGenerator {
     _preloadReady?: Promise<void>;
     /** @internal Wakes `whenShadowGeneratorReady` waiters when the active preparation changes; installed only by them. */
     _onPreloadChange?: () => void;
-    /** @internal Settles at the next active-preparation change; shared by the waiters that installed `_onPreloadChange`. */
-    _preloadChange?: Promise<void>;
+    /** @internal Shared wait of `whenShadowGeneratorReady` for one preparation: the `_preloadReady` it covers, and a
+     *  promise that settles with it or at the next change. Dropped by `_onPreloadChange`. */
+    _preloadWait?: readonly [Promise<void> | undefined, Promise<void>];
     /** @internal Lazily creates (or returns the cached) shadow-task state for rendering the shadow map this frame. */
     _ensureShadowTaskState?(
         engine: import("../engine/engine.js").EngineContext,

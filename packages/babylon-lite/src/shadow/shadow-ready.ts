@@ -26,9 +26,8 @@ export function isShadowGeneratorReady(shadowGenerator: ShadowGenerator): boolea
 export async function whenShadowGeneratorReady(shadowGenerator: ShadowGenerator): Promise<void> {
     while (shadowGenerator._preloadPending) {
         const ready = shadowGenerator._preloadReady;
-        const change = nextPreloadChange(shadowGenerator);
         try {
-            await (ready ? Promise.race([ready, change]) : change);
+            await activePreparationSettled(shadowGenerator, ready);
         } catch (error) {
             // Only the active preparation's failure is reported; a superseded one's is not.
             if (shadowGenerator._preloadReady === ready && shadowGenerator._preloadPending) {
@@ -38,12 +37,21 @@ export async function whenShadowGeneratorReady(shadowGenerator: ShadowGenerator)
     }
 }
 
-/** Settles when the scheduler starts a new preparation, shared by every waiter of the generator. */
-function nextPreloadChange(shadowGenerator: ShadowGenerator): Promise<void> {
-    return (shadowGenerator._preloadChange ??= new Promise<void>((resolve) => {
-        shadowGenerator._onPreloadChange = (): void => {
-            shadowGenerator._preloadChange = shadowGenerator._onPreloadChange = undefined;
-            resolve();
-        };
-    }));
+/**
+ * Settles with the active preparation, or resolves when the scheduler replaces or clears it. One promise per
+ * preparation, shared by every waiter: repeated calls (e.g. after the latest preparation failed and the caster set
+ * stays unchanged) reuse it instead of adding reactions to the pending change signal. The change signal drops it.
+ */
+function activePreparationSettled(shadowGenerator: ShadowGenerator, ready: Promise<void> | undefined): Promise<void> {
+    let wait = shadowGenerator._preloadWait;
+    if (!wait || wait[0] !== ready) {
+        const change = new Promise<void>((resolve) => {
+            shadowGenerator._onPreloadChange = (): void => {
+                shadowGenerator._preloadWait = shadowGenerator._onPreloadChange = undefined;
+                resolve();
+            };
+        });
+        wait = shadowGenerator._preloadWait = [ready, ready ? Promise.race([ready, change]) : change];
+    }
+    return wait[1];
 }

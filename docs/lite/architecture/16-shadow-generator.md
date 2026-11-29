@@ -76,11 +76,20 @@ is still `_preloadReady`, so an older load of the same array cannot clear a newe
 `false` instead of showing receivers with a stale or empty map. `whenShadowGeneratorReady()` races the
 active preparation against the next preparation change, so a waiter follows a replacement at once
 instead of waiting for the obsolete import. The change signal is a callback slot
-(`_onPreloadChange`) that only the waiters install; the scheduler and device-lost recovery call it
-when they replace or clear the active preparation. The promise rejects only with the failure of the
-active preparation; a superseded one's failure is ignored, and the generator stays not ready after a
-failure. A generator without a pending set is ready. Both functions live in their own module, so
-applications that don't import them carry only the scheduler's token and the optional callback call.
+(`_onPreloadChange`) that only the waiters install; the scheduler calls it when it starts a new
+preparation. The race is created once per preparation and shared by all waiters (`_preloadWait`, keyed
+by the `_preloadReady` it covers and dropped by the change signal), so repeated calls after a failure
+with an unchanged caster set reuse it instead of adding reactions to the pending signal. The promise
+rejects only with the failure of the active preparation; a superseded one's failure is ignored, and
+the generator stays not ready after a failure. A generator without a pending set is ready. Both
+functions live in their own module, so applications that don't import them carry only the scheduler's
+token and the optional callback call.
+
+Device-lost recovery (`shadow-recovery.ts`) keeps the generator parked while it rebuilds the GPU
+resources, then clears the park and immediately re-supplies the registered casters
+(`_preloadRegisteredShadowCasters`). That starts a real new preparation on the replacement device, and
+the scheduler wakes the waiters onto it: they report success only once its views are imported. Only a
+generator without registered casters, which has nothing left to prepare, wakes its waiters directly.
 
 ### Shared Base (`shadow-base.ts`)
 

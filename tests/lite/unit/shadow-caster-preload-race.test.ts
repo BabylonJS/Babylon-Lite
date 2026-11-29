@@ -266,6 +266,31 @@ describe("public shadow generator readiness", () => {
         error.mockRestore();
     });
 
+    it("shares one wait per preparation, so repeated calls after a failure add no reactions", async () => {
+        const error = vi.spyOn(console, "error").mockImplementation(() => {});
+        const { sg } = makeGenerator(() => Promise.reject(new Error("no-colour view import failed")));
+
+        setShadowTaskCasterMeshes(sg, [{} as Mesh]);
+        await expect(whenShadowGeneratorReady(sg)).rejects.toThrow("no-colour view import failed");
+        const wait = sg._preloadWait;
+        const signal = sg._onPreloadChange;
+        expect(wait).toBeDefined();
+
+        // The caster set stays unchanged: further calls reject with the same failure through the same wait and
+        // the same pending change signal, instead of racing it again.
+        for (let i = 0; i < 3; i++) {
+            await expect(whenShadowGeneratorReady(sg)).rejects.toThrow("no-colour view import failed");
+            expect(sg._preloadWait).toBe(wait);
+            expect(sg._onPreloadChange).toBe(signal);
+        }
+
+        // A new preparation drops it.
+        setShadowTaskCasterMeshes(sg, []);
+        expect(sg._preloadWait).toBeUndefined();
+        await settle();
+        error.mockRestore();
+    });
+
     it("rejects and stays not ready when the latest preparation fails", async () => {
         const error = vi.spyOn(console, "error").mockImplementation(() => {});
         const { sg } = makeGenerator(() => Promise.reject(new Error("no-colour view import failed")));
