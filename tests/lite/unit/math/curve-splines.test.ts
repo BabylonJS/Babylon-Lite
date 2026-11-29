@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { sampleArcThroughThreePoints, sampleCatmullRomSpline, sampleHermiteSpline } from "../../../../packages/babylon-lite/src/math/curve-splines";
+import { ObservableVec3 } from "../../../../packages/babylon-lite/src/math/observable-vec3";
 
 describe("curve spline sampling", () => {
     it("samples Hermite endpoints and tangents", () => {
@@ -89,5 +90,54 @@ describe("curve spline sampling", () => {
         expect(partial.at(-2)).toBe(third);
         expect(partial.at(-1)).toBe(first);
         expect(sampleArcThroughThreePoints(first, { x: 2, y: 0, z: 0 }, { x: 3, y: 0, z: 0 })).toEqual([]);
+    });
+
+    it("rejects invalid or unbounded resolutions", () => {
+        const first = { x: 1, y: 0, z: 0 };
+        const second = { x: 0, y: 1, z: 0 };
+        const third = { x: -1, y: 0, z: 0 };
+
+        expect(() => sampleArcThroughThreePoints(first, second, third, Number.NaN)).toThrow(RangeError);
+        expect(() => sampleArcThroughThreePoints(first, second, third, Number.POSITIVE_INFINITY)).toThrow(RangeError);
+        expect(() => sampleArcThroughThreePoints(first, second, third, 0)).toThrow(RangeError);
+        expect(() => sampleArcThroughThreePoints(first, second, third, 30_000)).toThrow(RangeError);
+        expect(() => sampleArcThroughThreePoints(first, second, third, 65_536, false, true)).toThrow(RangeError);
+        expect(() => sampleArcThroughThreePoints({ x: Number.NaN, y: 0, z: 0 }, second, third)).toThrow(RangeError);
+    });
+
+    it("samples a major arc through the ordered middle point even when its endpoints are nearby", () => {
+        const degrees = (value: number) => (value * Math.PI) / 180;
+        const point = (angle: number) => ({ x: Math.cos(degrees(angle)), y: Math.sin(degrees(angle)), z: 0 });
+        const points = sampleArcThroughThreePoints(point(0), point(180), point(350));
+
+        expect(points.length).toBeGreaterThan(180);
+        expect(points.some((value) => value.x < -0.999)).toBe(true);
+        expect(points.at(-1)).toEqual(point(350));
+    });
+
+    it("keeps small and far-translated well-conditioned circles finite", () => {
+        const small = sampleArcThroughThreePoints({ x: 1e-6, y: 0, z: 0 }, { x: 0, y: 1e-6, z: 0 }, { x: -1e-6, y: 0, z: 0 });
+        expect(small.length).toBeGreaterThan(0);
+        expect(small.flatMap((value) => [value.x, value.y, value.z]).every(Number.isFinite)).toBe(true);
+
+        const offset = 1e9;
+        const translated = sampleArcThroughThreePoints(
+            { x: offset + 1, y: offset, z: offset },
+            { x: offset, y: offset + 1e-4, z: offset },
+            { x: offset - 1, y: offset, z: offset }
+        );
+        expect(translated.length).toBeGreaterThan(0);
+        expect(translated.flatMap((value) => [value.x, value.y, value.z]).every(Number.isFinite)).toBe(true);
+    });
+
+    it("copies accessor-backed coordinates at both full-circle endpoints", () => {
+        const first = new ObservableVec3(1, 0, 0, () => undefined);
+        const points = sampleArcThroughThreePoints(first, { x: 0, y: 1, z: 0 }, { x: -1, y: 0, z: 0 }, 4, false, true);
+
+        expect(points[0]).toEqual({ x: 1, y: 0, z: 0 });
+        expect(points.at(-1)).toEqual({ x: 1, y: 0, z: 0 });
+        expect(points[0]).not.toBe(first);
+        expect(points.at(-1)).not.toBe(first);
+        expect(points[0]).not.toBe(points.at(-1));
     });
 });

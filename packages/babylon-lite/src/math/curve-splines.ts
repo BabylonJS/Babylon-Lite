@@ -3,6 +3,8 @@ import { crossVec3 } from "./cross-vec3.js";
 import { lengthVec3 } from "./length-vec3.js";
 import { normalizeVec3 } from "./normalize-vec3.js";
 
+const MAX_ARC_SAMPLES = 65536;
+
 function hermitePoint(p1: Vec3, t1: Vec3, p2: Vec3, t2: Vec3, amount: number): Vec3 {
     const amountSquared = amount * amount;
     const amountCubed = amountSquared * amount;
@@ -75,51 +77,58 @@ export function sampleCatmullRomSpline(points: readonly Vec3[], pointsPerSegment
 /** Samples the circular arc passing through three points with Babylon.js `Curve3.ArcThru3Points` semantics. */
 export function sampleArcThroughThreePoints(first: Vec3, second: Vec3, third: Vec3, steps = 32, closed = false, fullCircle = false): Vec3[] {
     const arc: Vec3[] = [];
-    const vec1 = subtract(second, first);
-    const vec2 = subtract(third, second);
-    const vec3 = subtract(first, third);
-    const zAxis = crossVec3(vec1, vec2);
-    const crossLength = lengthVec3(zAxis);
-    if (crossLength < 1e-8) {
+    if (!Number.isFinite(steps) || steps < 0 || (!fullCircle && steps === 0)) {
+        throw new RangeError("Arc steps must be finite and positive, except zero is allowed for full circles");
+    }
+
+    const firstToSecond = subtract(second, first);
+    const firstToThird = subtract(third, first);
+    const firstToSecondLengthSquared = dot(firstToSecond, firstToSecond);
+    const firstToThirdLengthSquared = dot(firstToThird, firstToThird);
+    const zAxis = crossVec3(firstToSecond, firstToThird);
+    const crossLengthSquared = dot(zAxis, zAxis);
+    if (crossLengthSquared <= Number.EPSILON * firstToSecondLengthSquared * firstToThirdLengthSquared) {
         return arc;
     }
 
-    const len1Squared = dot(vec1, vec1);
-    const len2Squared = dot(vec2, vec2);
-    const len3Squared = dot(vec3, vec3);
-    const crossLengthSquared = dot(zAxis, zAxis);
-    const radius = (0.5 * Math.sqrt(len1Squared) * Math.sqrt(len2Squared) * Math.sqrt(len3Squared)) / crossLength;
-    const a = (-0.5 * len2Squared * dot(vec1, vec3)) / crossLengthSquared;
-    const b = (-0.5 * len3Squared * dot(vec1, vec2)) / crossLengthSquared;
-    const c = (-0.5 * len1Squared * dot(vec2, vec3)) / crossLengthSquared;
+    const centerOffsetA = crossVec3(firstToThird, zAxis);
+    const centerOffsetB = crossVec3(zAxis, firstToSecond);
+    const centerScale = 0.5 / crossLengthSquared;
     const center = {
-        x: first.x * a + second.x * b + third.x * c,
-        y: first.y * a + second.y * b + third.y * c,
-        z: first.z * a + second.z * b + third.z * c,
+        x: first.x + (firstToSecondLengthSquared * centerOffsetA.x + firstToThirdLengthSquared * centerOffsetB.x) * centerScale,
+        y: first.y + (firstToSecondLengthSquared * centerOffsetA.y + firstToThirdLengthSquared * centerOffsetB.y) * centerScale,
+        z: first.z + (firstToSecondLengthSquared * centerOffsetA.z + firstToThirdLengthSquared * centerOffsetB.z) * centerScale,
     };
-    const xAxis = normalizeVec3(subtract(first, center));
+    const firstRadius = subtract(first, center);
+    const radius = lengthVec3(firstRadius);
+    const xAxis = normalizeVec3(firstRadius);
     const yAxis = normalizeVec3(crossVec3(zAxis, xAxis));
+    if (![center.x, center.y, center.z, radius, xAxis.x, xAxis.y, xAxis.z, yAxis.x, yAxis.y, yAxis.z].every(Number.isFinite)) {
+        throw new RangeError("Arc points must define finite circular geometry");
+    }
 
     if (fullCircle) {
-        arc.push({ ...first });
+        const sampleCount = steps > 0 ? Math.ceil(steps) + 1 : 1;
+        assertArcSampleCount(sampleCount);
+        arc.push(copyVec3(first));
         if (steps > 0) {
             const step = (2 * Math.PI) / steps;
             for (let index = 1; index < steps; index++) {
                 arc.push(pointOnCircle(center, xAxis, yAxis, radius, index * step));
             }
-            arc.push({ ...first });
+            arc.push(copyVec3(first));
         }
         return arc;
     }
 
+    const thirdRadius = subtract(third, center);
+    const targetAngle = positiveAngle(Math.atan2(dot(thirdRadius, yAxis), dot(thirdRadius, xAxis)));
     const step = 1 / steps;
-    let theta = 0;
-    let point: Vec3;
-    do {
-        point = pointOnCircle(center, xAxis, yAxis, radius, theta);
-        arc.push(point);
-        theta += step;
-    } while (!equalsWithEpsilon(point, third, radius * step * 1.1));
+    const generatedSampleCount = Math.ceil(targetAngle / step);
+    assertArcSampleCount(generatedSampleCount + 1 + Number(closed));
+    for (let index = 0; index < generatedSampleCount; index++) {
+        arc.push(pointOnCircle(center, xAxis, yAxis, radius, index * step));
+    }
     arc.push(third);
     if (closed) {
         arc.push(first);
@@ -145,6 +154,16 @@ function pointOnCircle(center: Vec3, xAxis: Vec3, yAxis: Vec3, radius: number, t
     };
 }
 
-function equalsWithEpsilon(a: Vec3, b: Vec3, epsilon: number): boolean {
-    return Math.abs(a.x - b.x) <= epsilon && Math.abs(a.y - b.y) <= epsilon && Math.abs(a.z - b.z) <= epsilon;
+function positiveAngle(angle: number): number {
+    return angle > 0 ? angle : angle + 2 * Math.PI;
+}
+
+function copyVec3(value: Vec3): Vec3 {
+    return { x: value.x, y: value.y, z: value.z };
+}
+
+function assertArcSampleCount(sampleCount: number): void {
+    if (!Number.isSafeInteger(sampleCount) || sampleCount > MAX_ARC_SAMPLES) {
+        throw new RangeError(`Arc sampling is limited to ${MAX_ARC_SAMPLES} points`);
+    }
 }

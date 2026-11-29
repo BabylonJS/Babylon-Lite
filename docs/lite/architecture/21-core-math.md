@@ -80,7 +80,7 @@ export function sampleCatmullRomSpline(points: readonly Vec3[], pointsPerSegment
 export function sampleArcThroughThreePoints(first: Vec3, second: Vec3, third: Vec3, steps?: number, closed?: boolean, fullCircle?: boolean): Vec3[];
 ```
 
-`sampleArcThroughThreePoints` mirrors Babylon.js `Curve3.ArcThru3Points`: collinear inputs return no points; partial arcs advance by `1 / steps` radians until they reach the third point within the radius-scaled tolerance; `closed` appends the original first point. Full circles use `steps` equal segments, begin and end with separate exact copies of `first`, return one point for zero steps, and retain a two-point closing path for positive fractional step counts below one.
+`sampleArcThroughThreePoints` mirrors Babylon.js `Curve3.ArcThru3Points`: collinear inputs return no points; partial arcs advance by `1 / steps` radians along the ordered sweep through the second point; `closed` appends the original first point. Full circles use equal segments for positive integer `steps`, begin and end with separate exact copies of `first`, and return one point for zero steps. Positive fractional values add samples at each whole-number index below `steps` and then close directly to `first`, so values below one retain a two-point closing path. Sampling is bounded to 65,536 points and rejects invalid or excessive resolutions.
 
 ### Vec3 Functions (`vec3.ts`)
 
