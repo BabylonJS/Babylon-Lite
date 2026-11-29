@@ -174,6 +174,7 @@ export function collectRoots(ctx: ExportContext, scene: SceneContext, animated: 
             }
             for (const child of childrenOf(node, extras, skipped)) {
                 roots.push({ node: child, convert: false, world: false });
+                ctx.sourceNodes.add(child);
             }
             continue;
         }
@@ -183,8 +184,8 @@ export function collectRoots(ctx: ExportContext, scene: SceneContext, animated: 
 }
 
 /** The glTF loader's conversion root: a geometry-free, matrix-free TransformNode at the origin with
- *  identity rotation and scaling (−1, 1, 1), not bound by any animation channel. Detected by shape
- *  only; inverts `createTransformNode("__root__", 0,0,0, 0,0,0,1, −1,1,1)`. */
+ *  identity rotation and original handedness scale, not bound by any animation channel. Detected
+ *  by load-time identity and retained transforms. */
 function isLoaderRoot(node: SceneNode, animated: ReadonlySet<object>): boolean {
     if (node._gltfScaffolding !== "root" || isMesh(node) || node._localMatrix || animated.has(node)) {
         return false;
@@ -256,9 +257,12 @@ function exportNode(ctx: ExportContext, sweep: NodeSweep, node: SceneNode, conve
     ctx.nodeIndex.set(node, index);
     ctx.nodeConvert.set(node, convert);
 
-    writeTransform(ctx, out, node, convert, sweep.animated.has(node), world ? node.worldMatrix : node._localMatrix);
-
     const children = childrenOf(node, sweep.extras, sweep.skipped);
+    if (ctx.sourceNodes.has(node)) {
+        for (const child of children) {
+            ctx.sourceNodes.add(child);
+        }
+    }
     let contributors: Mesh[];
     let rest: SceneNode[];
     if (isMesh(node)) {
@@ -277,6 +281,8 @@ function exportNode(ctx: ExportContext, sweep: NodeSweep, node: SceneNode, conve
             }
         }
     }
+    const animated = sweep.animated.has(node) || contributors.some((mesh) => !!mesh.morphTargets && ctx.morphAnimations.has(mesh.morphTargets));
+    writeTransform(ctx, out, node, convert, animated, world ? node.worldMatrix : node._localMatrix);
     if (contributors.length > 0) {
         writeMesh(ctx, out, node, contributors, convert);
     }
@@ -317,19 +323,19 @@ function canFold(ctx: ExportContext, mesh: Mesh, first: Mesh | undefined, sweep:
     if (ma.targets.length !== mb.targets.length) {
         return false;
     }
+    const aBindings = ctx.morphAnimations.get(ma);
+    const bBindings = ctx.morphAnimations.get(mb);
+    if ((aBindings?.size ?? 0) !== (bBindings?.size ?? 0)) {
+        return false;
+    }
+    for (const channel of aBindings ?? []) {
+        if (!bBindings?.has(channel)) {
+            return false;
+        }
+    }
     for (let i = 0; i < ma.weights.length; i++) {
         if (ma.weights[i] !== mb.weights[i]) {
             return false;
-        }
-        const aBindings = ctx.morphAnimations.get(ma);
-        const bBindings = ctx.morphAnimations.get(mb);
-        if ((aBindings?.size ?? 0) !== (bBindings?.size ?? 0)) {
-            return false;
-        }
-        for (const channel of aBindings ?? []) {
-            if (!bBindings?.has(channel)) {
-                return false;
-            }
         }
     }
     return true;

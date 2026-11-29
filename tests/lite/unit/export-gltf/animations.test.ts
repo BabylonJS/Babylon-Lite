@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { attach, createMesh, createScene, expectClose, exportAndParse, loaderRoot, readAccessor } from "./export-test-utils";
+import { attach, createMesh, createScene, expectClose, exportAndParse, loaderRoot, readAccessor, setParent } from "./export-test-utils";
 import { createTransformNode } from "../../../../packages/babylon-lite/src/scene/transform-node";
+import { createPointLight } from "../../../../packages/babylon-lite/src/light/point-light";
 import {
     INTERP_CUBICSPLINE,
     INTERP_LINEAR,
@@ -79,6 +80,28 @@ function morphMesh() {
 }
 
 describe("animations", () => {
+    it.each([false, true])("uses TRS for remapped morph owners while preserving foreign-parent placement (folded: %s)", async (folded) => {
+        const oldParent = createTransformNode("old");
+        const bound = attach(morphMesh(), oldParent);
+        const animation = group("weights", [{ target: oldParent, path: "weights" }], [{ input: [0], output: [0.25, 0.5] }]);
+        const light = createPointLight([2, 3, 4], 1);
+        if (folded) {
+            const holder = createTransformNode("new");
+            setParent(holder, light);
+            attach(bound, holder);
+        } else {
+            setParent(bound, light);
+        }
+        const glb = await exportAndParse(createScene({ meshes: [bound], lights: [light], animationGroups: [animation] }));
+        const channel = glb.json.animations[0].channels[0];
+        const owner = glb.json.nodes[channel.target.node];
+        expect(channel.target.path).toBe("weights");
+        expect(owner.matrix).toBeUndefined();
+        expectClose(owner.translation, [-2, 3, 4]);
+        expect(glb.json.meshes[owner.mesh].primitives[0].targets).toHaveLength(2);
+        expect(readAccessor(glb, glb.json.animations[0].samplers[0].output)).toEqual([0.25, 0.5]);
+    });
+
     it("follows retained weight bindings after reparenting and ignores new equal-count siblings", async () => {
         const oldParent = createTransformNode("old");
         const newParent = createTransformNode("new");

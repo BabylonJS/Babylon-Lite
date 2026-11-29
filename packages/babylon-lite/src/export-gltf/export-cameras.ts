@@ -46,10 +46,9 @@ export function exportCamera(ctx: ExportContext, scene: SceneContext, fixup: Sce
     // parent — in both cases only when that node exported through another seed.
     const candidate = fixup ? (fixup.parent as object | null) : (camera.parent ?? null);
     let parent: object | null = candidate && ctx.nodeIndex.has(candidate) ? candidate : null;
-    // In a converting pass the parent's glTF global basis has the sign of its Lite world determinant; a
-    // negative one (a loader root kept under an app node) would leave the camera's view undefined. Under a
-    // stripped loader root any mirror comes from the source glTF and is kept as it was.
-    if (parent && ctx.nodeConvert.get(parent) === true && mat4Determinant3((parent as SceneNode).worldMatrix) < 0) {
+    // Native parent frames keep their determinant in either build. Source-glTF frames under a
+    // stripped loader root retain their existing camera policy.
+    if (parent && !ctx.sourceNodes.has(parent) && mat4Determinant3((parent as SceneNode).worldMatrix) < 0) {
         ctx.warn("cameraParentMirror", (parent as SceneNode).name);
         parent = null;
     }
@@ -187,6 +186,9 @@ function projectionOf(ctx: ExportContext, scene: SceneContext, camera: Camera): 
     const bottom = ortho.bottom ?? -ortho.halfHeight;
     const xmag = (right - left) / 2;
     const ymag = (top - bottom) / 2;
+    if (!(xmag > 0 && ymag > 0 && Number.isFinite(xmag) && Number.isFinite(ymag))) {
+        throw new Error(`Camera "${name}" has non-positive or non-finite orthographic magnification; provide valid bounds and viewport dimensions.`);
+    }
     if (Math.abs(left + right) > EXPORT_EPSILON || Math.abs(top + bottom) > EXPORT_EPSILON) {
         ctx.warn("cameraOffCenter", name);
     }

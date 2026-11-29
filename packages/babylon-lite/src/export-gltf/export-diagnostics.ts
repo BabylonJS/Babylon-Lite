@@ -98,7 +98,7 @@ function formatWarning(warning: ExportWarning): string {
         case "cameraMirroredView":
             return `Camera "${warning[1]}" has a mirrored view under its parent; exporting it unmirrored.`;
         case "cameraMissingOrthoAspect":
-            return "Orthographic camera aspect is unavailable under a null engine; exporting xmag = ymag.";
+            return "Orthographic camera aspect is unavailable; using aspect 1 to resolve missing horizontal bounds.";
         case "cameraOffCenter":
             return `Orthographic camera "${warning[1]}" has off-center bounds; exporting a symmetric projection.`;
         case "unsupportedMaterialFamily":

@@ -178,6 +178,37 @@ describe("morph targets", () => {
 });
 
 describe("thin instances", () => {
+    it("captures at most one shear diagnostic per mesh while exporting every instance", async () => {
+        const { createExportContext } = await import("../../../../packages/babylon-lite/src/export-gltf/export-context");
+        const { writeInstancing } = await import("../../../../packages/babylon-lite/src/export-gltf/ext/export-ext-instancing");
+        const matrix = identity();
+        matrix[4] = 0.25;
+        const mesh = instanced({ matrices: new Float32Array([...matrix, ...matrix, ...identity()]), count: 3 });
+        const ctx = createExportContext(createScene().surface.engine, "test");
+        writeInstancing(ctx, {}, mesh, true);
+        expect(ctx.warnings).toEqual([["instanceShear", "inst"]]);
+        expect(ctx.buffers.accessors.every((accessor) => accessor.count === 3)).toBe(true);
+    });
+
+    it("does not misdiagnose high-precision instance translation as shear", async () => {
+        const [{ createExportContext }, { writeInstancing }, { _setHpmAllocator, _resetMatrixAllocatorForTests }, { allocateF64Mat4 }] = await Promise.all([
+            import("../../../../packages/babylon-lite/src/export-gltf/export-context"),
+            import("../../../../packages/babylon-lite/src/export-gltf/ext/export-ext-instancing"),
+            import("../../../../packages/babylon-lite/src/math/_matrix-allocator"),
+            import("../../../../packages/babylon-lite/src/math/_mat4-storage-f64"),
+        ]);
+        _setHpmAllocator(allocateF64Mat4);
+        try {
+            const matrix = new Float64Array(identity());
+            matrix[12] = 16777217;
+            const ctx = createExportContext(createScene().surface.engine, "test");
+            writeInstancing(ctx, {}, instanced({ matrices: matrix, count: 1 }), true);
+            expect(ctx.warnings).toEqual([]);
+        } finally {
+            _resetMatrixAllocatorForTests();
+        }
+    });
+
     it.each([false, true])("diagnoses sheared instance matrices instead of silently approximating (pass-through: %s)", async (passThrough) => {
         const matrix = identity();
         matrix[4] = 0.25;

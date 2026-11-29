@@ -8,6 +8,14 @@ import { enableOrthographicCamera } from "../../../../packages/babylon-lite/src/
 describe("camera", () => {
     const lookingAlongZ = () => createFreeCamera({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
 
+    it("rejects a collapsed orthographic span when an authored bound needs an unavailable viewport", async () => {
+        const camera = lookingAlongZ();
+        enableOrthographicCamera(camera, { halfHeight: 3, left: 3 });
+        const valid = await exportAndParse(createScene({ camera, canvas: { width: 800, height: 400 } }));
+        expect(valid.json.cameras[0].orthographic.xmag).toBe(1.5);
+        await expect(exportAndParse(createScene({ camera }))).rejects.toThrow(/orthographic.*magnification/);
+    });
+
     it.each([
         { far: 500, width: 800, height: 400, zfar: 500, aspectRatio: 2 },
         { far: 999999, width: 0, height: 400, zfar: 999999, aspectRatio: undefined },

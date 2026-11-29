@@ -4,6 +4,55 @@ import { bothBuilds, resetBuild, SRC } from "./right-handed-builds";
 afterEach(resetBuild);
 
 describe("right-handed exporter", () => {
+    it("world-places a camera under a native mirrored parent in both builds", async () => {
+        await bothBuilds(async (rightHanded) => {
+            const [utils, { createTransformNode }, { createFreeCamera }, { enableGltfCameras }] = await Promise.all([
+                import("./export-gltf/export-test-utils"),
+                import(`${SRC}scene/transform-node`),
+                import(`${SRC}camera/free-camera`),
+                import(`${SRC}loader-gltf/gltf-feature-camera`),
+            ]);
+            const parent = createTransformNode("mirror", 2, 3, 4, 0, 0, 0, 1, -1, 1, 1);
+            const mesh = utils.attach(utils.createMesh("mesh"), parent);
+            const camera = createFreeCamera({ x: 1, y: 2, z: 3 }, { x: 1, y: 2, z: rightHanded ? 2 : 4 });
+            utils.setParent(camera, parent);
+            const glb = await utils.exportAndParse(utils.createScene({ meshes: [mesh], camera }));
+            const cameraIndex = glb.json.nodes.findIndex((node: { camera?: number }) => node.camera === 0);
+            expect(glb.json.scenes[0].nodes).toContain(cameraIndex);
+            expect(glb.json.nodes.find((node: { name?: string }) => node.name === "mirror").mesh).toBeDefined();
+            utils.expectClose(glb.json.nodes[cameraIndex].translation, [rightHanded ? 1 : -1, 5, 7]);
+            utils.expectClose(utils.rotate(glb.json.nodes[cameraIndex].rotation ?? [0, 0, 0, 1], [0, 1, 0]), [0, 1, 0]);
+            expect(glb.warnings).toContain('Camera parent "mirror" has a mirrored glTF frame; exporting the camera as a scene root.');
+            enableGltfCameras();
+            expect((await utils.reloadUntexturedGlb(glb)).cameras).toHaveLength(1);
+        });
+    });
+
+    it("retains source-glTF mirrored parents in both builds", async () => {
+        await bothBuilds(async (rightHanded) => {
+            const [utils, { createTransformNode }, { createFreeCamera }] = await Promise.all([
+                import("./export-gltf/export-test-utils"),
+                import(`${SRC}scene/transform-node`),
+                import(`${SRC}camera/free-camera`),
+            ]);
+            const sign = rightHanded ? 1 : -1;
+            const root = createTransformNode("__root__", 0, 0, 0, 0, 0, 0, 1, sign, 1, 1);
+            root._gltfScaffolding = "root";
+            const parent = utils.attach(createTransformNode("source mirror", 0, 0, 0, 0, 0, 0, 1, -1, 1, 1), root);
+            const mesh = utils.attach(utils.createMesh("mesh"), parent);
+            const fixup = utils.attach(createTransformNode("fix", 0, 0, 0, 0, 0, 0, 1, sign, 1, 1), parent);
+            fixup._gltfScaffolding = "camera";
+            const camera = createFreeCamera({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
+            utils.setParent(camera, fixup);
+            const glb = await utils.exportAndParse(utils.createScene({ meshes: [mesh], camera }));
+            const owner = glb.json.nodes.find((node: { name?: string }) => node.name === "source mirror");
+            expect(owner.camera).toBe(0);
+            expect(owner.mesh).toBeDefined();
+            expect(owner.scale).toEqual([-1, 1, 1]);
+            expect(glb.warnings).not.toContain('Camera parent "source mirror" has a mirrored glTF frame; exporting the camera as a scene root.');
+        });
+    });
+
     it("keeps asymmetric geometry, animation, camera and light placement through both builds and reload", async () => {
         await bothBuilds(async (rightHanded) => {
             const [
