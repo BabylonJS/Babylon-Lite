@@ -35,16 +35,16 @@ export function cameraFixupOf(camera: Camera | null): SceneNode | null {
 }
 
 /** @internal Emit `cameras[0]` and the scene camera's node placement (synchronous, after the node sweep). */
-export function exportCamera(ctx: ExportContext, scene: SceneContext, fixup: SceneNode | null): void {
+export function exportCamera(ctx: ExportContext, scene: SceneContext, fixup: SceneNode | null, stripFixup: boolean): void {
     const camera = scene.camera as ParentedCamera | null;
     if (!camera) {
         return;
     }
     const cameraIndex = ctx.doc.cameras.push(projectionOf(ctx, scene, camera)) - 1;
 
-    // Placement parent: the fixup's parent when the camera sits under a fixup, else the camera's own
+    // Placement parent: the fixup's parent when that fixup is stripped, else the camera's own
     // parent — in both cases only when that node exported through another seed.
-    const candidate = fixup ? (fixup.parent as object | null) : (camera.parent ?? null);
+    const candidate = fixup && stripFixup ? (fixup.parent as object | null) : (camera.parent ?? null);
     let parent: object | null = candidate && ctx.nodeIndex.has(candidate) ? candidate : null;
     // Only source cameras keep the imported mirror policy. Removing an LH loader root reverses
     // the parent-frame determinant, including for native cameras attached to imported rigs.
@@ -66,7 +66,7 @@ export function exportCamera(ctx: ExportContext, scene: SceneContext, fixup: Sce
         }
     }
 
-    if (fixup && parent) {
+    if (fixup && stripFixup && parent) {
         if (isPristineFixup(fixup, camera)) {
             ctx.doc.nodes[ctx.nodeIndex.get(parent)!]!.camera = cameraIndex;
             ctx.nodeIndex.set(camera, ctx.nodeIndex.get(parent)!);

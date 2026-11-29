@@ -53,6 +53,57 @@ describe("right-handed exporter", () => {
         });
     });
 
+    it("keeps a loader camera under its animated rig when a parent-only mesh retains the fixup", async () => {
+        await bothBuilds(async (rightHanded) => {
+            const [utils, { createTransformNode }, { createFreeCamera }] = await Promise.all([
+                import("./export-gltf/export-test-utils"),
+                import(`${SRC}scene/transform-node`),
+                import(`${SRC}camera/free-camera`),
+            ]);
+            const sign = rightHanded ? 1 : -1;
+            const root = createTransformNode("__root__", 0, 0, 0, 0, 0, 0, 1, sign, 1, 1);
+            root._gltfScaffolding = "root";
+            const rig = utils.attach(createTransformNode("animated rig", 0, 0, 0, 0, 0, 0, 1, -1, 1, 1), root);
+            const fixup = utils.attach(createTransformNode("retained fixup", 0, 0, 0, 0, 0, 0, 1, sign, 1, 1), rig);
+            fixup._gltfScaffolding = "camera";
+            const mesh = utils.createMesh("mesh");
+            utils.setParent(mesh, fixup);
+            const camera = createFreeCamera({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
+            utils.setParent(camera, fixup);
+            const scene = utils.createScene({ meshes: [mesh], camera });
+            scene.animationGroups.push({
+                name: "move",
+                duration: 1,
+                isPlaying: false,
+                currentTime: 0,
+                speedRatio: 1,
+                loopAnimation: true,
+                weight: 1,
+                targetedAnimations: [{ target: rig, path: "translation" }],
+                _gltfMixer: [
+                    {
+                        name: "move",
+                        duration: 1,
+                        channels: [{ nodeIdx: 0, samplerIdx: 0, path: 0 }],
+                        samplers: [{ input: new Float32Array([0, 1]), output: new Float32Array([0, 0, 0, 2, 3, 4]), interpolation: 0 }],
+                    },
+                    [],
+                    [],
+                ],
+                _stopped: true,
+            });
+            const glb = await utils.exportAndParse(scene);
+            const cameraIndex = glb.json.nodes.findIndex((node: { camera?: number }) => node.camera === 0);
+            const fixupIndex = glb.json.nodes.findIndex((node: { name?: string }) => node.name === "retained fixup");
+            const rigIndex = glb.json.nodes.findIndex((node: { name?: string }) => node.name === "animated rig");
+            expect(glb.json.nodes[fixupIndex].mesh).toBeDefined();
+            expect(glb.json.nodes[fixupIndex].children).toContain(cameraIndex);
+            expect(glb.json.nodes[rigIndex].children).toContain(fixupIndex);
+            expect(glb.json.animations[0].channels[0].target).toEqual({ node: rigIndex, path: "translation" });
+            expect(glb.json.scenes[0].nodes).not.toContain(cameraIndex);
+        });
+    });
+
     it.each([
         [-1, false],
         [-1, true],

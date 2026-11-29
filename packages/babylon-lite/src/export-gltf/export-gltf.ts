@@ -47,7 +47,7 @@ export async function exportSceneAsGlb(scene: SceneContext): Promise<Blob> {
             ctx.doc.asset.extras = assetExtras;
         }
         exportNodeTrees(ctx, sweep);
-        exportCamera(ctx, scene, fixup && sweep.skipped.has(fixup) ? fixup : null);
+        exportCamera(ctx, scene, fixup, fixup !== null && sweep.skipped.has(fixup));
         exportLights(ctx, scene.lights);
         exportAnimations(ctx, scene.animationGroups);
 
