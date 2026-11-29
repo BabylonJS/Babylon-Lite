@@ -110,6 +110,7 @@ const feature: GltfFeature = {
             // Left-handed: the X mirror undoes the loader's root RH→LH mirror for the camera frame.
             // Right-handed: the root has no mirror and the free camera below is already glTF-oriented.
             const fixupNode = createTransformNode(`${name}_fixup`, 0, 0, 0, 0, 0, 0, 1, _rightHanded ? inverseScale : -inverseScale, inverseScale, inverseScale);
+            fixupNode._gltfScaffolding = "camera";
             // Unreachable nodes are baked once; reachable nodes retain live translation/rotation animation.
             fixupNode.parent = ctx._nodeMap?.[nodeIdx] ?? createSceneNodeFromMatrix(`${name}_bakedNode`, restWorld);
 

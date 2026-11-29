@@ -45,6 +45,8 @@ export interface SceneNode {
     _localMatrix?: Mat4;
     /** @internal Raw glTF matrices ignore TRS writes until `setParent` seeds an editable baseline. */
     _localMatrixLocked?: boolean;
+    /** @internal Load-time identity of synthetic glTF hierarchy scaffolding. */
+    _gltfScaffolding?: "root" | "camera";
     /** Self-visibility. Undefined/true = visible; `false` skips render + camera AABB.
      *
      *  Read-only: change it with `setMeshVisible(node, visible)`, which cascades the value to
