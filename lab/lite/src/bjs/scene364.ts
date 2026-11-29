@@ -3,7 +3,7 @@
 // (left handed, twice)"; reference image glTFSerializerNegativeWorldMatrix.png): four vertex-colored triangles
 // (CCW / CW winding, two under a negatively scaled + rotated parent) exported with GLTF2Export and reloaded
 // `iterations` times (default 1). The parity test uses `?iterations=2`.
-// The two right-handed tests are not ported (Babylon Lite has no right-handed scenes).
+// Scene 365 imports this fixture with the right-handed twin shim.
 import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
 import type { WebGPUEngine } from "@babylonjs/core/Engines/webgpuEngine";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
@@ -83,10 +83,11 @@ async function createScene(engine: WebGPUEngine, canvas: HTMLCanvasElement) {
     const scene = new Scene(engine);
     scene.useRightHandedSystem = useRightHandedSystem;
 
-    const camera = new ArcRotateCamera("Camera", -Math.PI / 2, Math.PI / 2, 4, new Vector3(0, 0.5, 0), scene);
+    const rightHandedSign = scene.useRightHandedSystem ? -1 : 1;
+    const camera = new ArcRotateCamera("Camera", (-Math.PI / 2) * rightHandedSign, Math.PI / 2, 4, new Vector3(0, 0.5, 0), scene);
     camera.attachControl(canvas, true);
 
-    new DirectionalLight("Light", new Vector3(0, 0, 1), scene);
+    new DirectionalLight("Light", new Vector3(0, 0, rightHandedSign), scene);
 
     createTriangle(scene, "CCW", -1, 1, 0, "CCW", false);
     createTriangle(scene, "CW", 1, 1, 0, "CW", false);

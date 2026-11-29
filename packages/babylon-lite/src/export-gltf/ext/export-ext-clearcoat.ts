@@ -13,10 +13,10 @@ export const clearcoatWriter: MaterialExtensionWriter = (ctx, material, out, uvS
     const name = materialLabel(material);
     const ior = cc.indexOfRefraction ?? 1.5;
     if (ior !== 1.5) {
-        ctx.warn(`Material "${name}" has a clearcoat index of refraction of ${ior}, which KHR_materials_clearcoat cannot represent; exporting it as 1.5.`);
+        ctx.warn("clearcoatIor", name, ior);
     }
     if (cc.useF0Remap !== false) {
-        ctx.warn(`Material "${name}" remaps F0 under its clearcoat, which KHR_materials_clearcoat cannot represent; exporting without the remap.`);
+        ctx.warn("clearcoatF0", name);
     }
     const payload: GltfJsonObject = {};
     const transform = hasTx(cc.texture) || hasTx(cc.roughnessTexture) || hasTx(cc.bumpTexture);

@@ -70,7 +70,7 @@ export function pbrUv1TexCoord(ctx: ExportContext, uvState: UvState, materialNam
 
 /** @internal Log the warning for a UV1-selected slot on a mesh whose second UV set does not export. */
 export function warnLostUv1(ctx: ExportContext, materialName: string): void {
-    ctx.warn(`Material "${materialName}" samples TEXCOORD_1 on a mesh whose second UV set is on the GPU only; exporting that mesh's material without its UV1 textures.`);
+    ctx.warn("missingUv1", materialName);
 }
 
 /** @internal Capture one PBR texture slot into `owner[req.key]`: storage row order, no channel
@@ -154,7 +154,7 @@ export function strengthExtra(strength: number): Readonly<Record<string, number>
 export function clampFactors(ctx: ExportContext, values: readonly number[], name: string): number[] {
     const out = values.map((v) => Math.min(Math.max(v, 0), 1));
     if (out.some((v, i) => v !== values[i])) {
-        ctx.warn(`Material "${name}" has factors outside [0, 1], which glTF cannot represent; exporting them clamped.`);
+        ctx.warn("clampedFactors", name);
     }
     return out;
 }

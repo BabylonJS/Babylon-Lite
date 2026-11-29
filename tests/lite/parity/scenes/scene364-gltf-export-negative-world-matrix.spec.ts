@@ -5,7 +5,7 @@
  * Playground: #KX53VK#88. Reference image: glTFSerializerNegativeWorldMatrix.png (errorRatio 1.1), shared by all variants.
  *
  * Also covers "left handed, once": its single export and reload is the first iteration here and compares to the same golden.
- * Not ported: the two right-handed tests ("right handed, once / twice"); Lite has no right-handed scenes.
+ * Scene 365 covers the right-handed variants against the same immutable golden.
  * Not reproduced one-to-one: Lite has no per-material sideOrientation, so the "CW" triangles keep their vertices and
  * get reversed indices. The page opts into `enableDeviceLostSceneRecovery` so loaded meshes keep their vertex colors
  * for the second export (see the page and docs/lite/architecture/60-gltf-exporter.md, Scope). The snippet's

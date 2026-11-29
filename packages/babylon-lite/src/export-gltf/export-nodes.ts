@@ -118,7 +118,7 @@ export function collectRoots(ctx: ExportContext, scene: SceneContext, animated: 
             if (path.has(parent)) {
                 // A cycle has no world matrix (computing it would recurse forever): export the cycle from
                 // this node with its local transform.
-                ctx.warn(`Node "${node.name}" is part of a parent cycle; exporting the cycle from this node.`);
+                ctx.warn("parentCycle", node.name);
                 cycleRoots.add(node);
                 return resolve(node);
             }
@@ -225,9 +225,7 @@ export function exportNodeTrees(ctx: ExportContext, sweep: NodeSweep): void {
         if (root.world && sweep.animated.has(root.node) && !ctx.nodeIndex.has(root.node)) {
             // Channel keys are local TRS and would replace a baked world transform, so an unnamed
             // anchor root carries the foreign parent's world transform instead.
-            ctx.warn(
-                `Node "${root.node.name}" is an animation target parented to a camera, light or other non-node object; exporting it under a scene-root node at the parent's current world transform.`
-            );
+            ctx.warn("animatedForeignParent", root.node.name);
             const anchor: GltfNode = {};
             ctx.doc.sceneNodes.push(ctx.doc.nodes.push(anchor) - 1);
             const parent = root.node.parent as { readonly worldMatrix: Mat4; readonly name?: string };
@@ -236,7 +234,7 @@ export function exportNodeTrees(ctx: ExportContext, sweep: NodeSweep): void {
             continue;
         }
         if (root.world) {
-            ctx.warn(`Node "${root.node.name}" is parented to a camera, light or other non-node object; exporting it as a scene root at its current world transform.`);
+            ctx.warn("foreignParent", root.node.name);
         }
         const index = exportNode(ctx, sweep, root.node, root.convert, root.world);
         if (index !== undefined) {
@@ -360,7 +358,7 @@ function writeTransform(ctx: ExportContext, out: GltfNode, node: SceneNode, conv
             return;
         }
         if (!decomposable) {
-            ctx.warn(`Node "${label}" has a sheared local transform, which glTF cannot represent; exporting the nearest TRS.`);
+            ctx.warn("nodeShear", label);
         }
         writeTrs(out, convert, d.translation, d.rotation, d.scale);
         return;

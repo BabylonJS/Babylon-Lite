@@ -6,6 +6,7 @@ import type { Material } from "../material/material.js";
 import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
 import { createBufferBuilder } from "./export-buffers.js";
 import type { BufferBuilder } from "./export-buffers.js";
+import type { ExportWarning } from "./export-diagnostics.js";
 import type { GltfAnimation, GltfAsset, GltfCamera, GltfImage, GltfJsonObject, GltfMaterial, GltfMesh, GltfNode, GltfTexture } from "./export-gltf-types.js";
 
 /** @internal The glTF document under construction. Every array starts empty; assembly writes only
@@ -138,8 +139,9 @@ export interface ExportContext {
     /** Vertex count → zero-filled TEXCOORD_0 accessor (for UV-less meshes with textured materials). */
     readonly zeroUvAccessors: Map<number, number>;
     readonly extensionsUsed: Set<string>;
-    /** Logs each distinct message once per call, as `[babylon-lite] glTF export: <message>`. */
-    warn(message: string): void;
+    readonly warnings: ExportWarning[];
+    /** Capture a warning's primitive arguments without loading its formatter. */
+    warn(...warning: ExportWarning): void;
 }
 
 /** @internal Per-call GPU objects shared by every decode blit (see `export-images.ts`). */
@@ -160,7 +162,7 @@ export type MaterialExtensionWriter = (ctx: ExportContext, material: PbrMaterial
 
 /** @internal Create the per-call context. */
 export function createExportContext(engine: EngineContext, generator: string): ExportContext {
-    const logged = new Set<string>();
+    const warnings: ExportWarning[] = [];
     return {
         engine,
         doc: {
@@ -192,11 +194,9 @@ export function createExportContext(engine: EngineContext, generator: string): E
         materialsUsingUv0: new Set(),
         zeroUvAccessors: new Map(),
         extensionsUsed: new Set(),
-        warn(message) {
-            if (!logged.has(message)) {
-                logged.add(message);
-                console.warn(`[babylon-lite] glTF export: ${message}`);
-            }
+        warnings,
+        warn(...warning) {
+            warnings.push(warning);
         },
     };
 }
@@ -217,7 +217,7 @@ export function snapshotExtras(ctx: ExportContext, extras: unknown, ownerName: s
         const text = JSON.stringify(extras);
         return text === undefined ? undefined : JSON.parse(text);
     } catch {
-        ctx.warn(`Extras of "${ownerName ?? ""}" are not JSON-serializable; exporting without them.`);
+        ctx.warn("extrasSerialization", ownerName ?? "");
         return undefined;
     }
 }

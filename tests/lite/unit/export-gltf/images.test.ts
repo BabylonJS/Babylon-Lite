@@ -23,6 +23,66 @@ function sceneWithTextures(device: GPUDevice | undefined, ...textures: Texture2D
 }
 
 describe("image readback", () => {
+    it.each([false, true])("reports captured warnings and drains rejected readbacks before failure (capture throws: %s)", async (captureThrows) => {
+        const { device, stats } = createFakeDevice({ failMap: true });
+        const material = createPbrMaterial({ name: "captured", ormTexture: createTexture(2, 2, PATTERN, { format: "rgba16float", usage: TEXTURE_BINDING }) });
+        const scene = createScene({ device, meshes: [createMesh("m", { material })] });
+        const captureError = new Error("camera capture failed");
+        if (captureThrows) {
+            Object.defineProperty(scene, "camera", {
+                get() {
+                    if (stats.buffersCreated > 0) {
+                        throw captureError;
+                    }
+                    return null;
+                },
+            });
+        }
+        const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const unhandled = vi.fn();
+        process.on("unhandledRejection", unhandled);
+        try {
+            const pending = exportSceneAsGlb(scene);
+            Object.assign(material, { name: "changed after capture" });
+            if (captureThrows) {
+                await expect(pending).rejects.toBe(captureError);
+            } else {
+                await expect(pending).rejects.toThrow("device lost");
+            }
+            expect(warned).toHaveBeenCalledExactlyOnceWith(
+                '[babylon-lite] glTF export: Texture for material "captured" has a floating-point format; exporting it clamped to 8 bits.'
+            );
+            expect(stats).toMatchObject({ buffersCreated: 1, buffersDestroyed: 1, texturesCreated: 1, texturesDestroyed: 1 });
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            expect(unhandled).not.toHaveBeenCalled();
+        } finally {
+            process.off("unhandledRejection", unhandled);
+            warned.mockRestore();
+        }
+    });
+
+    it.each([false, true])("surfaces a diagnostic-load failure without losing GPU failures (map fails: %s)", async (failMap) => {
+        const { device, stats } = createFakeDevice({ failMap });
+        const failure = new Error("diagnostics unavailable");
+        vi.doMock("../../../../packages/babylon-lite/src/export-gltf/export-diagnostics", () => {
+            throw failure;
+        });
+        try {
+            const pending = exportSceneAsGlb(sceneWithTextures(device, createTexture(2, 2, PATTERN, { format: "rgba16float", usage: TEXTURE_BINDING })));
+            if (failMap) {
+                await expect(pending).rejects.toMatchObject({
+                    errors: [expect.objectContaining({ message: "device lost" }), expect.objectContaining({ cause: failure })],
+                    cause: expect.objectContaining({ cause: failure }),
+                });
+            } else {
+                await expect(pending).rejects.toMatchObject({ cause: failure });
+            }
+            expect(stats).toMatchObject({ buffersCreated: 1, buffersDestroyed: 1, texturesCreated: 1, texturesDestroyed: 1 });
+        } finally {
+            vi.doUnmock("../../../../packages/babylon-lite/src/export-gltf/export-diagnostics");
+        }
+    });
+
     it.each([COPY_SRC, TEXTURE_BINDING])("rejects reported GPU errors even when staging mapping succeeds (usage %s)", async (usage) => {
         const { device, stats } = createFakeDevice();
         const scopes: GPUErrorFilter[] = [];

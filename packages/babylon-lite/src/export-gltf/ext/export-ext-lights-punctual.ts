@@ -49,17 +49,17 @@ function buildLightBlock(ctx: ExportContext, light: ExportableLight): GltfJsonOb
         let outer = light.angle / 2;
         if (outer > Math.PI / 2) {
             outer = Math.PI / 2;
-            ctx.warn(`Spot light "${light.name}" has a cone wider than KHR_lights_punctual allows; exporting a 180° cone.`);
+            ctx.warn("wideSpot", light.name);
         } else if (!(outer >= MIN_OUTER_CONE)) {
             outer = MIN_OUTER_CONE;
-            ctx.warn(`Spot light "${light.name}" has an empty cone; exporting the narrowest cone KHR_lights_punctual allows.`);
+            ctx.warn("emptySpot", light.name);
         }
         if (Math.abs(outer - DEFAULT_OUTER_CONE) > 1e-9) {
             spot.outerConeAngle = outer;
         }
         block.spot = spot;
         if (light.exponent !== 1) {
-            ctx.warn("Spot light exponent falloff is approximated by KHR_lights_punctual cone angles.");
+            ctx.warn("spotFalloff");
         }
     }
     return block;
@@ -73,11 +73,11 @@ export function exportLights(ctx: ExportContext, lights: readonly LightBase[]): 
     for (const base of lights) {
         const type = base.lightType;
         if (type === "hemispheric") {
-            ctx.warn("Hemispheric light is not representable in KHR_lights_punctual; skipping.");
+            ctx.warn("hemisphericLight");
             continue;
         }
         if (type !== "point" && type !== "directional" && type !== "spot") {
-            ctx.warn(`Light type "${type}" is not exported.`);
+            ctx.warn("unsupportedLight", type);
             continue;
         }
         const light = base as ExportableLight;

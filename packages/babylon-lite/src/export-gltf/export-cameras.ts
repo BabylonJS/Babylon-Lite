@@ -50,7 +50,7 @@ export function exportCamera(ctx: ExportContext, scene: SceneContext, fixup: Sce
     // negative one (a loader root kept under an app node) would leave the camera's view undefined. Under a
     // stripped loader root any mirror comes from the source glTF and is kept as it was.
     if (parent && ctx.nodeConvert.get(parent) === true && mat4Determinant3((parent as SceneNode).worldMatrix) < 0) {
-        ctx.warn(`Camera parent "${(parent as SceneNode).name}" has a mirrored glTF frame; exporting the camera as a scene root.`);
+        ctx.warn("cameraParentMirror", (parent as SceneNode).name);
         parent = null;
     }
     if (parent) {
@@ -58,7 +58,7 @@ export function exportCamera(ctx: ExportContext, scene: SceneContext, fixup: Sce
         const scale = [0, 4, 8].map((i) => Math.hypot(world[i]!, world[i + 1]!, world[i + 2]!));
         const mean = (scale[0]! + scale[1]! + scale[2]!) / 3;
         if (mean < 1e-8 || Math.max(...scale) - Math.min(...scale) > mean * 1e-4) {
-            ctx.warn(`Camera parent "${(parent as SceneNode).name}" has non-uniform or zero scale; exporting the camera as a scene root.`);
+            ctx.warn("cameraParentScale", (parent as SceneNode).name);
             parent = null;
         }
     }
@@ -70,7 +70,7 @@ export function exportCamera(ctx: ExportContext, scene: SceneContext, fixup: Sce
             ctx.nodeConvert.set(camera, ctx.nodeConvert.get(parent) === true);
             return;
         }
-        ctx.warn(`Camera fixup node "${fixup.name}" carries extra transform; exporting the camera as its own node.`);
+        ctx.warn("cameraFixupResidual", fixup.name);
     }
 
     let relative: Mat4 = camera.worldMatrix;
@@ -79,7 +79,7 @@ export function exportCamera(ctx: ExportContext, scene: SceneContext, fixup: Sce
         if (inverse) {
             relative = multiplyMat4(inverse, camera.worldMatrix);
         } else {
-            ctx.warn(`Camera parent "${(parent as { name?: string }).name ?? ""}" has a singular world matrix; exporting the camera as a scene root.`);
+            ctx.warn("cameraParentSingular", (parent as { name?: string }).name ?? "");
             parent = null;
         }
     }
@@ -95,7 +95,7 @@ export function exportCamera(ctx: ExportContext, scene: SceneContext, fixup: Sce
         if (mat4Determinant3(relative) < 0) {
             // A mirrored view would fold into −Y scale and flip the camera upside down; negating the X
             // column keeps its forward and up.
-            ctx.warn(`Camera "${camera.name ?? ""}" has a mirrored view under its parent; exporting it unmirrored.`);
+            ctx.warn("cameraMirroredView", camera.name ?? "");
             const m = Array.from(relative as ArrayLike<number>);
             m[0] = -m[0]!;
             m[1] = -m[1]!;
@@ -115,7 +115,7 @@ export function exportCamera(ctx: ExportContext, scene: SceneContext, fixup: Sce
         // `relative` is in the parent's right-handed frame. An unmirrored Lite view under the root
         // flip has det < 0; negating the third column turns it into a proper glTF camera frame.
         if (mat4Determinant3(relative) > 0) {
-            ctx.warn(`Camera "${camera.name ?? ""}" has a mirrored view under its parent; exporting it unmirrored.`);
+            ctx.warn("cameraMirroredView", camera.name ?? "");
         }
         const m = Array.from(relative as ArrayLike<number>);
         m[8] = -m[8]!;
@@ -178,7 +178,7 @@ function projectionOf(ctx: ExportContext, scene: SceneContext, camera: Camera): 
     out.type = "orthographic";
     const name = camera.name ?? "";
     if ((ortho.left === null || ortho.right === null) && aspect === undefined) {
-        ctx.warn("Orthographic camera aspect is unavailable under a null engine; exporting xmag = ymag.");
+        ctx.warn("cameraMissingOrthoAspect");
     }
     const halfWidth = ortho.halfHeight * (aspect ?? 1);
     const left = ortho.left ?? -halfWidth;
@@ -188,7 +188,7 @@ function projectionOf(ctx: ExportContext, scene: SceneContext, camera: Camera): 
     const xmag = (right - left) / 2;
     const ymag = (top - bottom) / 2;
     if (Math.abs(left + right) > EXPORT_EPSILON || Math.abs(top + bottom) > EXPORT_EPSILON) {
-        ctx.warn(`Orthographic camera "${name}" has off-center bounds; exporting a symmetric projection.`);
+        ctx.warn("cameraOffCenter", name);
     }
     out.orthographic = { xmag, ymag, znear: camera.nearPlane, zfar: camera.farPlane };
     return out;

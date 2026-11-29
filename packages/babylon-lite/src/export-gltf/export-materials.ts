@@ -22,7 +22,7 @@ export function exportMaterial(ctx: ExportContext, material: Material | null | u
     const source = getMaterialSource(material);
     const family = getMaterialFamily(source);
     if (family !== "pbr" && family !== "standard") {
-        ctx.warn(`Material "${source.name ?? ""}" of family "${family ?? "unknown"}" is not mapped to glTF; exporting the primitive without a material.`);
+        ctx.warn("unsupportedMaterialFamily", source.name ?? "", family ?? "unknown");
         return undefined;
     }
     // A material none of whose slots selects UV1 exports identically in every UV state.

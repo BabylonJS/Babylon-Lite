@@ -26,7 +26,7 @@ export function exportPrimitive(ctx: ExportContext, m: Mesh, convert: boolean): 
     }
     const positions = m._cpuPositions;
     if (!positions) {
-        ctx.warn(`Mesh "${m.name}" has no retained CPU geometry; exporting its node without a mesh.`);
+        ctx.warn("meshNoCpuGeometry", m.name);
         return null;
     }
     const count = Math.floor(positions.length / 3);
@@ -83,7 +83,7 @@ export function exportPrimitive(ctx: ExportContext, m: Mesh, convert: boolean): 
         warnGpuOnly(ctx, m, "vertex colors");
     }
     if (m.skeleton) {
-        ctx.warn(`Mesh "${m.name}" is skinned; skins are not exported, so it exports without skinning.`);
+        ctx.warn("skinnedMesh", m.name);
     }
 
     const primitive: GltfPrimitive = { attributes };
@@ -99,7 +99,7 @@ export function exportPrimitive(ctx: ExportContext, m: Mesh, convert: boolean): 
     let weights: number[] | undefined;
     if (morph && morph.targets.length > 0) {
         if (!morphTargetsFit(m)) {
-            ctx.warn(`Mesh "${m.name}" has morph targets whose length does not match its positions; exporting the mesh without them.`);
+            ctx.warn("morphLength", m.name);
         } else {
             // glTF requires a base attribute for every morphed one, so NORMAL deltas need NORMAL.
             const withNormals = attributes.NORMAL !== undefined;
@@ -168,12 +168,12 @@ function checkLength(ctx: ExportContext, m: Mesh, data: ArrayLike<number>, compo
     if (data.length === components * count) {
         return true;
     }
-    ctx.warn(`Mesh "${m.name}" has ${label} whose length does not match its positions; exporting the mesh without them.`);
+    ctx.warn("attributeLength", m.name, label);
     return false;
 }
 
 function warnGpuOnly(ctx: ExportContext, m: Mesh, label: string): void {
-    ctx.warn(`Mesh "${m.name}" has ${label} on the GPU only; exporting the mesh without them.`);
+    ctx.warn("gpuAttribute", m.name, label);
 }
 
 const ACCESSOR_TYPES: Readonly<Record<number, GltfAccessorType>> = { 2: "VEC2", 3: "VEC3", 4: "VEC4" };

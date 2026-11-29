@@ -145,7 +145,7 @@ export function exportAnimations(ctx: ExportContext, groups: readonly AnimationG
     const morphNodes = morphOwners(ctx);
     for (const group of groups) {
         if (!group._gltfMixer) {
-            ctx.warn(`Animation group "${group.name}" has no glTF-clip data; skipping.`);
+            ctx.warn("nonGltfAnimation", group.name);
             continue;
         }
         const clip = group._gltfMixer[0];
@@ -157,13 +157,13 @@ export function exportAnimations(ctx: ExportContext, groups: readonly AnimationG
         for (let i = 0; i < clip.channels.length; i++) {
             const channel = clip.channels[i]!;
             if (channel.path === PATH_POINTER) {
-                ctx.warn(`KHR_animation_pointer channel in "${group.name}" is skipped on export.`);
+                ctx.warn("pointerAnimation", group.name);
                 continue;
             }
             const target = group.targetedAnimations[i]?.target;
             const node = target === undefined ? undefined : ctx.nodeIndex.get(target);
             if (channel.path !== PATH_WEIGHTS && (target === undefined || node === undefined)) {
-                ctx.warn(`Animation channel target (node ${channel.nodeIdx}) is not in the exported scene; skipping channel.`);
+                ctx.warn("missingAnimationTarget", channel.nodeIdx);
                 continue;
             }
             const pathName = pathNameOf(channel.path);
@@ -173,7 +173,7 @@ export function exportAnimations(ctx: ExportContext, groups: readonly AnimationG
             }
             const owners = pathName === "weights" ? [...(morphNodes.get(channel) ?? [])] : [node!];
             if (owners.length === 0) {
-                ctx.warn(`Animation "${group.name}" animates morph weights on a node without morph targets; skipping channel.`);
+                ctx.warn("missingMorphOwner", group.name);
                 continue;
             }
             const cubic = clipSampler.interpolation === INTERP_CUBICSPLINE;
@@ -183,12 +183,12 @@ export function exportAnimations(ctx: ExportContext, groups: readonly AnimationG
                 const targetCount = pathName === "weights" ? morphTargetCount(ctx, owner) : 1;
                 // glTF needs at least one key and exactly (keys × values per key × 3 for splines) outputs.
                 if (keys === 0 || clipSampler.output.length !== keys * componentsOf(pathName) * targetCount * (cubic ? 3 : 1)) {
-                    ctx.warn(`Animation "${group.name}" has a sampler whose key and value counts do not match; skipping channel.`);
+                    ctx.warn("invalidAnimationSampler", group.name);
                     continue;
                 }
                 const useKey = `${owner}:${pathName}`;
                 if (used.has(useKey)) {
-                    ctx.warn(`Animation "${group.name}" targets node ${owner} ${pathName} more than once; keeping the first channel.`);
+                    ctx.warn("duplicateAnimationChannel", group.name, owner, pathName);
                     continue;
                 }
                 used.add(useKey);

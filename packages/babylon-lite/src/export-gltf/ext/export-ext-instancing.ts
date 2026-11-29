@@ -32,7 +32,7 @@ export function writeInstancing(ctx: ExportContext, node: GltfNode, mesh: Mesh, 
         const matrix = thin.matrices.subarray(i * 16, i * 16 + 16) as unknown as Mat4;
         const { translation: t, rotation: r, scale: s } = decomposeMat4(matrix);
         if (!nearlyEqual(composeMat4(t.x, t.y, t.z, r.x, r.y, r.z, r.w, s.x, s.y, s.z), matrix)) {
-            ctx.warn(`Mesh "${mesh.name}" has a sheared thin-instance transform, which glTF cannot represent; exporting the nearest TRS.`);
+            ctx.warn("instanceShear", mesh.name);
         }
         const q = convert ? convertRotation(r.x, r.y, r.z, r.w) : [r.x, r.y, r.z, r.w];
         translations.set([convert ? -t.x : t.x, t.y, t.z], i * 3);
@@ -65,7 +65,7 @@ export function writeInstancing(ctx: ExportContext, node: GltfNode, mesh: Mesh, 
             translucent ||= colors[i * 4 + 3]! < 1;
         }
         if (translucent) {
-            ctx.warn(`Instance color alpha of mesh "${mesh.name}" is not represented in _COLOR_0; exporting RGB.`);
+            ctx.warn("instanceColorAlpha", mesh.name);
         }
         attributes._COLOR_0 = addFloatAccessor(ctx, rgb, count, "VEC3");
     }

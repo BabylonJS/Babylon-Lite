@@ -31,7 +31,7 @@ export function exportStandardMaterial(ctx: ExportContext, m: StandardMaterialPr
         writeBaseColorFactor(ctx, pmr, [c[0]!, c[1]!, c[2]!, alpha], name);
         attachExtension(ctx, out, "KHR_materials_unlit", {});
         if (m._emissiveTexture) {
-            ctx.warn(`Material "${name}" is unlit with an emissive texture, which KHR_materials_unlit cannot represent; exporting it without the texture.`);
+            ctx.warn("unlitEmissive", name);
         }
     } else {
         // Babylon.js's Blinn-Phong → metallic-roughness approximation.
@@ -70,7 +70,7 @@ export function exportStandardMaterial(ctx: ExportContext, m: StandardMaterialPr
     // material alpha (times an opacity texture), so MASK is exact only for an opaque textured material.
     const cutoff = m.alphaCutOff ?? 0;
     if (m._opacityTexture) {
-        ctx.warn(`Standard material "${name}" uses a separate opacity map, which glTF does not support; omitting the opacity map.`);
+        ctx.warn("standardOpacity", name);
     }
     const blends = alpha < 1 || !!m._opacityTexture;
     if (cutoff > 0 && m.diffuseTexture && !blends) {
@@ -81,7 +81,7 @@ export function exportStandardMaterial(ctx: ExportContext, m: StandardMaterialPr
     } else if (blends) {
         out.alphaMode = "BLEND";
         if (cutoff > 0 && m.diffuseTexture) {
-            ctx.warn(`Material "${name}" both alpha-tests and blends, which glTF cannot represent; exporting it as BLEND.`);
+            ctx.warn("alphaTestAndBlend", name, "BLEND");
         }
     }
     if (m.backFaceCulling === false) {

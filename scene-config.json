@@ -3305,5 +3305,16 @@
         "description": "Babylon.js visualization test “GLTF Serializer with Negative World Matrix (left handed, twice)” (playground #KX53VK#88): Triangles of both windings, two under negatively scaled parents, exported and reloaded twice.",
         "tags": ["gltf", "export"],
         "skipPerf": true
+    },
+    {
+        "id": 365,
+        "slug": "scene365-rh-gltf-export-negative-world-matrix",
+        "name": "Scene 365 — glTF Export: Negative World Matrix (right-handed)",
+        "maxMad": 0.05,
+        "maxRawKB": 126.3,
+        "description": "Right-handed twin of scene 364: native vertex-colored triangles of both windings, including negatively scaled parents, exported and reloaded twice. The Babylon.js visualization variants share the same immutable reference image.",
+        "tags": ["gltf", "export", "right-handed"],
+        "rightHanded": true,
+        "skipPerf": true
     }
 ]

@@ -21,20 +21,20 @@ import {
 import type { EngineContext, Mesh, SceneContext, TransformNode } from "babylon-lite";
 
 const iterations = Number(new URLSearchParams(location.search).get("iterations") ?? "1");
+const canvas = document.getElementById("renderCanvas") as HTMLCanvasElement;
+const rightHandedSign = canvas.dataset.rightHanded === "true" ? -1 : 1;
 
 const colors = new Float32Array([1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1]);
-// Both Babylon.js triangles end up with the vertex normal (0, 0, -1) (ComputeNormals with the handedness switch the snippet passes).
-const normals = new Float32Array([0, 0, -1, 0, 0, -1, 0, 0, -1]);
+// The snippet's ComputeNormals switch produces -Z normals in LH and +Z in RH.
+const normals = new Float32Array([0, 0, -rightHandedSign, 0, 0, -rightHandedSign, 0, 0, -rightHandedSign]);
 const POSITIONS = {
     CCW: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
     CW: new Float32Array([0, 0, 0, 0, 1, 0, 1, 0, 0]),
 };
-// Lite has no per-material sideOrientation. Its triangles are front-facing when wound against their vertex normals
-// (the "CCW" array here); the "CW" array is wound with its normals (glTF style), so its index order is reversed to keep
-// the same vertices and the same visible face.
+// Lite has no per-material sideOrientation: wind against the vertex normals in either build.
 const INDICES = {
-    CCW: new Uint32Array([0, 1, 2]),
-    CW: new Uint32Array([0, 2, 1]),
+    CCW: new Uint32Array(rightHandedSign === 1 ? [0, 1, 2] : [0, 2, 1]),
+    CW: new Uint32Array(rightHandedSign === 1 ? [0, 2, 1] : [0, 1, 2]),
 };
 
 function createTriangle(engine: EngineContext, scene: SceneContext, name: string, x: number, y: number, z: number, winding: "CCW" | "CW", addInvertedParent: boolean): void {
@@ -62,14 +62,13 @@ async function exportThenImport(engine: EngineContext, scene: SceneContext): Pro
 }
 
 async function main(): Promise<void> {
-    const canvas = document.getElementById("renderCanvas") as HTMLCanvasElement;
     const engine = await createEngine(canvas);
     // Loaded meshes keep no CPU copy of their vertex colors unless this opt-in is active at load time; without it the second
     // export would drop them (Babylon.js keeps all vertex data).
     enableDeviceLostSceneRecovery(engine);
     const scene = createSceneContext(engine);
 
-    scene.camera = createArcRotateCamera(-Math.PI / 2, Math.PI / 2, 4, { x: 0, y: 0.5, z: 0 });
+    scene.camera = createArcRotateCamera((-Math.PI / 2) * rightHandedSign, Math.PI / 2, 4, { x: 0, y: 0.5, z: 0 });
 
     createTriangle(engine, scene, "CCW", -1, 1, 0, "CCW", false);
     createTriangle(engine, scene, "CW", 1, 1, 0, "CW", false);
@@ -81,7 +80,7 @@ async function main(): Promise<void> {
     }
 
     // The snippet exports with shouldExportNode excluding lights; Lite's exporter has no filter, so the light joins the scene after the round trips.
-    addToScene(scene, createDirectionalLight([0, 0, 1]));
+    addToScene(scene, createDirectionalLight([0, 0, rightHandedSign]));
 
     await registerScene(scene);
     await startEngine(engine);

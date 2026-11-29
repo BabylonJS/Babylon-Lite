@@ -34,41 +34,62 @@ import { exportLights } from "./ext/export-ext-lights-punctual.js";
  *  @returns A Blob holding the GLB file. */
 export async function exportSceneAsGlb(scene: SceneContext): Promise<Blob> {
     const ctx = createExportContext(scene.surface.engine, `Babylon Lite v${VERSION}`);
+    let blob: Blob | undefined;
+    let failure: { reason: unknown } | undefined;
+    try {
+        // 1. Capture (synchronous): read the scene, emit JSON and geometry, submit texture readbacks.
+        const animated = collectAnimatedNodes(scene.animationGroups);
+        captureMorphAnimations(ctx, scene.animationGroups);
+        const fixup = cameraFixupOf(scene.camera);
+        const sweep = collectRoots(ctx, scene, animated, fixup);
+        const assetExtras = snapshotExtras(ctx, sweep.assetExtras, "asset");
+        if (assetExtras !== undefined) {
+            ctx.doc.asset.extras = assetExtras;
+        }
+        exportNodeTrees(ctx, sweep);
+        exportCamera(ctx, scene, fixup && sweep.skipped.has(fixup) ? fixup : null);
+        exportLights(ctx, scene.lights);
+        exportAnimations(ctx, scene.animationGroups);
 
-    // 1. Capture (synchronous): read the scene, emit JSON and geometry, submit texture readbacks.
-    const animated = collectAnimatedNodes(scene.animationGroups);
-    captureMorphAnimations(ctx, scene.animationGroups);
-    const fixup = cameraFixupOf(scene.camera);
-    const sweep = collectRoots(ctx, scene, animated, fixup);
-    const assetExtras = snapshotExtras(ctx, sweep.assetExtras, "asset");
-    if (assetExtras !== undefined) {
-        ctx.doc.asset.extras = assetExtras;
+        // 2. Settle every readback, then throw the first failure in submission order.
+        await settleReadbacks(ctx);
+
+        // 3. Resolve (synchronous): factor folds, then texture slots, then dependent values.
+        resolveFolds(ctx);
+        resolveTextureSlots(ctx);
+        ctx.pixelCache.clear();
+        ctx.resolvedPixels.clear();
+        for (const callback of ctx.afterResolve) {
+            callback();
+        }
+        finalizeMaterials(ctx);
+
+        // 4. Encode images to PNG.
+        await encodeImages(ctx);
+
+        // 5. Assemble the GLB.
+        const bin = ctx.buffers.finalize();
+        const json = JSON.stringify(assembleDocument(ctx, bin.byteLength));
+        blob = new Blob(frameGlb(json, bin), { type: "model/gltf-binary" });
+    } catch (reason) {
+        failure = { reason };
+        await Promise.allSettled(ctx.pixelCache.values());
     }
-    exportNodeTrees(ctx, sweep);
-    exportCamera(ctx, scene, fixup && sweep.skipped.has(fixup) ? fixup : null);
-    exportLights(ctx, scene.lights);
-    exportAnimations(ctx, scene.animationGroups);
-
-    // 2. Settle every readback, then throw the first failure in submission order.
-    await settleReadbacks(ctx);
-
-    // 3. Resolve (synchronous): factor folds, then texture slots, then dependent values.
-    resolveFolds(ctx);
-    resolveTextureSlots(ctx);
-    ctx.pixelCache.clear();
-    ctx.resolvedPixels.clear();
-    for (const callback of ctx.afterResolve) {
-        callback();
+    try {
+        if (ctx.warnings.length > 0) {
+            const { emitExportWarnings } = await import("./export-diagnostics.js");
+            emitExportWarnings(ctx.warnings);
+        }
+    } catch (reason) {
+        if (failure) {
+            throw new AggregateError([failure.reason, reason], "glTF export failed and its diagnostics could not be reported", { cause: reason });
+        }
+        throw reason;
     }
-    finalizeMaterials(ctx);
-
-    // 4. Encode images to PNG.
-    await encodeImages(ctx);
-
-    // 5. Assemble the GLB.
-    const bin = ctx.buffers.finalize();
-    const json = JSON.stringify(assembleDocument(ctx, bin.byteLength));
-    return new Blob(frameGlb(json, bin), { type: "model/gltf-binary" });
+    if (failure) {
+        throw failure.reason;
+    }
+    return blob!;
 }
 
 /** Move settled readback pixels into `resolvedPixels`. A separate frame, so the settled results are

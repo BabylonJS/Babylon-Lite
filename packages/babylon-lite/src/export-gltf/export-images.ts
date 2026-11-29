@@ -47,19 +47,19 @@ export function textureReadIssue(ctx: ExportContext, tex: Texture2D): "engine" |
 export function checkTextureReadable(ctx: ExportContext, tex: Texture2D, materialName: string): boolean {
     const issue = textureReadIssue(ctx, tex);
     if (issue === "engine") {
-        ctx.warn(`Texture pixels for material "${materialName}" are not readable on this engine; exporting the material without that texture.`);
+        ctx.warn("textureUnreadable", materialName);
         return false;
     }
     if (issue === "dimension") {
-        ctx.warn(`Texture for material "${materialName}" is not a single-sampled 2D image; exporting the material without that texture.`);
+        ctx.warn("textureDimension", materialName);
         return false;
     }
     if (issue === "size") {
-        ctx.warn(`Texture for material "${materialName}" is too large to read back on this device; exporting the material without that texture.`);
+        ctx.warn("textureSize", materialName);
         return false;
     }
     if (tex.texture.format.endsWith("float")) {
-        ctx.warn(`Texture for material "${materialName}" has a floating-point format; exporting it clamped to 8 bits.`);
+        ctx.warn("textureFloat", materialName);
     }
     return true;
 }

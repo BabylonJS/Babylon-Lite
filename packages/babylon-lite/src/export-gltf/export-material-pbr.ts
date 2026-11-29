@@ -102,7 +102,7 @@ export function exportPbrMaterial(ctx: ExportContext, m: PbrMaterialProps, out: 
     const cutoff = m._alphaCutOff ?? 0;
     const alphaMode = cutoff > 0 ? "MASK" : m.alphaBlend === true || alpha < 1 ? "BLEND" : undefined;
     if (alphaMode === "MASK" && m.alphaBlend === true) {
-        ctx.warn(`Material "${name}" both alpha-tests and blends, which glTF cannot represent; exporting it as MASK.`);
+        ctx.warn("alphaTestAndBlend", name, "MASK");
     }
     const baseFactor = [f[0], f[1], f[2], f[3] * alpha];
     if (isOneByOne(m.baseColorTexture)) {
@@ -217,17 +217,17 @@ function writeMaterialExtensions(ctx: ExportContext, m: PbrMaterialProps, out: G
             continue;
         }
         if (alternative) {
-            ctx.warn(`Material "${name}" uses ${alternative}, which cannot be combined with KHR_materials_${extension}; omitting KHR_materials_${extension}.`);
+            ctx.warn("incompatibleMaterialExtension", name, alternative, extension);
         } else if (extension === "volume" && !volume) {
-            ctx.warn(`Material "${name}": KHR_materials_volume requires a transmission extension; omitting KHR_materials_volume.`);
+            ctx.warn("missingVolumeTransmission", name);
         } else if (extension === "dispersion" && !(volume && transmission)) {
-            ctx.warn(`Material "${name}": KHR_materials_dispersion requires KHR_materials_volume and KHR_materials_transmission; omitting KHR_materials_dispersion.`);
+            ctx.warn("missingDispersionTransmission", name);
         } else {
             writer(ctx, m, out, uvState);
         }
     }
     if (m._unlit === true && m.specGlossTexture) {
-        ctx.warn(`Material "${name}" uses both unlit and specular-glossiness; omitting KHR_materials_pbrSpecularGlossiness in favor of KHR_materials_unlit.`);
+        ctx.warn("unlitSpecGloss", name);
     } else {
         specGlossWriter(ctx, m, out, uvState);
     }
@@ -256,7 +256,7 @@ function recordFold(
     extra?: Pick<PendingFold, "opaque" | "fallbackSlots">
 ): void {
     if (textureReadIssue(ctx, texture) !== null) {
-        ctx.warn(`1×1 factor texture for material "${materialName}" is not readable on this engine; exporting its factors without the texture.`);
+        ctx.warn("factorTextureUnreadable", materialName);
         if (kind === "baseColor") {
             writeBaseColorFactor(ctx, owner, factor, materialName);
         } else {

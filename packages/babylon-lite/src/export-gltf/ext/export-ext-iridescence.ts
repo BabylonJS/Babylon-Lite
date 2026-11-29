@@ -12,9 +12,7 @@ export const iridescenceWriter: MaterialExtensionWriter = (ctx, material, out) =
     }
     // The loader samples these maps as sRGB, while glTF requires linear data.
     if (ir.texture || ir.thicknessTexture) {
-        ctx.warn(
-            `Material "${materialLabel(material)}" uses iridescence textures, which Lite cannot round-trip with glTF linear channels; exporting iridescence factors without the textures.`
-        );
+        ctx.warn("iridescenceTextures", materialLabel(material));
     }
     const payload: GltfJsonObject = {};
     setUnlessDefault(payload, "iridescenceFactor", ir.intensity ?? 1, 0);
