@@ -8,6 +8,7 @@ import type { MeshGroupBuilder, Renderable } from "../../../packages/babylon-lit
 import { addToScene, buildScene, type SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import { whenSceneBuildsComplete } from "../../../packages/babylon-lite/src/scene/scene-builds-complete";
 import { processMaterialSwaps } from "../../../packages/babylon-lite/src/scene/scene-material-swap";
+import { removeFromScene } from "../../../packages/babylon-lite/src/scene/scene-remove";
 
 // The runtime build chunk fails to load, e.g. a network error: its dynamic import rejects, so the
 // runtime-build hooks (`_runtimeBuilds`) are never installed.
@@ -46,6 +47,7 @@ async function makeBuiltScene(): Promise<SceneContext> {
         _materialSwapQueue: [],
         _renderableVersion: 0,
         _materialEpoch: 0,
+        _frameGraph: { _tasks: [] },
         _built: false,
     } as unknown as SceneContext;
     addToScene(scene, makeMesh(makeBuilder()));
@@ -60,26 +62,64 @@ function renderFrameCallbacks(scene: SceneContext): void {
     }
 }
 
+function makeThinMesh(): Mesh {
+    const mesh = makeMesh(makeBuilder());
+    setThinInstances(mesh, new Float32Array(16), 1);
+    return mesh;
+}
+
 describe("runtime build chunk that fails to load", () => {
     it("throws the failure from the next frame after a new material family was queued", async () => {
         const scene = await makeBuiltScene();
+        const callbacks = scene._beforeRender.length;
         addToScene(scene, makeMesh(makeBuilder()));
 
         await expect(whenSceneBuildsComplete(scene)).resolves.toBeUndefined();
         expect(scene._runtimeBuilds).toBeUndefined();
 
         expect(() => renderFrameCallbacks(scene)).toThrow(IMPORT_FAILURE);
-        // Thrown once, like a build failure reported through the runtime-build hooks.
+        // Thrown once, and the temporary callback has left the per-frame list.
+        expect(scene._beforeRender).toHaveLength(callbacks);
         expect(() => renderFrameCallbacks(scene)).not.toThrow();
     });
 
     it("throws the failure from the next frame for a thin-instance runtime build", async () => {
         const scene = await makeBuiltScene();
-        const mesh = makeMesh(makeBuilder());
-        setThinInstances(mesh, new Float32Array(16), 1);
-        scene._materialSwapQueue.push(mesh);
+        const callbacks = scene._beforeRender.length;
+        addToScene(scene, makeThinMesh());
         // The render loop's drain, which drops the promise.
         void processMaterialSwaps(scene);
+
+        await expect(whenSceneBuildsComplete(scene)).resolves.toBeUndefined();
+        expect(() => renderFrameCallbacks(scene)).toThrow(IMPORT_FAILURE);
+        expect(scene._beforeRender).toHaveLength(callbacks);
+    });
+
+    it.each([
+        ["a mesh of a new material family", () => makeMesh(makeBuilder())],
+        ["a thin-instanced mesh", makeThinMesh],
+    ])("does not report the failure for %s removed while the chunk was loading", async (_kind, createMesh) => {
+        const scene = await makeBuiltScene();
+        const callbacks = scene._beforeRender.length;
+        const mesh = createMesh();
+        addToScene(scene, mesh);
+        // The drain starts the import; the mesh is removed before its rejection lands.
+        void processMaterialSwaps(scene);
+        removeFromScene(scene, mesh);
+
+        await expect(whenSceneBuildsComplete(scene)).resolves.toBeUndefined();
+        expect(scene._beforeRender).toHaveLength(callbacks);
+        expect(() => renderFrameCallbacks(scene)).not.toThrow();
+    });
+
+    it("still reports the failure while another request of the same drain is live", async () => {
+        const scene = await makeBuiltScene();
+        const removed = makeMesh(makeBuilder());
+        const kept = makeMesh(makeBuilder());
+        addToScene(scene, removed);
+        addToScene(scene, kept);
+        void processMaterialSwaps(scene);
+        removeFromScene(scene, removed);
 
         await expect(whenSceneBuildsComplete(scene)).resolves.toBeUndefined();
         expect(() => renderFrameCallbacks(scene)).toThrow(IMPORT_FAILURE);

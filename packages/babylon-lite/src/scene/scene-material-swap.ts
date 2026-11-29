@@ -25,7 +25,8 @@ export function processMaterialSwaps(scene: SceneContext): Promise<void> | void 
         }
         const runtimeBuild = mesh._runtimeThinBuild;
         if (runtimeBuild) {
-            pending = runtimeBuild(scene, mesh, pending);
+            // Published at once for `whenSceneBuildsComplete`: a later mesh of this drain may throw synchronously.
+            pending = scene._swapDrain = runtimeBuild(scene, mesh, pending);
             continue;
         }
         // `mat` is non-null here (guarded above), so the group lookup needs no extra check. `group` is
@@ -90,9 +91,9 @@ export function processMaterialSwaps(scene: SceneContext): Promise<void> | void 
     }
     q.length = 0;
     // Asynchronous drains are recorded for `whenSceneBuildsComplete`: the runtime build module only tracks
-    // the builds once its dynamic import has landed.
+    // the builds once its dynamic import has landed. Thin-instance builds were published above.
     if (!firstBuilds) {
-        return pending && (scene._swapDrain = pending);
+        return pending;
     }
     // Dynamically imported (like `mesh/thin-instance.ts`) so scenes that never introduce a material
     // family at runtime keep `scene-runtime-mesh-build.ts` — and, transitively, `scene-rebuild.ts` —
@@ -102,24 +103,36 @@ export function processMaterialSwaps(scene: SceneContext): Promise<void> | void 
     return (scene._swapDrain = import("./scene-runtime-mesh-build.js").then(
         ({ C }) => C(scene, builds, pending),
         // The chunk itself failed to load. Route it the same way a build failure goes — the whole point of
-        // this path is that a mesh must never disappear silently.
-        (error: unknown) => _reportRuntimeBuildError(scene, error)
+        // this path is that a mesh must never disappear silently — while one of the requests is still live.
+        (error: unknown) => {
+            if (builds.some((entry) => _isRuntimeBuildLive(scene, Array.isArray(entry) ? entry[0] : entry))) {
+                _reportRuntimeBuildError(scene, error);
+            }
+        }
     ));
+}
+
+/** @internal Whether a runtime build request still needs reporting: the scene is alive, still owns the mesh, and
+ *  the mesh has not been queued again since the request's drain. A re-queued mesh (e.g. given another material)
+ *  has a newer request, which retries the build and reports its own failure. A failure of a dead request is not
+ *  reported, so removing a mesh while its build loads cannot stop the rest of the scene from rendering. */
+export function _isRuntimeBuildLive(scene: SceneContext, mesh: Mesh): boolean {
+    return !scene._z && scene.meshes.includes(mesh) && !scene._materialSwapQueue.includes(mesh);
 }
 
 /** @internal Throw a runtime-build failure from the next rendered frame. `_runtimeBuilds` is installed by the
  *  runtime build module, so it is missing when loading that module is what failed: the error is then thrown
- *  once by a before-render callback of its own. Shared with the thin-instance runtime build. */
+ *  once by a temporary before-render callback, which removes itself as it throws (the throw ends that frame's
+ *  callback loop, so the removal cannot skip another callback). Shared with the thin-instance runtime build. */
 export function _reportRuntimeBuildError(scene: SceneContext, error: unknown): void {
     if (scene._runtimeBuilds) {
         scene._runtimeBuilds._x(error);
         return;
     }
-    let raise = true;
-    scene._beforeRender.push(() => {
-        if (raise) {
-            raise = false;
-            throw error;
-        }
-    });
+    const callbacks = scene._beforeRender;
+    const raise = (): void => {
+        callbacks.splice(callbacks.indexOf(raise), 1);
+        throw error;
+    };
+    callbacks.push(raise);
 }

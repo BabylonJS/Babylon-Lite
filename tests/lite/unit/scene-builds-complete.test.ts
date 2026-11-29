@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import type { Material } from "../../../packages/babylon-lite/src/material/material";
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh";
+import { setThinInstances } from "../../../packages/babylon-lite/src/mesh/thin-instance";
 import type { MeshGroupBuilder, Renderable } from "../../../packages/babylon-lite/src/render/renderable";
 import { addToScene, buildScene, type SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import { whenSceneBuildsComplete } from "../../../packages/babylon-lite/src/scene/scene-builds-complete";
@@ -163,6 +164,26 @@ describe("whenSceneBuildsComplete", () => {
         processMaterialSwaps(scene);
         expect(scene._materialSwapQueue).toHaveLength(0);
         expect(rendered(scene, mesh)).toBe(true);
+    });
+
+    it("waits for a thin-instance build that the drain started before a later rebuild threw", async () => {
+        const { scene, mesh } = await makeSceneWithThrowingRebuild(Infinity);
+        const late = makeBuilder(true);
+        const thinMesh = makeMesh(late.builder);
+        setThinInstances(thinMesh, new Float32Array(16), 1);
+        addToScene(scene, thinMesh);
+        // Queue order: the thin-instance mesh starts its async build, then the mesh whose rebuild throws.
+        scene._materialSwapQueue.splice(0, scene._materialSwapQueue.length, thinMesh, mesh);
+
+        const done = vi.fn();
+        const waiting = whenSceneBuildsComplete(scene).then(done);
+        await vi.waitFor(() => expect(late.pendingBuilds()).toBe(1));
+        expect(done).not.toHaveBeenCalled();
+
+        late.releaseAll();
+        await waiting;
+        expect(rendered(scene, thinMesh)).toBe(true);
+        expect(() => scene._beforeRender.forEach((callback) => callback(0))).toThrow("rebuild failed");
     });
 
     it("keeps a mesh whose rebuild throws queued, so a failing retry throws again", async () => {

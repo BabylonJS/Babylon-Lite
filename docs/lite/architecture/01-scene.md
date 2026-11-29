@@ -286,8 +286,9 @@ is left:
 
 `processMaterialSwaps` records `_swapDrain` whenever a drain starts asynchronous work (runtime mesh or
 thin-instance builds). That covers the dynamic import of `scene-runtime-mesh-build.ts`, during which
-`_runtimeBuilds` does not track the builds yet and may not exist. A disposed scene (`_z`) or a scene not
-yet registered resolves immediately.
+`_runtimeBuilds` does not track the builds yet and may not exist. A thin-instance build is published the
+moment it starts, so a later mesh of the same drain that throws synchronously cannot hide it from the
+waiter. A disposed scene (`_z`) or a scene not yet registered resolves immediately.
 
 **Errors never reject the promise; they are thrown from the next rendered frame**, as with continuous
 rendering:
@@ -295,7 +296,13 @@ rendering:
 - A failed runtime build goes through `_runtimeBuilds._x()`, rethrown by its before-render hook.
 - A failed load of `scene-runtime-mesh-build.ts` itself (the drain's import, or the thin-instance runtime
   build's) has no `_runtimeBuilds` to report to. `_reportRuntimeBuildError` (`scene-material-swap.ts`) then
-  installs a before-render callback that throws the error once; with hooks present it uses `_x()`.
+  installs a temporary before-render callback that removes itself as it throws the error (the throw ends
+  that frame's callback loop, so the removal skips no other callback); with hooks present it uses `_x()`.
+  The failure is reported only while a request is still live (`_isRuntimeBuildLive`: the scene is not
+  disposed, still owns the mesh, and the mesh has not been queued again since the drain). A re-queued mesh
+  (e.g. given another material) has a newer request, which retries the build and reports its own failure.
+  For a drain batch, one live request is enough. Removing a mesh while its build loads therefore cannot
+  stop the rest of the scene from rendering.
 - A rebuild that throws synchronously while the helper drains the queue stops its draining (draining again
   would only repeat the error). The caught error is passed to `_reportRuntimeBuildError`, so the next frame
   throws it once from its before-render callbacks. The queue still holds the meshes, and that frame's drain
