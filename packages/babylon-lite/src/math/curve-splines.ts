@@ -93,15 +93,15 @@ export function sampleArcThroughThreePoints(first: Vec3, second: Vec3, third: Ve
     const centerOffsetA = crossVec3(firstToThird, zAxis);
     const centerOffsetB = crossVec3(zAxis, firstToSecond);
     const centerScale = 0.5 / crossLengthSquared;
-    const center = {
-        x: first.x + (firstToSecondLengthSquared * centerOffsetA.x + firstToThirdLengthSquared * centerOffsetB.x) * centerScale,
-        y: first.y + (firstToSecondLengthSquared * centerOffsetA.y + firstToThirdLengthSquared * centerOffsetB.y) * centerScale,
-        z: first.z + (firstToSecondLengthSquared * centerOffsetA.z + firstToThirdLengthSquared * centerOffsetB.z) * centerScale,
+    const centerOffset = {
+        x: (firstToSecondLengthSquared * centerOffsetA.x + firstToThirdLengthSquared * centerOffsetB.x) * centerScale,
+        y: (firstToSecondLengthSquared * centerOffsetA.y + firstToThirdLengthSquared * centerOffsetB.y) * centerScale,
+        z: (firstToSecondLengthSquared * centerOffsetA.z + firstToThirdLengthSquared * centerOffsetB.z) * centerScale,
     };
-    const firstRadius = subtract(first, center);
+    const firstRadius = scale(centerOffset, -1);
     const radius = lengthVec3(firstRadius);
     const normalLength = Math.sqrt(crossLengthSquared);
-    if (![center.x, center.y, center.z, radius, normalLength].every(Number.isFinite) || radius <= 0 || normalLength <= 0) {
+    if (![centerOffset.x, centerOffset.y, centerOffset.z, radius, normalLength].every(Number.isFinite) || radius <= 0 || normalLength <= 0) {
         throw new RangeError("Arc points must define finite circular geometry");
     }
     const xAxis = scale(firstRadius, 1 / radius);
@@ -118,21 +118,21 @@ export function sampleArcThroughThreePoints(first: Vec3, second: Vec3, third: Ve
         if (steps > 0) {
             const step = (2 * Math.PI) / steps;
             for (let index = 1; index < steps; index++) {
-                arc.push(pointOnCircle(center, xAxis, yAxis, radius, index * step));
+                arc.push(pointOnCircle(first, centerOffset, xAxis, yAxis, radius, index * step));
             }
             arc.push(copyVec3(first));
         }
         return arc;
     }
 
-    const thirdRadius = subtract(third, center);
+    const thirdRadius = subtract(firstToThird, centerOffset);
     const targetAngle = positiveAngle(Math.atan2(dot(thirdRadius, yAxis), dot(thirdRadius, xAxis)));
     const step = 1 / steps;
     const generatedSampleCount = Math.ceil(targetAngle / step);
     assertArcSampleCount(Math.max(1, generatedSampleCount) + 1 + Number(closed));
     arc.push(copyVec3(first));
     for (let index = 1; index < generatedSampleCount; index++) {
-        arc.push(pointOnCircle(center, xAxis, yAxis, radius, index * step));
+        arc.push(pointOnCircle(first, centerOffset, xAxis, yAxis, radius, index * step));
     }
     arc.push(third);
     if (closed) {
@@ -153,13 +153,13 @@ function scale(value: Vec3, factor: number): Vec3 {
     return { x: value.x * factor, y: value.y * factor, z: value.z * factor };
 }
 
-function pointOnCircle(center: Vec3, xAxis: Vec3, yAxis: Vec3, radius: number, theta: number): Vec3 {
+function pointOnCircle(origin: Vec3, centerOffset: Vec3, xAxis: Vec3, yAxis: Vec3, radius: number, theta: number): Vec3 {
     const xScale = radius * Math.cos(theta);
     const yScale = radius * Math.sin(theta);
     return {
-        x: center.x + xAxis.x * xScale + yAxis.x * yScale,
-        y: center.y + xAxis.y * xScale + yAxis.y * yScale,
-        z: center.z + xAxis.z * xScale + yAxis.z * yScale,
+        x: origin.x + (centerOffset.x + xAxis.x * xScale + yAxis.x * yScale),
+        y: origin.y + (centerOffset.y + xAxis.y * xScale + yAxis.y * yScale),
+        z: origin.z + (centerOffset.z + xAxis.z * xScale + yAxis.z * yScale),
     };
 }
 

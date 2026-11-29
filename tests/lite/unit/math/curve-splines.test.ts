@@ -145,6 +145,15 @@ describe("curve spline sampling", () => {
         expect(translated.flatMap((value) => [value.x, value.y, value.z]).every(Number.isFinite)).toBe(true);
     });
 
+    it("keeps interior samples distinct for a far-translated tilted circle", () => {
+        const offset = 3 * 2 ** 51;
+        const first = { x: offset, y: offset, z: offset };
+        const points = sampleArcThroughThreePoints(first, { x: offset + 1, y: offset + 1, z: offset }, { x: offset + 1, y: offset, z: offset + 1 }, 7, false, true);
+
+        expect(points).toHaveLength(8);
+        expect(points[1]).not.toEqual(first);
+    });
+
     it("copies accessor-backed coordinates at both full-circle endpoints", () => {
         const first = new ObservableVec3(1, 0, 0, () => undefined);
         const points = sampleArcThroughThreePoints(first, { x: 0, y: 1, z: 0 }, { x: -1, y: 0, z: 0 }, 4, false, true);
