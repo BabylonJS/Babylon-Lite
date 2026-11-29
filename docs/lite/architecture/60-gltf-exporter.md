@@ -207,8 +207,8 @@ export interface ExportContext {
     readonly nodeIndex: Map<object, number>;
     /** Same keys: whether the glTF node holds converted (left-handed source) data or pass-through right-handed data. */
     readonly nodeConvert: Map<object, boolean>;
-    /** Objects in a source-glTF frame beneath a stripped loader root, independent of build handedness. */
-    readonly sourceNodes: Set<object>;
+    /** Whether the active camera's candidate parent is beneath a stripped loader root. */
+    cameraParentInSourceFrame: boolean;
     /** Runtime morph-data identity → channels retained by the loader's morph bindings. */
     readonly morphAnimations: Map<MorphTargetData, Set<AnimationChannel>>;
     /** Source material (after getMaterialSource) → glTF material index, per mesh UV state. */
@@ -454,11 +454,15 @@ interface ExportRoot {
     readonly node: SceneNode;
     /** Converting (Lite left-handed data) or pass-through (right-handed data under a stripped loader root). */
     readonly convert: boolean;
+    /** Beneath a stripped loader root, independent of build handedness. */
+    readonly sourceFrame: boolean;
     /** The root has a parent that does not export (a camera, a light or another world-matrix provider); it exports at its current world transform. */
     readonly world: boolean;
 }
 interface NodeSweep {
     readonly roots: readonly ExportRoot[];
+    /** The active camera's candidate parent, accounting for whether its fixup is skipped. */
+    readonly cameraParent: object | null;
     /** Parent → children linked only through `child.parent` (missing from `parent.children`). */
     readonly extras: ReadonlyMap<object, readonly SceneNode[]>;
     /** Nodes bound by a glTF-clip node channel; they must export TRS, never `matrix`. */
@@ -492,7 +496,7 @@ Helper predicates: `isLight(o)` (`"lightType" in o`), `isCamera(o)` (`"nearPlane
         - position and rotation match the original zero/identity within `1e-9`; scale matches `(−1,1,1)` in the left-handed build or `(1,1,1)` in the right-handed build;
         - no `_gltfMixer` channel binds it (it is not in `animated`).
 
-        A matching root is **stripped**, and its children export in the **pass-through** state. These children and their descendants, including folded meshes, are recorded in `ctx.sourceNodes`. This source-frame provenance is separate from `nodeConvert`: native RH nodes also have `convert: false` but do not belong to a stripped loader root. Stripping inverts `createTransformNode("__root__", 0,0,0, 0,0,0,1, −1,1,1)` in `load-gltf.ts`. The stripped root's `metadata.gltf.extras` (the loader's home for `asset.extras`) becomes `asset.extras`; when several stripped roots carry extras, the first in root order wins.
+        A matching root is **stripped**, and its children export in the **pass-through** state. `ExportRoot.sourceFrame` is true for these roots and false for ordinary roots. The walk carries this flag through descendants and records it only when the active camera's candidate parent is mapped, including a folded mesh alias, in `ctx.cameraParentInSourceFrame`. There is no descendant membership set. This provenance is separate from `nodeConvert`: native RH nodes also have `convert: false` but do not belong to a stripped loader root. Stripping inverts `createTransformNode("__root__", 0,0,0, 0,0,0,1, −1,1,1)` in `load-gltf.ts`. The stripped root's `metadata.gltf.extras` (the loader's home for `asset.extras`) becomes `asset.extras`; when several stripped roots carry extras, the first in root order wins.
 
     - **Every other root** converts only in the left-handed build. An ordinary node is never stripped by shape. A modified or parented loader root exports as an ordinary node.
 3. **Export.** Each root exports depth-first. Root node indices concatenate into `scenes[0].nodes`.
@@ -553,7 +557,7 @@ Depth-first per root. For each `SceneNode`:
 1. **Dedup.** `nodeIndex` maps each exported object to one glTF node. A node that is reached again is not linked under a second parent (see Root collection).
 2. **Create.** Set `node.name` from `name` when it is non-empty. The loader's synthetic names (`node_<i>`, `gltf_mesh_<i>`) cannot be told apart from authored ones and export as names. Set `node.extras` from `metadata.gltf.extras` when present; this inverts the loader's extras promotion (`gltf-feature-extras.ts`). Extras are snapshotted through a JSON round trip at capture, so later writes cannot reach the output. A value that is not JSON-serializable is dropped with `Extras of "<name>" are not JSON-serializable; exporting without them.` Node members are written in the order: `name`, transform, `mesh`, `extensions`, `extras`, `children`. A `camera` reference (camera collapse) and a collapsed light's `extensions` are attached after the node was created, so they follow `children`.
 3. **Transform.** Let `M` be the node's `_localMatrix` when set (see `scene-node.ts`: either a glTF `matrix` node, or the exact matrix `setParent` keeps, which can carry shear that TRS cannot represent). For a world-placed root (`world: true`), `M` is the node's `worldMatrix` instead; an animated one is anchored instead (see Root collection) and keeps its local `M`.
-    Choose mesh contributors before writing the transform. A node also requires TRS when any contributor has a retained morph-channel binding, including a primitive reparented away from its original channel target or folded into a new holder. Weight-only recipients keep their current world placement when foreign-parented; weight animation does not replace translation, rotation or scale.
+   Choose mesh contributors before writing the transform. A node also requires TRS when any contributor has a retained morph-channel binding, including a primitive reparented away from its original channel target or folded into a new holder. Weight-only recipients keep their current world placement when foreign-parented; weight animation does not replace translation, rotation or scale.
     - When `M` exists and is TRS-decomposable (recomposing `decomposeMat4(M)` is ≈ `M`) and the node is not an animation-channel target: emit `node.matrix` (`C·M·C` in converting passes, verbatim in pass-through), omitted when within 1e-9 of identity.
     - When `M` exists and the node is an animation-channel target, glTF forbids `matrix`: emit the TRS of `decomposeMat4(M)`, converted per the policy.
     - When `M` is not TRS-decomposable, glTF-Validator rejects it (`NODE_MATRIX_NON_TRS`): emit the same TRS and log `Node "<name>" has a sheared local transform, which glTF cannot represent; exporting the nearest TRS.`
@@ -966,7 +970,7 @@ The exporter submits readbacks during capture, one per distinct `GPUTexture`, at
 
 - `F.parent`, when the camera has a fixup and that parent exported through another seed (it is in `nodeIndex`); otherwise none;
 - `camera.parent` when it has no fixup and that parent exported (is in `nodeIndex`); otherwise none. A camera whose parent is foreign or unexported therefore exports as a parentless camera.
-- none, when `P` is outside `ctx.sourceNodes` and `mat4Determinant3(world(P)) < 0`. Outside a stripped loader root, the world determinant matches the exported parent-frame determinant in both builds, including native RH nodes. glTF leaves a camera's view undefined under this mirrored frame, so the exporter logs `Camera parent "<name>" has a mirrored glTF frame; exporting the camera as a scene root.` and drops `P`. Source-glTF parents beneath a stripped loader root retain the existing mirror policy, keeping pristine round trips unchanged. `nodeConvert` controls coordinate conversion, not this provenance decision.
+- none, when the exported parent frame has a negative determinant, except for a recognized loader camera fixup beneath a stripped loader root. The determinant is `mat4Determinant3(world(P))`, negated in LH when `ctx.cameraParentInSourceFrame` is true to account for the removed root mirror. A native camera attached to an imported rig still uses this fallback; only a recognized source camera retains the existing mirror policy. glTF leaves a camera's view undefined under a mirrored frame, so the exporter logs `Camera parent "<name>" has a mirrored glTF frame; exporting the camera as a scene root.` and drops `P`. `nodeConvert` controls coordinate conversion, not this provenance decision.
 - none, when accumulated column lengths have mean below `1e-8` or a range above `mean × 1e-4`, matching the camera importer's non-zero uniform-scale requirement. A diagnostic identifies the parent and the camera exports at its current world position and orientation.
 
 - **Pristine collapse.** When `F` exists, `P` exists, `F` has `position ≈ (0,0,0)` and `rotationQuaternion ≈ identity`, and the camera's transform relative to `F` (`world(F)⁻¹ · worldMatrix`) is ≈ the 180° yaw that `createFreeCamera((0,0,0), (0,0,−1))` leaves (rotation `diag(−1, 1, −1)`, zero translation): `node.camera` is written onto `P`'s exported node, with no other change to that node. The camera is recorded in `nodeIndex` and `nodeConvert` against that node. This is the exact inverse of the import, so pristine round trips are stable.
@@ -974,7 +978,7 @@ The exporter submits readbacks during capture, one per distinct `GPUTexture`, at
 
 - **Own node.** Otherwise the camera becomes its own node, as a child of `P`'s exported node, or as a scene root when there is no `P`. Let `R = multiplyMat4(invertMat4(world(P)), camera.worldMatrix)`, or `camera.worldMatrix` with no `P`. `world(P)` is `P.worldMatrix`, a lazy getter that is valid before `registerScene`. A singular `world(P)` logs `Camera parent "<name>" has a singular world matrix; exporting the camera as a scene root.` and drops `P`. The node has `name` (the camera's, when non-empty), then `rotation` and `translation` (each omitted at identity or within 1e-9 of zero), then `camera`. Camera nodes never emit `scale`. The pass kind is `P`'s (`nodeConvert`), or converting with no `P`.
     - **Converting `P`, or no `P`.** When `det(R) < 0` (a mirrored Lite view, for example under a dropped mirrored parent), the exporter logs `Camera "<name>" has a mirrored view under its parent; exporting it unmirrored.` and negates `R`'s first column, which keeps the camera's forward and up. `(t, q, s) = decomposeMat4(R)`. Emit `translation = (−t.x, t.y, t.z)` and `rotation = Rotate180Y(convert(q))`, where `convert` is the static quaternion rule. Lite cameras look along local +Z; glTF cameras look along −Z.
-    - **Pass-through `P`.** Here `R` is expressed in `P`'s right-handed frame. `world(P)` includes the root flip (`det < 0`), while a camera that renders unmirrored in Lite has `det(camera.worldMatrix) > 0`, so `det(R) < 0`. Let `M` be `R` with its third column negated (`R · diag(1,1,−1)`). `(t, q, s) = decomposeMat4(M)`; emit `translation = t` and `rotation = q`, verbatim. When `det(R) > 0`, the camera's Lite view is mirrored relative to its parent, which glTF cannot represent: the exporter logs `Camera "<name>" has a mirrored view under its parent; exporting it unmirrored.` and emits the same decomposition (`decomposeMat4` folds the mirror into scale, which is dropped). For the pristine shape, `R = diag(a, a, −a)` gives `M = a·I`: identity rotation, zero translation, matching the collapse.
+    - **Pass-through `P` in LH.** Here `R` is expressed in `P`'s right-handed frame. A source camera's fixup normally leaves `det(R) < 0`. When `det(R) > 0`, as for a native camera attached directly to an imported rig, log `Camera "<name>" has a mirrored view under its parent; exporting it unmirrored.` and negate `R`'s first column, preserving forward and up. Then negate its third column to form a proper glTF camera frame. `(t, q, s) = decomposeMat4(M)`; emit `translation = t` and `rotation = q`, verbatim. For the pristine shape, `R = diag(a, a, −a)` gives `M = a·I`: identity rotation, zero translation, matching the collapse.
 
 Pristine authored fixup position and rotation use `1e-9`; its derived camera-relative matrix uses `1e-6` for float arithmetic. The expected local camera matrix is `diag(−1,1,−1)` in LH and identity in RH. Right-handed own-node placement decomposes the relative matrix directly, without X conversion or a 180-degree forward correction. A negative relative determinant negates its X column with the mirrored-view diagnostic to keep forward and up.
 
@@ -985,7 +989,7 @@ Pristine authored fixup position and rotation use `1e-9`; its derived camera-rel
 | `camera.ortho` unset | `type: "perspective"` with `yfov`, `znear` and optional `zfar`/`aspectRatio`. Write `zfar` when finite, above `nearPlane`, and not exactly the loader's `1e6` infinite sentinel; larger finite values remain. Use `getEffectiveAspectRatio` only with a positive canvas size and finite positive result.                                                                                                                          |
 | `camera.ortho` set   | Resolve each plane independently with nullish fallback: `left ?? −halfHeight × aspect`, `right ?? halfHeight × aspect`, `bottom ?? −halfHeight`, `top ?? halfHeight`; authored zero is retained. Emit `xmag = (right − left)/2`, `ymag = (top − bottom)/2`, `znear`, `zfar`. Missing horizontal planes without a usable aspect use aspect 1 and warn. Off-center sums above `EXPORT_EPSILON` warn before symmetric approximation. |
 
-If either orthographic magnification is non-positive or non-finite after resolving the bounds, reject with `Camera "<name>" has non-positive or non-finite orthographic magnification; provide valid bounds and viewport dimensions.` Do not return an invalid camera. This includes a single authored bound that coincides with the assumed opposite plane when no usable viewport is available.
+If either orthographic magnification is zero or non-finite after resolving the bounds, reject with `Camera "<name>" has zero or non-finite orthographic magnification; provide valid bounds and viewport dimensions.` Do not return an invalid camera. This includes a single authored bound that coincides with the assumed opposite plane when no usable viewport is available. Preserve finite negative magnifications for deliberately flipped views and loaded camera round trips: glTF forbids zero but only recommends against negative magnification.
 
 ---
 

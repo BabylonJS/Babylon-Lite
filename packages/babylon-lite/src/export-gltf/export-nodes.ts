@@ -23,6 +23,8 @@ export interface ExportRoot {
     readonly node: SceneNode;
     /** Converting (Lite left-handed data) or pass-through (right-handed data under a stripped loader root). */
     readonly convert: boolean;
+    /** Beneath a stripped loader root, independent of build handedness. */
+    readonly sourceFrame: boolean;
     /** True when the root has a parent that does not export (a camera, a light or another
      *  world-matrix provider); the root then exports at its current world transform, or under an
      *  anchor node holding the parent's world transform when it is an animation target. */
@@ -32,6 +34,8 @@ export interface ExportRoot {
 /** @internal Everything the node sweep needs besides the context. */
 export interface NodeSweep {
     readonly roots: readonly ExportRoot[];
+    /** The active camera's candidate parent, accounting for whether its fixup is skipped. */
+    readonly cameraParent: object | null;
     /** Parent → children linked only through `child.parent` (missing from `parent.children`). */
     readonly extras: ReadonlyMap<object, readonly SceneNode[]>;
     /** Nodes bound by a glTF-clip animation channel; they must export TRS, never `matrix`. */
@@ -173,14 +177,14 @@ export function collectRoots(ctx: ExportContext, scene: SceneContext, animated: 
                 assetExtras = rootExtras;
             }
             for (const child of childrenOf(node, extras, skipped)) {
-                roots.push({ node: child, convert: false, world: false });
-                ctx.sourceNodes.add(child);
+                roots.push({ node: child, convert: false, sourceFrame: true, world: false });
             }
             continue;
         }
-        roots.push({ node, convert: !_rightHanded, world });
+        roots.push({ node, convert: !_rightHanded, sourceFrame: false, world });
     }
-    return { roots, extras, animated, skipped, assetExtras };
+    const candidate = cameraFixup && skipped.has(cameraFixup) ? (cameraFixup.parent as object | null) : cameraParent;
+    return { roots, cameraParent: candidate, extras, animated, skipped, assetExtras };
 }
 
 /** The glTF loader's conversion root: a geometry-free, matrix-free TransformNode at the origin with
@@ -231,20 +235,20 @@ export function exportNodeTrees(ctx: ExportContext, sweep: NodeSweep): void {
             ctx.doc.sceneNodes.push(ctx.doc.nodes.push(anchor) - 1);
             const parent = root.node.parent as { readonly worldMatrix: Mat4; readonly name?: string };
             writeTransform(ctx, anchor, root.node, root.convert, false, parent.worldMatrix, parent.name ?? "");
-            anchor.children = [exportNode(ctx, sweep, root.node, root.convert, false)!];
+            anchor.children = [exportNode(ctx, sweep, root.node, root.convert, false, root.sourceFrame)!];
             continue;
         }
         if (root.world) {
             ctx.warn("foreignParent", root.node.name);
         }
-        const index = exportNode(ctx, sweep, root.node, root.convert, root.world);
+        const index = exportNode(ctx, sweep, root.node, root.convert, root.world, root.sourceFrame);
         if (index !== undefined) {
             ctx.doc.sceneNodes.push(index);
         }
     }
 }
 
-function exportNode(ctx: ExportContext, sweep: NodeSweep, node: SceneNode, convert: boolean, world: boolean): number | undefined {
+function exportNode(ctx: ExportContext, sweep: NodeSweep, node: SceneNode, convert: boolean, world: boolean, sourceFrame: boolean): number | undefined {
     if (ctx.nodeIndex.has(node)) {
         // A strict tree reaches every node once; never link a node under a second parent.
         return undefined;
@@ -256,13 +260,11 @@ function exportNode(ctx: ExportContext, sweep: NodeSweep, node: SceneNode, conve
     const index = ctx.doc.nodes.push(out) - 1;
     ctx.nodeIndex.set(node, index);
     ctx.nodeConvert.set(node, convert);
+    if (node === sweep.cameraParent) {
+        ctx.cameraParentInSourceFrame = sourceFrame;
+    }
 
     const children = childrenOf(node, sweep.extras, sweep.skipped);
-    if (ctx.sourceNodes.has(node)) {
-        for (const child of children) {
-            ctx.sourceNodes.add(child);
-        }
-    }
     let contributors: Mesh[];
     let rest: SceneNode[];
     if (isMesh(node)) {
@@ -276,6 +278,9 @@ function exportNode(ctx: ExportContext, sweep: NodeSweep, node: SceneNode, conve
                 contributors.push(child);
                 ctx.nodeIndex.set(child, index);
                 ctx.nodeConvert.set(child, convert);
+                if (child === sweep.cameraParent) {
+                    ctx.cameraParentInSourceFrame = sourceFrame;
+                }
             } else {
                 rest.push(child);
             }
@@ -293,7 +298,7 @@ function exportNode(ctx: ExportContext, sweep: NodeSweep, node: SceneNode, conve
     }
 
     for (const child of rest) {
-        const childIndex = exportNode(ctx, sweep, child, convert, false);
+        const childIndex = exportNode(ctx, sweep, child, convert, false, sourceFrame);
         if (childIndex !== undefined) {
             (out.children ??= []).push(childIndex);
         }

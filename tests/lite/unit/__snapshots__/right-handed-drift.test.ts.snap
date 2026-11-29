@@ -64,15 +64,16 @@ exports[`right-handed drift guard > export-gltf/export-cameras.ts: right-handed 
   "PRISTINE_RELATIVE ?:": "«-» → «» 1",
   "PRISTINE_RELATIVE ?: #2": "«-» → «» 1",
   "cameraFixupOf ?:": "«-» → «» s.y",
-  "exportCamera use": "«» → «const convert = parent ? ctx.nodeConvert.get ( parent ) = = = true : ! _rightHanded ;»",
-  "exportCamera use #2": "«» → «if ( convert | | _rightHanded ) { if ( mat4Determinant3 ( relative ) < 0 ) { ctx.warn ( " cameraMirroredView " , camera.name ? ? " " ) ; const m = Array.from ( relative as ArrayLike < number > ) ; m [ 0 ] = - m [ 0 ] ! ; m [ 1 ] = - m [ 1 ] ! ; m [ 2 ] = - m [ 2 ] ! ; relative = m as unknown as Mat4 ; } const { translation : t , rotation : q } = decomposeMat4 ( relative ) ; translation = [ convert ? - t.x : t.x , t.y , t.z ] ; if ( _rightHanded ) { rotation = [ q.x , q.y , q.z , q.w ] ; } else { const c = convertRotation ( q.x , q.y , q.z , q.w ) ; rotation = rotate180Y ( c [ 0 ] , c [ 1 ] , c [ 2 ] , c [ 3 ] ) ; } } else { if ( mat4Determinant3 ( relative ) > 0 ) { ctx.warn ( " cameraMirroredView " , camera.name ? ? " " ) ; } const m = Array.from ( relative as ArrayLike < number > ) ; m [ 8 ] = - m [ 8 ] ! ; m [ 9 ] = - m [ 9 ] ! ; m [ 10 ] = - m [ 10 ] ! ; const { translation : t , rotation : q } = decomposeMat4 ( m as unknown as Mat4 ) ; translation = [ t.x , t.y , t.z ] ; rotation = [ q.x , q.y , q.z , q.w ] ; }»",
-  "exportCamera use #3": "«» → «if ( _rightHanded ) { rotation = [ q.x , q.y , q.z , q.w ] ; } else { const c = convertRotation ( q.x , q.y , q.z , q.w ) ; rotation = rotate180Y ( c [ 0 ] , c [ 1 ] , c [ 2 ] , c [ 3 ] ) ; }»",
+  "exportCamera use": "«» → «if ( parent & & ! ( fixup & & ctx.cameraParentInSourceFrame ) & & mat4Determinant3 ( ( parent as SceneNode ) .worldMatrix ) * ( ! _rightHanded & & ctx.cameraParentInSourceFrame ? - 1 : 1 ) < 0 ) { ctx.warn ( " cameraParentMirror " , ( parent as SceneNode ) .name ) ; parent = null ; }»",
+  "exportCamera use #2": "«» → «const convert = parent ? ctx.nodeConvert.get ( parent ) = = = true : ! _rightHanded ;»",
+  "exportCamera use #3": "«» → «if ( convert | | _rightHanded ) { if ( mat4Determinant3 ( relative ) < 0 ) { ctx.warn ( " cameraMirroredView " , camera.name ? ? " " ) ; const m = Array.from ( relative as ArrayLike < number > ) ; m [ 0 ] = - m [ 0 ] ! ; m [ 1 ] = - m [ 1 ] ! ; m [ 2 ] = - m [ 2 ] ! ; relative = m as unknown as Mat4 ; } const { translation : t , rotation : q } = decomposeMat4 ( relative ) ; translation = [ convert ? - t.x : t.x , t.y , t.z ] ; if ( _rightHanded ) { rotation = [ q.x , q.y , q.z , q.w ] ; } else { const c = convertRotation ( q.x , q.y , q.z , q.w ) ; rotation = rotate180Y ( c [ 0 ] , c [ 1 ] , c [ 2 ] , c [ 3 ] ) ; } } else { const m = Array.from ( relative as ArrayLike < number > ) ; if ( mat4Determinant3 ( relative ) > 0 ) { ctx.warn ( " cameraMirroredView " , camera.name ? ? " " ) ; m [ 0 ] = - m [ 0 ] ! ; m [ 1 ] = - m [ 1 ] ! ; m [ 2 ] = - m [ 2 ] ! ; } m [ 8 ] = - m [ 8 ] ! ; m [ 9 ] = - m [ 9 ] ! ; m [ 10 ] = - m [ 10 ] ! ; const { translation : t , rotation : q } = decomposeMat4 ( m as unknown as Mat4 ) ; translation = [ t.x , t.y , t.z ] ; rotation = [ q.x , q.y , q.z , q.w ] ; }»",
+  "exportCamera use #4": "«» → «if ( _rightHanded ) { rotation = [ q.x , q.y , q.z , q.w ] ; } else { const c = convertRotation ( q.x , q.y , q.z , q.w ) ; rotation = rotate180Y ( c [ 0 ] , c [ 1 ] , c [ 2 ] , c [ 3 ] ) ; }»",
 }
 `;
 
 exports[`right-handed drift guard > export-gltf/export-nodes.ts: right-handed branches still differ from their left-handed twins only by the reviewed port 1`] = `
 {
-  "collectRoots use": "«» → «roots.push ( { node , convert : ! _rightHanded , world } ) ;»",
+  "collectRoots use": "«» → «roots.push ( { node , convert : ! _rightHanded , sourceFrame : false , world } ) ;»",
   "isLoaderRoot ?:": "«-» → «» 1",
 }
 `;

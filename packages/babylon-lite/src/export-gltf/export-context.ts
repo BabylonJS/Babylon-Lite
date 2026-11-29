@@ -109,8 +109,8 @@ export interface ExportContext {
     /** Exported scene object → whether its glTF node holds converted (left-handed source) data
      *  (true) or pass-through right-handed data (false). Same keys as {@link ExportContext.nodeIndex}. */
     readonly nodeConvert: Map<object, boolean>;
-    /** Objects in the source-glTF frame beneath a stripped loader root, independent of build handedness. */
-    readonly sourceNodes: Set<object>;
+    /** Whether the active camera's candidate parent is beneath a stripped loader root. */
+    cameraParentInSourceFrame: boolean;
     readonly morphAnimations: Map<MorphTargetData, Set<AnimationChannel>>;
     /** Source material (after `getMaterialSource`) → glTF material index, per mesh UV state. */
     readonly materialIndex: Map<Material, Map<UvState, number>>;
@@ -182,7 +182,7 @@ export function createExportContext(engine: EngineContext, generator: string): E
         buffers: createBufferBuilder(),
         nodeIndex: new Map(),
         nodeConvert: new Map(),
-        sourceNodes: new Set(),
+        cameraParentInSourceFrame: false,
         morphAnimations: new Map(),
         materialIndex: new Map(),
         pixelCache: new Map(),

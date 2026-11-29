@@ -53,6 +53,41 @@ describe("right-handed exporter", () => {
         });
     });
 
+    it.each([
+        [-1, false],
+        [-1, true],
+        [1, false],
+        [1, true],
+    ] as const)("keeps native camera forward and up under an imported rig (scaleX: %s, folded parent: %s)", async (scaleX, foldedParent) => {
+        await bothBuilds(async (rightHanded) => {
+            const [utils, { createTransformNode }, { createFreeCamera }] = await Promise.all([
+                import("./export-gltf/export-test-utils"),
+                import(`${SRC}scene/transform-node`),
+                import(`${SRC}camera/free-camera`),
+            ]);
+            const sign = rightHanded ? 1 : -1;
+            const root = createTransformNode("__root__", 0, 0, 0, 0, 0, 0, 1, sign, 1, 1);
+            root._gltfScaffolding = "root";
+            const rig = utils.attach(createTransformNode("imported rig", 0, 0, 0, 0, 0, 0, 1, scaleX, 1, 1), root);
+            const mesh = utils.attach(utils.createMesh("mesh"), rig);
+            const camera = createFreeCamera({ x: 0, y: 0, z: 0 }, { x: 1, y: 2, z: rightHanded ? -3 : 3 });
+            utils.setParent(camera, foldedParent ? mesh : rig);
+            const world = camera.worldMatrix;
+            const glb = await utils.exportAndParse(utils.createScene({ meshes: [mesh], camera }));
+            const index = glb.json.nodes.findIndex((node: { camera?: number }) => node.camera === 0);
+            expect(glb.json.scenes[0].nodes.includes(index)).toBe(scaleX < 0);
+            const owner = glb.json.nodes.find((node: { name?: string }) => node.name === "imported rig");
+            expect(owner.mesh).toBeDefined();
+            const rotation = glb.json.nodes[index].rotation ?? [0, 0, 0, 1];
+            const forward = rightHanded ? -1 : 1;
+            utils.expectClose(utils.rotate(rotation, [0, 0, -1]), [sign * forward * world[8]!, forward * world[9]!, forward * world[10]!]);
+            utils.expectClose(utils.rotate(rotation, [0, 1, 0]), [sign * world[4]!, world[5]!, world[6]!]);
+            expect(glb.warnings.includes(`Camera parent "${foldedParent ? "mesh" : "imported rig"}" has a mirrored glTF frame; exporting the camera as a scene root.`)).toBe(
+                scaleX < 0
+            );
+        });
+    });
+
     it("keeps asymmetric geometry, animation, camera and light placement through both builds and reload", async () => {
         await bothBuilds(async (rightHanded) => {
             const [

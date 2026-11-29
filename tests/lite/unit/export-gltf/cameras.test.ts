@@ -17,6 +17,32 @@ describe("camera", () => {
     });
 
     it.each([
+        [-4, 2],
+        [4, -2],
+        [-4, -2],
+    ])("preserves flipped orthographic magnification through reload (%s, %s)", async (xmag, ymag) => {
+        const camera = lookingAlongZ();
+        enableOrthographicCamera(camera, { left: -xmag, right: xmag, bottom: -ymag, top: ymag });
+        const first = await exportAndParse(createScene({ camera }));
+        expect(first.json.cameras[0].orthographic).toMatchObject({ xmag, ymag });
+        const { enableGltfCameras } = await import("../../../../packages/babylon-lite/src/loader-gltf/gltf-feature-camera");
+        enableGltfCameras();
+        const loaded = await reloadUntexturedGlb(first);
+        const second = await exportAndParse(createScene({ camera: loaded.cameras![0]! }));
+        expect(second.json.cameras[0].orthographic).toEqual(first.json.cameras[0].orthographic);
+    });
+
+    it.each([
+        [4, 0],
+        [Number.POSITIVE_INFINITY, 2],
+        [4, Number.NaN],
+    ])("rejects zero and non-finite orthographic magnification (%s, %s)", async (xmag, ymag) => {
+        const camera = lookingAlongZ();
+        enableOrthographicCamera(camera, { left: -xmag, right: xmag, bottom: -ymag, top: ymag });
+        await expect(exportAndParse(createScene({ camera }))).rejects.toThrow(/orthographic.*magnification/);
+    });
+
+    it.each([
         { far: 500, width: 800, height: 400, zfar: 500, aspectRatio: 2 },
         { far: 999999, width: 0, height: 400, zfar: 999999, aspectRatio: undefined },
         { far: 1e6, width: 800, height: 0, zfar: undefined, aspectRatio: undefined },

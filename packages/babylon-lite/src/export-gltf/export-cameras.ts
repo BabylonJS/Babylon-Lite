@@ -46,9 +46,13 @@ export function exportCamera(ctx: ExportContext, scene: SceneContext, fixup: Sce
     // parent — in both cases only when that node exported through another seed.
     const candidate = fixup ? (fixup.parent as object | null) : (camera.parent ?? null);
     let parent: object | null = candidate && ctx.nodeIndex.has(candidate) ? candidate : null;
-    // Native parent frames keep their determinant in either build. Source-glTF frames under a
-    // stripped loader root retain their existing camera policy.
-    if (parent && !ctx.sourceNodes.has(parent) && mat4Determinant3((parent as SceneNode).worldMatrix) < 0) {
+    // Only source cameras keep the imported mirror policy. Removing an LH loader root reverses
+    // the parent-frame determinant, including for native cameras attached to imported rigs.
+    if (
+        parent &&
+        !(fixup && ctx.cameraParentInSourceFrame) &&
+        mat4Determinant3((parent as SceneNode).worldMatrix) * (!_rightHanded && ctx.cameraParentInSourceFrame ? -1 : 1) < 0
+    ) {
         ctx.warn("cameraParentMirror", (parent as SceneNode).name);
         parent = null;
     }
@@ -113,10 +117,13 @@ export function exportCamera(ctx: ExportContext, scene: SceneContext, fixup: Sce
     } else {
         // `relative` is in the parent's right-handed frame. An unmirrored Lite view under the root
         // flip has det < 0; negating the third column turns it into a proper glTF camera frame.
+        const m = Array.from(relative as ArrayLike<number>);
         if (mat4Determinant3(relative) > 0) {
             ctx.warn("cameraMirroredView", camera.name ?? "");
+            m[0] = -m[0]!;
+            m[1] = -m[1]!;
+            m[2] = -m[2]!;
         }
-        const m = Array.from(relative as ArrayLike<number>);
         m[8] = -m[8]!;
         m[9] = -m[9]!;
         m[10] = -m[10]!;
@@ -186,8 +193,8 @@ function projectionOf(ctx: ExportContext, scene: SceneContext, camera: Camera): 
     const bottom = ortho.bottom ?? -ortho.halfHeight;
     const xmag = (right - left) / 2;
     const ymag = (top - bottom) / 2;
-    if (!(xmag > 0 && ymag > 0 && Number.isFinite(xmag) && Number.isFinite(ymag))) {
-        throw new Error(`Camera "${name}" has non-positive or non-finite orthographic magnification; provide valid bounds and viewport dimensions.`);
+    if (xmag === 0 || ymag === 0 || !Number.isFinite(xmag) || !Number.isFinite(ymag)) {
+        throw new Error(`Camera "${name}" has zero or non-finite orthographic magnification; provide valid bounds and viewport dimensions.`);
     }
     if (Math.abs(left + right) > EXPORT_EPSILON || Math.abs(top + bottom) > EXPORT_EPSILON) {
         ctx.warn("cameraOffCenter", name);
