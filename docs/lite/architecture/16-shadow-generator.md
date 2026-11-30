@@ -461,6 +461,10 @@ the view. `setShadowCasterMaterial()` remains family-independent and is honoured
 caster's terminal material and snapshots its generation and render features (ESM keeps them as a flat per-caster signature); the ESM task
 is rebuilt (the old one retired behind the frame fence) when an override is re-pointed, cleared or rebuilt, or a caster's
 material is replaced. A terminal whose ESM view factory is not imported yet parks the generator, as for a new caster array.
+`rebuildMaterial()` on a material no scene mesh uses (a standalone override) advances its `_csmGen`, since no mesh rebuild
+does, so the views built from the features it just dropped are rebuilt. A PBR override casts through the visible material's
+group composer, so `setShadowCasterMaterial()` registers a PBR scene hook (`pbr-caster-ext-hook.ts`) that asks the group build
+to load the shared `pbr-template-ext` when an override uses UV transforms or UV2; scenes that never call it pay nothing.
 
 ### Soft Transparent Shadows
 

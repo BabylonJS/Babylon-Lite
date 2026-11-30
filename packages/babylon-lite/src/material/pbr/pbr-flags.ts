@@ -4,7 +4,6 @@
 import type { ShaderFragment } from "../../shader/fragment-types.js";
 import type { Texture2D } from "../../texture/texture-2d.js";
 import type { EngineContext } from "../../engine/engine.js";
-import type { SceneContext } from "../../scene/scene.js";
 import type { Mesh } from "../../mesh/mesh.js";
 import type { WgslSource } from "../../shader/wgsl.js";
 import type { PbrMaterialProps } from "./pbr-material.js";
@@ -126,31 +125,7 @@ export function _getPbrExtsSorted(): readonly PbrExt[] {
     return _pbrExtsSorted;
 }
 
-// ─── Scene-level PBR setup hooks ────────────────────────────────────
-/** @internal A PBR feature that must mutate the *scene* (not just contribute a
- *  `PbrExt`) before renderables are built — e.g. transmission, which retargets the
- *  render task's colour buffer and appends a frame-graph task.
- *
- *  An opt-in setter runs at material-creation time and has no scene, so it registers
- *  the hook instead of calling it; `buildPbrRenderables` drains the list with the
- *  `scene`/`engine`/`meshes` it already holds. This is the same inversion `PbrExt`
- *  uses for per-material work, and it keeps the feature's trigger predicate and
- *  `import()` specifier out of the renderable's shared chunk.
- *
- *  The registry is per-runtime, so a hook fires for every mesh group once any material
- *  opts in — each hook MUST re-check `meshes` and return early when its feature is
- *  absent. */
-export type PbrSceneHook = (scene: SceneContext, engine: EngineContext, meshes: readonly Mesh[]) => void | Promise<void>;
-
-let _pbrSceneHooks: Set<PbrSceneHook> | null = null;
-/** @internal Register a scene-setup hook. Idempotent (keyed by function identity). */
-export function _registerPbrSceneHook(hook: PbrSceneHook): void {
-    (_pbrSceneHooks ??= new Set()).add(hook);
-}
-/** @internal Iterate the registered scene-setup hooks. */
-export function _getPbrSceneHooks(): Iterable<PbrSceneHook> {
-    return _pbrSceneHooks ?? [];
-}
+export * from "./pbr-scene-hooks.js";
 
 /** @internal Compute PBR material-only feature bits. Mesh/pass bits are added per renderable.
  *  Lives with the flags (already shared by the renderable and the lazy shadow-view factories) so the

@@ -10,6 +10,8 @@
  *  cast exactly the silhouette they draw. */
 
 import type { Material } from "./material.js";
+import { _registerPbrSceneHook } from "./pbr/pbr-scene-hooks.js";
+import { preparePbrCasterExt } from "./pbr/pbr-caster-ext-hook.js";
 
 /**
  * Sets the material a mesh's shadow is cast through, instead of a depth-only view of `material` itself.
@@ -33,4 +35,7 @@ export function setShadowCasterMaterial(material: Material, casterMaterial: Mate
         node = node._shadowCasterMaterial;
     }
     material._shadowCasterMaterial = casterMaterial ?? undefined;
+    // An override never assigned to a mesh casts through the visible material's PBR group: have that build prepare the
+    // lazy template (UV transforms, UV2) it needs.
+    _registerPbrSceneHook(preparePbrCasterExt);
 }

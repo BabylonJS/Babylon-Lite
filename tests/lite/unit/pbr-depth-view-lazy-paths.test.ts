@@ -23,6 +23,7 @@ import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scen
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d";
 import type { EnvironmentTextures } from "../../../packages/babylon-lite/src/loader-env/load-env";
 import { enableMaterialPlugins } from "../../../packages/babylon-lite/src/material/plugin/enable-material-plugins";
+import { enableMaterialUvTransform } from "../../../packages/babylon-lite/src/material/pbr/enable-material-uv-transform";
 import { setShadowCasterMaterial } from "../../../packages/babylon-lite/src/material/set-shadow-caster-material";
 import { getNoColorView, preloadPcfShadowTaskState } from "../../../packages/babylon-lite/src/shadow/pcf-shadow-task-hooks";
 
@@ -164,6 +165,29 @@ describe("PBR depth views", () => {
             createPbrEsmShadowMaterialView(caster, {} as GPUBuffer);
             expect(caster._renderFeatures).toBe(cachedFeatures);
         });
+    });
+
+    it("applies the UV transform of an unassigned alpha-tested override over a group that uses none", async () => {
+        const { engine, createShaderModule } = makeEngine();
+        const scene = createSceneContext(engine, { defaultRenderTask: false });
+        const visible = createPbrMaterial();
+        const caster = createPbrMaterial({ baseColorTexture: texture });
+        enableMaterialUvTransform(caster);
+        setPbrAlphaCutoff(caster, 0.4);
+        setShadowCasterMaterial(visible, caster);
+        const mesh = makeMesh(visible, false);
+        scene._groups.set(visible._buildGroup, [mesh]);
+        const { rebuildSingle } = await buildPbrRenderables(scene, [mesh], undefined);
+
+        createShaderModule.mockClear();
+        rebuildSingle(scene, mesh, createPbrNoColorMaterialView(caster)).bind(engine, {
+            _colorFormat: null,
+            _depthStencilFormat: "depth32float",
+            _sampleCount: 1,
+        } as unknown as RenderTargetSignature);
+
+        const fragment = createShaderModule.mock.calls.map((call) => (call[0] as GPUShaderModuleDescriptor).code).find((code) => code.includes("@fragment fn main"))!;
+        expect(fragment).toContain("txfUV(");
     });
 
     it.each([
