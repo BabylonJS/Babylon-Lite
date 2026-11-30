@@ -774,6 +774,8 @@ export type { KhrInteractivityRuntimeValueSnapshot } from "./loader-gltf/khr-int
 // use it); only these tiny setters are statically reachable from the entry point.
 export { setDracoBaseUrl } from "./loader-gltf/draco-decode.js";
 export { setMeshoptBaseUrl } from "./loader-gltf/meshopt-decode.js";
+// ─── Exporters ───────────────────────────────────────────────────────
+export { exportSceneAsGlb } from "./export-gltf/export-gltf.js";
 // ─── Hierarchy ───────────────────────────────────────────────────────
 export type { IWorldMatrixProvider, IParentable } from "./scene/parentable.js";
 export { setParent } from "./scene/set-parent.js";
@@ -824,6 +826,7 @@ export { enableMorphTargetShadows } from "./shadow/enable-morph-target-shadows.j
 export { enableSkeletonShadows } from "./shadow/enable-skeleton-shadows.js";
 export { setShadowTaskCasterMeshes, setShadowCasterMaxCascade } from "./frame-graph/shadow-inputs.js";
 export { setShadowGeneratorEnabled } from "./shadow/shadow-enabled.js";
+export { isShadowGeneratorReady, whenShadowGeneratorReady } from "./shadow/shadow-ready.js";
 export { setShadowCasterMaterial } from "./material/set-shadow-caster-material.js";
 
 // ─── Animation ───────────────────────────────────────────────────────

@@ -79,6 +79,7 @@ Pages are ordered by how commonly Babylon Lite users reach for them — start wi
 | [49-error-handling.md](49-error-handling.md)                       | Error Handling           | Coded errors by default; `enableErrorDecoding` (always-on) vs `decodeError` (on-the-fly, e.g. telemetry)          |
 | [50-device-lost-recovery.md](50-device-lost-recovery.md)           | Device Lost Recovery     | Opt-in Scene, SpriteRenderer, and TextRenderer recovery after WebGPU device loss                                  |
 | [51-flow-graph.md](51-flow-graph.md)                               | Flow Graph               | Pure-state visual scripting, stable glTF `KHR_interactivity`, and editor JSON compatibility                       |
+| [60-gltf-exporter.md](60-gltf-exporter.md)                         | glTF Exporter            | `exportSceneAsGlb`: scene → GLB with LH→RH conversion, PBR/Standard materials, PNG image readback         |
 | [61-right-handed-system.md](61-right-handed-system.md)             | Right-Handed System      | Build-time `babylon-lite-rh` resolve condition; constant flag folded away, zero cost in both modes                |
 
 ---
@@ -407,12 +408,14 @@ createStandardMaterial(): StandardMaterialProps
 createPbrMaterial(props?: Partial<PbrMaterialProps>): PbrMaterialProps
 
 // Shadows — generators own GPU resources; caster lists are ShadowTask inputs
-registerSceneWithShadowSupport(engine: Engine, scene: SceneContext): Promise<void>
+registerSceneWithShadowSupport(scene: SceneContext): Promise<void>
 createEsmDirectionalShadowGenerator(engine: Engine, light: DirectionalLight, config?: EsmDirectionalShadowGeneratorConfig): ShadowGenerator
 createPcfSpotlightShadowGenerator(engine: Engine, light: SpotLight, config?: PcfSpotlightShadowGeneratorConfig): ShadowGenerator
 createPcfDirectionalShadowGenerator(engine: Engine, light: DirectionalLight, config?: PcfDirectionalShadowGeneratorConfig): ShadowGenerator
 setShadowTaskCasterMeshes(shadowGenerator: ShadowGenerator, casterMeshes: readonly Mesh[]): void
 setShadowCasterMaxCascade(mesh: Mesh, maxCascade: number): void
+isShadowGeneratorReady(shadowGenerator: ShadowGenerator): boolean
+whenShadowGeneratorReady(shadowGenerator: ShadowGenerator): Promise<void>
 
 // Animation
 createAnimationController(skeleton, scene): AnimationController

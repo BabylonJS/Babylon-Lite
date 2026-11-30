@@ -40,6 +40,114 @@ sampling, and skips shadow-map rendering. Re-enabling restores the configured da
 the existing generator before the scene pass. The feature state is installed only when this setter
 is imported and called.
 
+### Readiness (`shadow-ready.ts`)
+
+```typescript
+export function isShadowGeneratorReady(shadowGenerator: ShadowGenerator): boolean;
+export function whenShadowGeneratorReady(shadowGenerator: ShadowGenerator): Promise<void>;
+```
+
+The helpers are for runtime caster updates. They do **not** replace awaiting
+`registerSceneWithShadowSupport()`: in the setup order above, the first caster list is supplied before
+the shadow task is installed, so nothing is parked yet and both helpers report ready although the list
+has not been prepared. Registration prepares it.
+
+```typescript
+setShadowTaskCasterMeshes(light.shadowGenerator, casters);
+await registerSceneWithShadowSupport(scene); // prepares the initial casters
+
+// Later, at runtime (e.g. a new model):
+setShadowTaskCasterMeshes(light.shadowGenerator, modelMeshes);
+await whenShadowGeneratorReady(light.shadowGenerator); // or poll isShadowGeneratorReady() per frame
+requestRender();
+```
+
+Supplying a caster set (at registration or through `setShadowTaskCasterMeshes()`) parks it in
+`_preloadPending` while the no-colour material views of its caster families are imported, and the
+shadow task skips a parked generator, so its map is not rendered meanwhile.
+
+Each preparation is identified by a promise unique to it, `_preloadReady`
+(`Promise.resolve(_preloadShadowTask(casters)).then()`), not by the caster array: an application may
+re-supply the same array after changing a caster's material, and the family import may be a cached
+promise shared by two preparations. `preloadShadowTaskInput` lifts the park only while its own promise
+is still `_preloadReady`, so an older load of the same array cannot clear a newer park.
+
+`isShadowGeneratorReady()` is `!_preloadPending`; an on-demand renderer can skip frames while it is
+`false` instead of showing receivers with a stale or empty map. `whenShadowGeneratorReady()` races the
+active preparation against the next preparation change, so a waiter follows a replacement at once
+instead of waiting for the obsolete import. The change signal is a callback slot
+(`_onPreloadChange`) that only the waiters install; the scheduler calls it when it starts a new
+preparation. The race is created once per preparation and shared by all waiters (`_preloadWait`, keyed
+by the `_preloadReady` it covers and dropped by the change signal), so repeated calls after a failure
+with an unchanged caster set reuse it instead of adding reactions to the pending signal. The promise
+rejects only with the failure of the active preparation; a superseded one's failure is ignored, and
+the generator stays not ready after a failure. A generator without a pending set is ready. Both
+functions live in their own module, so applications that don't import them carry only the scheduler's
+token and the optional callback call.
+
+Device-lost recovery (`shadow-recovery.ts`) keeps the generator parked while it rebuilds the GPU
+resources, then clears the park and immediately re-supplies the registered casters
+(`_preloadRegisteredShadowCasters`). That starts a real new preparation on the replacement device, and
+the scheduler wakes the waiters onto it: they report success only once its views are imported. Only a
+generator without registered casters, which has nothing left to prepare, wakes its waiters directly.
+
+**Caster readiness is not a GPU recovery signal.** Recovery hands over the waiters that are still
+pending when it re-supplies the caster list, but a preparation started before the device loss can
+finish before that hand-over and resolve its waiters while recovery is still running. An on-demand
+renderer therefore waits for GPU recovery through the `onRecovered` option of
+`enableDeviceLostSceneRecovery()`, and uses `isShadowGeneratorReady()` / `whenShadowGeneratorReady()`
+only for caster preparation, before it requests a frame.
+
+Scene recovery supports only directional ESM and CSM generators: every shadow generator of the
+recovered scene must be one of them, otherwise recovery fails (see
+[Device-Lost Recovery](50-device-lost-recovery.md), "Scene"). The example uses the generator it
+created, not the optional `light.shadowGenerator`, and keeps three rules:
+
+- A newer device loss makes a pending redraw obsolete: `onLost` advances a recovery generation, and the
+  redraw checks it both before it is queued and when the queued frame is submitted.
+- A failed caster preparation rejects after `onRecovered` returned, so `onRecoveryFailed` does not see
+  it: the example reports it and leaves the redraw unscheduled.
+- Readiness is awaited only after `onRecovered`, never instead of it.
+
+```typescript
+const shadowGenerator = createEsmDirectionalShadowGenerator(engine, light);
+light.shadowGenerator = shadowGenerator;
+setShadowTaskCasterMeshes(shadowGenerator, casters);
+await registerSceneWithShadowSupport(scene);
+
+let recovery = 0; // advanced by every device loss
+
+// The application's on-demand redraw: submits a frame only if no newer loss happened meanwhile.
+function requestRender(isCurrent: () => boolean): void {
+    requestAnimationFrame(() => {
+        if (isCurrent()) {
+            renderFrame(engine, 0);
+        }
+    });
+}
+
+enableDeviceLostSceneRecovery(engine, {
+    onLost: () => {
+        recovery++;
+    },
+    onRecovered: () => {
+        const current = recovery;
+        const isCurrent = (): boolean => current === recovery;
+        // GPU resources are rebuilt; the registered casters are being prepared again.
+        whenShadowGeneratorReady(shadowGenerator)
+            .then(() => {
+                if (isCurrent()) {
+                    requestRender(isCurrent);
+                }
+            })
+            .catch((error: unknown) => {
+                // Caster preparation failed on the replacement device; the shadow map stays unrendered.
+                console.error(error);
+            });
+    },
+});
+```
+
 ### Shared Base (`shadow-base.ts`)
 
 ```typescript

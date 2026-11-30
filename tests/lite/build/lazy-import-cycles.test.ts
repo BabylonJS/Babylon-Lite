@@ -1,17 +1,23 @@
 /**
  * Lazy-import cycle guard for the shipped `build/lib` tree.
  *
- * A module loaded through `import()` must never statically reach (directly or transitively) the
- * module that lazy-loads it. Such a cycle makes the lazy chunk look like it keeps its own importer
- * alive. Rolldown (Vite 8) then emits the lazy chunk, plus every chunk that importer lazy-loads, even
+ * A module loaded through `import()` must never reach (directly or transitively, through static or lazy
+ * imports) the module that lazy-loads it. A static path back makes the lazy chunk look like it keeps its
+ * own importer alive. Rolldown (Vite 8) then emits the lazy chunk, plus every chunk that importer lazy-loads, even
  * when the application never reaches that code. The flow-graph block registry did this: an empty
  * scene built with Vite 8 emitted ~150 chunks, 135 of them flow-graph blocks that nothing imported.
  * See https://forum.babylonjs.com/t/lite-something-wrong-with-treeshaking-bundling-with-vite/64889.
  *
+ * A lazy path back (two lazy modules loading each other, e.g. the former `scene-rebuild` and
+ * `scene-runtime-mesh-build` pair) is reported as a cycle by bundle analyzers and fragments the
+ * shared chunks Rolldown emits.
+ *
  * Fix a failure by moving what the lazy module needs out of its loader, into a leaf module both can
- * import (e.g. `physics/physics-motion-types.ts`, `engine/gpu-task-timing-snapshot.ts`).
+ * import (e.g. `physics/physics-motion-types.ts`, `scene/scene-runtime-build-hooks.ts`).
  */
-import { dirname } from "path";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { dirname, join } from "path";
 import { build, type Rolldown } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -22,15 +28,39 @@ beforeAll(ensureLibBuilt);
 afterAll(cleanupTempDirs);
 
 describe("@babylonjs/lite lazy-import cycles", () => {
-    it("no lazily imported module statically reaches the module that lazy-loads it", () => {
+    it("the guard reports lazy and static paths back to a loader, and accepts an acyclic lazy import", () => {
+        const dir = mkdtempSync(join(tmpdir(), "lite-cycle-fixture-"));
+        try {
+            const files: Record<string, string> = {
+                "lazy-a.js": 'export const load = () => import("./lazy-b.js");\n',
+                "lazy-b.js": 'export const back = () => import("./lazy-a.js");\n',
+                "static-loader.js": 'export const load = () => import("./static-target.js");\nexport const shared = 1;\n',
+                "static-target.js": 'import { shared } from "./static-loader.js";\nexport const value = shared;\n',
+                "acyclic-loader.js": 'export const load = () => import("./acyclic-target.js");\n',
+                "acyclic-target.js": "export const value = 1;\n",
+            };
+            for (const [name, source] of Object.entries(files)) {
+                writeFileSync(join(dir, name), source);
+            }
+            expect(findLazyImportCycles(listJsFiles(dir), dir)).toEqual([
+                "lazy-a.js -import()-> lazy-b.js",
+                "lazy-b.js -import()-> lazy-a.js",
+                "static-loader.js -import()-> static-target.js",
+            ]);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("no lazily imported module reaches the module that lazy-loads it", () => {
         // First-party `build/lib` JS, including shared `_chunks` but not bundled vendor runtimes.
         const cycles = findLazyImportCycles(listJsFiles(BUILD_LIB_DIR, ["vendor"]), BUILD_LIB_DIR);
         expect(
             cycles,
-            "Each lazily imported module below statically imports (directly or transitively) the module that " +
-                "lazy-loads it. Rolldown/Vite 8 then emits these chunks for apps that never use them. Move what the " +
-                "lazy module needs into a leaf module that both can import. An `import()` with a non-literal target " +
-                "cannot be checked; give it a string-literal target.\n" +
+            "Each lazily imported module below imports (directly or transitively, statically or lazily) the module " +
+                "that lazy-loads it. A static path back makes Rolldown/Vite 8 emit these chunks for apps that never use " +
+                "them; a lazy path back is an import cycle. Move what the lazy module needs into a leaf module that both " +
+                "can import. An `import()` with a non-literal target cannot be checked; give it a string-literal target.\n" +
                 cycles.join("\n")
         ).toEqual([]);
     });
