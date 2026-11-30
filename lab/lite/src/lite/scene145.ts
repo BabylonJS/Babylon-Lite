@@ -128,9 +128,8 @@ async function main(): Promise<void> {
             textureDescriptions: [
                 { type: GeometryTextureType.LOCAL_POSITION },
                 // r16float instead of the default r32float — r32 isn't
-                // blendable or MSAA-resolvable in WebGPU, but the geometry
-                // pipeline applies per-attachment alpha-blending and the MRT
-                // is MSAA-resolved to single-sample wrappers downstream.
+                // MSAA-resolvable in WebGPU, and the MRT is MSAA-resolved to
+                // single-sample wrappers downstream.
                 { type: GeometryTextureType.VIEW_DEPTH, format: "r16float" },
                 { type: GeometryTextureType.SCREENSPACE_DEPTH },
                 { type: GeometryTextureType.LINEAR_VELOCITY },

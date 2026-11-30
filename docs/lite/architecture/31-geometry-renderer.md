@@ -40,6 +40,7 @@ export const enum GeometryTextureType {
     ALBEDO = 9,
     LINEAR_VELOCITY = 10,
     MESH_BLEND_TAG = 11,
+    // 12 is the PBR environment-specular share (createEnvironmentSpecularTextureDescription, opt-in).
 }
 
 export type GeometryClearValue = GPUColor;
@@ -161,25 +162,40 @@ instances use their source draw's tag.
 geometry task may be created first, but the post-process task must exist before
 the frame graph preloads its tasks.
 
-Alpha-blended meshes participate by default, matching Babylon.js geometry
-rendering. Callers that need an opaque-only pass provide a filtered `meshes`
-array. Alpha-tested materials remain supported because their existing material
-shader discards rejected fragments before any geometry output is written.
-BLEND materials and meshes faded via `setMeshOpacity` are blended geometry
-participants: every colour target must support blending. Default `VIEW_DEPTH`
-uses `r32float`, which requires the device feature `float32-blendable` for such
-participants; otherwise override it to `r16float`. Integer targets are never
-blended.
+Opt-in typed outputs register a writer per type in the internal
+`_geometryOutputWriters` table (`geometry-types.ts`); the PBR, Standard, and Node
+composers declare and write an attachment through its type's writer when one is
+installed, and through the built-in expressions otherwise, so several opt-in outputs
+can share a pass. Only `MESH_BLEND_TAG` also packs a per-mesh value
+(`_geometryOutputExtension`). Type 12, the PBR environment-specular share of
+screen-space reflections, has no enum member or built-in descriptor:
+`createEnvironmentSpecularTextureDescription()` installs its descriptor
+(`EnvironmentSpecular`, `rgba8unorm`) and writer and returns `{ type: 12 }`, so a task
+created afterwards lists it and exposes `geometryEnvironmentSpecularTexture`
+(otherwise absent). Requesting it makes the pass's real PBR color linear and is
+PBR-only; see the screen-space reflection spec ("PBR material composition").
 
-PBR, Standard, and Node geometry pipeline creation validates blended targets
-through the internal `_geometryColorTarget` helper in `geometry-types.ts`.
-Without the required device feature, a blended 32-bit float target throws the
-existing error before pipeline creation:
-`Transparent geometry output format "${format}" requires the float32-blendable WebGPU feature or a blendable format override.`
-Blending another integer target throws
-`Transparent geometry output cannot blend integer format "${format}".`
-The mesh-blending output extension keeps its `r8uint` tag target unblended and
-delegates validation of the other targets to the same helper.
+Alpha-blended meshes (BLEND materials, Standard `alpha < 1` or opacity texture,
+transparent Node graphs, meshes faded via `setMeshOpacity`) write no depth, so
+they write no geometry output either: every attachment keeps describing the
+surface the depth buffer holds, which consumers that pair depth with normals,
+positions or reflectivity (screen-space reflections, ambient occlusion) rely on.
+This departs from Babylon.js, whose PREPASS convention blends their data over the
+surface behind them where their alpha exceeds 0.4 while keeping that surface's
+depth. Their attachment targets carry `writeMask: 0` and no blend state, so any
+attachment format works with them (`r32float` needs no `float32-blendable`).
+With `targetTexture`, they still blend into that real-color output, after the
+opaque meshes; without it they draw nothing and are not bound. Alpha-tested
+materials remain ordinary participants: their material shader discards
+rejected fragments before any geometry output is written.
+
+PBR, Standard, and Node geometry pipeline creation builds its targets through
+the internal `_geometryColorTargets` helper in `geometry-types.ts`, which
+validates the blended real-color target. Without the required device feature,
+a blended 32-bit float color output throws before pipeline creation:
+`Transparent geometry color output format "${format}" requires the float32-blendable WebGPU feature.`
+An integer real-color target needs no check: it cannot hold the `vec4<f32>`
+color output at all, so WebGPU rejects it for opaque meshes too.
 
 When more than two HDR (`rgba16float`) attachments are stacked the request can
 exceed WebGPU's default `maxColorAttachmentBytesPerSample` cap of 32 bytes.
@@ -545,11 +561,11 @@ resulting lit `color` and fog blend are dead code for the WGSL compiler; with
 `targetTexture`, the same fragment produces the forward fogged color.
 
 The per-attachment `writeGeometryInfo` gate (`wg = select(0.0, 1.0, alpha > 0.4)`)
-matches BJS `default.fragment.fx` PREPASS: combined with per-attachment
-`ALPHA_COMBINE` blend state, low-opacity samples preserve the destination
-(background) while high-opacity samples overwrite it. The MRT pipeline
-toggles per-attachment alpha blend + depth-write-off when the source
-material has `alpha < 1` or `HAS_OPACITY_TEXTURE`.
+matches BJS `default.fragment.fx` PREPASS. Since alpha-blended materials write no
+geometry output (see above), it only marks the written samples of alpha-tested
+ones. The MRT pipeline masks the attachments, blends the real color and turns
+depth writes off when the source material has `alpha < 1` or
+`HAS_OPACITY_TEXTURE`.
 
 Vertex color is `vec4<f32>`. Its RGB multiplies `baseColor`; its alpha
 multiplies the running Standard `alpha` before both alpha-test discard and the
@@ -656,10 +672,14 @@ alignment, just over the default cap of 32), so the scene calls
 
 The BJS reference scene ports
 [Playground #ARI9J5#6](https://playground.babylonjs.com/#ARI9J5#6) (minus the
-`FrameGraphGUITask` overlays, which are out of scope for Lite). Parity passes
-at `MAD ≈ 0.002` against the BJS golden — the MaterialView post-processing
-approach reuses the standard fragment body verbatim, so the impostor strip
-matches BJS pixel-for-pixel (no lossy material-constants approximation).
+`FrameGraphGUITask` overlays, which are out of scope for Lite). The
+MaterialView post-processing approach reuses the standard fragment body
+verbatim, so the impostor strip matches BJS's opaque surfaces pixel-for-pixel
+(no lossy material-constants approximation). Its alpha-blended meshes (glass,
+power lines) differ by design: BJS writes their geometry data where their
+alpha exceeds 0.4, Lite keeps the surface behind them, raising the full-frame
+MAD from 0.41 to 0.46 on a GPU (0.39 to 0.43 under SwiftShader), within the
+scene's 0.5.
 
 ## Test Specification
 

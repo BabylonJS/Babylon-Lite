@@ -73,6 +73,9 @@ function liteErrorFileRank(root: string, file: string): number {
     const relative = path.relative(root, file).replace(/\\/g, "/");
     // Opt-in feature errors must not renumber core errors and grow consumers that never import them.
     // Each later feature takes a new tier, so it cannot renumber an established opt-in feature either.
+    if (relative.startsWith("post-process/screen-space-reflection") || relative === "frame-graph/depth-pyramid.ts") {
+        return 5;
+    }
     if (relative === "post-process/glow.ts" || relative.startsWith("material/glow/")) {
         return 4;
     }

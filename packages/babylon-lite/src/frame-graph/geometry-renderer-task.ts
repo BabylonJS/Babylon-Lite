@@ -155,6 +155,8 @@ export interface GeometryRendererTask extends Task {
     readonly geometryAlbedoTexture: RenderTarget | null;
     readonly geometryLinearVelocityTexture: RenderTarget | null;
     readonly geometryMeshBlendTagTexture: RenderTarget | null;
+    /** Present when `createEnvironmentSpecularTextureDescription` ran before the task was created. */
+    readonly geometryEnvironmentSpecularTexture?: RenderTarget | null;
     /** @internal Persistent task parameters; explicit velocity features may initialize reserved fields. */
     _paramsData: Float32Array | null;
     /** @internal Optional feature validation at the effective camera boundary. */
@@ -660,6 +662,12 @@ function rebuildBoundMeshes(task: GeometryRendererTaskInternal, config: Geometry
             // Natural dispatch — view._buildGroup is the standard or PBR geometry
             // builder, its _rebuildSingle returns the per-mesh geometry-MRT Renderable.
             const renderable: Renderable = view._buildGroup._rebuildSingle!(sc, mesh, view, resources);
+            if (isAlphaBlend(renderable) && !config.targetTexture) {
+                // Alpha-blended meshes write no depth and no geometry output, only the real color: without one they draw nothing.
+                // `resources` is the last entry of `created` (`ensureView` does not add any).
+                releaseGeometryResources([created.pop()!]);
+                continue;
+            }
             renderable._lifetimeDisposers = resources._lifetimeDisposers;
             const binding = renderable.bind(eng, task._signature as unknown as RenderTargetSignature);
             nextBound.push({ _mesh: mesh, _binding: binding, _view: view, _lifetimeDisposers: resources._lifetimeDisposers, _fwd: fwd });
@@ -672,9 +680,9 @@ function rebuildBoundMeshes(task: GeometryRendererTaskInternal, config: Geometry
         throw error;
     }
 
-    // Opaque first, then alpha-blended. The alpha pass uses ALPHA_COMBINE
-    // with depth-write off — an opaque mesh drawn after a transparent one
-    // would overwrite its contribution with src-alpha=1.0.
+    // Opaque first, then alpha-blended. The alpha pass blends the real color only (ALPHA_COMBINE) with depth-write off,
+    // leaving every geometry output to the surface behind — an opaque mesh drawn after a transparent one would overwrite
+    // its color contribution with src-alpha=1.0.
     nextBound.sort((a, b) => (isAlphaBlend(a._binding.renderable) ? 1 : 0) - (isAlphaBlend(b._binding.renderable) ? 1 : 0));
 
     const kept = new Set(nextBound);

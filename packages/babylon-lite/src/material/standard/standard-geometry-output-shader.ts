@@ -27,7 +27,7 @@
  *  end of the fragment to output the data for the geometry textures".
  */
 
-import { GeometryTextureType, _geometryOutputExtension } from "../../frame-graph/geometry-types.js";
+import { GeometryTextureType, _geometryOutputWriters } from "../../frame-graph/geometry-types.js";
 import type { ComposedShader, ShaderFragment, Varying } from "../../shader/fragment-types.js";
 import { MSH_HAS_MORPH_TARGETS, MSH_HAS_SKELETON, MSH_HAS_SKELETON_8, MSH_HAS_THIN_INSTANCES, MSH_VAT } from "../mesh-features.js";
 import type { StandardSceneShaderContext } from "./standard-material.js";
@@ -45,9 +45,9 @@ const STD_HAS_UV_TRANSFORM = 1 << 23;
 /** Per-attachment WGSL output expression. `alpha` is the in-scope standard
  *  fragment alpha (mat.dc.a × opacityTex × …). `wg` is `writeGeomInfo` — a
  *  binary 0/1 gate matching BJS `default.fragment.fx` PREPASS
- *  (`color.a > 0.4 ? 1.0 : 0.0`). Combined with the per-attachment
- *  ALPHA_COMBINE blend state, low-opacity samples preserve the destination
- *  (background) while high-opacity samples overwrite it.
+ *  (`color.a > 0.4 ? 1.0 : 0.0`). Unlike BJS, alpha-blended materials write
+ *  no geometry output at all (their depth is not written either), so every
+ *  attachment keeps describing the surface the depth buffer holds.
  *
  *  All variable references resolve to symbols already declared by
  *  `standard-template.ts` / the standard fragment registry:
@@ -218,13 +218,12 @@ export function composeStandardGeometryShader(
     meshVertexLayout?: MeshVbLayout
 ): ComposedShader {
     // Strip MATERIAL_ALPHA_BLEND so the standard fragment does NOT emit
-    // ALPHA_COMBINE blend in its color output — we drive blending per
-    // attachment in the geometry pipeline state instead.
+    // ALPHA_COMBINE blend in its color output — the geometry pipeline state
+    // blends the real color output instead (`_geometryColorTargets`).
     const stdFeatures = features & ~MATERIAL_ALPHA_BLEND;
     const wantsVelocity = attachments.includes(GeometryTextureType.LINEAR_VELOCITY);
     const wantsGp = wantsVelocity || attachments.includes(GeometryTextureType.NORMALIZED_VIEW_DEPTH);
     const wantsLocalPos = attachments.includes(GeometryTextureType.LOCAL_POSITION);
-    const extension = _geometryOutputExtension && attachments.includes(_geometryOutputExtension.type) ? _geometryOutputExtension : null;
     const hasSpecular = !!(features & HAS_SPECULAR_TEXTURE);
     const specularUv = features & STD_HAS_UV_TRANSFORM ? "input.vs" : features & SPECULAR_USES_UV2 ? "input.vv" : "input.vu";
 
@@ -235,17 +234,17 @@ export function composeStandardGeometryShader(
     const colorSlot = attachments.length;
     const extraColorLine = emitColor ? wgsl`\n@location(${colorSlot}) color: vec4<f32>,` : wgsl``;
     const outputStruct = wgsl`struct FragmentOutput {
-${attachments.map((type, i) => (type === extension?.type ? extension.field(i) : wgsl`@location(${i}) f${i}: vec4<f32>,`)).join("\n")}${extraColorLine}
+${attachments.map((type, i) => _geometryOutputWriters[type]?.field(i) ?? wgsl`@location(${i}) f${i}: vec4<f32>,`).join("\n")}${extraColorLine}
 };
 `;
     // Contribute MRT writes before material post-composition. We use
     //    `alpha` (the standard fragment's running alpha) for the
-    //    writeGeometryInfo gate so opacity-texture and material-alpha
-    //    materials get a correct binary mask under the per-attachment
-    //    ALPHA_COMBINE blend pipeline state.
+    //    writeGeometryInfo gate (A = 1 above 0.4). Alpha-blended materials
+    //    write no geometry output (`_geometryColorTargets`), so it only
+    //    marks the written samples of alpha-tested ones.
     const wg = `select(0.0, 1.0, alpha > 0.4)`;
     const writes = wgsl`${attachments
-        .map((type, i) => (type === extension?.type ? extension.standardWrite(i, features) : wgsl`out.f${i} = ${attachmentExpr(type, wg, hasSpecular, specularUv)};`))
+        .map((type, i) => _geometryOutputWriters[type]?.standardWrite(i, features) ?? wgsl`out.f${i} = ${attachmentExpr(type, wg, hasSpecular, specularUv)};`)
         .join("\n")}`;
     const extraColorWrite = emitColor ? wgsl`\nout.color = color;` : wgsl``;
     const fragments = [
