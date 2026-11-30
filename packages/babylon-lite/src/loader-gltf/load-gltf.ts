@@ -358,6 +358,7 @@ function buildNodeHierarchy(json: any, meshes: Mesh[], meshDatas: GltfMeshData[]
     const sceneRoots: number[] = json.scenes?.[json.scene ?? 0]?.nodes ?? [];
     const rootChildren = sceneRoots.map((ni: number) => buildNode(ni));
     const root = createTransformNode("__root__", 0, 0, 0, 0, 0, 0, 1, _rightHanded ? 1 : -1, 1, 1);
+    root._gltfScaffolding = "root";
     root.children.push(...rootChildren);
     return { root, nodeMap };
 }
