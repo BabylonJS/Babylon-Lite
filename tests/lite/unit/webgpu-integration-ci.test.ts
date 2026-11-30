@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-vi.mock("dotenv", () => ({ config: vi.fn() }));
 vi.mock("../../../config/browserstack-cdp", () => ({
+    loadBrowserStackEnv: vi.fn(),
     buildBrowserStackEndpoint: () => "wss://example.invalid/webgpu-tests",
 }));
 

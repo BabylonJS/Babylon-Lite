@@ -21,7 +21,7 @@ to `master`.
 | `pnpm test:bundle-delta`      | Bundle size delta vs committed baseline                  |
 | `pnpm test:all`               | Parity + perf tests (local)                              |
 | `pnpm test:watch`             | Vitest in watch mode (unit tests)                        |
-| `pnpm lint`                   | ESLint + TypeScript type-check                           |
+| `pnpm lint`                   | Prettier code check + ESLint + TypeScript type-check     |
 
 ---
 
@@ -229,6 +229,13 @@ pnpm build:perf-baseline
 pnpm test:perf-cloud
 ```
 
+Cloud performance uses the same direct Playwright connection and Local tunnel
+as parity, with a single worker. Chrome launch arguments are forwarded in the
+remote capabilities. CI waits for one available session and uses a unique tunnel
+identifier per build; it fails rather than falling back to local performance
+measurements when credentials are missing. Session pass/fail reporting is updated
+outside the measured frame loop and never sends raw errors to BrowserStack.
+
 ### Tuning for stability
 
 If tests are flaky on noisy VMs, increase warmup and frame count:
@@ -287,7 +294,7 @@ Three jobs use BrowserStack:
 | ------------------ | ------------------------------------------------ | ----------------------------------------------- |
 | Parity (Cloud)     | Direct **CDP** (no SDK), sharded across sessions | `config/playwright.parity-cloud.config.ts`      |
 | WebGPU Integration | Direct **CDP** (no SDK), one session             | `config/playwright.integration-cloud.config.ts` |
-| Perf Regression    | `browserstack-node-sdk` (SDK-managed tunnel)     | `config/browserstack.yml`                       |
+| Perf Regression    | Direct **CDP** (no SDK), one session             | `config/playwright.perf-cloud.config.ts`        |
 
 ### Parity (CDP)
 
@@ -302,9 +309,9 @@ Three jobs use BrowserStack:
 requested number of sessions (falling back to fewer when busy), and exports
 `CIWORKERS` so Playwright shards specs across exactly that many cloud browsers.
 
-### Perf (SDK)
+### Perf (CDP)
 
-**Config file:** `config/browserstack.yml`
+**Config file:** `config/playwright.perf-cloud.config.ts`
 
 | Setting           | Value                                |
 | ----------------- | ------------------------------------ |
@@ -319,6 +326,20 @@ Credentials are read from environment variables:
 - `BROWSERSTACK_ACCESS_KEY`
 
 For local development, add these to `.env.local` (git-ignored).
+All cloud configs call `loadBrowserStackEnv()` from `config/browserstack-cdp.ts`.
+It uses Node's native `loadEnvFile`, anchored to the repository root regardless
+of the invoking directory: existing environment variables take precedence, then
+`.env.local`, then `.env`. Missing files are optional; other file errors propagate.
+
+### Formatting
+
+Formatting runs separately from ESLint without a formatting lint plugin.
+`pnpm lint` and the CI Prettier step run `pnpm format:check:code`; use
+`pnpm lint:fix` to format maintained code and apply ESLint fixes. This includes
+package sources, Lite/GL/compat tests, playground source, and non-generated
+JavaScript. The broader `pnpm format` / `pnpm format:check` commands remain
+available for documentation and config formatting. Existing documentation/lab
+formatting differences are not introduced into CI's code-formatting gate.
 
 ---
 
