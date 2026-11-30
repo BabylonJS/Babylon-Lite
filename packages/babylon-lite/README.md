@@ -40,9 +40,12 @@ with Vite 8, Rolldown, or Rollup loads a single chunk up front.
 - Keep startup code in an `async function main()` rather than using top-level
   `await` in your entry module. With top-level `await`, bundlers keep modules
   shared with lazy chunks out of the entry, which adds small up-front chunks.
-- With esbuild, bundle without `--splitting`. Its code splitting turns every
-  `import()` in the package into a separate entry and splits shared code per
-  file, so even an empty scene loads many small chunks.
+- With esbuild, consider bundling without `--splitting`. Its code splitting
+  turns every `import()` in the package into a separate entry and splits shared
+  code per file, so even an empty scene loads many small chunks. Without
+  splitting, every lazy feature your app can reach moves into the initial
+  file, so apps that defer heavy features should compare initial bytes and
+  request count for both options.
 
 ## OpenUSD
 

@@ -374,14 +374,22 @@ async function rebuildSceneGroups(scene: SceneContext, family: "standard" | "pbr
                 }
             };
 
-            const { X } = await import("./scene-runtime-build-hooks.js");
             // A merged build that raced concurrent mutation is retried against the settled membership. The
             // attempt count is bounded: if the group keeps moving, its previous output is dropped rather than
             // left drawing meshes whose buffers may already be freed.
             const MAX_ATTEMPTS = 3;
             for (let attempt = 1; ; attempt++) {
                 unstable = false;
-                await X(ctx, builder, rebuild);
+                // A scene that already ran a runtime build has its hooks installed; use them directly so the
+                // rebuild does not wait on a chunk fetch. Only the first serialized build loads the module.
+                const hooks = ctx._runtimeBuilds;
+                if (hooks) {
+                    if (!ctx._z) {
+                        await hooks.exclusive(builder, rebuild);
+                    }
+                } else {
+                    await (await import("./scene-runtime-build-hooks.js")).X(ctx, builder, rebuild);
+                }
                 if (ctx._z || runtime?._d()) {
                     aborted = true;
                     return;

@@ -15,7 +15,9 @@
  * Fix a failure by moving what the lazy module needs out of its loader, into a leaf module both can
  * import (e.g. `physics/physics-motion-types.ts`, `scene/scene-runtime-build-hooks.ts`).
  */
-import { dirname } from "path";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { dirname, join } from "path";
 import { build, type Rolldown } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -26,6 +28,30 @@ beforeAll(ensureLibBuilt);
 afterAll(cleanupTempDirs);
 
 describe("@babylonjs/lite lazy-import cycles", () => {
+    it("the guard reports lazy and static paths back to a loader, and accepts an acyclic lazy import", () => {
+        const dir = mkdtempSync(join(tmpdir(), "lite-cycle-fixture-"));
+        try {
+            const files: Record<string, string> = {
+                "lazy-a.js": 'export const load = () => import("./lazy-b.js");\n',
+                "lazy-b.js": 'export const back = () => import("./lazy-a.js");\n',
+                "static-loader.js": 'export const load = () => import("./static-target.js");\nexport const shared = 1;\n',
+                "static-target.js": 'import { shared } from "./static-loader.js";\nexport const value = shared;\n',
+                "acyclic-loader.js": 'export const load = () => import("./acyclic-target.js");\n',
+                "acyclic-target.js": "export const value = 1;\n",
+            };
+            for (const [name, source] of Object.entries(files)) {
+                writeFileSync(join(dir, name), source);
+            }
+            expect(findLazyImportCycles(listJsFiles(dir), dir)).toEqual([
+                "lazy-a.js -import()-> lazy-b.js",
+                "lazy-b.js -import()-> lazy-a.js",
+                "static-loader.js -import()-> static-target.js",
+            ]);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     it("no lazily imported module reaches the module that lazy-loads it", () => {
         // First-party `build/lib` JS, including shared `_chunks` but not bundled vendor runtimes.
         const cycles = findLazyImportCycles(listJsFiles(BUILD_LIB_DIR, ["vendor"]), BUILD_LIB_DIR);
