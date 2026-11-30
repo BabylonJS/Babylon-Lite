@@ -149,8 +149,18 @@ describe("SSR actual WebGPU numerical output (non-visual)", () => {
         // The measured receiver alone is rougher than maxRoughness; at full resolution it is not traced either.
         const expected = options.environment ? [...ENVIRONMENT, 0] : [0, 0, 0, 0];
         for (const half of [false, true]) {
-            const pixel = (await run({ roughTarget: true, half, ...options })).pixel;
+            const pixel = (await run({ targetRoughness: 0.8, half, ...options })).pixel;
             expected.forEach((value, i) => expect(pixel[i]).toBeCloseTo(value, 3));
+        }
+    });
+
+    it.each([{}, { environment: true }])("fades a pixel by its own roughness at half resolution as at full resolution, among mirror neighbours: %j", async (options) => {
+        // Roughness 0.5 sits halfway through the default fade (0.4 to 0.6): the mirror hit keeps half its confidence.
+        const environment = options.environment ? ENVIRONMENT : [0, 0, 0];
+        const expected = [...[4, 2, 1].map((hit, i) => 0.5 * hit + 0.5 * environment[i]!), 0.5];
+        for (const half of [false, true]) {
+            const pixel = (await run({ targetRoughness: 0.5, roughnessBlur: 0, half, ...options })).pixel;
+            expected.forEach((value, i) => expect(pixel[i]).toBeCloseTo(value, 1));
         }
     });
 
@@ -242,6 +252,7 @@ describe("SSR PBR composite actual WebGPU output (non-visual)", () => {
     it.each([
         { reflection: [0, 0, 0, 0] },
         { reflection: [0, 0, 0, 0], environment: true, invalidReceiver: true },
+        { reflection: [0, 0, 0, 0], environment: true, zeroNormal: true },
         { reflection: [0, 0, 0, 0], environment: true, f0: 0 },
         { reflection: [0, 0, 0, 0], environment: true, disabled: true },
         { reflection: [1.5, 0.75, 0.25, 1], share: [0.2, 0.25, 0.5, 0] },

@@ -120,7 +120,7 @@ export function createEnvironmentSpecularTextureDescription(): GeometryRendererT
  * environment fallback, weighted by the specular response the material applied to its environment: the split-sum FGD
  * of F0, N·V and roughness (Karis' fit) with the PBR energy compensation `1 + F0·(1/(A + B) − 1)`, times the stored
  * specular occlusion `share.a`. `strength` scales the replacement. Pixels whose share is zero, and receivers the tracer
- * skips (invalid geometry, zero F0), keep their color; a valid receiver's fallback replaces its environment specular even
+ * skips (invalid geometry, zero-length normal, zero F0), keep their color; a valid receiver's fallback replaces its environment specular even
  * when the environment is black there.
  */
 export function screenSpaceReflectionCompositeWGSL(): WgslSource {
@@ -153,8 +153,8 @@ let environment=composite.options.y>0.5;
 if(share.a<=0||composite.options.z<=0||(!environment&&reflection.a<=0)){return color;}
 let normal=textureLoad(compositeNormals,c,0);
 let reflectivity=textureLoad(compositeReflectivity,c,0);
-// Receivers the tracer skips (no valid geometry or zero F0) carry no reflection, not even the environment: keep their IBL.
-if(normal.a<=0.5||max(max(reflectivity.r,reflectivity.g),reflectivity.b)<=0){return color;}
+// Receivers the tracer skips (no valid geometry or normal, zero F0) carry no reflection, not even the environment: keep their IBL.
+if(normal.a<=0.5||dot(normal.xyz,normal.xyz)<1e-12||max(max(reflectivity.r,reflectivity.g),reflectivity.b)<=0){return color;}
 var incident=vec3f(0,0,1);
 if(composite.options.x<0.5){
 let ndc=position.xy/vec2f(textureDimensions(compositeColor))*2-1;

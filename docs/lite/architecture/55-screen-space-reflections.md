@@ -674,11 +674,18 @@ same surface. Where no texel passes (curved surfaces seen at grazing angles leav
 tangent plane within a texel), the texels facing the same way blend by their normal
 similarity alone; a pixel no texel represents (a reflective feature thinner than a
 texel between them) gets the environment with confidence 0, and non-reflective pixels
-zero, as at full resolution. A pixel the full-resolution tracer would skip (rougher
-than `maxRoughness`, or whose Schlick reflectance stays below `minReflectance`: the
-same `ssrTraceFade` weight is 0) gets the environment alone with confidence 0 whatever
-its neighbours hit, and texels traced from such pixels, which hold only their
-environment, do not count for their neighbours. The returned settings are mutable: `enabled = false`
+zero, as at full resolution. Each pixel gets its own trace fade (`ssrTraceFade`: the
+roughness fade, times the `minReflectance` fade) in place of its texels'. A pixel the
+full-resolution tracer would skip (weight 0) gets the environment alone with
+confidence 0 whatever its neighbours hit, and texels traced from such pixels, which
+hold only their environment, do not count for their neighbours. Where the fades differ
+(this pixel's below 1, or any texel's), each texel `hit·c·f + env·(1 − c·f)` has the
+pixel's environment (standing for its neighbours' on the same surface) removed, the
+fade-weighted sums give the unfaded premultiplied hit and confidence, and the pixel's
+own fade is applied as the tracer would: a uniform surface is not faded twice, and a
+pixel at roughness 0.59 among mirrors keeps the small confidence of its fade instead of
+theirs. Unfaded texels around an unfaded pixel blend as they are, with no environment
+lookup. The returned settings are mutable: `enabled = false`
 traces every pixel again and releases the reduced target, and a new `scale`
 reallocates it (any other value than 0.5 or 0.25 throws).
 
@@ -809,7 +816,7 @@ s      = strength                           // 1 by default
 result = max(color − s·k·E + s·W · reflection.rgb, 0)
 ```
 
-for every receiver the tracer considers (valid `VIEW_NORMAL`, nonzero F0); the others
+for every receiver the tracer considers (valid, nonzero `VIEW_NORMAL`, nonzero F0); the others
 keep their color. Eligibility is explicit rather than read from the reflection's
 value, so a valid receiver whose environment fallback is black there loses its
 environment specular, as the fallback says.
@@ -1102,7 +1109,8 @@ radiance with confidence 1, and non-reflective pixels zero, in both resolve path
 At half resolution a receiver's hit (both ray directions), the environment fallback
 and non-reflective pixels survive the upsample, and so does the hit at a quarter; a
 receiver rougher than `maxRoughness` among mirror neighbours gets the environment alone
-(or zero without one) at full and half resolution. A
+(or zero without one), and one halfway through the roughness fade half its hit's
+confidence, at full and half resolution alike. A
 receiver whose reflectance stays above twice `minReflectance` keeps its exact hit; one
 below it is not traced.
 A linear `rgba16float` cube without mips run through `prefilterCubeTexture` keeps mip 0
@@ -1110,7 +1118,7 @@ bit-exact (copy) and every face centre of a filtered mip dominated by its own fa
 colour (orientation). The PBR composite runs on uploaded one-pixel inputs against an
 analytic expectation: a half-confident reflection replaces half the environment
 specular, an environment-carrying one all of it (a black fallback too), and a zero
-reflection without an environment, an invalid or zero-F0 receiver, a disabled task, a
+reflection without an environment, an invalid, zero-normal or zero-F0 receiver, a disabled task, a
 zero strength or a zero share alpha keep the color. Read numeric GPU output; do not use
 screenshots, goldens, or performance measurements.
 
@@ -1279,10 +1287,12 @@ heading, and "Auto rotate" sweeps it by ±20° over 12 s, to judge temporal stab
 - `tests/lite/build/screen-space-reflections-treeshake.test.ts`
 - `lab/lite/demo-screen-space-reflections.html`
 - `lab/lite/src/demos/screen-space-reflections.ts`
-- `lab/public/thumbnails/demo-screen-space-reflections.jpg`
-- `demos-config.json` entry `screen-space-reflections`
+- `demos-config.json` entry `screen-space-reflections` (its gallery JPEG is hosted in BabylonJS/Assets,
+  `textures/lite/demo-screen-space-reflections.jpg`, through an immutable commit URL in `thumbnailUrl`)
 - `tests/lite/unit/frame-graph-texture-tasks.test.ts` (binomial `filter` of the mip task)
 - Parity scenes 369/370: `lab/lite/{scene,babylon-ref-scene,bundle-scene}{369,370}.html`,
   `lab/lite/src/{lite,bjs}/scene{369,370}.ts`, `tests/lite/parity/scenes/scene369-ssr-hillvalley.spec.ts`,
   `tests/lite/parity/scenes/scene370-rh-ssr-hillvalley.spec.ts`, `reference/lite/scene{369-ssr-hillvalley,370-rh-ssr-hillvalley}/babylon-ref-golden.png`,
-  `lab/public/thumbnails/scene{369,370}.jpg`, `scene-config.json` entries 369 and 370
+  `scene-config.json` entries 369 and 370 (their gallery JPEGs are hosted in BabylonJS/Assets,
+  `textures/lite/scene{369,370}.jpg`, through immutable commit URLs in `thumbnailUrl`; only the parity-reference PNGs
+  live in this repository)

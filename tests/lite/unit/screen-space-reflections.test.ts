@@ -670,16 +670,22 @@ describe("SSR shader contract", () => {
         expect(code).toContain("let r=ssrInputCoord(q);");
         expect(code).toContain("if(!ssrReflective(rd,rn,rr)){continue;}");
         // Pixels the full-resolution tracer skips keep the environment alone, and texels traced from such pixels do not count.
-        expect(code).toContain("if(ssrTraceFade(reflectivity,dot(n,-ssrIncident(p)))<=0){return vec4f(ssrEnvironmentRadiance(c),0);}");
-        expect(code).toContain("if(ssrTraceFade(rr,dot(rnn,-ssrIncident(rp)))<=0){continue;}");
+        expect(code).toContain("let fade=ssrTraceFade(reflectivity,dot(n,-ssrIncident(p)));");
+        expect(code).toContain("if(fade<=0){return vec4f(ssrEnvironmentRadiance(c),0);}");
+        expect(code).toContain("let tapFade=ssrTraceFade(rr,dot(rnn,-ssrIncident(rp)));");
+        expect(code).toContain("if(tapFade<=0){continue;}");
         // Bilinear weights times the receiver filter's plane and normal similarity.
         expect(code).toContain("let distance=abs(dot(plane,rp-p))/tolerance;");
         expect(code).toContain("let w=bilinear*saturate(1-distance)*pow(saturate(facing),8.0);");
         // Where no texel lies on its plane, those facing the same way blend by their normal similarity, else the
         // environment alone.
         expect(code).toContain("let similar=bilinear*pow(saturate(facing*2-1),8.0);");
-        expect(code).toContain("if(facingTotal>0){return facingSum/facingTotal;}");
-        expect(code).toContain("return vec4f(ssrEnvironmentRadiance(c),0);");
+        expect(code).toContain("if(weights.x<=0){return vec4f(ssrEnvironmentRadiance(c),0);}");
+        // Uniformly unfaded texels around an unfaded pixel are blended as is; otherwise the texels' fades are divided out
+        // and the pixel's own applied.
+        expect(code).toContain("if(fade>=1&&weights.y>=weights.x){return blended/weights.x;}");
+        expect(code).toContain("let hit=max(blended.rgb-environment*(weights.x-blended.a),vec3f(0))/weights.y;");
+        expect(code).toContain("return vec4f(fade*hit+environment*(1-faded),faded);");
         expect(code).not.toContain("textureSample(");
     });
 

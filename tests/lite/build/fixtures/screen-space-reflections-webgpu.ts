@@ -25,8 +25,8 @@ export interface SsrGpuCase {
     backface?: boolean;
     empty?: boolean;
     roughness?: number;
-    /** Only the measured receiver pixel has roughness 0.8 (above the default maxRoughness); its neighbours stay mirrors. */
-    roughTarget?: boolean;
+    /** Roughness of the measured receiver pixel alone; its neighbours keep `roughness` (mirrors by default). */
+    targetRoughness?: number;
     zeroNormal?: boolean;
     zeroF0?: boolean;
     maxSteps?: number;
@@ -164,7 +164,7 @@ export async function runSsrGpuCase(options: SsrGpuCase): Promise<{ pixel: numbe
                 depthData[index] = depthAt(5);
                 normalData.set(options.zeroNormal ? [0, 0, 0, 1] : [...normal, 1], offset);
                 const f0 = options.zeroF0 ? 0 : 0.04;
-                const roughness = options.roughTarget && x === receiverX && y === receiverY ? 0.8 : (options.roughness ?? 0);
+                const roughness = options.targetRoughness !== undefined && x === receiverX && y === receiverY ? options.targetRoughness : (options.roughness ?? 0);
                 reflectivityData.set([f0, f0, f0, 1 - roughness], offset);
             } else if (options.occluder && axis >= start + 3 && !isWall) {
                 depthData[index] = depthAt(1.1);
@@ -418,6 +418,8 @@ export interface SsrCompositeGpuCase {
     environment?: boolean;
     /** The receiver has no valid geometry (VIEW_NORMAL alpha 0), so the tracer skips it. */
     invalidReceiver?: boolean;
+    /** The receiver's normal is zero-length (valid alpha), which the tracer also skips. */
+    zeroNormal?: boolean;
     disabled?: boolean;
     strength?: number;
 }
@@ -445,7 +447,7 @@ export async function runSsrCompositeGpuCase(options: SsrCompositeGpuCase): Prom
     };
     write(color, [...options.color, 1]);
     write(share, options.share);
-    write(normals, [0, Math.sin(options.angle), -Math.cos(options.angle), options.invalidReceiver ? 0 : 1]);
+    write(normals, options.zeroNormal ? [0, 0, 0, 1] : [0, Math.sin(options.angle), -Math.cos(options.angle), options.invalidReceiver ? 0 : 1]);
     write(reflectivity, [options.f0, options.f0, options.f0, 1 - options.roughness]);
     write(reflections, options.reflection);
     const ssr = {

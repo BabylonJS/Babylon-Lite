@@ -22,7 +22,10 @@ export interface ScreenSpaceReflectionReducedResolutionSettings {
  * silhouette): shading normals bent by normal maps would reject texels of the same surface. Where none passes (curved
  * surfaces seen at grazing angles leave the tangent plane within a texel), the texels facing the same way blend by their
  * normal similarity alone; a pixel no reduced texel represents (a thin reflective feature between them) resolves to the
- * environment alone. Non-reflective pixels get zero, as in full-resolution output.
+ * environment alone. Non-reflective pixels get zero, as in full-resolution output. Each pixel gets its own trace fade
+ * (`ssrTraceFade`: roughness and minimum-reflectance fades) in place of its texels': a pixel the tracer would skip gets the
+ * environment alone, texels traced from skipped pixels do not count, and where fades differ the texels' are divided out
+ * before this pixel's is applied, so a uniform surface is not faded twice.
  */
 export function screenSpaceReflectionUpsampleWGSL(): WgslSource {
     return wgsl`${ssrCommonWGSL()}
@@ -58,7 +61,8 @@ let p=ssrViewAt(c,depth);
 let n=normalize(normal.xyz);
 // A pixel the full-resolution tracer would skip (rougher than maxRoughness, reflecting less than minReflectance) gets the
 // environment alone, whatever its neighbours hit.
-if(ssrTraceFade(reflectivity,dot(n,-ssrIncident(p)))<=0){return vec4f(ssrEnvironmentRadiance(c),0);}
+let fade=ssrTraceFade(reflectivity,dot(n,-ssrIncident(p)));
+if(fade<=0){return vec4f(ssrEnvironmentRadiance(c),0);}
 let g=cross(ssrTangent(c,vec2i(1,0),p),ssrTangent(c,vec2i(0,1),p));
 let g2=dot(g,g);
 let plane=select(n,g*inverseSqrt(g2),g2>1e-30&&g2<1e30);
@@ -67,10 +71,11 @@ let f=(vec2f(c)+vec2f(0.5))*ssr.dimensions.zw/ssr.dimensions.xy-vec2f(0.5);
 let base=vec2i(floor(f));
 let t=f-floor(f);
 let last=vec2i(ssr.dimensions.zw)-1;
+// Weighted sums of the texels, and of their weights alone (x) and times each texel's own fade (y).
 var sum=vec4f(0);
-var total=0.0;
+var total=vec2f(0);
 var facingSum=vec4f(0);
-var facingTotal=0.0;
+var facingTotal=vec2f(0);
 for(var k=0;k<4;k++){
 let o=vec2i(k&1,k>>1);
 let q=clamp(base+o,vec2i(0),last);
@@ -82,7 +87,8 @@ if(!ssrReflective(rd,rn,rr)){continue;}
 let rp=ssrViewAt(r,rd);
 let rnn=normalize(rn.xyz);
 // A texel traced from a pixel the tracer skipped holds that pixel's environment, not a reflection of this surface.
-if(ssrTraceFade(rr,dot(rnn,-ssrIncident(rp)))<=0){continue;}
+let tapFade=ssrTraceFade(rr,dot(rnn,-ssrIncident(rp)));
+if(tapFade<=0){continue;}
 // A floor keeps a little weight so a texel on this pixel's surface still counts where the bilinear weight vanishes.
 let bilinear=max(select(1-t.x,t.x,o.x==1)*select(1-t.y,t.y,o.y==1),1e-3);
 let distance=abs(dot(plane,rp-p))/tolerance;
@@ -90,14 +96,28 @@ let facing=dot(n,rnn);
 let value=textureLoad(ssrReduced,q,0);
 let w=bilinear*saturate(1-distance)*pow(saturate(facing),8.0);
 sum+=value*w;
-total+=w;
+total+=vec2f(w,w*tapFade);
 let similar=bilinear*pow(saturate(facing*2-1),8.0);
 facingSum+=value*similar;
-facingTotal+=similar;
+facingTotal+=vec2f(similar,similar*tapFade);
 }
-if(total>0){return sum/total;}
-if(facingTotal>0){return facingSum/facingTotal;}
-return vec4f(ssrEnvironmentRadiance(c),0);
+var blended=sum;
+var weights=total;
+if(weights.x<=0){
+blended=facingSum;
+weights=facingTotal;
+}
+if(weights.x<=0){return vec4f(ssrEnvironmentRadiance(c),0);}
+// Unfaded texels around an unfaded pixel: the blend is already its reflection.
+if(fade>=1&&weights.y>=weights.x){return blended/weights.x;}
+// Otherwise apply this pixel's fade instead of the texels' own: each texel is hit·c·tapFade plus the environment weighted
+// by one minus its confidence (this pixel's environment stands for its neighbours' on the same surface), so dividing the
+// environment-free sums by the fade-weighted total gives the unfaded hit and confidence, faded here as the tracer would.
+let environment=ssrEnvironmentRadiance(c);
+let confidence=blended.a/weights.y;
+let hit=max(blended.rgb-environment*(weights.x-blended.a),vec3f(0))/weights.y;
+let faded=fade*confidence;
+return vec4f(fade*hit+environment*(1-faded),faded);
 }`;
 }
 
