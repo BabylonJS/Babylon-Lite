@@ -52,6 +52,7 @@
     {
         "slug": "screen-space-reflections",
         "name": "Screen-Space Reflections",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/7f559549ff480cc140197086980602c3b8395fc3/textures/lite/demo-screen-space-reflections.jpg",
         "description": "Diagnostic view of Babylon Lite's opt-in Hi-Z reflection tracer over a polished metallic floor, scored against an exact mirrored-camera ground truth. Inspect the composite, error classification, reflection buffer and hit confidence while tuning ray steps, distance, thickness, edge fade, and roughness; the chess scene (Khronos glTF \"A Beautiful Game\", CC BY 4.0) composites reflections into PBR materials with image-based lighting through the engine's PBR composite.",
         "tags": ["effect", "lighting"],
         "mobile": false
