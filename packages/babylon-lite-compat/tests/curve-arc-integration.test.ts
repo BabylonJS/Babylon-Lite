@@ -16,4 +16,11 @@ describe("Curve3 ArcThru3Points integration", () => {
             expect(points[index]!.z).toBe(0);
         }
     });
+
+    it("returns an empty curve for collinear geometry whose squared lengths overflow", () => {
+        const curve = Curve3.ArcThru3Points(new Vector3(0, 0, 0), new Vector3(1e155, 0, 0), new Vector3(2e155, 0, 0));
+
+        expect(curve.getPoints()).toEqual([]);
+        expect(curve.length()).toBe(0);
+    });
 });

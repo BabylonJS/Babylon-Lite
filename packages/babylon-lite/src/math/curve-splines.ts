@@ -82,15 +82,15 @@ export function sampleArcThroughThreePoints(first: Vec3, second: Vec3, third: Ve
 
     const firstToSecond = subtract(second, first);
     const firstToThird = subtract(third, first);
+    if (areCollinear(firstToSecond, firstToThird)) {
+        return arc;
+    }
     const firstToSecondLengthSquared = dot(firstToSecond, firstToSecond);
     const firstToThirdLengthSquared = dot(firstToThird, firstToThird);
     const zAxis = crossVec3(firstToSecond, firstToThird);
     const crossLengthSquared = dot(zAxis, zAxis);
     if (![firstToSecondLengthSquared, firstToThirdLengthSquared, crossLengthSquared].every(Number.isFinite)) {
         throw new RangeError("Arc points must define finite circular geometry");
-    }
-    if (crossLengthSquared <= Number.EPSILON * firstToSecondLengthSquared * firstToThirdLengthSquared) {
-        return arc;
     }
 
     const centerOffsetA = crossVec3(firstToThird, zAxis);
@@ -154,6 +154,22 @@ function dot(a: Vec3, b: Vec3): number {
 
 function scale(value: Vec3, factor: number): Vec3 {
     return { x: value.x * factor, y: value.y * factor, z: value.z * factor };
+}
+
+function areCollinear(a: Vec3, b: Vec3): boolean {
+    const aScale = Math.max(Math.abs(a.x), Math.abs(a.y), Math.abs(a.z));
+    const bScale = Math.max(Math.abs(b.x), Math.abs(b.y), Math.abs(b.z));
+    if (![aScale, bScale].every(Number.isFinite)) {
+        throw new RangeError("Arc points must define finite circular geometry");
+    }
+    if (aScale === 0 || bScale === 0) {
+        return true;
+    }
+
+    const scaledA = scale(a, 1 / aScale);
+    const scaledB = scale(b, 1 / bScale);
+    const scaledCross = crossVec3(scaledA, scaledB);
+    return dot(scaledCross, scaledCross) <= Number.EPSILON * dot(scaledA, scaledA) * dot(scaledB, scaledB);
 }
 
 function pointOnCircle(origin: Vec3, centerOffset: Vec3, xAxis: Vec3, yAxis: Vec3, radius: number, theta: number): Vec3 {
