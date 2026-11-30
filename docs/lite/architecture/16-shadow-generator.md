@@ -555,7 +555,7 @@ For WebGPU directional lights, `depthValues = (0, 1)`. For spot PCF receiver sam
 For a dithered caster with roughly constant depth over the filter footprint, the blurred texel contains
 coverage times the exponential depth encoding; discarded samples contribute zero. The receiver multiplies
 that coverage by the exponential of the caster–receiver depth gap and clamps the result. A large depth
-scale can therefore turn partial coverage into a fully dark shadow. Lab scene 361 uses a depth scale of
+scale can therefore turn partial coverage into a fully dark shadow. Lab scene 366 uses a depth scale of
 `1` in both engines to show the coverage without changing the engine default.
 
 The caster material's normal fragment logic runs first, including alpha test, `DiscardBlock`, and clip-plane discard. Like the no-color view, the ESM shadow view drops the shading-only normal-map and spec-gloss features and refraction (see [06-pbr-material.md](06-pbr-material.md#material-views-and-rebuild)). The ESM shadow view then replaces the final color output with the fixed ESM encoding:

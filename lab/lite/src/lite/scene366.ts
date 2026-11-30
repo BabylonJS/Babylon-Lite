@@ -54,7 +54,7 @@ import {
     prepareCasterMotion,
     runNumberedScene,
     sphereSize,
-} from "../shared/scene361-transparent-shadows";
+} from "../shared/scene366-transparent-shadows";
 
 const coverage: MaterialPlugin = {
     name: "comparison-bayer-coverage",
@@ -79,7 +79,7 @@ export function createCoverageMaterial(props: Partial<PbrMaterialProps>, cutoff:
     return caster;
 }
 
-export async function startLiteShadowScene361(canvas: HTMLCanvasElement): Promise<void> {
+async function startLiteShadowScene366(canvas: HTMLCanvasElement): Promise<void> {
     const engine = await createEngine(canvas);
     const scene = createSceneContext(engine);
     scene.clearColor = clear;
@@ -158,4 +158,4 @@ export async function startLiteShadowScene361(canvas: HTMLCanvasElement): Promis
     await startEngine(engine);
 }
 
-runNumberedScene(startLiteShadowScene361);
+runNumberedScene(startLiteShadowScene366);

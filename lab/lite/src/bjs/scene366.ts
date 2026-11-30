@@ -40,9 +40,9 @@ import {
     prepareCasterMotion,
     runNumberedScene,
     sphereSize,
-} from "../shared/scene361-transparent-shadows";
+} from "../shared/scene366-transparent-shadows";
 
-export async function startBjsShadowScene361(canvas: HTMLCanvasElement): Promise<void> {
+async function startBjsShadowScene366(canvas: HTMLCanvasElement): Promise<void> {
     const engine = new WebGPUEngine(canvas, { antialias: true, adaptToDeviceRatio: true });
     await engine.initAsync();
     const scene = new Scene(engine);
@@ -127,4 +127,4 @@ export async function startBjsShadowScene361(canvas: HTMLCanvasElement): Promise
     await firstFrame;
 }
 
-runNumberedScene(startBjsShadowScene361);
+runNumberedScene(startBjsShadowScene366);

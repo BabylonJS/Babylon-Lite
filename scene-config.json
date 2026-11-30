@@ -3257,9 +3257,9 @@
         "skipPerf": true
     },
     {
-        "id": 361,
-        "slug": "scene361-transparent-shadow-casters",
-        "name": "Scene 361 — Transparent Shadow Casters",
+        "id": 366,
+        "slug": "scene366-transparent-shadow-casters",
+        "name": "Scene 366 — Transparent Shadow Casters",
         "maxMad": 1,
         "maxRawKB": 130,
         "description": "Two cloud-textured sphere-and-cube pairs from Playground LKA8VM cast dithered transparent shadows on one ground plane: spotlight PCF at the back, directional blurred ESM at the front.",
