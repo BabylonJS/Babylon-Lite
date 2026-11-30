@@ -114,7 +114,7 @@ if(fade>=1&&weights.y>=weights.x){return blended/weights.x;}
 // by one minus its confidence (this pixel's environment stands for its neighbours' on the same surface), so dividing the
 // environment-free sums by the fade-weighted total gives the unfaded hit and confidence, faded here as the tracer would.
 let environment=ssrEnvironmentRadiance(c);
-let confidence=blended.a/weights.y;
+let confidence=min(blended.a/weights.y,1);
 let hit=max(blended.rgb-environment*(weights.x-blended.a),vec3f(0))/weights.y;
 let faded=fade*confidence;
 return vec4f(fade*hit+environment*(1-faded),faded);

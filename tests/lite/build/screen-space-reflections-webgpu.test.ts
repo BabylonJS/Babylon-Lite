@@ -155,12 +155,23 @@ describe("SSR actual WebGPU numerical output (non-visual)", () => {
     });
 
     it.each([{}, { environment: true }])("fades a pixel by its own roughness at half resolution as at full resolution, among mirror neighbours: %j", async (options) => {
-        // Roughness 0.5 sits halfway through the default fade (0.4 to 0.6): the mirror hit keeps half its confidence.
+        // Roughness 0.5 sits halfway through the default fade (0.4 to 0.6): the mirror hit keeps half its confidence, with or
+        // without the roughness blur, whose filter blends the neighbours' unfaded hits before this pixel's fade.
         const environment = options.environment ? ENVIRONMENT : [0, 0, 0];
         const expected = [...[4, 2, 1].map((hit, i) => 0.5 * hit + 0.5 * environment[i]!), 0.5];
+        for (const roughnessBlur of [0, 1]) {
+            for (const half of [false, true]) {
+                const pixel = (await run({ targetRoughness: 0.5, roughnessBlur, half, ...options })).pixel;
+                expected.forEach((value, i) => expect(pixel[i]).toBeCloseTo(value, 1));
+            }
+        }
+    });
+
+    it("keeps a mirror pixel's full confidence among faded neighbours when the roughness blur blends them", async () => {
+        // The neighbours sit halfway through the roughness fade; their unfaded hits are blended, so this mirror keeps confidence 1.
         for (const half of [false, true]) {
-            const pixel = (await run({ targetRoughness: 0.5, roughnessBlur: 0, half, ...options })).pixel;
-            expected.forEach((value, i) => expect(pixel[i]).toBeCloseTo(value, 1));
+            const pixel = (await run({ roughness: 0.5, targetRoughness: 0, half })).pixel;
+            [4, 2, 1, 1].forEach((value, i) => expect(pixel[i]).toBeCloseTo(value, 1));
         }
     });
 

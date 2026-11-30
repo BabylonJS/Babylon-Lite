@@ -114,8 +114,9 @@ return textureSampleLevel(ssrEnvironment,ssrEnvironmentSampler,direction,clamp(l
  * single median-matched Gaussian (σ ≈ 1.7α), goes to a receiver-space filter (`screenSpaceReflectionFilterWGSL`): each
  * traced pixel stores the remaining σ along and across its screen-space ray, projected at its virtual image depth, and
  * the filter gathers neighbours on the same surface over that ellipse, which also softens the binary hit/miss boundaries.
- * The blurred path writes the premultiplied radiance and confidence, the lobe, and a traced mask for that filter; the
- * mirror path resolves the environment fallback itself.
+ * The blurred path writes the hits' own premultiplied radiance and confidence (not yet scaled by the receiver's roughness
+ * and minimum-reflectance fade), the lobe, and a traced mask for that filter, which applies each pixel's fade once after
+ * blending neighbours with other fades; the mirror path applies the fade and resolves the environment fallback itself.
  */
 export function screenSpaceReflectionWGSL(): WgslSource {
     return wgsl`${ssrCommonWGSL()}
@@ -251,7 +252,9 @@ if(angle<=0||ssr.blur.y<=0){return textureLoad(ssrColor,coord,0).rgb;}
 let sigma=0.7*angle*cosine*travelled*ssr.projection[1].y*ssr.dimensions.y*0.5/(ssr.projection[2].w*hit.z+ssr.projection[3].w);
 return mix(ssrSourceAt(coord,sigma*4.19),ssrSourceAt(coord,sigma),0.61);
 }
-struct SsrTraceResult{color:vec4f,lobe:vec4f}
+/** A trace's hit radiance and confidence (A: the hit's own, edge fade included; -1 when the pixel is not traced), its
+ *  receiver lobe, and the receiver's trace fade (ssrTraceFade), which the final pass applies once. */
+struct SsrTraceResult{color:vec4f,lobe:vec4f,fade:f32}
 /** Receiver-filter σ (output pixels) along and across the screen-space ray, after the source mips' isotropic share. */
 fn ssrReceiverLobe(angle:f32,cosine:f32,travelled:f32,receiverZ:f32,direction:vec2f)->vec4f{
 if(angle<=0){return vec4f(0,0,direction);}
@@ -264,32 +267,32 @@ fn ssrTrace(position:vec4f)->SsrTraceResult{
 let coord=ssrBaseCoord(position.xy/ssr.dimensions.zw);
 let uv=(vec2f(coord)+vec2f(0.5))/ssr.dimensions.xy;
 let reflectivity=textureLoad(ssrReflectivity,coord,0);
-if(!ssrSpecular(reflectivity)){return SsrTraceResult(vec4f(0,0,0,-1),vec4f(-1,0,0,0));}
+if(!ssrSpecular(reflectivity)){return SsrTraceResult(vec4f(0,0,0,-1),vec4f(-1,0,0,0),0);}
 let depth=textureLoad(ssrDepth,coord,0);
 let normal=ssrNormalAt(coord);
 let roughness=clamp(1-reflectivity.a,0,1);
-if(!ssrReflective(depth,normal,reflectivity)||roughness>ssr.options.y){return SsrTraceResult(vec4f(0,0,0,-1),vec4f(-1,0,0,0));}
+if(!ssrReflective(depth,normal,reflectivity)||roughness>ssr.options.y){return SsrTraceResult(vec4f(0,0,0,-1),vec4f(-1,0,0,0),0);}
 let viewPosition=ssrView(vec3f(uv,depth));
 let angle=ssrLobeAngle(roughness*roughness);
 let incident=ssrIncident(viewPosition);
 let n=normalize(normal.xyz);
 // Pixels the roughness fade hides, or whose Schlick reflectance at this angle stays below minReflectance, are not traced.
 let fade=ssrTraceFade(reflectivity,dot(n,-incident));
-if(fade<=0){return SsrTraceResult(vec4f(0,0,0,-1),vec4f(-1,0,0,0));}
+if(fade<=0){return SsrTraceResult(vec4f(0,0,0,-1),vec4f(-1,0,0,0),0);}
 let reflected=normalize(reflect(incident,n));
 let cosine=max(dot(n,-incident),0.1);
 let viewOrigin=viewPosition+n*ssr.trace.w;
 let h0=ssr.projection*vec4f(viewOrigin,1);
 let h1=ssr.projection*vec4f(viewOrigin+reflected*ssr.trace.x,1);
 let interval=ssrClip(h0,h1);
-if(interval.x>=interval.y){return SsrTraceResult(vec4f(0),vec4f(0));}
+if(interval.x>=interval.y){return SsrTraceResult(vec4f(0),vec4f(0),fade);}
 let clipped0=mix(h0,h1,interval.x);
 let clipped1=mix(h0,h1,interval.y);
-if(clipped0.w<=0||clipped1.w<=0){return SsrTraceResult(vec4f(0),vec4f(0));}
+if(clipped0.w<=0||clipped1.w<=0){return SsrTraceResult(vec4f(0),vec4f(0),fade);}
 let origin=ssrScreen(clipped0);
 let direction=ssrScreen(clipped1)-origin;
 let pixelLength=max(abs(direction.x)*ssr.dimensions.x,abs(direction.y)*ssr.dimensions.y);
-if(pixelLength<=1){return SsrTraceResult(vec4f(0),vec4f(0));}
+if(pixelLength<=1){return SsrTraceResult(vec4f(0),vec4f(0),fade);}
 let screenDirection=normalize(direction.xy*ssr.dimensions.zw);
 let epsilon=max(1e-6,1e-4/pixelLength);
 let ray=array<vec4f,2>(ssr.invProjection*vec4f(origin.x*2-1,1-origin.y*2,origin.z,1),ssr.invProjection*vec4f(direction.x*2,-direction.y*2,direction.z,0));
@@ -320,7 +323,7 @@ let texelHit=ssrTexelHit(origin,direction,ray,t,min(exitT,1),cell,cellDepth,coor
 if(texelHit.x>0){
 let hit=ssrRayView(ray,texelHit.y);
 let travelled=distance(hit,viewPosition);
-return SsrTraceResult(vec4f(ssrHitColor(cell,hit,travelled,angle,cosine),texelHit.x*fade),ssrReceiverLobe(angle,cosine,travelled,viewPosition.z,screenDirection));
+return SsrTraceResult(vec4f(ssrHitColor(cell,hit,travelled,angle,cosine),texelHit.x),ssrReceiverLobe(angle,cosine,travelled,viewPosition.z,screenDirection),fade);
 }
 }
 let behind=cellDepth>0&&origin.z+direction.z*min(exitT,1)<cellDepth&&ssrRayView(ray,min(exitT,1)).z<=ssrReach(ssrViewZ(cellDepth),reachScale);
@@ -354,14 +357,16 @@ climb=0;
 }
 }
 // A miss blurs over the distance the ray travelled on screen, so its neighbours' hits soften the hit/miss boundary.
-return SsrTraceResult(vec4f(0),ssrReceiverLobe(angle,cosine,distance(ssrRayView(ray,clamp(t,0,1)),viewPosition),viewPosition.z,screenDirection));
+return SsrTraceResult(vec4f(0),ssrReceiverLobe(angle,cosine,distance(ssrRayView(ray,clamp(t,0,1)),viewPosition),viewPosition.z,screenDirection),fade);
 }
 @fragment fn ssrFragment(@builtin(position)position:vec4f)->@location(0)vec4f{
-let color=ssrTrace(position).color;
-let confidence=max(color.a,0);
-return vec4f(color.rgb*confidence+ssrEnvironmentRadiance(ssrBaseCoord(position.xy/ssr.dimensions.zw))*(1-confidence),confidence);
+let result=ssrTrace(position);
+let confidence=max(result.color.a,0)*result.fade;
+return vec4f(result.color.rgb*confidence+ssrEnvironmentRadiance(ssrBaseCoord(position.xy/ssr.dimensions.zw))*(1-confidence),confidence);
 }
 struct SsrResolveOutput{@location(0)color:vec4f,@location(1)lobe:vec4f,@location(2)spread:vec4f}
+// The blurred path writes the hits' own radiance and confidence: the filter blends them over neighbours with other
+// fades, then applies this pixel's fade once.
 @fragment fn ssrResolveFragment(@builtin(position)position:vec4f)->SsrResolveOutput{
 let result=ssrTrace(position);
 let confidence=max(result.color.a,0);
@@ -390,7 +395,9 @@ return SsrResolveOutput(vec4f(result.color.rgb*confidence,confidence),result.lob
  * traced coverage (a normalized convolution): untraced pixels neither receive nor contribute, and misses count with zero
  * confidence. Every weight varies continuously from one receiver to the next; taps past the screen edge clamp to it,
  * since dropping them, or weighting a partly traced footprint as a fully traced one, would step the weights between
- * neighbouring rows (banding). The environment fallback is added, weighted by the missing confidence.
+ * neighbouring rows (banding). The gathered signals are the hits' own: the pixel's trace fade (roughness and minimum
+ * reflectance) scales the result once, so neighbours with other fades neither raise nor lower it. The environment
+ * fallback is added, weighted by the missing confidence.
  */
 export function screenSpaceReflectionFilterWGSL(): WgslSource {
     return wgsl`${ssrCommonWGSL()}
@@ -463,7 +470,9 @@ sum+=textureSampleLevel(ssrRaw,ssrFilterSampler,uv,lod)*w;
 total+=spread.x*w;
 }
 let filtered=select(vec4f(0),sum/total,total>0);
-let confidence=clamp(filtered.a,0,1);
-return vec4f(max(filtered.rgb,vec3f(0))+environment*(1-confidence),confidence);
+// The gathered hits are unfaded: apply this pixel's own trace fade once.
+let fade=ssrTraceFade(textureLoad(ssrReflectivity,ssrInputCoord(c),0),dot(n,-ssrIncident(p.xyz)));
+let confidence=clamp(filtered.a,0,1)*fade;
+return vec4f(max(filtered.rgb,vec3f(0))*fade+environment*(1-confidence),confidence);
 }`;
 }

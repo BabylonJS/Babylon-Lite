@@ -150,12 +150,18 @@ export interface PrefilterCubeTextureOptions {
 export function prefilterCubeTexture(engine: EngineContext, cube: CubeTexture, options?: PrefilterCubeTextureOptions): CubeTexture;
 export function disposePrefilteredCubeTexture(cube: CubeTexture): void; // destroys a prefilterCubeTexture result
 
-// frame-graph/depth-pyramid.ts (additions)
+// frame-graph/depth-pyramid.ts (additions; DepthPyramidTaskOptions.source keeps its Texture2D contract)
 export interface DepthPyramidTaskOptions {
     name?: string; // default "depth-pyramid"
     pyramid: DepthPyramid;
-    source: () => Texture2D | RenderTarget | null;
+    source: () => Texture2D | null;
 }
+export interface DepthPyramidRenderTargetTaskOptions {
+    name?: string; // default "depth-pyramid"
+    pyramid: DepthPyramid;
+    source: () => RenderTarget | null; // single-sample depth attachment; the pyramid follows the target's size
+}
+export function createDepthPyramidTask(engine: EngineContext, scene: SceneContext, opts: DepthPyramidTaskOptions | DepthPyramidRenderTargetTaskOptions): Task;
 ```
 
 The factories and types are exported from the single root package entry point.
@@ -213,7 +219,9 @@ pyramid rebuilds its pipelines, sampler and texture when the engine's device is 
 (device-lost recovery): `build` and `resize` compare the live device, and the new
 texture is a new `texture` wrapper, so consumers such as SSR rebind. `width` and
 `height` report the source size the pyramid is built for, and `source` the depth
-texture its last `build` read.
+texture its last `build` read. A render-target source is passed through
+`DepthPyramidRenderTargetTaskOptions`; `DepthPyramidTaskOptions.source` keeps its
+`Texture2D` contract, so code reading it is unaffected.
 
 ### Input contract
 
@@ -609,6 +617,15 @@ at twice the own σ)` with `⌈reach⌉` taps per side, stepped wherever the own
 Untraced pixels keep a negative lobe and resolve to the environment alone.
 Rays that miss store the lobe of the distance they travelled.
 
+The receiver's fades (roughness between `roughnessFadeStart` and `maxRoughness`, and
+the `minReflectance` fade, both in `ssrTraceFade`) are applied once, at the pixel that
+resolves: the trace returns the hit's own confidence (edge fade included) and the
+fade separately; the mirror path multiplies them, while the blurred path writes the
+hits' unfaded radiance and confidence, which the filter blends over neighbours with
+other fades before scaling the result by this pixel's fade. A pixel halfway through
+the roughness fade among mirrors therefore keeps half its confidence, and a mirror
+among faded neighbours keeps all of it, at any resolution.
+
 The earlier filter, two separable passes of 13 full-resolution taps capped at
 `max(4, 2% of the output height)` pixels, under-blurred far reflections on rough
 grazing receivers by up to ~18×: at roughness 0.5 the reflection kept the structure
@@ -678,10 +695,13 @@ zero, as at full resolution. Each pixel gets its own trace fade (`ssrTraceFade`:
 roughness fade, times the `minReflectance` fade) in place of its texels'. A pixel the
 full-resolution tracer would skip (weight 0) gets the environment alone with
 confidence 0 whatever its neighbours hit, and texels traced from such pixels, which
-hold only their environment, do not count for their neighbours. Where the fades differ
-(this pixel's below 1, or any texel's), each texel `hit·c·f + env·(1 − c·f)` has the
+hold only their environment, do not count for their neighbours. Every reduced texel
+holds its traced pixel's own faded value (the trace's in the mirror path; the filter's,
+which blends unfaded neighbours and applies that pixel's fade, in the blurred path), so
+`hit·c·f + env·(1 − c·f)` with that pixel's fade `f` and a confidence `c ≤ 1`. Where the fades differ
+(this pixel's below 1, or any texel's), each texel has the
 pixel's environment (standing for its neighbours' on the same surface) removed, the
-fade-weighted sums give the unfaded premultiplied hit and confidence, and the pixel's
+fade-weighted sums give the unfaded premultiplied hit and confidence (capped at 1), and the pixel's
 own fade is applied as the tracer would: a uniform surface is not faded twice, and a
 pixel at roughness 0.59 among mirrors keeps the small confidence of its fade instead of
 theirs. Unfaded texels around an unfaded pixel blend as they are, with no environment
@@ -1110,7 +1130,8 @@ At half resolution a receiver's hit (both ray directions), the environment fallb
 and non-reflective pixels survive the upsample, and so does the hit at a quarter; a
 receiver rougher than `maxRoughness` among mirror neighbours gets the environment alone
 (or zero without one), and one halfway through the roughness fade half its hit's
-confidence, at full and half resolution alike. A
+confidence, with and without the roughness blur, at full and half resolution alike; a
+mirror among faded neighbours keeps confidence 1 with the blur. A
 receiver whose reflectance stays above twice `minReflectance` keeps its exact hit; one
 below it is not traced.
 A linear `rgba16float` cube without mips run through `prefilterCubeTexture` keeps mip 0

@@ -112,8 +112,9 @@ export interface DepthPyramid {
     readonly texture: Texture2D;
     /** Number of mip levels in the current pyramid. */
     readonly mipCount: number;
-    /** Source depth size the pyramid is built for (`resize`). */
+    /** Source depth width the pyramid is built for (`resize`). */
     readonly width: number;
+    /** Source depth height the pyramid is built for (`resize`). */
     readonly height: number;
     /** The depth texture the last `build` read, null before the first one. */
     readonly source: Texture2D | null;
@@ -306,24 +307,36 @@ export function createDepthPyramid(engine: EngineContext, opts: DepthPyramidOpti
     };
 }
 
-/** Options for `createDepthPyramidTask`. */
+/** Options for `createDepthPyramidTask` reading a sampled depth texture. */
 export interface DepthPyramidTaskOptions {
     /** Frame-graph task name (shown in GPU timings). Default `"depth-pyramid"`. */
     name?: string;
     /** The pyramid to build each frame. The task ADOPTS it — the frame graph disposes it on graph dispose, so do
      *  not also dispose it yourself. */
     pyramid: DepthPyramid;
-    /** The live source depth for this frame: a sampled depth texture, or a render target whose depth attachment is
-     *  read (e.g. a geometry renderer's `geometryDepthTexture`; the pyramid then follows its size). Return `null` to
-     *  skip the build this frame (e.g. before the source exists, or when nothing consumes the pyramid). */
-    source: () => Texture2D | RenderTarget | null;
+    /** The live source depth texture for this frame (e.g. a depth-prepass target). Return `null` to skip the
+     *  build this frame (e.g. before the source exists, or when nothing consumes the pyramid). */
+    source: () => Texture2D | null;
+}
+
+/** Options for `createDepthPyramidTask` reading a render target's depth attachment (e.g. a geometry renderer's
+ *  `geometryDepthTexture`); the pyramid follows the target's size. */
+export interface DepthPyramidRenderTargetTaskOptions {
+    /** Frame-graph task name (shown in GPU timings). Default `"depth-pyramid"`. */
+    name?: string;
+    /** The pyramid to build each frame. The task ADOPTS it — the frame graph disposes it on graph dispose, so do
+     *  not also dispose it yourself. */
+    pyramid: DepthPyramid;
+    /** The render target whose single-sample depth attachment is this frame's source. Return `null` to skip the
+     *  build this frame. */
+    source: () => RenderTarget | null;
 }
 
 /** Create a frame-graph task that rebuilds `pyramid` from `source()` into the FRAME command encoder each frame.
  *  Order it right after the pass that produces the depth (e.g. `addTaskAfter(scene, task, depthPrepassTask)`) so
  *  the pyramid reflects THIS frame's depth. A `Texture2D` source must match the pyramid's size (resize the pyramid
  *  with it); a render-target source resizes the pyramid automatically. */
-export function createDepthPyramidTask(engine: EngineContext, scene: SceneContext, opts: DepthPyramidTaskOptions): Task {
+export function createDepthPyramidTask(engine: EngineContext, scene: SceneContext, opts: DepthPyramidTaskOptions | DepthPyramidRenderTargetTaskOptions): Task {
     const { pyramid, source } = opts;
     const name = opts.name ?? "depth-pyramid";
     let attachment: Texture2D | null = null;

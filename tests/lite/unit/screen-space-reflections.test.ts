@@ -646,6 +646,12 @@ describe("SSR shader contract", () => {
         // Pixels the roughness fade hides, or below minReflectance, are not traced; confidence fades in up to twice it.
         expect(code).toContain("let fade=ssrTraceFade(reflectivity,dot(n,-incident));");
         expect(code).toContain("fade*=saturate((f0+(1-f0)*pow(1-saturate(nDotV),5.0))/ssr.reflectance.x-1);");
+        // The trace returns the hit's own confidence and the receiver's fade separately: the mirror path applies the fade,
+        // the blurred path writes unfaded signals for the filter, which applies each pixel's fade once.
+        expect(code).toContain("vec4f(ssrHitColor(cell,hit,travelled,angle,cosine),texelHit.x)");
+        expect(code).toContain("let confidence=max(result.color.a,0)*result.fade;");
+        expect(screenSpaceReflectionFilterWGSL()).toContain("let fade=ssrTraceFade(textureLoad(ssrReflectivity,ssrInputCoord(c),0),dot(n,-ssrIncident(p.xyz)));");
+        expect(screenSpaceReflectionFilterWGSL()).toContain("let confidence=clamp(filtered.a,0,1)*fade;");
         expect(SSR_UNIFORM_FLOATS * 4).toBe(288);
     });
 
@@ -658,7 +664,7 @@ describe("SSR shader contract", () => {
             expect(code).toContain("mix(mix(n,mirror,(sqrt(a)+alpha)*saturate(a*a+a*nDotV*nDotV)),mirror,smoothstep(0,1,alpha*alpha))");
         }
         expect(screenSpaceReflectionWGSL()).toContain("color.rgb*confidence+ssrEnvironmentRadiance(ssrBaseCoord(position.xy/ssr.dimensions.zw))*(1-confidence)");
-        expect(screenSpaceReflectionFilterWGSL()).toContain("max(filtered.rgb,vec3f(0))+environment*(1-confidence)");
+        expect(screenSpaceReflectionFilterWGSL()).toContain("max(filtered.rgb,vec3f(0))*fade+environment*(1-confidence)");
     });
 
     it("upsamples reduced reflections onto each pixel's own plane and normal, falling back to the environment", () => {
