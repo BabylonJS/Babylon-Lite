@@ -3318,6 +3318,16 @@
         "skipPerf": true
     },
     {
+        "id": 367,
+        "slug": "scene367-ssao-taa",
+        "name": "Scene 367 — SSAO with Temporal Anti-Aliasing",
+        "maxMad": 2.5,
+        "maxRawKB": 156,
+        "description": "A static diagonal trim in front of an IBL-lit wall isolates the AO edge. Both renderers converge before freezing and expose separate SSAO and TAA switches. Lite applies XeGTAO to diffuse IBL; the Babylon.js reference composes SSAO2 before TAA.",
+        "tags": ["pbr", "ssao", "taa", "ibl", "procedural", "post-process", "temporal"],
+        "skipPerf": true
+    },
+    {
         "id": 369,
         "slug": "scene369-ssr-hillvalley",
         "name": "Scene 369 — Screen-Space Reflections (Hill Valley)",

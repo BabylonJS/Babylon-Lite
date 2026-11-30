@@ -1,15 +1,28 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFreeCamera } from "../../../packages/babylon-lite/src/camera/free-camera.js";
-import { getViewMatrix } from "../../../packages/babylon-lite/src/camera/camera.js";
+import { getViewMatrix, getViewProjectionMatrix } from "../../../packages/babylon-lite/src/camera/camera.js";
 import { disableOrthographicCamera, enableOrthographicCamera } from "../../../packages/babylon-lite/src/camera/orthographic.js";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine.js";
 import { createRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target.js";
+import { createGeometryRendererTask } from "../../../packages/babylon-lite/src/frame-graph/geometry-renderer-task.js";
+import { GeometryTextureType } from "../../../packages/babylon-lite/src/frame-graph/geometry-types.js";
+import { createRenderTask } from "../../../packages/babylon-lite/src/frame-graph/render-task.js";
+import { createPbrMaterial } from "../../../packages/babylon-lite/src/material/pbr/pbr-material.js";
+import { createTranslationMat4 } from "../../../packages/babylon-lite/src/math/create-translation-mat4.js";
+import { invertMat4 } from "../../../packages/babylon-lite/src/math/invert-mat4.js";
+import { multiplyMat4 } from "../../../packages/babylon-lite/src/math/multiply-mat4.js";
+import type { Mat4 } from "../../../packages/babylon-lite/src/math/types.js";
 import { createSsaoTask } from "../../../packages/babylon-lite/src/post-process/ssao.js";
 import type { SsaoTaskConfig } from "../../../packages/babylon-lite/src/post-process/ssao.js";
 import type { SsaoGpu, SsaoGpuParameters } from "../../../packages/babylon-lite/src/post-process/ssao/ssao-gpu.js";
 import { getSsaoTemporalEntry, resetSsaoTemporal, validateSsaoTemporalSettings } from "../../../packages/babylon-lite/src/post-process/ssao/ssao-temporal.js";
 import type { XegtaoTemporalGpu as SsaoTemporalGpu } from "../../../packages/babylon-lite/src/post-process/ssao/ssao-xegtao-gpu.js";
 import { enableSsaoMotionPruning } from "../../../packages/babylon-lite/src/post-process/ssao/ssao-motion-pruning.js";
+import { enablePbrSsao } from "../../../packages/babylon-lite/src/post-process/ssao/ssao-pbr.js";
+import { enableSsaoTaa } from "../../../packages/babylon-lite/src/post-process/ssao/ssao-taa.js";
+import { _applyTaaGeometryProjection } from "../../../packages/babylon-lite/src/post-process/taa-geometry.js";
+import { createTaaPostProcessTask } from "../../../packages/babylon-lite/src/post-process/taa.js";
+import { createSceneContext } from "../../../packages/babylon-lite/src/scene/scene-core.js";
 
 const calls = vi.hoisted(() => ({ create: vi.fn(), bind: vi.fn(), execute: vi.fn(), dispose: vi.fn() }));
 vi.mock("../../../packages/babylon-lite/src/post-process/ssao/ssao-xegtao-gpu.js", () => ({
@@ -17,6 +30,9 @@ vi.mock("../../../packages/babylon-lite/src/post-process/ssao/ssao-xegtao-gpu.js
     bindXegtaoTemporalGpu: calls.bind,
     executeXegtaoTemporalGpu: calls.execute,
     disposeXegtaoTemporalGpu: calls.dispose,
+}));
+vi.mock("../../../packages/babylon-lite/src/frame-graph/post-process-task.js", () => ({
+    createPostProcessTask: () => ({ record() {}, execute: () => 0, updateUniforms() {}, dispose() {} }),
 }));
 beforeEach(() => {
     vi.clearAllMocks();
@@ -70,6 +86,109 @@ function fixture(temporal?: SsaoTaskConfig["temporal"], floatingOrigin = false) 
     const history = (): SsaoTemporalGpu => calls.create.mock.results.at(-1)!.value as SsaoTemporalGpu;
     return { engine, camera, task, gpu, params, frame, history };
 }
+
+describe("SSAO linked to full-scene TAA", () => {
+    it.each([false, true])("uploads jittered current and previous projections across camera motion and a TAA toggle (velocity: %s)", async (withVelocity) => {
+        const width = 128;
+        const height = 96;
+        const size = { width, height };
+        const device = {
+            createBuffer: () => ({}),
+            createTexture: () => ({ createView: () => ({}) }),
+            createSampler: () => ({}),
+            queue: { writeTexture: vi.fn(), writeBuffer: vi.fn() },
+        } as unknown as GPUDevice;
+        const engine = { _device: device, _disposables: [], _renderingContexts: [], format: "rgba8unorm" } as unknown as EngineContext;
+        Object.assign(engine, { engine });
+        const scene = createSceneContext(engine, { defaultRenderTask: false });
+        const camera = createFreeCamera({ x: 0.1, y: 1, z: -4 }, { x: 0, y: 0, z: 1 });
+        scene.camera = camera;
+        const geometry = createGeometryRendererTask({ size, textureDescriptions: [{ type: GeometryTextureType.LINEAR_VELOCITY, format: "rgba16float" }] }, engine, scene);
+        const depthTexture = geometry.geometryDepthTexture;
+        const velocityTexture = geometry.geometryLinearVelocityTexture!;
+        velocityTexture._colorView = {} as GPUTextureView;
+        const source = createRenderTarget({ format: "rgba8unorm", samples: 1, size });
+        const output = createRenderTarget({ format: "rgba8unorm", samples: 1, size });
+        for (const target of [depthTexture, velocityTexture, source]) {
+            target._width = width;
+            target._height = height;
+        }
+        const ao = createSsaoTask({ camera, depthTexture, temporal: withVelocity ? { velocityTexture, velocityHasPreviousDepth: true } : true }, engine, scene);
+        await enablePbrSsao(scene, ao, [createPbrMaterial()]);
+        const color = createRenderTask({ name: "color", rt: source }, engine, scene);
+        const taa = createTaaPostProcessTask({ sourceTexture: source, sourceRenderTask: color, targetTexture: output }, engine, scene);
+        scene._frameGraph._tasks.push(geometry, ao, color, taa);
+        enableSsaoTaa(ao, geometry, taa);
+
+        const gpu = { width, height, device, sourceDepth: {}, sourceNormal: null, resolveGroup: {} } as SsaoGpu;
+        const params: SsaoGpuParameters = { depthMultiply: -0.1, depthAdd: 0, tanX: 0.8, tanY: 0.6, radius: ao.radius, intensity: ao.intensity };
+        const receiverNdcX = (vp: ArrayLike<number>, x: number): number => (vp[0]! * x + vp[8]! * 3 + vp[12]!) / (vp[3]! * x + vp[11]! * 3 + vp[15]!);
+        let previous: { x: number; y: number; vp: Mat4; inverse: Mat4; objectX: number; cleanNdcX: number } | undefined;
+        function frame(x: number, y: number, objectX: number): void {
+            const encoder = {} as GPUCommandEncoder;
+            engine._currentEncoder = encoder;
+            params.view = getViewMatrix(camera);
+            const clean = getViewProjectionMatrix(camera, width / height);
+            _applyTaaGeometryProjection(geometry, Float32Array.from(clean), camera, width / height);
+            ao._filter!.prepare(gpu, params);
+            const vp = multiplyMat4(createTranslationMat4(x, y, 0), clean);
+            const inverse = invertMat4(vp)!;
+            const cleanNdcX = receiverNdcX(clean, objectX);
+            const state = calls.create.mock.results[0]!.value as SsaoTemporalGpu;
+            const expectPacked = (offset: number, matrix: Mat4): void => {
+                for (let i = 0; i < 16; i++) {
+                    expect(state.data[offset + i]).toBeCloseTo(matrix[i]!, 5);
+                }
+            };
+            expectPacked(52, inverse);
+            expect(params.offsetX).toBeCloseTo(-x * params.tanX, 7);
+            expect(params.offsetY).toBeCloseTo(-y * params.tanY, 7);
+            expect(state.data[48]).toBe(previous ? 0 : 1);
+            if (previous) {
+                expectPacked(32, previous.vp);
+                expectPacked(68, previous.inverse);
+                expect(state.data[86]).toBeCloseTo((x - previous.x) / 2, 7);
+                expect(state.data[87]).toBeCloseTo((previous.y - y) / 2, 7);
+                const reproject = multiplyMat4(previous.vp, inverse);
+                for (let i = 0; i < 4; i++) {
+                    expect(state.data[88 + i]).toBeCloseTo(reproject[3 + i * 4]!, 5);
+                    expect(state.data[92 + i]).toBeCloseTo(inverse[3 + i * 4]!, 5);
+                }
+                if (withVelocity) {
+                    // The linked shader uses raster motion for history lookup, but its clamp sees only real motion.
+                    const rasterMotion = (receiverNdcX(vp, objectX) - receiverNdcX(state.data.subarray(32, 48), previous.objectX)) / 2;
+                    expect(rasterMotion - state.data[86]!).toBeCloseTo((cleanNdcX - previous.cleanNdcX) / 2, 6);
+                }
+            }
+            expect(state.velocity).toBe(withVelocity ? velocityTexture._colorView : null);
+            expect(state.data[51]).toBe(withVelocity ? 1 : 0);
+            ao._filter!.execute(gpu, encoder);
+            expect(params.offsetX).toBeUndefined();
+            expect(params.offsetY).toBeUndefined();
+            if (taa.executionEnabled !== false) {
+                taa.execute!();
+            }
+            previous = { x, y, vp, inverse, objectX, cleanNdcX };
+        }
+
+        frame(0, -1 / (3 * height), 0);
+        camera.position.x += 0.1;
+        frame(-0.5 / width, 1 / (3 * height), 0.2);
+        taa.executionEnabled = false;
+        frame(0, 0, 0.4);
+        taa.executionEnabled = true;
+        frame(0.5 / width, -7 / (9 * height), 0.6);
+
+        expect(calls.create).toHaveBeenCalledOnce();
+        const shaderFactory = calls.create.mock.calls[0]![4] as NonNullable<typeof ao.temporal._temporalShader>;
+        const shader = shaderFactory("depth");
+        expect(shader).toContain("aoPosition(oldPixel*ao.invSize+t.tolerance.zw,previousZ)");
+        expect(shader).toContain("length((motion-t.tolerance.zw)*");
+        expect(shader).toContain("motion=supplied.xy*vec2f(-1,1)");
+        expect(shader).toContain("oldPixel=pixel.xy-motion*vec2f(ao.size)");
+    });
+});
+
 describe("default SSAO reconstruction and history lifecycle", () => {
     it("creates the complete pipeline without a separate enabler and allocates history lazily", () => {
         const f = fixture();
@@ -101,7 +220,7 @@ describe("default SSAO reconstruction and history lifecycle", () => {
         expect(calls.create).not.toHaveBeenCalled();
         f.task.temporal.enabled = true;
         f.frame();
-        expect(calls.create).toHaveBeenCalledWith(f.gpu, velocity._colorView, true, true);
+        expect(calls.create).toHaveBeenCalledWith(f.gpu, velocity._colorView, true, true, undefined);
         expect(f.history().data[49]).toBe(8);
     });
     it("requires object velocity for the separate pruning opt-in", () => {
@@ -123,7 +242,7 @@ describe("default SSAO reconstruction and history lifecycle", () => {
         expect(f.history().data[48]).toBe(0);
         expect(f.history().transportExtension).toBeUndefined();
         expect(calls.create).toHaveBeenCalledOnce();
-        expect(calls.create).toHaveBeenCalledWith(f.gpu, velocity._colorView, true, true);
+        expect(calls.create).toHaveBeenCalledWith(f.gpu, velocity._colorView, true, true, undefined);
     });
     it("passes current velocity through the optional preparation seam without resetting history", () => {
         const velocity = velocityTarget();

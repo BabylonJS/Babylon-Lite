@@ -44,6 +44,11 @@ interface ScopedSampling {
     count: number;
     active: SamplingState | null;
 }
+/** @internal The scene-scoped plugin used by composition features. */
+export function _getPbrSsaoPlugin(task: SsaoTask): MaterialPlugin | undefined {
+    return _states?.get(task)?.sampling.plugin;
+}
+
 let _materials: WeakMap<PbrMaterialProps, ScopedSampling> | null = null;
 let _fallbacks: WeakMap<EngineContext, { device: GPUDevice; texture: Texture2D }> | null = null;
 

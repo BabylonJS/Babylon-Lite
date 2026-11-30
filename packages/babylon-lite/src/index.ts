@@ -199,6 +199,7 @@ export type { ScreenSpaceAmbientOcclusionPostProcessTask, ScreenSpaceAmbientOccl
 export { attachSceneSsaoPipeline, createSceneSsaoPipeline, detachSceneSsaoPipeline, disposeSceneSsaoPipeline } from "./post-process/scene-ssao.js";
 export type { SceneSsaoPipeline, SceneSsaoPipelineOptions } from "./post-process/scene-ssao.js";
 export { createSsaoTask } from "./post-process/ssao.js";
+export { enableSsaoTaa } from "./post-process/ssao/ssao-taa.js";
 export type { SsaoTask, SsaoTaskConfig, SsaoQuality } from "./post-process/ssao.js";
 export { enablePbrSsao } from "./post-process/ssao/ssao-pbr.js";
 export { resetSsaoTemporal } from "./post-process/ssao/ssao-temporal.js";
@@ -835,6 +836,7 @@ export { enableMorphTargetShadows } from "./shadow/enable-morph-target-shadows.j
 export { enableSkeletonShadows } from "./shadow/enable-skeleton-shadows.js";
 export { setShadowTaskCasterMeshes, setShadowCasterMaxCascade } from "./frame-graph/shadow-inputs.js";
 export { setShadowGeneratorEnabled } from "./shadow/shadow-enabled.js";
+export { isShadowGeneratorReady, whenShadowGeneratorReady } from "./shadow/shadow-ready.js";
 export { setShadowCasterMaterial } from "./material/set-shadow-caster-material.js";
 
 // ─── Animation ───────────────────────────────────────────────────────
