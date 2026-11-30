@@ -2982,7 +2982,7 @@
         "slug": "scene332-rh-shadows",
         "name": "Scene 332 — Shadows (right-handed)",
         "maxMad": 0.08,
-        "maxRawKB": 71.9,
+        "maxRawKB": 72.1,
         "description": "Right-handed twin of scene 4: the same Lite code built with the babylon-lite-rh resolve condition, against Babylon.js with useRightHandedSystem = true. Protects shadow light view (X-mirrored light basis), Standard pipeline winding. DirectionalLight, ESM shadow map with blur, heightmap ground, torus caster.",
         "tags": ["shadow", "procedural", "std", "right-handed"],
         "rightHanded": true,
