@@ -5,10 +5,11 @@
  * `dist/` is a 1:1 `tsc` emit of `src/` (see `packages/babylon-lite-gl/build.mjs`), so consumers'
  * bundlers see exactly the module graph checked here. Two invariants keep it tree-shakeable:
  *
- * - A module loaded through `import()` must never statically reach the module that lazy-loads it.
- *   Rolldown (Vite 8) otherwise emits the lazy chunk and everything its loader lazy-loads, even for
- *   apps that never use them (the `@babylonjs/lite` flow-graph regression, see
- *   https://forum.babylonjs.com/t/lite-something-wrong-with-treeshaking-bundling-with-vite/64889).
+ * - A module loaded through `import()` must never reach the module that lazy-loads it, through static
+ *   or lazy imports. A static path back makes Rolldown (Vite 8) emit the lazy chunk and everything its
+ *   loader lazy-loads, even for apps that never use them (the `@babylonjs/lite` flow-graph regression,
+ *   see https://forum.babylonjs.com/t/lite-something-wrong-with-treeshaking-bundling-with-vite/64889).
+ *   A lazy path back is an import cycle that bundle analyzers report.
  * - The runtime (value) import graph is acyclic, so module initialisation order never depends on
  *   which module a consumer imports first. Type-only cycles are fine: `import type` is erased by `tsc`
  *   and never reaches `dist/`.
@@ -69,14 +70,14 @@ afterAll(() => {
 });
 
 describe("@babylonjs/lite-gl import cycles", () => {
-    it("no lazily imported module statically reaches the module that lazy-loads it", () => {
+    it("no lazily imported module reaches the module that lazy-loads it", () => {
         const cycles = findLazyImportCycles(listJsFiles(DIST), DIST);
         expect(
             cycles,
-            "Each lazily imported module below statically imports (directly or transitively) the module that " +
-                "lazy-loads it. Rolldown/Vite 8 then emits these chunks for apps that never use them. Move what the " +
-                "lazy module needs into a leaf module that both can import. An `import()` with a non-literal target " +
-                "cannot be checked; give it a string-literal target.\n" +
+            "Each lazily imported module below imports (directly or transitively, statically or lazily) the module " +
+                "that lazy-loads it. A static path back makes Rolldown/Vite 8 emit these chunks for apps that never use " +
+                "them; a lazy path back is an import cycle. Move what the lazy module needs into a leaf module that both " +
+                "can import. An `import()` with a non-literal target cannot be checked; give it a string-literal target.\n" +
                 cycles.join("\n")
         ).toEqual([]);
     });
