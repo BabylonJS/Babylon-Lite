@@ -33,7 +33,7 @@ import type { ComposedShader } from "../../shader/fragment-types.js";
 import { targetSignatureKey } from "../../engine/render-target-signature.js";
 import { REVERSE_DEPTH_COMPARE } from "../../engine/render-target.js";
 import { packMat4IntoF32 } from "../../math/pack-mat4-into-f32.js";
-import { GeometryTextureType, _geometryOutputExtension, _geometryColorTarget } from "../../frame-graph/geometry-types.js";
+import { GeometryTextureType, _geometryOutputExtension, _geometryColorTargets } from "../../frame-graph/geometry-types.js";
 import {
     _computeMeshFeatures,
     MSH_HAS_INSTANCE_COLOR,
@@ -617,10 +617,7 @@ function _getOrCreateGeometryPipeline(
               alpha: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
           }
         : undefined;
-    const extension = _geometryOutputExtension && view._geometryAttachments.includes(_geometryOutputExtension.type) ? _geometryOutputExtension : null;
-    const colorTargets: GPUColorTargetState[] = formats.map((format) =>
-        extension ? extension.colorTarget(format, blendState, device) : _geometryColorTarget(format, blendState, device)
-    );
+    const colorTargets = _geometryColorTargets(formats, view._geometryAttachments.length, blendState, device);
     const sourceFeatures = (view.source as PbrMaterialProps)._renderFeatures?.features ?? 0;
     const hasDoubleSided = (sourceFeatures & PBR_HAS_DOUBLE_SIDED) !== 0;
     // Match the forward pass: `topology`/`frontFace` left to their WebGPU defaults ("triangle-list",
@@ -641,7 +638,8 @@ function _getOrCreateGeometryPipeline(
                   format: sig._depthStencilFormat,
                   depthCompare: sig._depthCompare ?? REVERSE_DEPTH_COMPARE,
                   // Disable depth-write for alpha-blended meshes so background
-                  // depth survives partially-transparent pixels. Matches the
+                  // depth survives partially-transparent pixels; they write no
+                  // geometry output either (`_geometryColorTargets`). Matches the
                   // Standard geometry-renderable behaviour.
                   depthWriteEnabled: !alphaBlend,
               }

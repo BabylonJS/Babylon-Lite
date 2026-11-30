@@ -11,7 +11,7 @@ const hdrMocks = vi.hoisted(() => ({
     parseRGBE: vi.fn(() => ({ width: 1, height: 1, data: new Float32Array(3) })),
     computeSHFromEquirect: vi.fn(() => new Float32Array(27)),
     equirectToCubemapGPU: vi.fn(() => makeTexture("hdr-source")),
-    prefilterCubemapGPU: vi.fn(() => makeTexture("hdr-specular")),
+    prefilterHdrCubemap: vi.fn(() => makeTexture("hdr-specular")),
     generateBrdfLut: vi.fn(() => makeTexture("hdr-brdf")),
 }));
 
@@ -28,11 +28,11 @@ vi.mock("../../../packages/babylon-lite/src/loader-hdr/hdr-parser.js", () => ({
 vi.mock("../../../packages/babylon-lite/src/loader-hdr/hdr-ibl-pipeline.js", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../../../packages/babylon-lite/src/loader-hdr/hdr-ibl-pipeline.js")>()),
     equirectToCubemapGPU: hdrMocks.equirectToCubemapGPU,
-    prefilterCubemapGPU: hdrMocks.prefilterCubemapGPU,
+    prefilterHdrCubemap: hdrMocks.prefilterHdrCubemap,
     generateBrdfLut: hdrMocks.generateBrdfLut,
 }));
 
-import { HDR_LOD_GENERATION_SCALE } from "../../../packages/babylon-lite/src/loader-hdr/hdr-ibl-pipeline.js";
+import { PREFILTER_LOD_GENERATION_SCALE } from "../../../packages/babylon-lite/src/texture/prefilter-cube-texture.js";
 
 /** The subset of the fake texture the ref-count assertions need. */
 type FakeTexture = { destroy: ReturnType<typeof vi.fn> };
@@ -245,9 +245,10 @@ describe("rebuildSceneEnvironment", () => {
 
         await rebuildSceneEnvironment(makeEngine(), scene);
 
-        expect(HDR_LOD_GENERATION_SCALE).toBe(0.8);
-        expect(textures.lodGenerationScale).toBe(HDR_LOD_GENERATION_SCALE);
-        expect(hdrMocks.prefilterCubemapGPU).toHaveBeenCalledWith(expect.anything(), hdrMocks.equirectToCubemapGPU.mock.results[0]!.value, source.faceSize, 8);
+        expect(PREFILTER_LOD_GENERATION_SCALE).toBe(0.8);
+        expect(textures.lodGenerationScale).toBe(PREFILTER_LOD_GENERATION_SCALE);
+        expect(hdrMocks.equirectToCubemapGPU).toHaveBeenCalledWith(expect.anything(), expect.anything(), source.faceSize);
+        expect(hdrMocks.prefilterHdrCubemap).toHaveBeenCalledWith(expect.anything(), hdrMocks.equirectToCubemapGPU.mock.results[0]!.value);
     });
 
     it("releases every generation of replacement textures, not just the most recent one", async () => {

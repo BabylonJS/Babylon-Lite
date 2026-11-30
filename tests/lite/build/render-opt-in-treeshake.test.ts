@@ -202,6 +202,8 @@ console.log(createRenderTargetTexture(globalThis.engine, {
         ["createClearTextureTask", "function prepareMipmaps", false],
         ["createGenerateMipMapsTask", "function prepareMipmaps", true],
         ["createGenerateMipMapsTask", "function createMipMappedRenderTarget", false],
+        ["createGenerateMipMapsTask", "function prepareTentMipmaps", false],
+        ["createGenerateMipMapsTask, tentMipmapFilter", "function prepareTentMipmaps", true],
         ["createMipMappedRenderTarget", "function createMipMappedRenderTarget", true],
     ] as const)("keeps only requested capabilities for %s", async (imports, marker, retained) => {
         const result = await runRollup({
