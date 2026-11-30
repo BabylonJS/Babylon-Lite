@@ -96,13 +96,54 @@ pending when it re-supplies the caster list, but a preparation started before th
 finish before that hand-over and resolve its waiters while recovery is still running. An on-demand
 renderer therefore waits for GPU recovery through the `onRecovered` option of
 `enableDeviceLostSceneRecovery()`, and uses `isShadowGeneratorReady()` / `whenShadowGeneratorReady()`
-only for caster preparation, before it requests a frame:
+only for caster preparation, before it requests a frame.
+
+Scene recovery supports only directional ESM and CSM generators: every shadow generator of the
+recovered scene must be one of them, otherwise recovery fails (see
+[Device-Lost Recovery](50-device-lost-recovery.md), "Scene"). The example uses the generator it
+created, not the optional `light.shadowGenerator`, and keeps three rules:
+
+- A newer device loss makes a pending redraw obsolete: `onLost` advances a recovery generation, and the
+  redraw checks it both before it is queued and when the queued frame is submitted.
+- A failed caster preparation rejects after `onRecovered` returned, so `onRecoveryFailed` does not see
+  it: the example reports it and leaves the redraw unscheduled.
+- Readiness is awaited only after `onRecovered`, never instead of it.
 
 ```typescript
+const shadowGenerator = createEsmDirectionalShadowGenerator(engine, light);
+light.shadowGenerator = shadowGenerator;
+setShadowTaskCasterMeshes(shadowGenerator, casters);
+await registerSceneWithShadowSupport(scene);
+
+let recovery = 0; // advanced by every device loss
+
+// The application's on-demand redraw: submits a frame only if no newer loss happened meanwhile.
+function requestRender(isCurrent: () => boolean): void {
+    requestAnimationFrame(() => {
+        if (isCurrent()) {
+            renderFrame(engine, 0);
+        }
+    });
+}
+
 enableDeviceLostSceneRecovery(engine, {
+    onLost: () => {
+        recovery++;
+    },
     onRecovered: () => {
+        const current = recovery;
+        const isCurrent = (): boolean => current === recovery;
         // GPU resources are rebuilt; the registered casters are being prepared again.
-        void whenShadowGeneratorReady(light.shadowGenerator).then(requestRender);
+        whenShadowGeneratorReady(shadowGenerator)
+            .then(() => {
+                if (isCurrent()) {
+                    requestRender(isCurrent);
+                }
+            })
+            .catch((error: unknown) => {
+                // Caster preparation failed on the replacement device; the shadow map stays unrendered.
+                console.error(error);
+            });
     },
 });
 ```
