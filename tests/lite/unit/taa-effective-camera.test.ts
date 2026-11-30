@@ -8,7 +8,10 @@ import { _cameraChangeKey, type Camera } from "../../../packages/babylon-lite/sr
 import { createFreeCamera } from "../../../packages/babylon-lite/src/camera/free-camera";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import { createRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target";
+import { _geometryProjection } from "../../../packages/babylon-lite/src/frame-graph/geometry-projection";
+import type { GeometryRendererTask } from "../../../packages/babylon-lite/src/frame-graph/geometry-renderer-task";
 import type { RenderTask } from "../../../packages/babylon-lite/src/frame-graph/render-task";
+import type { Task } from "../../../packages/babylon-lite/src/frame-graph/task";
 import { createTaaPostProcessTask } from "../../../packages/babylon-lite/src/post-process/taa";
 
 function equalVersionCameras(): [Camera, Camera, Camera] {
@@ -24,17 +27,22 @@ function equalVersionCameras(): [Camera, Camera, Camera] {
  *  sub-passes are stubbed and the source texture is unsized, so `execute` only runs the camera
  *  tracking and the blend-factor choice. */
 function taaOverOverride(override: Camera, sceneCamera: Camera) {
-    const scene = { camera: sceneCamera };
-    const source = { scene, _config: { cam: override } } as unknown as RenderTask;
-    const engine = { scRT: createRenderTarget({ lbl: "sc", format: "rgba8unorm", samples: 1, size: { width: 4, height: 4 } }) } as unknown as EngineContext;
+    const scene = { camera: sceneCamera, _frameGraph: { _tasks: [] as Task[] } };
+    const write = vi.fn();
+    const engine = {
+        _currentEncoder: {},
+        _device: { queue: { writeBuffer: write } },
+        scRT: createRenderTarget({ lbl: "sc", format: "rgba8unorm", samples: 1, size: { width: 4, height: 4 } }),
+    } as unknown as EngineContext;
     const sourceTexture = createRenderTarget({ lbl: "src", format: "rgba8unorm", samples: 1, size: { width: 4, height: 4 } });
+    const source = { scene, engine, _config: { cam: override, rt: sourceTexture }, _suData: new Float32Array(16), _sceneUBO: {} } as unknown as RenderTask;
     const taa = createTaaPostProcessTask({ sourceTexture, sourceRenderTask: source }, engine);
     const factor = () => (taa as unknown as { _factor: number })._factor;
     const frame = () => {
         taa.execute!();
         return factor();
     };
-    return { scene, source, frame };
+    return { scene, source, frame, engine, taa, write };
 }
 
 describe("TAA tracks the source task's effective camera", () => {
@@ -59,5 +67,37 @@ describe("TAA tracks the source task's effective camera", () => {
         (source._config as { cam?: Camera }).cam = replacement;
         expect(frame()).toBe(1);
         expect(frame()).toBe(0.05);
+    });
+
+    it("shares the sample with same-view geometry passes before and after TAA without SSAO", () => {
+        const [camera, other] = equalVersionCameras();
+        const { scene, source, engine, taa, frame, write } = taaOverOverride(camera, other);
+        taa.sourceTexture._width = 64;
+        taa.sourceTexture._height = 48;
+        const geometry = () => ({ scene, engine }) as unknown as GeometryRendererTask;
+        const pre = geometry();
+        const post = geometry();
+        scene._frameGraph._tasks.push(pre, source, taa, post);
+        source._suData[15] = 1;
+        const projection = (task: GeometryRendererTask, cam = camera, aspect = 64 / 48) => {
+            const data = source._suData.slice();
+            _geometryProjection!(task, data, cam, aspect);
+            return data;
+        };
+        expect(projection(pre, other)).toEqual(source._suData);
+        expect(projection(pre, camera, 1)).toEqual(source._suData);
+
+        const before = projection(pre);
+        expect(before[13]).not.toBe(0);
+        frame();
+        expect(write).toHaveBeenLastCalledWith(source._sceneUBO, 0, before);
+        expect(projection(post)).toEqual(before);
+        expect(projection(pre)[12]).not.toBe(before[12]);
+
+        taa.executionEnabled = false;
+        expect(projection(pre)).toEqual(source._suData);
+        expect(projection(post)).toEqual(source._suData);
+        expect(write).toHaveBeenCalledTimes(2);
+        expect(write).toHaveBeenLastCalledWith(source._sceneUBO, 0, source._suData, 0, 16);
     });
 });

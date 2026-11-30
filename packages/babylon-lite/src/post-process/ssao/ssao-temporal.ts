@@ -8,6 +8,7 @@ import { invertMat4ToRefOrIdentity } from "../../math/invert-mat4-to-ref-or-iden
 import { packMat4IntoF32 } from "../../math/pack-mat4-into-f32.js";
 import { mat4Determinant3 } from "../../math/mat4-determinant3.js";
 import type { Mat4, Mat4Storage } from "../../math/types.js";
+import type { xegtaoTemporalWGSL } from "./ssao-xegtao-wgsl.js";
 
 export interface SsaoTemporalOptions {
     /** Initial reconstruction state. Default true; change task.temporal.enabled for live toggles. */
@@ -27,6 +28,8 @@ export interface SsaoTemporalSettings {
     resetVersion: number;
     /** @internal Installed only by an explicit GPU-extension enabler. */
     _prepareGpu?: (state: XegtaoTemporalGpu, velocity: GPUTextureView | null) => void;
+    /** @internal Optional temporal shader specialization for a non-default projection. */
+    _temporalShader?: typeof xegtaoTemporalWGSL;
 }
 
 interface Entry {
@@ -111,7 +114,7 @@ export function initializeSsaoTemporal(task: SsaoTask, options: SsaoTemporalOpti
         far = 0;
     let orthographic = false;
     let quality = task.quality;
-    let viewChanged = true;
+    let viewProjection: Mat4;
     let disposed = false;
     const reset = (): void => {
         valid = false;
@@ -148,7 +151,7 @@ export function initializeSsaoTemporal(task: SsaoTask, options: SsaoTemporalOpti
                 throw new Error("Temporal SSAO velocity and depth must be built with identical dimensions.");
             }
             if (!owner) {
-                owner = createXegtaoTemporalGpu(gpu, velocityView, !!velocity, previousDepth);
+                owner = createXegtaoTemporalGpu(gpu, velocityView, !!velocity, previousDepth, settings._temporalShader);
                 reset();
             }
             if (owner.sourceDepth !== gpu.sourceDepth || owner.sourceNormal !== gpu.sourceNormal || owner.velocity !== velocityView) {
@@ -186,7 +189,7 @@ export function initializeSsaoTemporal(task: SsaoTask, options: SsaoTemporalOpti
             near = task.camera.nearPlane;
             far = task.camera.farPlane;
             const view = params.view!;
-            viewChanged = false;
+            let viewChanged = false;
             for (let i = 0; i < 16; i++) {
                 if (!Number.isFinite(view[i])) {
                     throw new Error("Temporal SSAO requires finite camera matrices.");
@@ -217,8 +220,9 @@ export function initializeSsaoTemporal(task: SsaoTask, options: SsaoTemporalOpti
             data[48] = valid ? 0 : 1;
             data[49] = settings.historySamples;
             data[51] = previousDepth ? 1 : 0;
+            viewProjection = getViewProjectionMatrix(task.camera, getEffectiveAspectRatio(task.camera, width, height));
             if (!valid || viewChanged) {
-                invertMat4ToRefOrIdentity(getViewProjectionMatrix(task.camera, getEffectiveAspectRatio(task.camera, width, height)), inverseProjection);
+                invertMat4ToRefOrIdentity(viewProjection, inverseProjection);
             }
             packMat4IntoF32(data, inverseProjection, 52);
             packMat4IntoF32(data, previousInverseProjection, 68);
@@ -236,17 +240,14 @@ export function initializeSsaoTemporal(task: SsaoTask, options: SsaoTemporalOpti
             }
             params.phase = phase;
         },
-        execute(gpu, encoder) {
+        execute(_gpu, encoder) {
             if (!settings.enabled) {
                 return;
             }
             executeXegtaoTemporalGpu(owner!, encoder);
             copyMatrix(previousView, currentView);
             copyMatrix(previousInverse, inverse);
-            copyMatrix(
-                previousProjection,
-                getViewProjectionMatrix(task.camera, getEffectiveAspectRatio(task.camera, gpu.outputTexture?.width ?? gpu.width, gpu.outputTexture?.height ?? gpu.height))
-            );
+            copyMatrix(previousProjection, viewProjection);
             copyMatrix(previousInverseProjection, inverseProjection);
             valid = true;
             phase = (phase + 1) % 64;

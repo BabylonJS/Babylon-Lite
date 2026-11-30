@@ -25,6 +25,8 @@ import { registerPbrVertexPlugins } from "../../../packages/babylon-lite/src/mat
 import type { PbrExt, _PbrFragCtx } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
 import { createSsaoTask } from "../../../packages/babylon-lite/src/post-process/ssao.js";
 import { enablePbrSsao } from "../../../packages/babylon-lite/src/post-process/ssao/ssao-pbr.js";
+import { enableSsaoTaa } from "../../../packages/babylon-lite/src/post-process/ssao/ssao-taa.js";
+import { createTaaPostProcessTask } from "../../../packages/babylon-lite/src/post-process/taa.js";
 import type { SsaoGpu } from "../../../packages/babylon-lite/src/post-process/ssao/ssao-gpu.js";
 import type { DrawBinding } from "../../../packages/babylon-lite/src/render/renderable.js";
 import { createSceneContext } from "../../../packages/babylon-lite/src/scene/scene-core.js";
@@ -33,6 +35,8 @@ import type { Texture2D } from "../../../packages/babylon-lite/src/texture/textu
 import { wgsl } from "../../../packages/babylon-lite/src/shader/wgsl.js";
 import { _createAutomaticRenderTask, _removeMeshFromRenderTask } from "../../../packages/babylon-lite/src/frame-graph/render-task-base.js";
 import { createRenderTask } from "../../../packages/babylon-lite/src/frame-graph/render-task.js";
+import { createGeometryRendererTask } from "../../../packages/babylon-lite/src/frame-graph/geometry-renderer-task.js";
+import { GeometryTextureType } from "../../../packages/babylon-lite/src/frame-graph/geometry-types.js";
 import { drawBindingLifecycle } from "../../../packages/babylon-lite/src/render/draw-binding-lifecycle.js";
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh.js";
 import type { Renderable } from "../../../packages/babylon-lite/src/render/renderable.js";
@@ -159,6 +163,44 @@ describe("IBL calculation selection", () => {
 });
 
 describe("PBR SSAO scope and ownership", () => {
+    it("lets only the matching color pass sample jittered AO while TAA is active", async () => {
+        const f = renderFixture();
+        const geometry = createGeometryRendererTask({ textureDescriptions: [{ type: GeometryTextureType.VIEW_NORMAL }] }, f.engine, f.scene);
+        const depth = geometry.geometryDepthTexture;
+        const target = createRenderTarget({ format: "rgba8unorm", samples: 1, size: { width: 128, height: 96 } });
+        for (const rt of [depth, target]) {
+            rt._width = 128;
+            rt._height = 96;
+        }
+        const ao = createSsaoTask({ camera: f.camera, depthTexture: depth }, f.engine, f.scene);
+        await enablePbrSsao(f.scene, ao, [f.material]);
+        const color = createRenderTask({ name: "color", rt: target }, f.engine, f.scene);
+        const output = createRenderTarget({ format: "rgba8unorm", samples: 1, size: { width: 128, height: 96 } });
+        const taa = createTaaPostProcessTask({ sourceTexture: target, targetTexture: output, sourceRenderTask: color }, f.engine, f.scene);
+        f.scene._frameGraph._tasks.push(geometry, ao, color, taa);
+        enableSsaoTaa(ao, geometry, taa);
+
+        const plugin = f.material.plugins![0]!;
+        const neutral = sampled(plugin);
+        const visibility = texture();
+        ao.outputTexture._colorView = visibility.view;
+        ao._onOutputChanged!({ visibility: visibility.texture, width: 128, height: 96 } as SsaoGpu, ao.outputTexture);
+        Object.assign(color._updateContext, { _camera: f.camera, targetWidth: 128, targetHeight: 96 });
+        plugin._prepareDraw!(color._updateContext);
+        expect(sampled(plugin).texture).toBe(visibility.texture);
+        plugin._prepareDraw!({ ...color._updateContext });
+        expect(sampled(plugin)).toBe(neutral);
+
+        taa.executionEnabled = false;
+        plugin._prepareDraw!({ ...color._updateContext });
+        expect(sampled(plugin).texture).toBe(visibility.texture);
+
+        taa.dispose();
+        taa.executionEnabled = true;
+        plugin._prepareDraw!({ ...color._updateContext });
+        expect(sampled(plugin).texture).toBe(visibility.texture);
+    });
+
     it("creates identical white nearest fallbacks without sharing task and engine ownership", async () => {
         const f = fixture();
         await enablePbrSsao(f.scene, f.task, [f.material]);

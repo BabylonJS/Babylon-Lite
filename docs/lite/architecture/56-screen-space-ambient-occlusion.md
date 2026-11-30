@@ -153,6 +153,7 @@ interface SsaoTask extends Task {
 
 function createSsaoTask(config: SsaoTaskConfig, engine: EngineContext, scene?: SceneContext): SsaoTask;
 function enablePbrSsao(scene: SceneContext, task: SsaoTask, materials?: readonly PbrMaterialProps[]): Promise<void>;
+function enableSsaoTaa(ao: SsaoTask, geometry: GeometryRendererTask, taa: TaaPostProcessTask): void;
 ```
 
 All fields are plain state. The infrastructure's `Task` lifecycle is the same as
@@ -538,6 +539,31 @@ Dynamic textures are excluded from the mesh's static texture lease list:
 only their current bind-group generations keep them alive. The white fallback
 is recreated when the engine device changes, including during material rebuild
 before the AO task has published its replacement output.
+
+### Full-scene TAA
+
+TAA automatically jitters geometry renderer passes for its source camera and
+projection aspect in the same scene. This also applies without SSAO.
+When such a pass feeds PBR SSAO, call `enableSsaoTaa(ao, geometry, taa)` after
+`enablePbrSsao` (and any motion-pruning enabler), and after adding the
+geometry, SSAO, color, and TAA tasks to the graph in that order. The link adapts
+only SSAO: it consumes the actual jitter of the depth-producing geometry pass.
+Depth, optional normals, and optional velocity must come from that pass.
+As with temporal SSAO, this SSAO composition does not support floating origin.
+While TAA is active, other color passes sample neutral visibility for this AO
+texture rather than mixing incompatible projections.
+
+The rasterized jitter translates clip XY by the Halton offset times clip W
+without changing depth or the camera cache. SSAO reconstructs positions with
+the rasterized projection: its
+view-ray offset subtracts NDC jitter times the inverse projection scale.
+Temporal history composes the current and previous clean matrices with their
+respective jitter transforms. The previous-position rays shift by the
+difference of the current and previous jitter in screen UV. This also removes
+the jitter component from the motion used for variance clamping, but not from
+history texel lookup. No extra GPU pass, texture, UBO or per-fragment material
+lookup is required. Unlinked tasks retain their existing projection, and
+temporal SSAO without the link does not compile the jitter corrections into its shader.
 
 ## Temporal AO
 
@@ -950,7 +976,8 @@ reductions. The temporal uniform consists of inverse current
 view at byte 0, previous view at 64, previous VP at 128, four control floats at
 192, inverse current VP at 208, inverse previous VP at 272, `tolerance` at 336
 (x: relative previous-depth tolerance, y: relative motion tolerance; `1e-5`/0
-for float32 velocity, `2^-10` for both with `rg16float`/`rgba16float`),
+for float32 velocity, `2^-10` for both with `rg16float`/`rgba16float`; zw:
+current minus previous jitter in screen UV for linked TAA),
 `reprojectW` at 352 and `inverseW` at 368 (384 bytes). Temporal binding
 order is AO parameters, raw depth, current scratch AO, closest motion, prior R8
 AO, prior geometry, prior count, temporal parameters, current transport,
@@ -1413,6 +1440,7 @@ separately and are not dependencies of the public build or CI.
 - `post-process/ssao/ssao-motion-pruning.ts`: separate opt-in transport-pruning resources and lifecycle.
 - `post-process/ssao/ssao-motion-mask-wgsl.ts`: camera-relative motion bounds, hierarchy union, and conservative transport queries.
 - `post-process/ssao/ssao-pbr.ts`: opt-in diffuse-IBL composition and sampled-output ownership.
+- `post-process/ssao/ssao-taa.ts`: opt-in shared color/depth jitter and temporal reprojection for full-scene TAA.
 - `material/plugin/dynamic-pbr-bindings.ts`: resource-versioned material bindings and fenced generation leases.
 - `render/draw-binding-lifecycle.ts`: opt-in binding retirement and actual pass-projection metadata hooks.
 - `material/plugin/pbr-plugin-passes.ts`: IBL-only plugin pass policy, signatures and binding selection, installed by `enableDynamicPbrBindings`.

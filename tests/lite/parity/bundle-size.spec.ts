@@ -106,7 +106,14 @@ for (const scene of SCENES) {
         let readyTimedOut = false;
         try {
             await page.goto(`/bundle-scene${scene.id}.html`, { waitUntil: "domcontentloaded" });
-            await page.waitForFunction(() => document.querySelector("canvas")?.dataset.ready === "true", undefined, { timeout: 20_000 });
+            await page.waitForFunction(
+                () => {
+                    const canvas = document.querySelector("canvas");
+                    return canvas?.dataset.bundleReady === "true" || canvas?.dataset.ready === "true";
+                },
+                undefined,
+                { timeout: 20_000 }
+            );
         } catch {
             // Some heavy scenes fetch all runtime JS but do not mark the canvas ready in cloud browsers.
             readyTimedOut = true;

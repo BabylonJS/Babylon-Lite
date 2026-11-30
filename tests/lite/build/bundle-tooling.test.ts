@@ -68,7 +68,8 @@ export { x as a, y as b, calculate as c, calculate as alias, reservedExport as i
     it("appends optional SSAO library entries without reordering established module traversal", () => {
         const keys = Object.keys(enumerateLibEntries());
         expect(keys.filter((key) => key.startsWith("post-process/ssao") && !key.startsWith("post-process/ssao/"))).toEqual(["post-process/ssao"]);
-        expect(keys.filter((key) => key.startsWith("post-process/ssao/"))).toHaveLength(10);
+        expect(keys).toContain("post-process/ssao/ssao-temporal");
+        expect(keys).toContain("post-process/ssao/ssao-taa");
         const established = ["material/standard/standard-renderable", "material/standard/standard-pipeline", "shader/fragments/skeleton-fragment", "xr/xr-teleport"];
         for (const key of established) expect(keys).toContain(key);
         const lastEstablished = Math.max(...established.map((key) => keys.indexOf(key)));
@@ -127,6 +128,17 @@ export { x as a, y as b, calculate as c, calculate as alias, reservedExport as i
             // A later opt-in feature never renumbers an established one, whatever its path.
             for (const glow of ["material/glow/glow-material.ts", "post-process/glow.ts"]) {
                 expect(compareLiteErrorFiles(root, optional, join(root, glow))).toBeLessThan(0);
+            }
+        }
+    });
+
+    it("assigns the TAA integration error codes after existing SSAO and glow codes", () => {
+        const root = join(tmpdir(), "lite-error-order");
+        for (const relative of ["post-process/taa-geometry.ts", "post-process/ssao/ssao-taa.ts"]) {
+            const integration = join(root, relative);
+            expect(isDeferredLiteErrorFile(root, integration)).toBe(true);
+            for (const established of ["post-process/ssao/ssao-temporal.ts", "material/glow/glow-material.ts", "post-process/glow.ts"]) {
+                expect(compareLiteErrorFiles(root, join(root, established), integration)).toBeLessThan(0);
             }
         }
     });
