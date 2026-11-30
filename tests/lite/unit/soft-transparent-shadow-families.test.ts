@@ -14,6 +14,7 @@ import { createStandardNoColorMaterialView } from "../../../packages/babylon-lit
 import { createStandardEsmShadowMaterialView } from "../../../packages/babylon-lite/src/material/standard/esm-shadow-view";
 import { setStandardSoftTransparentShadow } from "../../../packages/babylon-lite/src/material/standard/set-std-soft-transparent-shadow";
 import { clearStandardPipelineCache } from "../../../packages/babylon-lite/src/material/standard/standard-pipeline";
+import { _installStdMaterialVariantKey, _stdMaterialVariantKey } from "../../../packages/babylon-lite/src/material/standard/standard-flags";
 import { buildStandardMeshRenderables } from "../../../packages/babylon-lite/src/material/standard/standard-renderable";
 import { createBuildState } from "../../../packages/babylon-lite/src/material/node/node-emitter";
 import { createNodeEsmShadowMaterialView } from "../../../packages/babylon-lite/src/material/node/esm-shadow-view";
@@ -117,6 +118,17 @@ describe("Standard soft transparent shadows", () => {
         material.diffuseTexture = { texture: { createView: () => ({}), destroy: vi.fn() }, view: {}, sampler: {}, width: 1, height: 1 } as unknown as Texture2D;
         setStandardSoftTransparentShadow(material);
         expect(fragmentOf(scene, createShaderModule, material, makeView, signature)).toContain(`if(f32(${DITHER})>=alpha*_ds.a*64.0){discard;}`);
+    });
+
+    it("composes its shader identity with other variant-key resolvers, once each", () => {
+        const optedIn = createStandardMaterial();
+        setStandardSoftTransparentShadow(optedIn);
+        const other = (): string => ":other";
+        _installStdMaterialVariantKey(other);
+        _installStdMaterialVariantKey(other);
+        setStandardSoftTransparentShadow(createStandardMaterial());
+        expect(_stdMaterialVariantKey!(optedIn)).toMatch(/^(:sts:other|:other:sts)$/);
+        expect(_stdMaterialVariantKey!(createStandardMaterial())).toBe(":other");
     });
 
     it("does not dither the opted-in material's own colour pass", () => {
