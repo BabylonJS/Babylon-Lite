@@ -86,6 +86,9 @@ export function sampleArcThroughThreePoints(first: Vec3, second: Vec3, third: Ve
     const firstToThirdLengthSquared = dot(firstToThird, firstToThird);
     const zAxis = crossVec3(firstToSecond, firstToThird);
     const crossLengthSquared = dot(zAxis, zAxis);
+    if (![firstToSecondLengthSquared, firstToThirdLengthSquared, crossLengthSquared].every(Number.isFinite)) {
+        throw new RangeError("Arc points must define finite circular geometry");
+    }
     if (crossLengthSquared <= Number.EPSILON * firstToSecondLengthSquared * firstToThirdLengthSquared) {
         return arc;
     }

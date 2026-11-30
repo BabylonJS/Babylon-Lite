@@ -103,6 +103,7 @@ describe("curve spline sampling", () => {
         expect(() => sampleArcThroughThreePoints(first, second, third, 30_000)).toThrow(RangeError);
         expect(() => sampleArcThroughThreePoints(first, second, third, 65_536, false, true)).toThrow(RangeError);
         expect(() => sampleArcThroughThreePoints({ x: Number.NaN, y: 0, z: 0 }, second, third)).toThrow(RangeError);
+        expect(() => sampleArcThroughThreePoints({ x: 0, y: 0, z: 0 }, { x: 1e100, y: 0, z: 0 }, { x: 0, y: 1e100, z: 0 })).toThrow(RangeError);
     });
 
     it("keeps the opening point for extremely small positive partial resolutions", () => {
