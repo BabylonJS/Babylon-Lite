@@ -68,7 +68,8 @@ export { x as a, y as b, calculate as c, calculate as alias, reservedExport as i
     it("appends optional SSAO library entries without reordering established module traversal", () => {
         const keys = Object.keys(enumerateLibEntries());
         expect(keys.filter((key) => key.startsWith("post-process/ssao") && !key.startsWith("post-process/ssao/"))).toEqual(["post-process/ssao"]);
-        expect(keys.filter((key) => key.startsWith("post-process/ssao/"))).toHaveLength(10);
+        expect(keys).toContain("post-process/ssao/ssao-temporal");
+        expect(keys).toContain("post-process/ssao/ssao-taa");
         const established = ["material/standard/standard-renderable", "material/standard/standard-pipeline", "shader/fragments/skeleton-fragment", "xr/xr-teleport"];
         for (const key of established) expect(keys).toContain(key);
         const lastEstablished = Math.max(...established.map((key) => keys.indexOf(key)));

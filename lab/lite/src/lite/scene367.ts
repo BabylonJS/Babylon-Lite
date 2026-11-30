@@ -20,6 +20,7 @@ import {
     registerScene,
     startEngine,
     stopEngine,
+    waitForGpuIdle,
 } from "babylon-lite";
 import { accumulationFrames, environmentUrl, ssaoRadius, trim, wall, setupScene367Page } from "../shared/scene367-ssao-taa.js";
 
@@ -80,6 +81,9 @@ async function main(): Promise<void> {
     });
     await registerScene(scene);
     await startEngine(engine);
+    // All runtime chunks have been loaded by the first completed frame; parity still waits for convergence.
+    await waitForGpuIdle(engine);
+    canvas.dataset.bundleReady = "true";
 }
 
 main().catch((error: unknown) => {
