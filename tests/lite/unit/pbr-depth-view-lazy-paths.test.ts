@@ -21,6 +21,9 @@ import { createSceneContext } from "../../../packages/babylon-lite/src/scene/sce
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d";
 import type { EnvironmentTextures } from "../../../packages/babylon-lite/src/loader-env/load-env";
+import { enableMaterialPlugins } from "../../../packages/babylon-lite/src/material/plugin/enable-material-plugins";
+import { setShadowCasterMaterial } from "../../../packages/babylon-lite/src/material/set-shadow-caster-material";
+import { getNoColorView, preloadPcfShadowTaskState } from "../../../packages/babylon-lite/src/shadow/pcf-shadow-task-hooks";
 
 /**
  * A PBR group build loads the normal-map and spec-gloss WGSL only when one of its meshes needs it. The shadow tasks
@@ -30,13 +33,14 @@ import type { EnvironmentTextures } from "../../../packages/babylon-lite/src/loa
  */
 const texture = { texture: {} as GPUTexture, view: {} as GPUTextureView, sampler: {} as GPUSampler } as Texture2D;
 
-function makeEngine(): { engine: EngineContext; createBindGroup: ReturnType<typeof vi.fn> } {
+function makeEngine(): { engine: EngineContext; createBindGroup: ReturnType<typeof vi.fn>; createShaderModule: ReturnType<typeof vi.fn> } {
     const createBindGroup = vi.fn((descriptor: GPUBindGroupDescriptor) => descriptor as unknown as GPUBindGroup);
+    const createShaderModule = vi.fn((descriptor: GPUShaderModuleDescriptor) => descriptor as unknown as GPUShaderModule);
     const device = {
         // The layout is its own descriptor, so a bind group can be checked against it.
         createBindGroupLayout: vi.fn((descriptor: GPUBindGroupLayoutDescriptor) => descriptor as unknown as GPUBindGroupLayout),
         createPipelineLayout: vi.fn((descriptor: GPUPipelineLayoutDescriptor) => descriptor as unknown as GPUPipelineLayout),
-        createShaderModule: vi.fn((descriptor: GPUShaderModuleDescriptor) => descriptor as unknown as GPUShaderModule),
+        createShaderModule,
         createRenderPipeline: vi.fn((descriptor: GPURenderPipelineDescriptor) => descriptor as unknown as GPURenderPipeline),
         createBindGroup,
         createSampler: vi.fn((descriptor: GPUSamplerDescriptor) => descriptor as unknown as GPUSampler),
@@ -49,7 +53,7 @@ function makeEngine(): { engine: EngineContext; createBindGroup: ReturnType<type
     } as unknown as GPUDevice;
     const engine = { _device: device, _disposables: [] } as unknown as EngineContext;
     Object.assign(engine, { engine });
-    return { engine, createBindGroup };
+    return { engine, createBindGroup, createShaderModule };
 }
 
 function makeMesh(material: PbrMaterialProps, hasTangents: boolean): Mesh {
@@ -67,13 +71,13 @@ function makeMesh(material: PbrMaterialProps, hasTangents: boolean): Mesh {
 
 /** A plain PBR material's group, built and committed with its closure, as the scene build leaves it. */
 async function builtGroup(hasTangents: boolean) {
-    const { engine, createBindGroup } = makeEngine();
+    const { engine, createBindGroup, createShaderModule } = makeEngine();
     const scene = createSceneContext(engine, { defaultRenderTask: false });
     const material = createPbrMaterial();
     const mesh = makeMesh(material, hasTangents);
     scene._groups.set(material._buildGroup, [mesh]);
     const result = await buildPbrRenderables(scene, [mesh], undefined);
-    return { scene, material, mesh, rebuild: result.rebuildSingle, createBindGroup };
+    return { engine, scene, material, mesh, rebuild: result.rebuildSingle, createBindGroup, createShaderModule };
 }
 
 /** What a map assignment leaves before the group rebuild commits: features recomputed (after `rebuildMaterial` drops
@@ -103,10 +107,62 @@ function bindingsOf(
     });
 }
 
-describe("PBR depth views of a material that gained a shading map after its group build", () => {
+describe("PBR depth views", () => {
     beforeEach(() => {
         clearPbrPipelineCache();
         clearSceneBGLCache();
+    });
+
+    describe("PBR depth views of standalone caster materials", () => {
+        it.each(["PCF/CSM", "ESM"] as const)("preserves alpha testing, base-color alpha and plugin discard in the %s shader", async (pass) => {
+            const { engine, scene, material, mesh, rebuild, createBindGroup, createShaderModule } = await builtGroup(false);
+            const caster = createPbrMaterial({ baseColorFactor: [1, 1, 1, 0.5] });
+            setPbrAlphaCutoff(caster, 0.25);
+            const discard = "if (alpha < 0.375) { discard; }";
+            caster.plugins = [
+                {
+                    name: "standalone-shadow-discard",
+                    getCustomCode: (stage) => (stage === "fragment" ? { CUSTOM_FRAGMENT_UPDATE_ALPHA: discard } : null),
+                },
+            ];
+            enableMaterialPlugins(scene);
+            expect(caster._renderFeatures).toBeUndefined();
+            expect(caster._pi).toBeUndefined();
+            let view: MaterialView;
+            if (pass === "PCF/CSM") {
+                setShadowCasterMaterial(material, caster);
+                await preloadPcfShadowTaskState([mesh]);
+                view = getNoColorView(material, new Map());
+            } else {
+                view = createPbrEsmShadowMaterialView(caster, {} as GPUBuffer);
+            }
+
+            const groups = bindingsOf(scene, rebuild, mesh, view, createBindGroup);
+            createShaderModule.mockClear();
+            const renderable = rebuild(scene, mesh, view);
+            renderable.bind(engine, {
+                _colorFormat: pass === "ESM" ? "rgba16float" : null,
+                _depthStencilFormat: "depth32float",
+                _sampleCount: 1,
+            } as RenderTargetSignature);
+
+            const fragment = createShaderModule.mock.calls.map((call) => (call[0] as GPUShaderModuleDescriptor).code).find((code) => code.includes("@fragment fn main"))!;
+            expect(fragment).toContain("var alpha=baseColorSample.a*material.baseColorFactor.a;");
+            expect(fragment).toContain(discard);
+            expect(fragment).toContain("alpha*material.materialAlpha<material.alphaCutOff");
+            expect(fragment.indexOf(discard)).toBeLessThan(fragment.indexOf("alpha*material.materialAlpha<material.alphaCutOff"));
+            expect(view.source).toBe(caster);
+            expect(caster._renderFeatures!.features & PBR_HAS_ALPHA_TEST).toBe(PBR_HAS_ALPHA_TEST);
+            expect(caster._pi).toBeGreaterThan(0);
+            expect(groups.length).toBeGreaterThan(0);
+            for (const { supplied, declared } of groups) {
+                expect(supplied).toEqual(declared);
+            }
+            const cachedFeatures = caster._renderFeatures;
+            createPbrNoColorMaterialView(caster);
+            createPbrEsmShadowMaterialView(caster, {} as GPUBuffer);
+            expect(caster._renderFeatures).toBe(cachedFeatures);
+        });
     });
 
     it.each([

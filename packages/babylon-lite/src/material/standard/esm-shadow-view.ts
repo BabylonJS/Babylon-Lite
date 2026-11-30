@@ -4,6 +4,7 @@ import { createMaterialView } from "../material-view.js";
 import type { MaterialView } from "../material.js";
 import { ESM_SHADOW_OUTPUT, MATERIAL_ALPHA_BLEND } from "./standard-flags.js";
 import type { StandardMaterialProps } from "./standard-material.js";
+import { _computeStandardMaterialFeatures } from "./standard-material-features.js";
 import { wgsl } from "../../shader/wgsl.js";
 
 export interface StandardEsmShadowMaterialView extends MaterialView {
@@ -18,7 +19,7 @@ let depthSM = clamp(exp(-min(87.0, shadowParams.biasAndScale.z * depthMetricSM))
 return vec4<f32>(depthSM, 1.0, 1.0, 1.0);`;
 
 export function createStandardEsmShadowMaterialView(source: StandardMaterialProps, shadowParamsUBO: GPUBuffer): StandardEsmShadowMaterialView {
-    const features = source._renderFeatures ?? { features: 0 };
+    const features = (source._renderFeatures ??= { features: _computeStandardMaterialFeatures(source) });
     const view = createMaterialView(source, { features: (features.features & ~MATERIAL_ALPHA_BLEND) | ESM_SHADOW_OUTPUT }) as StandardEsmShadowMaterialView;
     Object.defineProperty(view, "_esmShadowParamsUBO", { value: shadowParamsUBO, enumerable: false });
     Object.defineProperty(view, "_esmShadowDepthCode", { value: STANDARD_ESM_SHADOW_DEPTH_CODE, enumerable: false });

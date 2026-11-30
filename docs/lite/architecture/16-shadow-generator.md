@@ -451,6 +451,14 @@ The final vertical blur target is stored as `ShadowGenerator._depthTexture`; rec
 
 PCF depth rendering uses the regular material renderable path with a pass-specific no-color shadow material view. The active material family (Standard, PBR, or Node) supplies vertex buffers, mesh bind groups, and the pipeline; the view only changes render feature bits to select a variant whose fragment stage writes no color.
 
+**Standalone caster materials.** Standard/PBR no-color and ESM view factories compute and cache the source material's
+render features when `_renderFeatures` is absent, using the same family-specific detector as the regular renderable
+builder. Detection runs before applying the view's pass-specific feature mask. This preserves alpha testing,
+base-color factors, textures, culling and registered extension detection (including PBR plugin preparation) even when
+the source has never been assigned to a mesh. Existing cached features are reused without modification; pass flags
+belong only to the view. Optional features must still be enabled through their normal public enablers before creating
+the view. `setShadowCasterMaterial()` remains family-independent and is honoured by PCF/CSM, not ESM.
+
 **Pipeline state:**
 
 - Primitive/culling/vertex layout: inherited from the Standard/PBR material pipeline
@@ -543,6 +551,12 @@ vDepthMetricSM = (clipPos.z + 0) / 1 + 0.00005
 For WebGPU directional lights, `depthValues = (0, 1)`. For spot PCF receiver sampling, `depthValues = (0, far)`, matching Babylon.js `SpotLight.getDepthMinZ()/getDepthMaxZ()` in WebGPU half-Z mode.
 
 ### ESM Material Shadow View Fragment Output
+
+For a dithered caster with roughly constant depth over the filter footprint, the blurred texel contains
+coverage times the exponential depth encoding; discarded samples contribute zero. The receiver multiplies
+that coverage by the exponential of the caster–receiver depth gap and clamps the result. A large depth
+scale can therefore turn partial coverage into a fully dark shadow. Lab scene 361 uses a depth scale of
+`1` in both engines to show the coverage without changing the engine default.
 
 The caster material's normal fragment logic runs first, including alpha test, `DiscardBlock`, and clip-plane discard. Like the no-color view, the ESM shadow view drops the shading-only normal-map and spec-gloss features and refraction (see [06-pbr-material.md](06-pbr-material.md#material-views-and-rebuild)). The ESM shadow view then replaces the final color output with the fixed ESM encoding:
 

@@ -3255,5 +3255,17 @@
         "description": "Deterministic NPE sprite-sheet fountain whose position, colour, size, and sprite cell are computed by the value/math blocks: Trigonometry, NLerp, SmoothStep, Clamp, Step, NumberMath, VectorMath, FloatToInt, Int-typed Math, the sprite-cell contextual sources, and UpdateSpriteCellIndex. Lite must preserve Babylon.js pixels.",
         "tags": ["npe", "particles", "billboards", "sprite-sheet", "math"],
         "skipPerf": true
+    },
+    {
+        "id": 361,
+        "slug": "scene361-transparent-shadow-casters",
+        "name": "Scene 361 — Transparent Shadow Casters",
+        "maxMad": 1,
+        "maxRawKB": 130,
+        "description": "Two cloud-textured sphere-and-cube pairs from Playground LKA8VM cast dithered transparent shadows on one ground plane: spotlight PCF at the back, directional blurred ESM at the front.",
+        "note": "The ESM depth scale is reduced in both engines so exponential depth attenuation does not saturate the filtered coverage. Screenshot parity is pending the first reference capture.",
+        "tags": ["pbr", "shadow", "pcf", "esm", "procedural"],
+        "skipPerf": true,
+        "skipParity": true
     }
 ]

@@ -4,6 +4,7 @@ import { createMaterialView } from "../material-view.js";
 import type { MaterialView } from "../material.js";
 import { PBR_HAS_ALPHA_BLEND, PBR_HAS_NORMAL_MAP, PBR_HAS_SPEC_GLOSS, PBR2_ESM_SHADOW_OUTPUT, PBR2_HAS_REFRACTION } from "./pbr-flags.js";
 import type { PbrMaterialProps } from "./pbr-material.js";
+import { _computePbrMaterialFeatures } from "./pbr-material-features.js";
 import { wgsl } from "../../shader/wgsl.js";
 
 export interface PbrEsmShadowMaterialView extends MaterialView {
@@ -18,7 +19,7 @@ let depthSM = clamp(exp(-min(87.0, shadowParams.biasAndScale.z * depthMetricSM))
 return vec4<f32>(depthSM, 1.0, 1.0, 1.0);`;
 
 export function createPbrEsmShadowMaterialView(source: PbrMaterialProps, shadowParamsUBO: GPUBuffer): PbrEsmShadowMaterialView {
-    const features = source._renderFeatures ?? { features: 0, features2: 0 };
+    const features = (source._renderFeatures ??= _computePbrMaterialFeatures(source));
     const view = createMaterialView(source, {
         // Shading-only features and refraction are dropped as in the no-color view: the depth code reads none of them.
         features: features.features & ~(PBR_HAS_ALPHA_BLEND | PBR_HAS_NORMAL_MAP | PBR_HAS_SPEC_GLOSS),
