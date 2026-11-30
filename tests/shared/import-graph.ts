@@ -77,19 +77,20 @@ function readGraph(files: readonly string[]): Map<string, ModuleImports> {
     return new Map(files.map((file) => [file, readImports(file)]));
 }
 
-/** Every `loader -import()-> lazy` edge whose target statically reaches back to its loader. Only
- *  string-literal targets can be followed, so any other `import()` form (e.g. a template such as
- *  `` import(`./text/${kind}.js`) ``) is reported too, rather than silently passing the check. */
+/** Every `loader -import()-> lazy` edge whose target reaches back to its loader through static or lazy
+ *  imports. Only string-literal targets can be followed, so any other `import()` form (e.g. a template such
+ *  as `` import(`./text/${kind}.js`) ``) is reported too, rather than silently passing the check. */
 export function findLazyImportCycles(files: readonly string[], root: string): string[] {
     const graph = readGraph(files);
     const closures = new Map<string, Set<string>>();
-    const staticClosure = (file: string): Set<string> => {
+    const importClosure = (file: string): Set<string> => {
         let seen = closures.get(file);
         if (!seen) {
             seen = new Set();
             const queue = [file];
             while (queue.length > 0) {
-                for (const next of graph.get(queue.pop()!)?.staticImports ?? []) {
+                const imports = graph.get(queue.pop()!);
+                for (const next of [...(imports?.staticImports ?? []), ...(imports?.dynamicImports ?? [])]) {
                     if (!seen.has(next)) {
                         seen.add(next);
                         queue.push(next);
@@ -106,7 +107,7 @@ export function findLazyImportCycles(files: readonly string[], root: string): st
             cycles.push(`${relative(root, loader)} has an unchecked ${call} (use a string-literal target)`);
         }
         for (const lazy of dynamicImports) {
-            if (lazy === loader || staticClosure(lazy).has(loader)) {
+            if (lazy === loader || importClosure(lazy).has(loader)) {
                 cycles.push(`${relative(root, loader)} -import()-> ${relative(root, lazy)}`);
             }
         }
