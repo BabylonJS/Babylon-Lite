@@ -37,7 +37,7 @@
         "slug": "scene4-shadows",
         "name": "Scene 4 — Shadows",
         "maxMad": 0.08,
-        "maxRawKB": 71.9,
+        "maxRawKB": 72,
         "description": "DirectionalLight, ESM shadow map with blur, heightmap ground, torus caster.",
         "tags": ["shadow", "procedural", "std"],
         "compatParity": true
@@ -2982,7 +2982,7 @@
         "slug": "scene332-rh-shadows",
         "name": "Scene 332 — Shadows (right-handed)",
         "maxMad": 0.08,
-        "maxRawKB": 72.1,
+        "maxRawKB": 72.2,
         "description": "Right-handed twin of scene 4: the same Lite code built with the babylon-lite-rh resolve condition, against Babylon.js with useRightHandedSystem = true. Protects shadow light view (X-mirrored light basis), Standard pipeline winding. DirectionalLight, ESM shadow map with blur, heightmap ground, torus caster.",
         "tags": ["shadow", "procedural", "std", "right-handed"],
         "rightHanded": true,
@@ -3326,6 +3326,16 @@
         "description": "Two cloud-textured sphere-and-cube pairs from Playground LKA8VM cast dithered transparent shadows on one ground plane through setPbrSoftTransparentShadow: spotlight PCF at the back, directional blurred ESM at the front. Compared against Babylon.js enableSoftTransparentShadow.",
         "note": "The ESM depth scale is reduced to 1 in both engines so the exponential depth term does not saturate the filtered coverage.",
         "tags": ["pbr", "shadow", "pcf", "esm", "procedural"],
+        "skipPerf": true
+    },
+    {
+        "id": 367,
+        "slug": "scene367-ssao-taa",
+        "name": "Scene 367 — SSAO with Temporal Anti-Aliasing",
+        "maxMad": 2.5,
+        "maxRawKB": 156,
+        "description": "A static diagonal trim in front of an IBL-lit wall isolates the AO edge. Both renderers converge before freezing and expose separate SSAO and TAA switches. Lite applies XeGTAO to diffuse IBL; the Babylon.js reference composes SSAO2 before TAA.",
+        "tags": ["pbr", "ssao", "taa", "ibl", "procedural", "post-process", "temporal"],
         "skipPerf": true
     },
     {

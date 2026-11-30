@@ -36,6 +36,7 @@ ${RECONSTRUCTION_HELPERS}`;
 /**
  * @internal Temporal camera state. `tolerance.x` is the relative tolerance of supplied previous
  * depth and `tolerance.y` the relative tolerance of supplied motion, matching the velocity format.
+ * `tolerance.zw` is current minus previous projection jitter in screen UV.
  * `dot(reprojectW,v)/dot(inverseW,v)` is the static previous view depth of current NDC `v`,
  * for both perspective and orthographic projections.
  */
@@ -56,7 +57,7 @@ return -2.0*textureLoad(velocity,q,0).xy;
 }`;
 }
 
-export function xegtaoTemporalWGSL(kind: "depth" | "float"): WgslSource {
+export function xegtaoTemporalWGSL(kind: "depth" | "float", previousUv = "", motionUv = "motion"): WgslSource {
     return wgsl`${_orthoProjector ? commonWGSL() : COMMON}
 ${ssaoDepthBindingWGSL(kind, 1)}
 @group(0) @binding(2) var currentAO:texture_2d<f32>;
@@ -110,7 +111,7 @@ blendLimit=min(blendLimit,clamp(warp.w*0.25,2.0,16.0));
 if(ao.padding!=0.0&&warp.w<16.0){blendLimit=min(blendLimit,2.0);}
 }}
 let location=oldPixel-0.5;let base=vec2i(floor(location));let f=fract(location);
-let previousPosition=aoPosition(oldPixel*ao.invSize,previousZ);
+let previousPosition=aoPosition(oldPixel*ao.invSize${previousUv},previousZ);
 let previousNormal=normalize((t.previousView*vec4f(worldNormal,0)).xyz);
 // A tap storing this receiver's normal word has exactly zero curvature.
 let worldNormalBits=geometryNormalBits(worldNormal);
@@ -125,7 +126,7 @@ let storedDepth=bitcast<f32>(previousGeometry.x);let oldZ=dZ(storedDepth);
 if(!(previousZ>0.0)||storedDepth<=0.0){continue;}
 let storedNormal=geometryNormal(previousGeometry.y);
 if(!(dot(worldNormal,storedNormal)>=0.9)){continue;}
-let delta=aoPosition((vec2f(q)+0.5)*ao.invSize,oldZ)-previousPosition;
+let delta=aoPosition((vec2f(q)+0.5)*ao.invSize${previousUv},oldZ)-previousPosition;
 let separation=length(delta);var curvature=0.0;
 if(previousGeometry.y!=worldNormalBits){
 let tapNormal=normalize((t.previousView*vec4f(storedNormal,0)).xyz);
@@ -146,7 +147,7 @@ for(var x=-1;x<=1;x++){for(var y=-1;y<=1;y++){
 let v=textureLoad(currentAO,aoClamp(p+vec2i(x,y),ao.size),0).r;m1+=v;m2+=v*v;
 }}
 let mean=m1/9.0;let deviation=sqrt(max(m2/9.0-mean*mean,0.0));
-let factor=clamp(1.025-length(vec2f(motion.x*f32(ao.size.x)/f32(ao.size.y),motion.y))*128.0,0.0,1.0);
+let factor=clamp(1.025-length(${motionUv}*vec2f(f32(ao.size.x)/f32(ao.size.y),1))*128.0,0.0,1.0);
 let gamma=mix(0.5,2.5,factor*factor);
 if(!(mean-gamma*deviation<old&&old<mean+gamma*deviation)){count=max(1.0,factor*count);}
 if(abs(old-current)>0.5){count=1.0;}

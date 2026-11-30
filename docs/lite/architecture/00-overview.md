@@ -407,12 +407,14 @@ createStandardMaterial(): StandardMaterialProps
 createPbrMaterial(props?: Partial<PbrMaterialProps>): PbrMaterialProps
 
 // Shadows — generators own GPU resources; caster lists are ShadowTask inputs
-registerSceneWithShadowSupport(engine: Engine, scene: SceneContext): Promise<void>
+registerSceneWithShadowSupport(scene: SceneContext): Promise<void>
 createEsmDirectionalShadowGenerator(engine: Engine, light: DirectionalLight, config?: EsmDirectionalShadowGeneratorConfig): ShadowGenerator
 createPcfSpotlightShadowGenerator(engine: Engine, light: SpotLight, config?: PcfSpotlightShadowGeneratorConfig): ShadowGenerator
 createPcfDirectionalShadowGenerator(engine: Engine, light: DirectionalLight, config?: PcfDirectionalShadowGeneratorConfig): ShadowGenerator
 setShadowTaskCasterMeshes(shadowGenerator: ShadowGenerator, casterMeshes: readonly Mesh[]): void
 setShadowCasterMaxCascade(mesh: Mesh, maxCascade: number): void
+isShadowGeneratorReady(shadowGenerator: ShadowGenerator): boolean
+whenShadowGeneratorReady(shadowGenerator: ShadowGenerator): Promise<void>
 
 // Animation
 createAnimationController(skeleton, scene): AnimationController

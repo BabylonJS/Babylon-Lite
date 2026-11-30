@@ -254,6 +254,10 @@ covers two distinct cases:
   the group and then joins the PBR group rebuild that has not been dispatched yet, so the meshes of one
   drain or one `rebuildMaterial` call share a single rebuild; requests that arrive while a rebuild runs
   fold into one follow-up, dispatched after it settles.
+  The per-scene build state, the per-mesh queue, and the serializer that makes a full group rebuild wait
+  for in-flight per-mesh builds live in `scene-runtime-build-hooks.ts`. `scene-rebuild.ts` lazy-loads that
+  module rather than `scene-runtime-mesh-build.ts`, which itself lazy-loads `scene-rebuild.ts`, so the two
+  lazy modules never import each other (enforced by `tests/lite/build/lazy-import-cycles.test.ts`).
 
 `rebuildMaterial()` may also drain the queue synchronously for the PBR meshes of one material, when their group
 already composed their variants: it queues only those meshes, drains, and puts the meshes queued for other
