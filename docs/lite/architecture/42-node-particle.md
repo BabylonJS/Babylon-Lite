@@ -540,7 +540,7 @@ A successful birth first runs `_resetParticle` when it is installed, then runs n
 
 This order is independent of graph traversal and is part of the random-consumption contract.
 
-`_resetParticle` is the birth reset, matching Babylon.js `Particle._reset` before its creation queue. `createNew` calls it on the spawned slot before the first creation slot, so it runs before every creation getter and still runs when a caller replaces a public creation slot such as `createLifeTime`. Spawned slots keep stale column data, so the one feature owning per-particle state that Babylon.js resets there installs it, giving each system at most one reset. Today that is the sprite cell: the sprite sheet assigns its birth (section 9.21), replacing any fallback, and a `SpriteCellIndex` read without a sheet installs a zero-cell fallback only when no reset exists yet (section 8.2). Builds without a sprite cell leave it absent. It consumes no random draw.
+`_resetParticle` is the birth reset, matching Babylon.js `Particle._reset` before its creation queue. `createNew` calls it on the spawned slot before the first creation slot, so it runs before every creation getter and still runs when a caller replaces a public creation slot such as `createLifeTime`. Each system has at most one, and section 5.8 lists which reset state it owns. Today that is the sprite cell: the final sprite sheet assigns its birth (section 9.21), replacing any fallback, and a `SpriteCellIndex` read without a sheet installs a zero-cell fallback only when no reset exists yet (section 8.2). Builds without a sprite cell leave it absent. It consumes no random draw.
 
 ### 5.7 Determinism requirements
 
@@ -549,6 +549,29 @@ This order is independent of graph traversal and is part of the random-consumpti
 - The fixed creation order, ordered `updateSteps`, update-before-create order, emission carry threshold, target-stop timing, and death-step clamp must remain exact.
 - Position, direction, standard render fields, and most feature values are stored at Float32 precision. Age, lifetime, and OncePerParticle cached values use Float64 storage. Sprite cells use signed Int32 storage and ids use Uint32 storage.
 - Vector and color getters may return shared scratch values. A consumer must copy all needed components from one getter before calling another getter that can share or overwrite that scratch.
+
+### 5.8 Particle lifecycle and reset
+
+Every dense slot follows one lifecycle:
+
+1. Spawn: `spawnParticle` claims the next dense slot, assigns a fresh `id`, and sets `age` to `0`. Every other column keeps the values of the slot's previous occupant.
+2. Reset: `createNew` runs `_resetParticle` when it is installed (section 5.6).
+3. Creation: the non-null creation slots run in their fixed order (section 5.6).
+4. Update: each later call ages the particle and runs `updateSteps` in graph order (section 5.5).
+5. Death: the final update runs on the lifetime boundary, then swap-remove copies the last live slot across every `buffer._all` column into the freed slot.
+
+Babylon.js resets a recycled `Particle` object in `_reset`, before its creation queue. Lite gives each piece of that state one owner:
+
+| Babylon.js `_reset` state                                                                 | Lite owner                                                                                                                             |
+| ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `age`, `id`                                                                               | `spawnParticle`.                                                                                                                       |
+| `cellIndex`, set to the system's `startSpriteCellID`                                      | `_resetParticle`: the final sprite sheet's birth (section 9.21), or the `SpriteCellIndex` zero fallback without a sheet (section 8.2). |
+| `randomCellOffset`, cleared by `_properties.reset()`                                      | The random sprite sheet's birth, which writes `-1` so the first update draws a new offset (section 9.21).                              |
+| `randomNoiseCoordinates1` and `randomNoiseCoordinates2`, cleared by `_properties.reset()` | UpdateNoise id and validity columns, which redraw all six coordinates on the first update of a new id (section 9.25).                  |
+| `onReset`, installed by a Particle-scope LocalVariable                                    | The LocalVariable id and validity columns, which re-evaluate on the first read for a new id (section 9.31.6).                          |
+| `metadata` and the classic gradient caches                                                | Not used by any supported block.                                                                                                       |
+
+`_resetParticle` holds only state that a renderer or creation getter can observe before the first update step, which is the sprite cell. A lazily filled per-particle cache instead stamps its owner's particle id beside its data, so a new id invalidates it without a spawn callback and systems without the cache pay nothing at spawn. This is the column form of Babylon.js's own caches: OncePerParticle `ParticleRandomBlock` values and Particle-scope LocalVariable snapshots live in maps keyed by particle id, and UpdateNoise draws its coordinates on first use after `_reset` clears them. OncePerParticle random caches use the same id and validity columns (section 9.11).
 
 ## 6. Serialized graph and parser
 
@@ -1181,9 +1204,11 @@ The random-start path lazy-loads `particle/sprite-columns-random.ts` and also al
 
 Both paths set `_spriteSheet` with cell dimensions, the configured start and end cells, the cell array, and the update function. They assign sprite birth to `_resetParticle`, taking ownership of the reset and replacing any `SpriteCellIndex` zero fallback, so `createNew` writes the cell once per spawn before every creation getter (section 5.6). Birth consumes no random draw; the random offset is still sampled on the first update. They install no output getter.
 
+A system has one sheet. Babylon.js `SetupSpriteSheetBlock` writes the system-wide sheet configuration, so the last block built wins. Lite likewise replaces `_spriteSheet` and `_resetParticle` wholesale, so the final block's range, loop, speed, and random-start mode drive every birth and update. An earlier random sheet's `sprite.randomOffset` column stays allocated but unused.
+
 ### 9.22 BasicSpriteUpdateBlock
 
-The block requires `_spriteSheet` during build or throws `NodeParticle: BasicSpriteUpdateBlock requires SetupSpriteSheetBlock`. It appends one `updateSteps` function that calls the captured sheet update. It installs no output getter.
+The block shares the `sprite.cellIndex` column and appends one `updateSteps` function. The step reads `_spriteSheet` when it runs, as Babylon.js `Particle.updateCellIndex` reads the system configuration, so the final sheet drives it whether that `SetupSpriteSheetBlock` builds before or after this block (section 9.21). Without any sheet the step writes cell `0`: Babylon.js cell math then reads unset sheet fields, and its `NaN` result truncates to `0`. Only `SpriteCellIndex` can observe that cell, because a system without a sheet renders no cells. It installs no output getter.
 
 ### 9.23 UpdateAttractorBlock
 
@@ -1870,7 +1895,6 @@ The implementation preserves these explicit failures:
 - Invalid local source use: `NodeParticle: LocalPositionUpdated requires SystemBlock.isLocal`.
 - Invalid local source timing or recycled slot: `NodeParticle: LocalPositionUpdated read before local shape position creation`.
 - Invalid emitter provider result: `NodeParticle: emitter provider must return a finite 16-element matrix`.
-- Sprite update without setup: `NodeParticle: BasicSpriteUpdateBlock requires SetupSpriteSheetBlock`.
 - Billboard creation without texture: `createParticleBillboard: the particle system has no texture`.
 - Sprite2D bridge creation without texture: `createParticleSprite2DBridge: the particle system has no texture`.
 - Invalid Sprite2D scale at creation: `createParticleSprite2DBridge: pixelsPerUnit must be a positive finite number, got <value>`.
@@ -1950,7 +1974,7 @@ The current unit categories are:
 - Moving emitters: translating and rotating provider snapshots, newly returned matrices and in-place mutation, static-option precedence and immutability, world births, all six world/local shape paths, `LocalPositionUpdated`, contextual Emitter, every implicit Cylinder inverse in one system, every builder, Parse-option preservation, unstarted and stopped-but-started calls, independent multi-system sampling, wrapped-options reuse isolation, and provider exception/invalid-result atomicity across matrix, translation, inverse, and particle state.
 - Value correctness: shared-scratch Math, Lerp/Gradient endpoints, Random min/max aliasing, lock modes, Uint32 id edge cases, and capacity-bounded OncePerParticle caches.
 - Value and math blocks: per-component Clamp, Step, and SmoothStep with defaults and no output for an unconnected value; NLerp normalization, zero length, required operands, and alias-safe evaluation order; Trigonometry operations, unknown operations, and unconnected input; VectorMath Dot and Distance; NumberMath Modulo and Pow; shared-scratch aliasing for the multi-input blocks; and `Int` typing from sources through every forwarding block, including scalar-only Math truncation.
-- Sprite cells: a recycled slot's birth reset observed by a creation-time `SpriteCellIndex` read without a sheet and with a sheet built before or after the update block, fixed and random start cells still reset at spawn, with the random offset redrawn on the first update, when `createLifeTime` is replaced, one reset per system across several readers, signed intermediates between chained UpdateSpriteCellIndex blocks, the unconnected no-op, lazy SpriteCellStart/SpriteCellEnd reads, and `Int` typing of the three sprite-cell sources.
+- Sprite cells: a recycled slot's birth reset observed by a creation-time `SpriteCellIndex` read without a sheet and with a sheet built before or after the update block, fixed and random start cells still reset at spawn, with the random offset redrawn on the first update, when `createLifeTime` is replaced, the final sheet driving birth, update, and random draws on fresh and recycled slots when a fixed sheet replaces a random one, a random sheet replaces a fixed one, or the sheet builds after BasicSpriteUpdate, cell `0` from BasicSpriteUpdate without a sheet, one reset per system across several readers, signed intermediates between chained UpdateSpriteCellIndex blocks, the unconnected no-op, lazy SpriteCellStart/SpriteCellEnd reads, and `Int` typing of the three sprite-cell sources.
 - Attractors: softened inverse-square attraction, negative-strength repulsion, defaults, coincident-point handling, lifetime-clamped step scaling, and lazy evaluator isolation.
 - Flow maps: projected nearest-neighbor sampling including non-zero row stride, vertical screen mapping, RGBA force decoding, alpha and bounds handling, per-particle strength evaluation, lifetime-clamped step scaling, allocator-selected F32/F64 matrix snapshots, `textureDataUrl` precedence, cached decoding, unsupported-scheme rejection, and lazy texture/evaluator isolation.
 - Noise textures: exact three-sample red-channel addressing, six deterministic Float64 random coordinates, coordinate reuse and slot recycling, Vector3 defaults/strength, lifetime-clamped step scaling, extraction failure, parsed graph wiring including one embedded texture source shared by the system upload and CPU noise decoding, Babylon multi-step state fixtures, and lazy block isolation.
