@@ -479,7 +479,8 @@ append the same dither (`material/soft-transparent-shadow-dither.ts`) to the fra
 - **Standard**: `fragments/std-soft-transparent-shadow-fragment.ts` is a Standard extension gated on the caster-view bits
   (`NO_COLOR_OUTPUT | ESM_SHADOW_OUTPUT`), since all 32 Standard feature bits are taken. It reads `_softTransparentShadow` from the
   view's source and emits into the `AT` slot, after the opacity-texture extension. Coverage is the fragment `alpha` (material
-  alpha times any opacity texture). The setter also installs a `_stdMaterialVariantKey` resolver so opted-in and ordinary
+  alpha times any opacity texture), times the diffuse texture alpha (`_ds.a`) when there is one, as in Babylon.js. The setter
+  also installs a `_stdMaterialVariantKey` resolver so opted-in and ordinary
   casters never share a shader; resolvers accumulate, so material plugins still compose.
 - **Node**: the setter defines an accessor on the material's `_fragmentBody` that returns the body followed by the dither when
   the receiver (the material view) carries `NODE_NO_COLOR_OUTPUT` or `NODE_ESM_SHADOW_OUTPUT`, and the plain body otherwise.

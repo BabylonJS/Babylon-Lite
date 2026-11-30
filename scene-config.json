@@ -37,7 +37,7 @@
         "slug": "scene4-shadows",
         "name": "Scene 4 — Shadows",
         "maxMad": 0.08,
-        "maxRawKB": 71.7,
+        "maxRawKB": 71.9,
         "description": "DirectionalLight, ESM shadow map with blur, heightmap ground, torus caster.",
         "tags": ["shadow", "procedural", "std"],
         "compatParity": true
@@ -3326,6 +3326,17 @@
         "description": "Two cloud-textured sphere-and-cube pairs from Playground LKA8VM cast dithered transparent shadows on one ground plane through setPbrSoftTransparentShadow: spotlight PCF at the back, directional blurred ESM at the front. Compared against Babylon.js enableSoftTransparentShadow.",
         "note": "The ESM depth scale is reduced to 1 in both engines so the exponential depth term does not saturate the filtered coverage.",
         "tags": ["pbr", "shadow", "pcf", "esm", "procedural"],
+        "skipPerf": true
+    },
+    {
+        "id": 368,
+        "slug": "scene368-transparent-shadow-materials",
+        "name": "Scene 368 — Transparent Shadows, Standard and Node",
+        "maxMad": 0.1,
+        "maxRawKB": 94.5,
+        "description": "A cloud-textured Standard sphere and Node cube per row cast dithered transparent shadows on one ground plane through setStandardSoftTransparentShadow and setNodeSoftTransparentShadow: spotlight PCF at the back, directional blurred ESM at the front. Compared against Babylon.js enableSoftTransparentShadow, with a ShadowDepthWrapper on the node material.",
+        "note": "The ESM depth scale is reduced to 1 in both engines so the exponential depth term does not saturate the filtered coverage.",
+        "tags": ["std", "nme", "shadow", "pcf", "esm", "procedural"],
         "skipPerf": true
     }
 ]

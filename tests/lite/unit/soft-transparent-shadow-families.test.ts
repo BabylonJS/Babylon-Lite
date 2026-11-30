@@ -8,6 +8,7 @@ import { createSceneContext } from "../../../packages/babylon-lite/src/scene/sce
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import { clearSceneBGLCache } from "../../../packages/babylon-lite/src/render/scene-helpers";
 import { createStandardMaterial } from "../../../packages/babylon-lite/src/material/standard/create-standard-material";
+import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d";
 import type { StandardMaterialProps } from "../../../packages/babylon-lite/src/material/standard/standard-material";
 import { createStandardNoColorMaterialView } from "../../../packages/babylon-lite/src/material/standard/no-color-view";
 import { createStandardEsmShadowMaterialView } from "../../../packages/babylon-lite/src/material/standard/esm-shadow-view";
@@ -108,6 +109,14 @@ describe("Standard soft transparent shadows", () => {
         const plain = createStandardMaterial();
         expect(fragmentOf(scene, createShaderModule, optedIn, makeView, signature)).toContain(DITHER);
         expect(fragmentOf(scene, createShaderModule, plain, makeView, signature)).not.toContain(DITHER);
+    });
+
+    it.each(views)("scales the %s dither by the diffuse texture alpha when there is one", (_name, makeView, signature) => {
+        const { scene, createShaderModule } = setup();
+        const material = createStandardMaterial();
+        material.diffuseTexture = { texture: { createView: () => ({}), destroy: vi.fn() }, view: {}, sampler: {}, width: 1, height: 1 } as unknown as Texture2D;
+        setStandardSoftTransparentShadow(material);
+        expect(fragmentOf(scene, createShaderModule, material, makeView, signature)).toContain(`if(f32(${DITHER})>=alpha*_ds.a*64.0){discard;}`);
     });
 
     it("does not dither the opted-in material's own colour pass", () => {
