@@ -174,7 +174,7 @@ describe("PBR SSAO scope and ownership", () => {
         }
         const ao = createSsaoTask({ camera: f.camera, depthTexture: depth }, f.engine, f.scene);
         await enablePbrSsao(f.scene, ao, [f.material]);
-        const color = createRenderTask({ rt: target }, f.engine, f.scene);
+        const color = createRenderTask({ name: "color", rt: target }, f.engine, f.scene);
         const output = createRenderTarget({ format: "rgba8unorm", samples: 1, size: { width: 128, height: 96 } });
         const taa = createTaaPostProcessTask({ sourceTexture: target, targetTexture: output, sourceRenderTask: color }, f.engine, f.scene);
         f.scene._frameGraph._tasks.push(geometry, ao, color, taa);

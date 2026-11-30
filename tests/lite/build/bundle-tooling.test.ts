@@ -131,6 +131,17 @@ export { x as a, y as b, calculate as c, calculate as alias, reservedExport as i
         }
     });
 
+    it("assigns the TAA integration error codes after existing SSAO and glow codes", () => {
+        const root = join(tmpdir(), "lite-error-order");
+        for (const relative of ["post-process/taa-geometry.ts", "post-process/ssao/ssao-taa.ts"]) {
+            const integration = join(root, relative);
+            expect(isDeferredLiteErrorFile(root, integration)).toBe(true);
+            for (const established of ["post-process/ssao/ssao-temporal.ts", "material/glow/glow-material.ts", "post-process/glow.ts"]) {
+                expect(compareLiteErrorFiles(root, join(root, established), integration)).toBeLessThan(0);
+            }
+        }
+    });
+
     it("keeps a loaded chunk byte-identical when an unrelated chunk is minified first", async () => {
         const root = mkdtempSync(join(tmpdir(), "lite-mangle-identifiers-"));
         tempDirs.push(root);
