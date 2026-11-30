@@ -110,6 +110,10 @@ describe("curve spline sampling", () => {
         expect(sampleArcThroughThreePoints({ x: 0, y: 0, z: 0 }, { x: 1e155, y: 0, z: 0 }, { x: 2e155, y: 0, z: 0 })).toEqual([]);
     });
 
+    it("returns no points for collinear geometry with a subnormal edge", () => {
+        expect(sampleArcThroughThreePoints({ x: 0, y: 0, z: 0 }, { x: Number.MIN_VALUE, y: 0, z: 0 }, { x: 1, y: 0, z: 0 })).toEqual([]);
+    });
+
     it("keeps the opening point for extremely small positive partial resolutions", () => {
         const first = { x: 1, y: 0, z: 0 };
         const third = { x: -1, y: 0, z: 0 };

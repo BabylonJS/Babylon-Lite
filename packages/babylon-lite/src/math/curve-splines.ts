@@ -166,8 +166,8 @@ function areCollinear(a: Vec3, b: Vec3): boolean {
         return true;
     }
 
-    const scaledA = scale(a, 1 / aScale);
-    const scaledB = scale(b, 1 / bScale);
+    const scaledA = { x: a.x / aScale, y: a.y / aScale, z: a.z / aScale };
+    const scaledB = { x: b.x / bScale, y: b.y / bScale, z: b.z / bScale };
     const scaledCross = crossVec3(scaledA, scaledB);
     return dot(scaledCross, scaledCross) <= Number.EPSILON * dot(scaledA, scaledA) * dot(scaledB, scaledB);
 }
