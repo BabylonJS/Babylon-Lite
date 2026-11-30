@@ -91,6 +91,22 @@ resources, then clears the park and immediately re-supplies the registered caste
 the scheduler wakes the waiters onto it: they report success only once its views are imported. Only a
 generator without registered casters, which has nothing left to prepare, wakes its waiters directly.
 
+**Caster readiness is not a GPU recovery signal.** Recovery hands over the waiters that are still
+pending when it re-supplies the caster list, but a preparation started before the device loss can
+finish before that hand-over and resolve its waiters while recovery is still running. An on-demand
+renderer therefore waits for GPU recovery through the `onRecovered` option of
+`enableDeviceLostSceneRecovery()`, and uses `isShadowGeneratorReady()` / `whenShadowGeneratorReady()`
+only for caster preparation, before it requests a frame:
+
+```typescript
+enableDeviceLostSceneRecovery(engine, {
+    onRecovered: () => {
+        // GPU resources are rebuilt; the registered casters are being prepared again.
+        void whenShadowGeneratorReady(light.shadowGenerator).then(requestRender);
+    },
+});
+```
+
 ### Shared Base (`shadow-base.ts`)
 
 ```typescript

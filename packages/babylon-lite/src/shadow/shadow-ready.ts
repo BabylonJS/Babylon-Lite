@@ -11,6 +11,9 @@ import type { ShadowGenerator } from "./shadow-generator.js";
  *
  * Does not replace awaiting `registerSceneWithShadowSupport()`: casters supplied before registration
  * are prepared by it, and are reported ready before then.
+ *
+ * Not a GPU recovery signal: after a device loss, wait for the `onRecovered` option of
+ * `enableDeviceLostSceneRecovery()`, then use this for the caster preparation.
  */
 export function isShadowGeneratorReady(shadowGenerator: ShadowGenerator): boolean {
     return !shadowGenerator._preloadPending;
@@ -21,7 +24,8 @@ export function isShadowGeneratorReady(shadowGenerator: ShadowGenerator): boolea
  * supersedes the awaited one, and the promise then follows the newer set. Rejects with the import
  * error when the preparation of the latest set fails; the generator then stays skipped.
  *
- * Does not replace awaiting `registerSceneWithShadowSupport()` (see {@link isShadowGeneratorReady}).
+ * Does not replace awaiting `registerSceneWithShadowSupport()`, and is not a GPU recovery signal
+ * (see {@link isShadowGeneratorReady}).
  */
 export async function whenShadowGeneratorReady(shadowGenerator: ShadowGenerator): Promise<void> {
     while (shadowGenerator._preloadPending) {
