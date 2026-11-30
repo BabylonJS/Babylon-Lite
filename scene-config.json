@@ -3324,7 +3324,7 @@
         "maxMad": 1,
         "maxRawKB": 130,
         "description": "Two cloud-textured sphere-and-cube pairs from Playground LKA8VM cast dithered transparent shadows on one ground plane: spotlight PCF at the back, directional blurred ESM at the front.",
-        "note": "The ESM depth scale is reduced in both engines so exponential depth attenuation does not saturate the filtered coverage. Screenshot parity is pending the first reference capture.",
+        "note": "The ESM depth scale is reduced in both engines so exponential depth attenuation does not saturate the filtered coverage. The Babylon.js golden is committed; Lite parity is enabled once the final Lite caster implementation is validated against it.",
         "tags": ["pbr", "shadow", "pcf", "esm", "procedural"],
         "skipPerf": true,
         "skipParity": true
