@@ -62,6 +62,8 @@ import type { Task } from "./task.js";
 import type { GeometryClearValue } from "./geometry-types.js";
 import { GEOMETRY_TEXTURE_DESCRIPTIONS, GeometryTextureType } from "./geometry-types.js";
 import { _packSceneUniforms } from "./scene-uniforms-pack.js";
+import { _geometryProjection } from "./geometry-projection.js";
+import type { TaaPostProcessTask } from "../post-process/taa.js";
 import { getProjectionMatrix, _applyCameraViewport } from "../camera/camera.js";
 import { multiplyMat4IntoBuffer } from "../math/multiply-mat4-into-buffer.js";
 import type { Mat4Storage } from "../math/types.js";
@@ -159,6 +161,8 @@ export interface GeometryRendererTask extends Task {
     _paramsData: Float32Array | null;
     /** @internal Optional feature validation at the effective camera boundary. */
     _validateCamera?: (camera: Camera) => void;
+    /** @internal Current raster jitter, when this pass participates in TAA. */
+    _taaSample?: { frame: GPUCommandEncoder; taa: TaaPostProcessTask; x: number; y: number };
     /** @internal Task-local PBR factory, optionally decorated by an explicit geometry feature. */
     _createPbrGeometryView: ((src: PbrMaterialProps, cfg: PbrGeometryViewConfig) => PbrGeometryMaterialView) | null;
     /** Skip a mesh from the velocity attachment's previous-world tracking. */
@@ -933,6 +937,7 @@ function writeSceneUBO(task: GeometryRendererTaskInternal, eng: EngineContext, s
     if (eng.useFloatingOrigin) {
         _forceFoView(data, camera, aspect);
     }
+    _geometryProjection?.(task, data, camera, aspect);
     eng._device.queue.writeBuffer(task._sceneUBO, 0, data as Float32Array<ArrayBuffer>);
 }
 

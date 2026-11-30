@@ -52,7 +52,13 @@ export interface XegtaoTemporalGpu {
     boundTransportExtension?: XegtaoTransportExtension;
 }
 
-export function createXegtaoTemporalGpu(owner: SsaoGpu, velocity: GPUTextureView | null, transport = false, previousDepth = false): XegtaoTemporalGpu {
+export function createXegtaoTemporalGpu(
+    owner: SsaoGpu,
+    velocity: GPUTextureView | null,
+    transport = false,
+    previousDepth = false,
+    temporalShader = xegtaoTemporalWGSL
+): XegtaoTemporalGpu {
     if (transport && !velocity) {
         throw new Error("Occlusion-history transport requires object velocity.");
     }
@@ -87,7 +93,7 @@ export function createXegtaoTemporalGpu(owner: SsaoGpu, velocity: GPUTextureView
     };
     const temporalPipeline = pipeline(
         "ssao-xegtao-temporal",
-        xegtaoTemporalWGSL(owner.kind),
+        temporalShader(owner.kind),
         [
             uniformEntry(0),
             sampled(1, sourceType),

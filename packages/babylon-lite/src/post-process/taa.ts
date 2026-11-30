@@ -11,8 +11,8 @@
 //   1. blend     : temp = mix(history, current, factor)   (history bound as extra)
 //   2. present    : temp -> targetTexture (e.g. the swapchain)
 //   3. historyUpd : temp -> history        (becomes next frame's history)
-//   4. advances the Halton sequence and writes the jittered viewProjection into the
-//      *source render task's* scene UBO so the NEXT frame renders sub-pixel shifted.
+//   4. writes a jittered viewProjection to the source scene UBO and advances
+//      the Halton sequence. The queue write precedes submission of this frame.
 //
 // `factor` is the blend weight of the current frame (BJS default 0.05). On the first
 // frame and on a camera-move reset it is forced to 1 (output == current) so no stale
@@ -20,11 +20,8 @@
 //
 // The jitter is injected by overwriting only the viewProjection slice (bytes 0..63)
 // of the source task's already-packed scene UBO. The source task's UBO write is
-// cached on the camera's worldMatrixVersion, so with a static camera our jittered
-// matrix survives each frame; when the camera moves the source re-packs a clean
-// matrix (a natural reset) and we set factor=1 for that frame. This needs zero
-// changes to the shared camera / scene-uniform hot path — so scenes that do not use
-// TAA pay nothing.
+// cached on the camera's worldMatrixVersion; its CPU copy stays unjittered.
+// This needs no changes to the shared camera or scene-uniform hot path.
 
 import { F32 } from "../engine/typed-arrays.js";
 import { _cameraChangeKey, type Camera } from "../camera/camera.js";
@@ -36,6 +33,8 @@ import type { RenderTask } from "../frame-graph/render-task.js";
 import type { Task } from "../frame-graph/task.js";
 import type { SceneContext } from "../scene/scene-core.js";
 import { wgsl } from "../shader/wgsl.js";
+import { _installGeometryProjection } from "../frame-graph/geometry-projection.js";
+import { _applyTaaGeometryProjection } from "./taa-geometry.js";
 
 /** Configuration for `createTaaPostProcessTask`. */
 export interface TaaPostProcessTaskConfig extends PostProcessTaskSettings {
@@ -66,6 +65,14 @@ export interface TaaPostProcessTask extends Task, PostProcessTaskSettings {
     disableOnCameraMove: boolean;
     /** Recompute and upload the blend pass uniforms from current settings. */
     updateUniforms(): void;
+    /** @internal Color pass paired with the current jitter sample. */
+    _sourceRenderTask: RenderTask;
+    /** @internal Pixel offsets indexed by the next frame to be submitted. */
+    _halton: Float32Array;
+    /** @internal */
+    _haltonIndex: number;
+    /** @internal */
+    _firstUpdate: boolean;
 }
 
 interface TaaTaskInternal extends TaaPostProcessTask {
@@ -74,12 +81,7 @@ interface TaaTaskInternal extends TaaPostProcessTask {
     _historyUpdate: PostProcessTask;
     _history: RenderTarget;
     _temp: RenderTarget;
-    _sourceRenderTask: RenderTask;
-    /** Raw Halton offsets in [-0.5, 0.5): [x0,y0, x1,y1, ...]. Scaled per-frame by source size. */
-    _halton: Float32Array;
-    _haltonIndex: number;
     _jitterScratch: Float32Array;
-    _firstUpdate: boolean;
     _lastCamVer: number;
     /** Camera seen last frame; replacing it is a camera move even when the versions match. */
     _lastCam?: Camera | null;
@@ -105,6 +107,7 @@ const TAA_COPY_FRAGMENT_WGSL = wgsl`fn applyPostProcess(color:vec4f, uv:vec2f)->
  * @returns The TAA post-process task. Add it at the end of the frame-graph chain.
  */
 export function createTaaPostProcessTask(config: TaaPostProcessTaskConfig, engine: EngineContext, scene?: SceneContext): TaaPostProcessTask {
+    _installGeometryProjection(_applyTaaGeometryProjection);
     const name = config.name ?? "taa";
     const source = config.sourceTexture;
     const target = config.targetTexture ?? null;
@@ -212,8 +215,7 @@ export function createTaaPostProcessTask(config: TaaPostProcessTaskConfig, engin
             task._lastCamVer = camVer;
             task._lastCam = cam;
 
-            // factor=1 on the first frame and on camera-move reset: take the current
-            // (un-jittered) frame verbatim, discarding stale history.
+            // Take the current sample verbatim on the first frame or a camera-move reset.
             const reset = task._firstUpdate || (moved && task.disableOnCameraMove);
             task._factor = reset ? 1 : task.factor;
             blend.updateUniforms();
@@ -224,11 +226,7 @@ export function createTaaPostProcessTask(config: TaaPostProcessTaskConfig, engin
 
             task._firstUpdate = false;
 
-            // Prepare the NEXT frame's jitter: advance the Halton sequence and write the
-            // jittered viewProjection into the source task's UBO. Always done — even on a
-            // reset frame — so accumulation starts immediately on the following frame.
-            // The blend `factor` reset already prevents stale-history bleed, and a still-
-            // moving camera re-packs a clean matrix next frame anyway (overwriting this).
+            // A queue write runs before the graph's encoded render passes are submitted.
             advanceJitter(task);
             return draws;
         },
@@ -315,7 +313,6 @@ function advanceJitter(task: TaaTaskInternal): void {
         task._haltonIndex = 0;
     }
 
-    // Translate the projected image by (jx, jy) in NDC: clip.xy += (jx,jy)*clip.w.
     // Column-major: row r, col c lives at c*4+r. Add j*row3 to row0 / row1.
     const out = task._jitterScratch;
     for (let c = 0; c < 4; c++) {

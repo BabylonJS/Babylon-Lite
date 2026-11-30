@@ -101,7 +101,7 @@ describe("default SSAO reconstruction and history lifecycle", () => {
         expect(calls.create).not.toHaveBeenCalled();
         f.task.temporal.enabled = true;
         f.frame();
-        expect(calls.create).toHaveBeenCalledWith(f.gpu, velocity._colorView, true, true);
+        expect(calls.create).toHaveBeenCalledWith(f.gpu, velocity._colorView, true, true, undefined);
         expect(f.history().data[49]).toBe(8);
     });
     it("requires object velocity for the separate pruning opt-in", () => {
@@ -123,7 +123,7 @@ describe("default SSAO reconstruction and history lifecycle", () => {
         expect(f.history().data[48]).toBe(0);
         expect(f.history().transportExtension).toBeUndefined();
         expect(calls.create).toHaveBeenCalledOnce();
-        expect(calls.create).toHaveBeenCalledWith(f.gpu, velocity._colorView, true, true);
+        expect(calls.create).toHaveBeenCalledWith(f.gpu, velocity._colorView, true, true, undefined);
     });
     it("passes current velocity through the optional preparation seam without resetting history", () => {
         const velocity = velocityTarget();

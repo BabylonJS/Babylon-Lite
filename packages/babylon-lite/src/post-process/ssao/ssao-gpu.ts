@@ -201,11 +201,9 @@ export function writeSsaoGpuParameters(gpu: Pick<SsaoGpu, "device" | "width" | "
     data[7] = params.tanY;
     data[8] = params.tanX * 2;
     data[9] = params.tanY * -2;
-    data[10] = -params.tanX;
-    data[11] = params.tanY;
+    data[10] = (params.offsetX ?? 0) - params.tanX;
+    data[11] = (params.offsetY ?? 0) + params.tanY;
     if (_orthoProjector) {
-        data[10] = data[10]! + (params.offsetX ?? 0);
-        data[11] = data[11]! + (params.offsetY ?? 0);
         data[24] = params.orthographic ? 1 : 0;
     }
     data[12] = data[8]! * data[2]!;

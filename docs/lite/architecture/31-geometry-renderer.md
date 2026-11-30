@@ -296,6 +296,19 @@ Files: `frame-graph/enable-geometry-velocity.ts` (public enabler),
 `material/pbr/pbr-geometry-velocity-hooks.ts` / `material/pbr/pbr-geometry-velocity.ts`
 (PBR seam and per-mesh previous-world state).
 
+### Temporal projection
+
+When TAA is active in the same frame graph, the geometry renderer automatically
+uses the source color pass's subpixel sample for the same effective camera and
+projection aspect. Geometry passes before and after the TAA task use the same
+sample. Other views keep their ordinary projection. Two active TAA tasks for
+the same view cannot share geometry passes with different sample sequences.
+
+The offset is applied to the packed view-projection, after floating-origin
+adjustment and before upload. Screen-space geometry and saved velocity
+projections therefore describe the rasterized view; the camera and view-space
+attachments are unchanged. This works independently of SSAO.
+
 ### Two-phase task: `record()` plus `execute()`
 
 All allocations, shader compilations, pipeline creation, bind-group creation,
