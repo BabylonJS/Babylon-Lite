@@ -2,7 +2,7 @@
  * Playwright Config — Parity Tests via BrowserStack (CDP, sharded)
  *
  * Connects directly to remote Chrome on BrowserStack using Playwright's built-in
- * `connectOptions.wsEndpoint` — NO browserstack-node-sdk and NO browserstack.yml.
+ * `connectOptions.wsEndpoint` without an SDK wrapper.
  * Each Playwright worker opens its own BrowserStack session, so the parity specs
  * shard across `workers` parallel cloud browsers instead of running serially on
  * one. That parallelism is the CI-time win for the parity job.
@@ -23,12 +23,10 @@
  * Falls back to local Chrome (SwiftShader on CI) when BrowserStack credentials
  * are not available.
  */
-import { config as loadEnv } from "dotenv";
 import { defineConfig } from "@playwright/test";
-import { buildBrowserStackEndpoint } from "./browserstack-cdp";
+import { buildBrowserStackEndpoint, loadBrowserStackEnv } from "./browserstack-cdp";
 
-loadEnv({ path: "../.env.local" });
-loadEnv({ path: "../.env" }); // also load .env if present
+loadBrowserStackEnv();
 
 const isCI = !!process.env.CI;
 const useBrowserStack = !!(process.env.BROWSERSTACK_USERNAME && process.env.BROWSERSTACK_ACCESS_KEY);

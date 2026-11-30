@@ -2,12 +2,10 @@
  * Nonvisual WebGPU pipeline/readback tests on the same BrowserStack CDP/tunnel
  * infrastructure as parity. No scene bundles, golden captures, or perf runs.
  */
-import { config as loadEnv } from "dotenv";
 import { defineConfig } from "@playwright/test";
-import { buildBrowserStackEndpoint } from "./browserstack-cdp";
+import { buildBrowserStackEndpoint, loadBrowserStackEnv } from "./browserstack-cdp";
 
-loadEnv({ path: "../.env.local" });
-loadEnv({ path: "../.env" });
+loadBrowserStackEnv();
 
 const isCI = !!process.env.CI;
 const useBrowserStack = !!(process.env.BROWSERSTACK_USERNAME && process.env.BROWSERSTACK_ACCESS_KEY);
