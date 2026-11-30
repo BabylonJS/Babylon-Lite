@@ -12,11 +12,11 @@ import { _isRuntimeBuildLive, _reportRuntimeBuildError } from "../scene/scene-ma
 
 function buildRuntimeThinMesh(scene: SceneContext, mesh: Mesh, pending?: Promise<void>, material = mesh.material, generation = mesh._renderableGen): Promise<void> {
     // A failed import (or an error before the build is tracked) is thrown from the next frame, like a build
-    // failure, while this request is still the mesh's current one (not removed, rebuilt or queued again meanwhile).
+    // failure, while this request is still the mesh's current one (not removed, rebuilt or given another material).
     return import("../scene/scene-runtime-mesh-build.js")
         .then((module) => module.A(scene, material, mesh, pending))
         .catch((error: unknown) => {
-            if (_isRuntimeBuildLive(scene, mesh, generation)) {
+            if (_isRuntimeBuildLive(scene, mesh, material, generation)) {
                 _reportRuntimeBuildError(scene, error);
             }
         });

@@ -146,6 +146,53 @@ describe("runtime build chunk that fails to load", () => {
         expect(() => renderFrameCallbacks(scene)).toThrow(IMPORT_FAILURE);
     });
 
+    it("surfaces both the import failure and the synchronous rebuild error of one mixed drain", async () => {
+        const scene = await makeBuiltScene();
+        const callbacks = scene._beforeRender.length;
+        const [builtMesh] = scene.meshes as Mesh[];
+        // The built mesh's group rebuilds synchronously in the drain, and throws.
+        scene._groups.get(builtMesh!.material!._buildGroup)!.r = () => {
+            throw new Error("rebuild failed");
+        };
+        const thinMesh = makeThinMesh();
+        addToScene(scene, thinMesh);
+        // Queue order: the thin-instance build is dispatched first, then the rebuild throws and aborts the drain,
+        // so the thin mesh is still queued when its import rejects. Its request is still wanted.
+        scene._materialSwapQueue.splice(0, scene._materialSwapQueue.length, thinMesh, builtMesh!);
+
+        await expect(whenSceneBuildsComplete(scene)).resolves.toBeUndefined();
+        expect(scene._materialSwapQueue).toEqual([thinMesh, builtMesh]);
+
+        // Each independent error is thrown once, one per frame (a throw ends that frame's callbacks).
+        const errors: unknown[] = [];
+        for (let frame = 0; frame < 3; frame++) {
+            try {
+                renderFrameCallbacks(scene);
+            } catch (error) {
+                errors.push(error);
+            }
+        }
+        expect(errors).toHaveLength(2);
+        expect(errors).toContainEqual(expect.objectContaining({ message: "rebuild failed" }));
+        expect(errors).toContainEqual(expect.objectContaining({ message: expect.stringMatching(IMPORT_FAILURE) }));
+        expect(scene._beforeRender).toHaveLength(callbacks);
+    });
+
+    it("does not report the failure for a request whose mesh got another material meanwhile", async () => {
+        const scene = await makeBuiltScene();
+        const callbacks = scene._beforeRender.length;
+        const mesh = makeMesh(makeBuilder());
+        addToScene(scene, mesh);
+        void processMaterialSwaps(scene);
+        // Before the import rejects, the mesh gets another new-family material: a newer request (queued, not yet
+        // drained) owns the build now and reports its own failure.
+        mesh.material = { _buildGroup: makeBuilder() } as Material;
+
+        await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(scene._beforeRender).toHaveLength(callbacks);
+    });
+
     it("still reports the failure while another request of the same drain is live", async () => {
         const scene = await makeBuiltScene();
         const removed = makeMesh(makeBuilder());

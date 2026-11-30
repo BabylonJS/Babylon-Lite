@@ -105,7 +105,7 @@ export function processMaterialSwaps(scene: SceneContext): Promise<void> | void 
         // The chunk itself failed to load. Route it the same way a build failure goes — the whole point of
         // this path is that a mesh must never disappear silently — while one of the requests is still live.
         (error: unknown) => {
-            if (builds.some(([mesh, , generation]) => _isRuntimeBuildLive(scene, mesh, generation))) {
+            if (builds.some(([mesh, material, generation]) => _isRuntimeBuildLive(scene, mesh, material, generation))) {
                 _reportRuntimeBuildError(scene, error);
             }
         }
@@ -116,13 +116,15 @@ export function processMaterialSwaps(scene: SceneContext): Promise<void> | void 
  *  was made. Consumed by the runtime build module (`C`). */
 export type RuntimeBuildRequest = [mesh: Mesh, material: Material, generation: number | undefined];
 
-/** @internal Whether a runtime build request is still the mesh's current one, so its failure needs reporting: the
- *  scene is alive and still owns the mesh, no rebuild has replaced the mesh's renderable since the request
- *  (`_renderableGen` is unchanged; e.g. a later drain rebuilt it with a material of an already-built group), and
- *  no newer request is queued. A failure of a superseded request is not reported, so removing or replacing a mesh
- *  while its build loads cannot stop the rest of the scene from rendering. */
-export function _isRuntimeBuildLive(scene: SceneContext, mesh: Mesh, generation: number | undefined): boolean {
-    return !scene._z && scene.meshes.includes(mesh) && mesh._renderableGen === generation && !scene._materialSwapQueue.includes(mesh);
+/** @internal Whether a dispatched runtime build request is still the mesh's current one, so its failure needs
+ *  reporting: the scene is alive and still owns the mesh, no rebuild has replaced the mesh's renderable since the
+ *  request (`_renderableGen` is unchanged; e.g. a later drain rebuilt it with a material of an already-built group),
+ *  and the mesh still has the request's material (another material means a newer request, which reports its own
+ *  failure). Queue membership is deliberately not consulted: a drain that throws synchronously leaves its already
+ *  dispatched meshes queued, and their requests are still wanted. A failure of a superseded request is not
+ *  reported, so removing or replacing a mesh while its build loads cannot stop the rest of the scene from rendering. */
+export function _isRuntimeBuildLive(scene: SceneContext, mesh: Mesh, material: Material | null, generation: number | undefined): boolean {
+    return !scene._z && scene.meshes.includes(mesh) && mesh._renderableGen === generation && mesh.material === material;
 }
 
 /** @internal Throw a runtime-build failure from the next rendered frame. `_runtimeBuilds` is installed by the

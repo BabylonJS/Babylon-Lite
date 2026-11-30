@@ -302,8 +302,10 @@ rendering:
   Each request (`RuntimeBuildRequest`: mesh, material, and the mesh's `_renderableGen` when the drain ran)
   is identified by that generation, which every renderable rebuild increments. So the request is live while
   the scene is not disposed, still owns the mesh, the generation is unchanged (no later drain or rebuild
-  replaced the renderable, e.g. after a switch to a material of an already-built group), and no newer
-  request is queued. For a drain batch, one live request is enough. Removing or replacing a mesh while its
+  replaced the renderable, e.g. after a switch to a material of an already-built group), and the mesh still
+  has the request's material (another material means a newer request, which reports its own failure). Queue
+  membership is not consulted: a drain that throws synchronously leaves meshes it already dispatched queued,
+  and their requests are still wanted. For a drain batch, one live request is enough. Removing or replacing a mesh while its
   build loads therefore cannot stop the rest of the scene from rendering. The generation is per mesh, so a
   rebuild of a mesh shared with another scene also supersedes the request.
 - A rebuild that throws synchronously while the helper drains the queue stops its draining (draining again
