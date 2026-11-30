@@ -1,13 +1,15 @@
 // Plain-`tsc` build for @babylonjs/lite-gl — no bundler (see docs/gl/architecture/00-lite-gl.md for rationale).
 //
 // `tsc` (driven by tsconfig.json: `outDir: dist`, `stripInternal`) emits one
-// `.js` + `.d.ts` per source module straight into `dist/`, mirroring `src/`.
+// `.js` + `.d.ts` per source module straight into `dist/`, mirroring `src/`
+// (the Babylon Native backend in `src/native/` lands in `dist/native/`).
 // Every relative import in `src` already carries an explicit `.js` extension, so
 // the emitted JS is runnable native ESM — no resolver or bundler required.
 //
 // `tsc` does not emit a publish manifest, so after compiling we write the
 // publish-ready `dist/package.json` (the scoped `@babylonjs/lite-gl` name with
-// the public `exports` map) and copy the README. The GL npm pipeline publishes
+// the public `exports` map: the web entry `.`, the native entry `./native` and
+// the browser-free contract entry `./family`) and copy the README. The GL npm pipeline publishes
 // the `dist/` folder directly (`npm publish ./packages/babylon-lite-gl/dist`),
 // so the manifest must live inside `dist/`.
 //
@@ -43,7 +45,12 @@ const provenance = azureBuildId || sourceVersion ? { ...(azureBuildId ? { azureB
 
 // Default/local builds fall back to the source manifest version; release builds
 // override it via PACKAGE_VERSION. Mirrors packages/babylon-lite.
-const sourceVersionFallback = JSON.parse(readFileSync(resolve(packageDir, "package.json"), "utf8")).version || "0.1.0";
+const sourceManifest = JSON.parse(readFileSync(resolve(packageDir, "package.json"), "utf8"));
+const sourceVersionFallback = sourceManifest.version || "0.1.0";
+
+// The emitted text modules keep bare `text-shaper` imports, so the published manifest must carry the
+// source runtime dependencies or consumers would not get the shaping runtime installed.
+const runtimeDependencies = sourceManifest.dependencies && Object.keys(sourceManifest.dependencies).length > 0 ? sourceManifest.dependencies : undefined;
 
 // Publish-ready manifest. Mirrors the package's source `publishConfig`, with
 // `exports`/`main`/`types` paths made relative to `dist/` (the publish root).
@@ -67,8 +74,11 @@ const manifest = {
     module: "./index.js",
     types: "./index.d.ts",
     sideEffects: false,
+    ...(runtimeDependencies ? { dependencies: runtimeDependencies } : {}),
     exports: {
         ".": { import: "./index.js", types: "./index.d.ts" },
+        "./native": { import: "./native/index.js", types: "./native/index.d.ts" },
+        "./family": { import: "./family.js", types: "./family.d.ts" },
     },
     ...(provenance ? { babylonLiteRelease: provenance } : {}),
 };

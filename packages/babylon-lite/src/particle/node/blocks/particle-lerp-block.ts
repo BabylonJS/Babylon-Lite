@@ -44,7 +44,7 @@ export function lerpGetters(left: NpeGetter, right: NpeGetter, i: number, amount
 }
 
 /** `ParticleLerpBlock` — component-wise linear interpolation `left + (right - left) * gradient`, into scratch. */
-export const particleLerpBlock: NpeBlockEvaluator = {
+export const npeBlock: NpeBlockEvaluator = {
     build(block, ctx) {
         const left = ctx.input(block, "left");
         const right = ctx.input(block, "right");
@@ -59,6 +59,6 @@ export const particleLerpBlock: NpeBlockEvaluator = {
             return lerpGetters(left, right, i, t, v2, v3, c4);
         };
 
-        ctx.setOutput(block.id, "output", getter);
+        ctx.setOutput(block.id, "output", getter, ctx.isInt(block, "left"));
     },
 };

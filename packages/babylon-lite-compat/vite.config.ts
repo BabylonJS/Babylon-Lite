@@ -23,7 +23,7 @@ const ENTRIES = {
 } as const;
 
 /**
- * `types` entry-point for each export subpath. With `rollupTypes` on, api-extractor
+ * `types` entry-point for each export subpath. With `bundleTypes` on, api-extractor
  * rolls each entry up into a single declaration whose basename matches the entry
  * key (the same flattened basename Vite uses for the `.js` output), so every entry
  * lands at the top level of `dist/` (e.g. `navigation` → `./navigation.d.ts`),
@@ -74,7 +74,7 @@ function emitPackageJson(outDir: string): Plugin {
                 exports,
                 sideEffects: false,
                 peerDependencies: {
-                    "@babylonjs/lite": "*",
+                    "@babylonjs/lite": ">=1.43.0 <2.0.0 || >=2.0.1",
                 },
                 peerDependenciesMeta: {
                     vite: { optional: true },
@@ -100,11 +100,10 @@ export default defineConfig(({ mode }) => {
             sourcemap: true,
             minify: mode === "prod" ? "esbuild" : false,
             rollupOptions: {
-                // Babylon Lite (and the Recast packages it uses) are runtime peers — keep
-                // them external so the compat layer rides on the consumer's single Babylon
-                // Lite instance instead of inlining a second copy. `vite` is only a
-                // build-time type for the plugin entry.
-                external: (id) => /^babylon-lite(\/|$)/.test(id) || /^@recast-navigation\/(core|generators|wasm)(\/|$)/.test(id) || id === "vite",
+                // Keep the consumer's single Babylon Lite instance external. Recast is
+                // owned by Lite; the compat navigation wrapper never imports its SDK.
+                // `vite` is only a build-time type for the plugin entry.
+                external: (id) => /^babylon-lite(\/|$)/.test(id) || id === "vite",
                 output: {
                     // In this monorepo the workspace package is named `babylon-lite`, but it
                     // publishes to npm as `@babylonjs/lite`. Rewrite the external import
@@ -116,9 +115,9 @@ export default defineConfig(({ mode }) => {
         },
         plugins: [
             dts({
-                rollupTypes: !isWatch,
+                bundleTypes: !isWatch,
                 tsconfigPath: resolve(__dirname, "tsconfig.json"),
-                outDir,
+                outDirs: outDir,
             }),
             // In watch mode vite-plugin-dts mirrors the src tree (no rollup), so the
             // api-extractor trim pass is skipped; published builds roll up + trim every

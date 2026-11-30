@@ -13,11 +13,6 @@ import { syncThinInstanceGpuData } from "../../../packages/babylon-lite/src/mesh
 import type { ThinInstanceData } from "../../../packages/babylon-lite/src/mesh/thin-instance";
 import type { RenderTarget } from "../../../packages/babylon-lite/src/engine/render-target";
 
-const gpuGlobals = globalThis as Omit<typeof globalThis, "GPUBufferUsage"> & {
-    GPUBufferUsage?: { VERTEX: number; COPY_DST: number; STORAGE: number; INDIRECT: number };
-};
-gpuGlobals.GPUBufferUsage ??= { VERTEX: 0x20, COPY_DST: 0x8, STORAGE: 0x80, INDIRECT: 0x100 } as unknown as GPUBufferUsage;
-
 /** Let the retirement flush's deferred work settle.
  *
  *  `flushGpuResourceRetirements` defers via `queueMicrotask`, and only inside that callback does it
@@ -41,7 +36,6 @@ function makeThinInstances(): ThinInstanceData {
         _capacity: 2,
         _version: 2,
         _gpuBuffer: null,
-        _gpuBufferStorage: false,
         _gpuVersion: 1,
         _dirtyMin: 0,
         _dirtyMax: 2,

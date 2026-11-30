@@ -20,6 +20,8 @@ import { addMeshToTask, createRenderTask, type RenderTask } from "../frame-graph
 import {
     casterVersionSum,
     computeDirectionalLightMatrix,
+    preloadDirectionalShadowBounds,
+    prepareDirectionalShadowBounds,
     createSharedShadowUBO,
     createShadowCamera,
     createShadowParamsUBO,
@@ -29,7 +31,6 @@ import {
 } from "./shadow-base.js";
 import type { ShadowGenerator, ShadowTaskInternalState } from "./shadow-generator.js";
 import blurVertSrc from "../../shaders/shadow-blur.vertex.wgsl?raw";
-import { packMat4IntoF32 } from "../math/pack-mat4-into-f32.js";
 import { wgsl } from "../shader/wgsl.js";
 
 export interface EsmLightMatrix {
@@ -99,6 +100,8 @@ interface EsmTaskState extends ShadowTaskInternalState {
     _lastLightVersion: number;
     /** @internal Floating-origin offset version (active camera worldMatrixVersion) at last shadow-map render; -1 when never rendered. */
     _lastFoVersion: number;
+    /** @internal Floating-origin camera at last shadow-map render. A replacement camera can report the same version. */
+    _lastFoCamera?: Camera | null;
     _casterMeshes: readonly Mesh[];
     /** @internal Owning scene — used to read the live floating-origin offset (camera world position). */
     _scene: SceneContext;
@@ -131,7 +134,7 @@ export function getEsmShadowTaskResources(sg: ShadowGenerator): EsmShadowTaskRes
 }
 
 async function preloadEsmShadowTaskState(casterMeshes: readonly Mesh[]): Promise<void> {
-    const loads: Promise<void>[] = [];
+    const loads: Promise<void>[] = [preloadDirectionalShadowBounds(casterMeshes)];
     let needsStandard = false;
     let needsPbr = false;
     let needsNode = false;
@@ -167,12 +170,8 @@ async function preloadEsmShadowTaskState(casterMeshes: readonly Mesh[]): Promise
 
 function nearestBestKernel(idealKernel: number): number {
     const v = Math.round(Math.max(idealKernel, 1));
-    for (const k of [v, v - 1, v + 1, v - 2, v + 2]) {
-        if (k % 2 !== 0 && Math.floor(k / 2) % 2 === 0 && k > 0) {
-            return Math.max(k, 3);
-        }
-    }
-    return Math.max(v, 3);
+    // Paired-tap kernels are 4k+1; equidistant candidates prefer the smaller kernel.
+    return Math.max(Math.floor(v / 4) * 4 + 1, 3);
 }
 
 function gaussianWeight(x: number): number {
@@ -270,6 +269,9 @@ export function ensureEsmShadowTaskState(
                 clr: true,
                 clrColor: { r: 0, g: 0, b: 0, a: 0 },
                 cam: camera,
+                // The render list is the caster set only: with no casters the scene must not be mirrored into the
+                // map, or every mesh — receivers included — would cast (see the CSM hooks).
+                autoMirror: false,
                 _skipClusteredLights: true,
             },
             engine,
@@ -306,13 +308,21 @@ function renderEsmShadowMap(engine: EngineContext, sg: ShadowGenerator, state: E
     const offX = foCam ? foCam.worldMatrix[12]! : 0;
     const offY = foCam ? foCam.worldMatrix[13]! : 0;
     const offZ = foCam ? foCam.worldMatrix[14]! : 0;
-    if (!sg._config._forceRefreshEveryFrame && casterVersion === state._lastCasterVersion && lightVersion === state._lastLightVersion && foVersion === state._lastFoVersion) {
+    if (
+        !sg._config._forceRefreshEveryFrame &&
+        casterVersion === state._lastCasterVersion &&
+        lightVersion === state._lastLightVersion &&
+        foVersion === state._lastFoVersion &&
+        foCam === state._lastFoCamera
+    ) {
         return 0;
     }
 
+    if (!prepareDirectionalShadowBounds(sg, casterMeshes)) {
+        return 0;
+    }
     const matrix = computeDirectionalLightMatrix(sg._light as DirectionalLight, casterMeshes, sg._config._orthoMinZ!, sg._config._orthoMaxZ!, offX, offY, offZ);
-    if (shadowMatrixChanged(sg._lightMatrix, matrix._viewProj)) {
-        packMat4IntoF32(sg._lightMatrix, matrix._viewProj, 0);
+    if (updateShadowMatrix(sg._lightMatrix, matrix._viewProj)) {
         sg._version++;
         writeShadowUboFields(resources._shadowUboData, sg);
         engine._device.queue.writeBuffer(sg._shadowUBO, 0, resources._shadowUboData as Float32Array<ArrayBuffer>);
@@ -321,6 +331,7 @@ function renderEsmShadowMap(engine: EngineContext, sg: ShadowGenerator, state: E
     state._lastCasterVersion = casterVersion;
     state._lastLightVersion = lightVersion;
     state._lastFoVersion = foVersion;
+    state._lastFoCamera = foCam;
 
     const draws = state._task.execute?.() ?? 0;
     const encoder = engine._currentEncoder;
@@ -369,9 +380,10 @@ function getEsmShadowView(material: Material, cache: Map<Material, MaterialView>
     return view!;
 }
 
-function shadowMatrixChanged(a: Float32Array, b: Float32Array): boolean {
+function updateShadowMatrix(a: Float32Array, b: Float32Array): boolean {
     for (let i = 0; i < 16; i++) {
         if (a[i] !== b[i]) {
+            a.set(b);
             return true;
         }
     }

@@ -11,6 +11,9 @@
  *
  *  Opt-in & near-zero-cost when unused: the always-fetched skeleton/animation chunk
  *  references this module only through the two null hooks in `bone-control-hooks.ts`.
+ *  This module never imports those hooks: `enable-bone-control.ts` (static opt-in) and the
+ *  hooks' own lazy skin-gated path install them, so the lazy edge stays acyclic
+ *  (tests/lite/build/lazy-import-cycles.test.ts).
  *  Until `enableBoneControl()` is imported + called, the tree-shaker folds this whole
  *  module (handle building, skin extraction, eager bake, override application) away.
  *
@@ -26,7 +29,7 @@ import { invertMat4 } from "../math/invert-mat4.js";
 import { createIdentityMat4 } from "../math/create-identity-mat4.js";
 import { composeMat4IntoBuffer } from "../math/compose-mat4-into-buffer.js";
 import { TRS_STRIDE, T_OFF, R_OFF, S_OFF, computeTopoOrder, resetTRS, computeNodeWorldMatrices, writeBoneTextures } from "./skeleton-pose.js";
-import { _installBoneControl } from "./bone-control-hooks.js";
+import { _rightHanded } from "#coordinate-system";
 
 /** @internal Per-bone local-transform override. `mask` bits: 1 = translation,
  *  2 = rotation, 4 = scale, 8 = hidden. Bits 1/2/4 are applied before channel
@@ -50,6 +53,8 @@ export interface BoneOverride {
 export interface Bone {
     /** Bone (joint node) name from the glTF, or `bone_<index>` when unnamed. */
     readonly name: string;
+    /** Nearest ancestor joint in the same skin, or null for a root joint. */
+    readonly parent: Bone | null;
     /** @internal glTF node index of this joint — the key into the override map. */
     readonly _nodeIndex: number;
 }
@@ -76,6 +81,11 @@ export interface Skeleton {
  *  When several joints share a name, the first in joint order is returned. */
 export function getBoneByName(skeleton: Skeleton, name: string): Bone | undefined {
     return skeleton._byName.get(name);
+}
+
+/** Public skeleton driving this mesh, if glTF bone control was enabled before loading. */
+export function getMeshSkeleton(mesh: Mesh): Skeleton | undefined {
+    return mesh.skeleton?._skeleton;
 }
 
 function ensureOverride(skeleton: Skeleton, bone: Bone): BoneOverride {
@@ -168,16 +178,28 @@ export function setBonePoseDeferred(skeleton: Skeleton, bone: Bone, px: number, 
     o.mask |= 3;
 }
 
-/** @internal Drive a non-animated glTF bone from an absolute Lite left-handed world pose
- *  without re-baking. The X reflection keeps the glTF-authored joint geometry in the
- *  same handedness convention as the loader's synthetic root. */
+/** Override a glTF bone from an absolute Lite world-space position and rotation
+ *  without re-baking. The loader's handedness reflection is applied internally.
+ *  Use this for world-space pose drivers such as physics ragdolls: update every
+ *  driven bone, then call {@link bakeSkeleton} once for the complete batch.
+ *  @param skeleton - Skeleton containing the bone.
+ *  @param bone - Bone to override.
+ *  @param px - World-space X position.
+ *  @param py - World-space Y position.
+ *  @param pz - World-space Z position.
+ *  @param rx - World-space quaternion X component.
+ *  @param ry - World-space quaternion Y component.
+ *  @param rz - World-space quaternion Z component.
+ *  @param rw - World-space quaternion W component.
+ *  @public */
 export function setBoneWorldPoseDeferred(skeleton: Skeleton, bone: Bone, px: number, py: number, pz: number, rx: number, ry: number, rz: number, rw: number): void {
     let world = skeleton._worldOverrides.get(bone._nodeIndex);
     if (!world) {
         world = new F32(16);
         skeleton._worldOverrides.set(bone._nodeIndex, world);
     }
-    composeMat4IntoBuffer(world, 0, px, py, pz, rx, ry, rz, rw, -1, 1, 1);
+    // The glTF root's handedness reflection: an X mirror for the left-handed scene, none when right-handed.
+    composeMat4IntoBuffer(world, 0, px, py, pz, rx, ry, rz, rw, _rightHanded ? 1 : -1, 1, 1);
 }
 
 /** Recompute a skeleton's node hierarchy from rest + overrides and upload its bone
@@ -203,7 +225,8 @@ export function clearBoneOverride(skeleton: Skeleton, bone: Bone): void {
  *     working buffer after the rest reset, before channel eval (so animation wins).
  *   • `hiddenOnly = true` — collapse hidden bones to zero scale after channel eval, so
  *     `setBoneVisible` survives clips that animate the bone's scale. */
-function applyOverridesToTRS(overrides: ReadonlyMap<number, BoneOverride>, currentTRS: Float32Array, numNodes: number, hiddenOnly?: boolean): void {
+/** @internal */
+export function applyOverridesToTRS(overrides: ReadonlyMap<number, BoneOverride>, currentTRS: Float32Array, numNodes: number, hiddenOnly?: boolean): void {
     for (const [ni, o] of overrides) {
         if (ni < 0 || ni >= numNodes) {
             continue;
@@ -347,7 +370,8 @@ function extractSkinGroups(json: any, binChunk: DataView, meshes: Mesh[], parent
 /** Builder hook: construct a public `Skeleton` per glTF skin, each with an eager
  *  bake closure that recomputes the node hierarchy from rest + overrides and
  *  uploads that skin's bone textures (so overrides apply even with no animation). */
-async function buildSkeletons(ctx: GltfLoadCtx, meshes: Mesh[], overrides: Map<number, BoneOverride>): Promise<{ skeletons?: Skeleton[] }> {
+/** @internal */
+export async function buildSkeletons(ctx: GltfLoadCtx, meshes: Mesh[], overrides: Map<number, BoneOverride>): Promise<{ skeletons?: Skeleton[] }> {
     const { _json: json, _binChunk: binChunk, _engine: engine, _parentMap: parentMap, _worldMatrixCache: worldMatrixCache } = ctx;
 
     const groups = extractSkinGroups(json, binChunk, meshes, parentMap, worldMatrixCache);
@@ -371,14 +395,6 @@ async function buildSkeletons(ctx: GltfLoadCtx, meshes: Mesh[], overrides: Map<n
     // (each with its own GPU bone texture in Lite), so we must refresh them all —
     // matching Babylon.js, where the shared skeleton updates every mesh at once.
     const allBindings: SkeletonBinding[] = groups.flatMap((g) => g.bindings);
-    // Bridge the asset-wide override map onto each shared runtime skeleton (mesh.skeleton),
-    // which the optional weighted-blend mixer also holds — so a manager-blended clip can
-    // honour bone overrides. Stamped in this opt-in chunk to keep the always-loaded animation
-    // path byte-identical for scenes that never use bone control. Every binding here has a
-    // runtime skeleton (bindings are only created for meshes that have one).
-    for (const b of allBindings) {
-        b.runtimeSkeleton!._overrides = overrides;
-    }
     const bake = (): void => {
         resetTRS(nodes, numNodes, currentTRS);
         if (overrides.size > 0) {
@@ -390,40 +406,32 @@ async function buildSkeletons(ctx: GltfLoadCtx, meshes: Mesh[], overrides: Map<n
     };
 
     const skeletons: Skeleton[] = groups.map((g) => {
-        const bones: Bone[] = [];
+        type BoneBuilder = Omit<Bone, "parent"> & { parent: Bone | null };
+        const bones: BoneBuilder[] = [];
         const byName = new Map<string, Bone>();
+        const byNode = new Map<number, Bone>();
         for (const ni of g.jointNodes) {
-            const bone: Bone = { name: json.nodes?.[ni]?.name ?? `bone_${ni}`, _nodeIndex: ni };
+            const bone = { name: json.nodes?.[ni]?.name ?? `bone_${ni}`, parent: null, _nodeIndex: ni };
             bones.push(bone);
+            byNode.set(ni, bone);
             if (!byName.has(bone.name)) {
                 byName.set(bone.name, bone);
             }
         }
-        return { bones, _byName: byName, _overrides: overrides, _worldOverrides: worldOverrides, _bake: bake };
+        for (const bone of bones) {
+            let parent = parentMap.get(bone._nodeIndex);
+            while (parent !== undefined && !byNode.has(parent)) {
+                parent = parentMap.get(parent);
+            }
+            bone.parent = parent === undefined ? null : byNode.get(parent)!;
+        }
+        const skeleton: Skeleton = { bones, _byName: byName, _overrides: overrides, _worldOverrides: worldOverrides, _bake: bake };
+        for (const binding of g.bindings) {
+            binding.runtimeSkeleton!._overrides = overrides;
+            binding.runtimeSkeleton!._skeleton = skeleton;
+        }
+        return skeleton;
     });
 
     return { skeletons };
-}
-
-/**
- * Enable bone control for skinned glTF models. Call once, before loading the
- * assets you want to control. After loading, read `container.skeletons` and drive
- * bones with {@link getBoneByName} + the `setBone*` functions.
- *
- * ```ts
- * enableBoneControl(); // ← opt-in, before loadGltf
- * const character = await loadGltf(engine, "character.glb");
- * addToScene(scene, character);
- * const skel = character.skeletons![0];
- * const head = getBoneByName(skel, "Head");
- * if (head) setBoneVisible(skel, head, false); // hide the head + everything under it
- * ```
- *
- * Process-global and idempotent. Skinned scenes that never call this are
- * unaffected (near byte-identical to a build without bone control).
- *
- * @public
- */
-export function enableBoneControl(): void {
-    _installBoneControl(buildSkeletons, applyOverridesToTRS);
 }

@@ -113,6 +113,69 @@ describe("NodeMaterial emitter core", () => {
         expect(result.state.nodeUboFields.filter((f) => f._name === "c")).toHaveLength(1);
     });
 
+    it("keeps same-named serialized inputs as distinct uniforms", async () => {
+        const graph = parseNodeMaterialSource({
+            blocks: [
+                {
+                    customType: "BABYLON.InputBlock",
+                    id: 1,
+                    name: "Float",
+                    mode: 0,
+                    type: 0x1,
+                    value: 0.625,
+                    inputs: [],
+                    outputs: [{ name: "output" }],
+                },
+                {
+                    customType: "BABYLON.InputBlock",
+                    id: 2,
+                    name: "Float1",
+                    mode: 0,
+                    type: 0x1,
+                    value: Math.PI,
+                    inputs: [],
+                    outputs: [{ name: "output" }],
+                },
+                {
+                    customType: "BABYLON.InputBlock",
+                    id: 5,
+                    name: "Float",
+                    mode: 0,
+                    type: 0x1,
+                    value: 0.25,
+                    inputs: [],
+                    outputs: [{ name: "output" }],
+                },
+                {
+                    customType: "BABYLON.VectorMergerBlock",
+                    id: 3,
+                    name: "merge",
+                    inputs: [
+                        { name: "x", targetBlockId: 1, targetConnectionName: "output" },
+                        { name: "y", targetBlockId: 2, targetConnectionName: "output" },
+                        { name: "z", targetBlockId: 5, targetConnectionName: "output" },
+                    ],
+                    outputs: [{ name: "xyzw" }],
+                },
+                {
+                    customType: "BABYLON.FragmentOutputBlock",
+                    id: 4,
+                    name: "out",
+                    inputs: [{ name: "rgba", targetBlockId: 3, targetConnectionName: "xyzw" }],
+                    outputs: [],
+                },
+            ],
+            outputNodes: [4],
+        });
+        const emitters = await loadGraphEmitters(graph);
+        const result = emitGraph(graph, emitters, 4, null);
+
+        expect(result.state.nodeUboFields.map((field) => field._name)).toEqual(["Float", "Float1", "Float2"]);
+        expect(result.fragmentWgsl).toContain("nodeU.Float");
+        expect(result.fragmentWgsl).toContain("nodeU.Float1");
+        expect(result.fragmentWgsl).toContain("nodeU.Float2");
+    });
+
     it("casts vec4 to vec3 via .xyz when needed", async () => {
         const g = {
             blocks: [
@@ -140,6 +203,41 @@ describe("NodeMaterial emitter core", () => {
         const fragRoot = findBlockByClassName(graph, "FragmentOutputBlock")!;
         const result = emitGraph(graph, emitters, fragRoot.id, null);
         expect(result.fragmentWgsl).toMatch(/\(nodeU\.color\)\.xyz/);
+    });
+
+    it("captures the FragmentOutput glow input and its alpha as material uniforms", async () => {
+        const uniform = (id: number, name: string, type: number) => ({ customType: "BABYLON.InputBlock", id, name, mode: 0, type, inputs: [], outputs: [{ name: "output" }] });
+        const emit = async (inputs: Record<string, number>) => {
+            const graph = parseNodeMaterialSource({
+                blocks: [
+                    uniform(1, "base", 0x8),
+                    uniform(2, "glowColor", 0x10),
+                    uniform(3, "alpha", 0x1),
+                    uniform(4, "color", 0x10),
+                    {
+                        customType: "BABYLON.FragmentOutputBlock",
+                        id: 5,
+                        name: "out",
+                        inputs: Object.entries(inputs).map(([name, targetBlockId]) => ({ name, targetBlockId, targetConnectionName: "output" })),
+                        outputs: [],
+                    },
+                ],
+                outputNodes: [5],
+            });
+            return emitGraph(graph, await loadGraphEmitters(graph), 5, null).state;
+        };
+        const glowing = await emit({ rgb: 1, a: 3, glow: 2 });
+        const [glow, alpha] = glowing._glowOutput!;
+        expect(glow).toMatchObject({ type: "vec3f" });
+        expect(glow.expr).toMatch(/\(nodeU\.glowColor\)\.xyz/);
+        expect(alpha?.expr).toContain("nodeU.alpha");
+        expect(glowing.nodeUboFields.map((field) => field._name)).toEqual(expect.arrayContaining(["base", "glowColor", "alpha"]));
+        // rgba ignores `a` unless the glow output needs it.
+        const rgba = await emit({ rgba: 4, a: 3 });
+        expect(rgba._glowOutput).toBeUndefined();
+        expect(rgba.nodeUboFields.map((field) => field._name)).not.toContain("alpha");
+        expect((await emit({ rgba: 4, a: 3, glow: 2 }))._glowOutput![1]?.expr).toContain("nodeU.alpha");
+        expect((await emit({ rgb: 1, glow: 2 }))._glowOutput![1]).toBeNull();
     });
 
     it("exposes NodeMaterial fragment coordinate depth in logical standard-Z space", async () => {

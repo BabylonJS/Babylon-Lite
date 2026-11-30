@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
     applyEffectWrapper,
+    bindIndexBuffer,
     bindTexture,
     createEffect,
     createEffectWrapper,
+    createIndexBuffer,
     createRawTexture,
     createGLEngine,
     disposeEffect,
@@ -17,10 +19,14 @@ import {
     offContextRestored,
     onContextLost,
     onContextRestored,
+    restoreDefaultFramebuffer,
     setEffectFloat,
     setEffectFloat2,
     setEffectTexture,
     setViewport,
+    useEffect,
+    unbindTexture,
+    updateRawTexture,
     wipeGLStateCache,
 } from "../../../packages/babylon-lite-gl/src/index";
 import { createMockCanvas, createMockGL, fireLost, fireRestored } from "./_lite-gl-mock";
@@ -41,7 +47,7 @@ function makeReadyEffect() {
         samplerNames: ["s0", "s1"],
     });
     // Drive finalization
-    expect(isEffectReady(engine, effect)).toBe(true);
+    expect(isEffectReady(effect)).toBe(true);
     return { mock, canvas, engine, effect };
 }
 
@@ -124,44 +130,44 @@ describe("lite-gl context: lost/restored callbacks", () => {
 
 describe("lite-gl cache: uniform setters", () => {
     it("setEffectFloat elides repeat calls with identical value", () => {
-        const { mock, engine, effect } = makeReadyEffect();
+        const { mock, effect } = makeReadyEffect();
         mock.clear();
-        setEffectFloat(engine, effect, "u_a", 0.5);
-        setEffectFloat(engine, effect, "u_a", 0.5);
-        setEffectFloat(engine, effect, "u_a", 0.5);
+        setEffectFloat(effect, "u_a", 0.5);
+        setEffectFloat(effect, "u_a", 0.5);
+        setEffectFloat(effect, "u_a", 0.5);
         expect(mock.count("uniform1f")).toBe(1);
     });
 
     it("setEffectFloat re-uploads when value changes", () => {
-        const { mock, engine, effect } = makeReadyEffect();
+        const { mock, effect } = makeReadyEffect();
         mock.clear();
-        setEffectFloat(engine, effect, "u_a", 0.5);
-        setEffectFloat(engine, effect, "u_a", 0.6);
-        setEffectFloat(engine, effect, "u_a", 0.5);
+        setEffectFloat(effect, "u_a", 0.5);
+        setEffectFloat(effect, "u_a", 0.6);
+        setEffectFloat(effect, "u_a", 0.5);
         expect(mock.count("uniform1f")).toBe(3);
     });
 
     it("setEffectFloat with NaN re-uploads every call (NaN !== NaN)", () => {
-        const { mock, engine, effect } = makeReadyEffect();
+        const { mock, effect } = makeReadyEffect();
         mock.clear();
-        setEffectFloat(engine, effect, "u_a", Number.NaN);
-        setEffectFloat(engine, effect, "u_a", Number.NaN);
+        setEffectFloat(effect, "u_a", Number.NaN);
+        setEffectFloat(effect, "u_a", Number.NaN);
         expect(mock.count("uniform1f")).toBe(2);
     });
 
     it("setEffectFloat2 with 0.1 compares equal across frames (number[] not Float32Array)", () => {
-        const { mock, engine, effect } = makeReadyEffect();
+        const { mock, effect } = makeReadyEffect();
         mock.clear();
-        setEffectFloat2(engine, effect, "u_a", 0.1, 0.2);
-        setEffectFloat2(engine, effect, "u_a", 0.1, 0.2);
-        setEffectFloat2(engine, effect, "u_a", 0.1, 0.2);
+        setEffectFloat2(effect, "u_a", 0.1, 0.2);
+        setEffectFloat2(effect, "u_a", 0.1, 0.2);
+        setEffectFloat2(effect, "u_a", 0.1, 0.2);
         expect(mock.count("uniform2f")).toBe(1);
     });
 
     it("setEffectFloat to an unknown uniform is a silent no-op", () => {
-        const { mock, engine, effect } = makeReadyEffect();
+        const { mock, effect } = makeReadyEffect();
         mock.clear();
-        setEffectFloat(engine, effect, "__missing_x", 1.0);
+        setEffectFloat(effect, "__missing_x", 1.0);
         expect(mock.count("uniform1f")).toBe(0);
     });
 
@@ -178,63 +184,170 @@ describe("lite-gl cache: uniform setters", () => {
             samplerNames: [],
         });
         // not ready yet
-        setEffectFloat(engine, effect, "u_a", 1.0);
+        setEffectFloat(effect, "u_a", 1.0);
         expect(mock.count("uniform1f")).toBe(0);
         // becomes ready
         mock.setParallelComplete(true);
-        expect(isEffectReady(engine, effect)).toBe(true);
+        expect(isEffectReady(effect)).toBe(true);
         mock.clear();
         // The first real call after readiness MUST upload even with the same value
-        setEffectFloat(engine, effect, "u_a", 1.0);
+        setEffectFloat(effect, "u_a", 1.0);
         expect(mock.count("uniform1f")).toBe(1);
     });
 });
 
 describe("lite-gl cache: textures + samplers", () => {
+    it("initial texture state forces an explicit unit-zero null unbind, then elides repeats", () => {
+        const { mock, engine } = makeReadyEffect();
+        const gl = engine.gl;
+        mock.clear();
+        unbindTexture(engine, 0);
+        unbindTexture(engine, 0);
+        expect(mock.log).toEqual([
+            { name: "activeTexture", args: [gl.TEXTURE0] },
+            { name: "bindTexture", args: [gl.TEXTURE_2D, null] },
+        ]);
+    });
+
+    it.each(["bind", "unbind"] as const)("wipe forces unit-zero %s after a nonzero active unit, then elides repeats", (operation) => {
+        const { mock, engine } = makeReadyEffect();
+        const gl = engine.gl;
+        const tex = createRawTexture(engine, new Uint8Array(4), 1, 1);
+        bindTexture(tex, 7);
+        wipeGLStateCache(engine);
+        mock.clear();
+        for (let i = 0; i < 2; i++) {
+            if (operation === "bind") {
+                bindTexture(tex, 0);
+            } else {
+                unbindTexture(engine, 0);
+            }
+        }
+        expect(mock.log).toEqual([
+            { name: "activeTexture", args: [gl.TEXTURE0] },
+            { name: "bindTexture", args: [gl.TEXTURE_2D, operation === "bind" ? tex.handle : null] },
+        ]);
+        mock.clear();
+        if (operation === "bind") {
+            bindTexture(tex, 0);
+        } else {
+            unbindTexture(engine, 0);
+        }
+        expect(mock.log).toEqual([]);
+    });
+
+    it("wipe forces a null unbind on an unknown nonzero unit without clearing other cached bindings", () => {
+        const { mock, engine } = makeReadyEffect();
+        const gl = engine.gl;
+        const tex = createRawTexture(engine, new Uint8Array(4), 1, 1);
+        bindTexture(tex, 5);
+        wipeGLStateCache(engine);
+        bindTexture(tex, 0);
+        mock.clear();
+        unbindTexture(engine, 5);
+        unbindTexture(engine, 5);
+        bindTexture(tex, 0);
+        expect(mock.log).toEqual([
+            { name: "activeTexture", args: [gl.TEXTURE0 + 5] },
+            { name: "bindTexture", args: [gl.TEXTURE_2D, null] },
+        ]);
+    });
+
+    it("wipe forces an upload to select and bind unit zero before texImage2D", () => {
+        const { mock, engine } = makeReadyEffect();
+        const gl = engine.gl;
+        const data = new Uint8Array([255, 0, 0, 255]);
+        const tex = createRawTexture(engine, data, 1, 1);
+        bindTexture(tex, 7);
+        wipeGLStateCache(engine);
+        mock.clear();
+        updateRawTexture(tex, data);
+        expect(mock.log.filter((call) => ["activeTexture", "bindTexture", "texImage2D"].includes(call.name))).toEqual([
+            { name: "activeTexture", args: [gl.TEXTURE0] },
+            { name: "bindTexture", args: [gl.TEXTURE_2D, tex.handle] },
+            { name: "texImage2D", args: [gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, data] },
+        ]);
+        mock.clear();
+        updateRawTexture(tex, data);
+        expect(mock.count("activeTexture")).toBe(0);
+        expect(mock.count("bindTexture")).toBe(0);
+        expect(mock.count("texImage2D")).toBe(1);
+    });
+
+    it("restore reselects unit zero before replaying uploads and leaves untouched units unknown", () => {
+        const { mock, canvas, engine } = makeReadyEffect();
+        const gl = engine.gl;
+        const data = new Uint8Array([255, 0, 0, 255]);
+        const tex = createRawTexture(engine, data, 1, 1);
+        bindTexture(tex, 7);
+        const oldHandle = tex.handle;
+        fireLost(canvas);
+        mock.clear();
+        bindTexture(tex, 0);
+        unbindTexture(engine, 7);
+        updateRawTexture(tex, data);
+        expect(mock.log).toEqual([]);
+        fireRestored(canvas);
+        expect(tex.handle).not.toBe(oldHandle);
+        expect(mock.log.filter((call) => ["activeTexture", "bindTexture", "texImage2D"].includes(call.name))).toEqual([
+            { name: "activeTexture", args: [gl.TEXTURE0] },
+            { name: "bindTexture", args: [gl.TEXTURE_2D, tex.handle] },
+            { name: "texImage2D", args: [gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, data] },
+        ]);
+        mock.clear();
+        bindTexture(tex, 0);
+        unbindTexture(engine, 7);
+        unbindTexture(engine, 7);
+        expect(mock.log).toEqual([
+            { name: "activeTexture", args: [gl.TEXTURE0 + 7] },
+            { name: "bindTexture", args: [gl.TEXTURE_2D, null] },
+        ]);
+    });
+
     it("sampler uniforms assigned exactly once at finalization (not per setEffectTexture call)", () => {
         const { mock, engine, effect } = makeReadyEffect();
         // After finalization, there should be exactly 2 uniform1i calls — one per sampler.
         expect(mock.count("uniform1i")).toBe(2);
         mock.clear();
-        const tex = createRawTexture(engine, new Uint8Array(4), 1, 1, engine.gl.RGBA, engine.gl.UNSIGNED_BYTE);
+        const tex = createRawTexture(engine, new Uint8Array(4), 1, 1);
         // Repeated setEffectTexture calls must NEVER re-issue uniform1i
         for (let i = 0; i < 50; i++) {
-            setEffectTexture(engine, effect, "s0", tex);
+            setEffectTexture(effect, "s0", tex);
         }
         expect(mock.count("uniform1i")).toBe(0);
     });
 
     it("bindTexture elides when same texture is already bound on the unit", () => {
         const { mock, engine } = makeReadyEffect();
-        const tex = createRawTexture(engine, new Uint8Array(4), 1, 1, engine.gl.RGBA, engine.gl.UNSIGNED_BYTE);
+        const tex = createRawTexture(engine, new Uint8Array(4), 1, 1);
         mock.clear();
-        bindTexture(engine, 0, tex);
-        bindTexture(engine, 0, tex);
-        bindTexture(engine, 0, tex);
+        bindTexture(tex, 0);
+        bindTexture(tex, 0);
+        bindTexture(tex, 0);
         expect(mock.count("bindTexture")).toBe(0);
         expect(mock.count("activeTexture")).toBe(0);
     });
 
     it("bindTexture switches handle on same unit (no extra activeTexture)", () => {
         const { mock, engine } = makeReadyEffect();
-        const a = createRawTexture(engine, new Uint8Array(4), 1, 1, engine.gl.RGBA, engine.gl.UNSIGNED_BYTE);
-        const b = createRawTexture(engine, new Uint8Array(4), 1, 1, engine.gl.RGBA, engine.gl.UNSIGNED_BYTE);
+        const a = createRawTexture(engine, new Uint8Array(4), 1, 1);
+        const b = createRawTexture(engine, new Uint8Array(4), 1, 1);
         // Park unit 0 on `a`
-        bindTexture(engine, 0, a);
+        bindTexture(a, 0);
         mock.clear();
-        bindTexture(engine, 0, b);
+        bindTexture(b, 0);
         expect(mock.count("bindTexture")).toBe(1);
         expect(mock.count("activeTexture")).toBe(0); // unit already 0
     });
 
     it("disposeTexture clears _state.boundTextures (next bind to same unit is NOT elided)", () => {
         const { mock, engine } = makeReadyEffect();
-        const a = createRawTexture(engine, new Uint8Array(4), 1, 1, engine.gl.RGBA, engine.gl.UNSIGNED_BYTE);
-        const b = createRawTexture(engine, new Uint8Array(4), 1, 1, engine.gl.RGBA, engine.gl.UNSIGNED_BYTE);
-        bindTexture(engine, 0, a);
-        disposeTexture(engine, a);
+        const a = createRawTexture(engine, new Uint8Array(4), 1, 1);
+        const b = createRawTexture(engine, new Uint8Array(4), 1, 1);
+        bindTexture(a, 0);
+        disposeTexture(a);
         mock.clear();
-        bindTexture(engine, 0, b);
+        bindTexture(b, 0);
         expect(mock.count("bindTexture")).toBe(1);
     });
 });
@@ -249,14 +362,18 @@ describe("lite-gl cache: program + viewport + quad", () => {
         expect(mock.count("viewport")).toBe(1);
     });
 
-    it("applyEffectWrapper builds the quad exactly once", () => {
+    it("drawEffect builds the quad exactly once", () => {
         const { mock, engine } = makeReadyEffect();
         const wrapper = createEffectWrapper(engine, { name: "w", fragmentSource: FS });
         mock.clear();
         applyEffectWrapper(wrapper);
-        applyEffectWrapper(wrapper);
-        applyEffectWrapper(wrapper);
-        // Quad VAO created on the first call only.
+        // The quad is built lazily by the draw, not by applyEffectWrapper.
+        expect(mock.count("createVertexArray")).toBe(0);
+        for (let i = 0; i < 3; i++) {
+            applyEffectWrapper(wrapper);
+            drawEffect(engine);
+        }
+        // Quad VAO created on the first draw only.
         expect(mock.count("createVertexArray")).toBe(1);
         // The wrapper's program is bound once, then cached.
         expect(mock.count("useProgram")).toBe(1);
@@ -305,11 +422,11 @@ describe("lite-gl effect cache: identical descriptors share one program (ref-cou
         expect(b).toBe(a);
         mock.clear();
         // First dispose: still shared (refCount 2 → 1) — the program survives.
-        disposeEffect(engine, a);
+        disposeEffect(a);
         expect(a._disposed).toBe(false);
         expect(mock.count("deleteProgram")).toBe(0);
         // Second dispose: refCount 1 → 0 — real teardown.
-        disposeEffect(engine, b);
+        disposeEffect(b);
         expect(b._disposed).toBe(true);
         expect(mock.count("deleteProgram")).toBe(1);
     });
@@ -340,7 +457,7 @@ describe("lite-gl effect cache: identical descriptors share one program (ref-cou
     it("after the shared effect is fully disposed, a new identical createEffect compiles a fresh program", () => {
         const { mock, engine } = makeEngine();
         const a = createEffect(engine, { name: "a", vertexSource: VS, fragmentSource: FS, uniformNames: UNIFORMS, samplerNames: SAMPLERS });
-        disposeEffect(engine, a);
+        disposeEffect(a);
         expect(a._disposed).toBe(true);
         mock.clear();
         const b = createEffect(engine, { name: "b", vertexSource: VS, fragmentSource: FS, uniformNames: UNIFORMS, samplerNames: SAMPLERS });
@@ -351,9 +468,9 @@ describe("lite-gl effect cache: identical descriptors share one program (ref-cou
 
 describe("lite-gl: executeWhenCompiled", () => {
     it("fires synchronously when already ready", () => {
-        const { engine, effect } = makeReadyEffect();
+        const { effect } = makeReadyEffect();
         let fired = 0;
-        executeWhenCompiled(engine, effect, () => {
+        executeWhenCompiled(effect, () => {
             fired++;
         });
         expect(fired).toBe(1);
@@ -372,20 +489,20 @@ describe("lite-gl: executeWhenCompiled", () => {
             samplerNames: [],
         });
         let fired = 0;
-        executeWhenCompiled(engine, effect, () => {
+        executeWhenCompiled(effect, () => {
             fired++;
         });
         // Not ready yet — callback queued, not fired
         expect(fired).toBe(0);
         // Still not ready after polling
-        expect(isEffectReady(engine, effect)).toBe(false);
+        expect(isEffectReady(effect)).toBe(false);
         expect(fired).toBe(0);
         // Flip ready
         mock.setParallelComplete(true);
-        expect(isEffectReady(engine, effect)).toBe(true);
+        expect(isEffectReady(effect)).toBe(true);
         expect(fired).toBe(1);
         // Subsequent polls don't re-fire
-        expect(isEffectReady(engine, effect)).toBe(true);
+        expect(isEffectReady(effect)).toBe(true);
         expect(fired).toBe(1);
     });
 });
@@ -407,11 +524,13 @@ describe("lite-gl cache: wipeGLStateCache", () => {
     it("wipeGLStateCache re-binds the program but PRESERVES the shared quad (no rebuild)", () => {
         const { mock, engine } = makeReadyEffect();
         const wrapper = createEffectWrapper(engine, { name: "w", fragmentSource: FS });
-        applyEffectWrapper(wrapper); // builds the quad VAO + binds the program once
+        applyEffectWrapper(wrapper); // binds the program once
+        drawEffect(engine); // builds the quad VAO
         expect(mock.count("createVertexArray")).toBe(1);
         mock.clear();
         wipeGLStateCache(engine);
         applyEffectWrapper(wrapper);
+        drawEffect(engine);
         // Program binding cache was wiped → re-issued …
         expect(mock.count("useProgram")).toBe(1);
         // … but the owned quad GL objects survive → NOT recreated.
@@ -423,6 +542,88 @@ describe("lite-gl cache: wipeGLStateCache", () => {
         disposeGLEngine(engine);
         expect(() => wipeGLStateCache(engine)).not.toThrow();
     });
+
+    it("leaves the VAO binding unknown, so index-buffer work rebinds the default VAO over a host VAO", () => {
+        const { mock, engine } = makeReadyEffect();
+        const ib = createIndexBuffer(engine, new Uint16Array([0, 1, 2]));
+        bindIndexBuffer(ib);
+        engine.gl.bindVertexArray(engine.gl.createVertexArray());
+        wipeGLStateCache(engine);
+        mock.clear();
+        bindIndexBuffer(ib);
+        expect(mock.log).toEqual([
+            { name: "bindVertexArray", args: [null] },
+            { name: "bindBuffer", args: [engine.gl.ELEMENT_ARRAY_BUFFER, ib.handle] },
+        ]);
+    });
+
+    it("leaves the framebuffer binding unknown, so restoreDefaultFramebuffer rebinds the canvas over a host FBO", () => {
+        const { mock, engine } = makeReadyEffect();
+        const gl = engine.gl;
+        restoreDefaultFramebuffer(engine);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+        wipeGLStateCache(engine);
+        mock.clear();
+        restoreDefaultFramebuffer(engine);
+        restoreDefaultFramebuffer(engine);
+        expect(mock.log.filter((c) => c.name === "bindFramebuffer")).toEqual([{ name: "bindFramebuffer", args: [gl.FRAMEBUFFER, null] }]);
+    });
+
+    it("treats the VAO and framebuffer bindings as unknown at creation and after context loss", () => {
+        const mock = createMockGL();
+        const canvas = createMockCanvas(mock);
+        const engine = createGLEngine(canvas);
+        expect(engine._state.boundVao).toBeUndefined();
+        expect(engine._state.boundFramebuffer).toBeUndefined();
+        restoreDefaultFramebuffer(engine);
+        expect(engine._state.boundFramebuffer).toBeNull();
+        fireLost(canvas);
+        fireRestored(canvas);
+        expect(engine._state.boundVao).toBeUndefined();
+        expect(engine._state.boundFramebuffer).toBeUndefined();
+    });
+
+    it("bruteForce normalizes untracked GL state; the plain wipe issues no GL call", () => {
+        const { mock, engine } = makeReadyEffect();
+        const gl = engine.gl;
+        const ib = createIndexBuffer(engine, new Uint16Array([0, 1, 2]));
+        mock.clear();
+        wipeGLStateCache(engine);
+        expect(mock.log).toEqual([]);
+        wipeGLStateCache(engine, true);
+        const units = engine._state.boundTextures.length;
+        expect(mock.log).toEqual([
+            { name: "bindVertexArray", args: [null] },
+            ...Array.from({ length: 16 }, (_, i) => ({ name: "disableVertexAttribArray", args: [i] })),
+            ...Array.from({ length: units }, (_, u) => ({ name: "bindSampler", args: [u, null] })),
+            { name: "bindBuffer", args: [gl.PIXEL_UNPACK_BUFFER, null] },
+            { name: "bindBuffer", args: [gl.PIXEL_PACK_BUFFER, null] },
+            ...[
+                gl.UNPACK_ROW_LENGTH,
+                gl.UNPACK_IMAGE_HEIGHT,
+                gl.UNPACK_SKIP_PIXELS,
+                gl.UNPACK_SKIP_ROWS,
+                gl.UNPACK_SKIP_IMAGES,
+                gl.PACK_ROW_LENGTH,
+                gl.PACK_SKIP_PIXELS,
+                gl.PACK_SKIP_ROWS,
+            ].map((p) => ({
+                name: "pixelStorei",
+                args: [p, 0],
+            })),
+            { name: "pixelStorei", args: [gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL] },
+            { name: "frontFace", args: [gl.CCW] },
+            { name: "depthRange", args: [0, 1] },
+            { name: "clearDepth", args: [1] },
+            { name: "clearStencil", args: [0] },
+            { name: "blendColor", args: [0, 0, 0, 0] },
+            ...[gl.POLYGON_OFFSET_FILL, gl.RASTERIZER_DISCARD, gl.SAMPLE_COVERAGE, gl.SAMPLE_ALPHA_TO_COVERAGE].map((cap) => ({ name: "disable", args: [cap] })),
+        ]);
+        // The default VAO is now KNOWN bound: the next element bind skips the VAO rebind.
+        mock.clear();
+        bindIndexBuffer(ib);
+        expect(mock.log).toEqual([{ name: "bindBuffer", args: [gl.ELEMENT_ARRAY_BUFFER, ib.handle] }]);
+    });
 });
 
 describe("lite-gl: disposal", () => {
@@ -430,7 +631,7 @@ describe("lite-gl: disposal", () => {
         const { mock, engine, effect } = makeReadyEffect();
         disposeGLEngine(engine);
         mock.clear();
-        expect(() => setEffectFloat(engine, effect, "u_a", 1.0)).not.toThrow();
+        expect(() => setEffectFloat(effect, "u_a", 1.0)).not.toThrow();
         expect(() => drawEffect(engine)).not.toThrow();
         expect(mock.count("uniform1f")).toBe(0);
         expect(mock.count("drawElements")).toBe(0);
@@ -450,11 +651,11 @@ describe("lite-gl: context loss / restore", () => {
     it("context lost → setters become no-ops and do not poison the cache", () => {
         const { mock, canvas, engine, effect } = makeReadyEffect();
         // First, prove the value cache is poppulated.
-        setEffectFloat(engine, effect, "u_a", 0.5);
+        setEffectFloat(effect, "u_a", 0.5);
         mock.clear();
         fireLost(canvas);
         expect(engine._isLost).toBe(true);
-        setEffectFloat(engine, effect, "u_a", 0.7);
+        setEffectFloat(effect, "u_a", 0.7);
         expect(mock.count("uniform1f")).toBe(0);
         // Effect should have been marked not-ready
         expect(effect.isReady).toBe(false);
@@ -471,15 +672,17 @@ describe("lite-gl: context loss / restore", () => {
             uniformNames: ["u_a", "u_b"],
             samplerNames: ["s0", "s1"],
         });
-        expect(isEffectReady(engine, wrapper.effect)).toBe(true);
+        expect(isEffectReady(wrapper.effect)).toBe(true);
         applyEffectWrapper(wrapper);
+        drawEffect(engine);
         const vaosBefore = mock.count("createVertexArray");
         fireLost(canvas);
         fireRestored(canvas);
         mock.clear();
         // Restart the cycle
-        expect(isEffectReady(engine, wrapper.effect)).toBe(true);
+        expect(isEffectReady(wrapper.effect)).toBe(true);
         applyEffectWrapper(wrapper);
+        drawEffect(engine);
         const vaosAfter = vaosBefore + mock.count("createVertexArray");
         expect(vaosAfter).toBe(vaosBefore + 1); // exactly one new VAO
         // sampler1i should have been re-issued exactly once per declared sampler
@@ -488,7 +691,7 @@ describe("lite-gl: context loss / restore", () => {
 
     it("context restored → raw texture upload replayed via _upload closure", () => {
         const { mock, canvas, engine } = makeReadyEffect();
-        const tex = createRawTexture(engine, new Uint8Array([255, 0, 0, 255]), 1, 1, engine.gl.RGBA, engine.gl.UNSIGNED_BYTE);
+        const tex = createRawTexture(engine, new Uint8Array([255, 0, 0, 255]), 1, 1);
         const handleBefore = tex.handle;
         fireLost(canvas);
         mock.clear();
@@ -530,6 +733,101 @@ describe("lite-gl: effect wrapper ownership", () => {
         applyEffectWrapper(wrapper);
         expect(mock.count("createVertexArray")).toBe(0);
         expect(mock.count("useProgram")).toBe(0);
+    });
+
+    it("applying a disposed wrapper never finalizes an effect it shared with a live wrapper", () => {
+        const { mock, engine, effect: current } = makeReadyEffect();
+        useEffect(current);
+        mock.setParallelComplete(false);
+        const live = createEffectWrapper(engine, { name: "shared", fragmentSource: FS });
+        const disposed = createEffectWrapper(engine, { name: "shared", fragmentSource: FS });
+        expect(disposed.effect).toBe(live.effect);
+        let compiled = 0;
+        executeWhenCompiled(live.effect, () => compiled++);
+        disposeEffectWrapper(disposed);
+        mock.setParallelComplete(true);
+        mock.clear();
+        expect(applyEffectWrapper(disposed)).toBe(false);
+        expect(mock.count("useProgram")).toBe(0);
+        expect(engine._state.currentProgram).toBe(current.program);
+        expect(compiled).toBe(0);
+        expect(live.effect.isReady).toBe(false);
+    });
+
+    it("applyEffectWrapper returns false and binds nothing while the effect is still linking (#82)", () => {
+        const mock = createMockGL();
+        mock.setParallelComplete(false);
+        const engine = createGLEngine(createMockCanvas(mock));
+        const wrapper = createEffectWrapper(engine, { name: "w", fragmentSource: FS });
+        mock.clear();
+        expect(applyEffectWrapper(wrapper)).toBe(false);
+        expect(mock.count("useProgram")).toBe(0);
+        expect(mock.count("createVertexArray")).toBe(0);
+        mock.setParallelComplete(true);
+        expect(applyEffectWrapper(wrapper)).toBe(true);
+        expect(wrapper.effect.isReady).toBe(true);
+        expect(engine._state.currentProgram).toBe(wrapper.effect.program);
+    });
+
+    it("applyEffectWrapper returns false for an effect that failed to link (#82)", () => {
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const mock = createMockGL();
+        mock.setLinkSuccess(false);
+        const engine = createGLEngine(createMockCanvas(mock));
+        const wrapper = createEffectWrapper(engine, { name: "w", fragmentSource: FS });
+        mock.clear();
+        expect(applyEffectWrapper(wrapper)).toBe(false);
+        expect(mock.count("useProgram")).toBe(0);
+        vi.restoreAllMocks();
+    });
+
+    it("applyEffectWrapper binds nothing when a ready callback disposes the wrapper or engine (#82)", () => {
+        for (const disposeEngine of [false, true]) {
+            const mock = createMockGL();
+            mock.setParallelComplete(false);
+            const engine = createGLEngine(createMockCanvas(mock));
+            const wrapper = createEffectWrapper(engine, { name: "w", fragmentSource: FS });
+            executeWhenCompiled(wrapper.effect, () => {
+                if (disposeEngine) {
+                    disposeGLEngine(engine);
+                } else {
+                    disposeEffectWrapper(wrapper);
+                }
+            });
+            mock.setParallelComplete(true);
+            mock.clear();
+            expect(applyEffectWrapper(wrapper)).toBe(false);
+            expect(mock.count("createVertexArray")).toBe(0);
+            expect(mock.count("bindVertexArray")).toBe(0);
+        }
+    });
+
+    it("drawEffect draws an existing effect fullscreen without a wrapper (#82)", () => {
+        const { mock, engine, effect } = makeReadyEffect();
+        mock.clear();
+        useEffect(effect);
+        drawEffect(engine);
+        expect(mock.count("createVertexArray")).toBe(1);
+        expect(mock.count("drawElements")).toBe(1);
+        // Second draw reuses the cached quad and its binding.
+        mock.clear();
+        drawEffect(engine);
+        expect(mock.count("createVertexArray")).toBe(0);
+        expect(mock.count("bindVertexArray")).toBe(0);
+        expect(mock.count("drawElements")).toBe(1);
+    });
+
+    it("drawEffect rebinds the shared quad after another VAO was bound", () => {
+        const { mock, engine, effect } = makeReadyEffect();
+        useEffect(effect);
+        drawEffect(engine);
+        const other = engine.gl.createVertexArray();
+        engine.gl.bindVertexArray(other);
+        engine._state.boundVao = other;
+        mock.clear();
+        drawEffect(engine);
+        expect(mock.count("bindVertexArray")).toBe(1);
+        expect(engine._state.boundVao).toBe(engine._state.quadVao);
     });
 
     it("createEffectWrapper defaults to the built-in fullscreen vertex shader", () => {

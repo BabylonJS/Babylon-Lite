@@ -23,6 +23,13 @@ That's the whole runtime. There's no plugin registration, no global side effects
 - **WebGPU.** Lite is WebGPU-exclusive — Chrome/Edge 113+, and recent Firefox and Safari. There is no WebGL fallback by design.
 - **A bundler.** Lite is built on and designed around [Vite](https://vitejs.dev/), which is the smoothest path, but any modern ESM bundler works.
 
+### Bundler notes
+
+Optional features are loaded with `import()` the first time a scene needs them, so a production build emits your entry chunk plus lazy chunks that are fetched only when their feature is used. With Vite 8, Rolldown, or Rollup, an empty scene loads a single chunk up front.
+
+- **For production builds, avoid top-level `await` in your entry module.** The examples in this guide use it for brevity; in your app, put startup code in an `async function main()` and call it. With top-level `await` in the entry, Vite 8 / Rolldown and Rollup keep modules that lazy chunks also use out of the entry, so a lazy chunk never imports from a module that is still suspended. That adds a few small chunks the browser must fetch before your code runs.
+- **esbuild: consider bundling without `--splitting`.** With splitting, esbuild turns every `import()` in the package into its own entry, including features your app never reaches, and groups shared code per file, so even an empty scene loads well over a hundred small chunks. Without splitting, esbuild produces a single tree-shaken file, but every lazy feature your app can reach is then part of that initial file instead of loading on demand. If your app defers heavy features, compare initial bytes and request count for both options rather than relying on the empty-scene result.
+
 ---
 
 ## 2. The mental model (read this first)
@@ -196,6 +203,7 @@ You now have the mental model and a running scene. From here:
 - 📊 **[Feature Comparison](02-feature-comparison.md)** — exactly what Lite covers today, what's partial, and what's missing.
 - 🧱 **[Architecture docs](architecture/00-overview.md)** — deep dives into every subsystem, ordered from most to least commonly needed.
 - 🧪 **[Headless (Null Engine)](05-headless-null-engine.md)** — run a scene without a GPU for server-side physics and deterministic simulation.
+- 🫱 **[Right-Handed Coordinate System](07-right-handed-system.md)** — compile your app right-handed, like Babylon.js's `useRightHandedSystem`.
 - 🌐 **[github.com/BabylonJS/Babylon-Lite](https://github.com/BabylonJS/Babylon-Lite)** — browse the source and the scene gallery.
 
 Found something missing or confusing? **[Open an issue](https://github.com/BabylonJS/Babylon-Lite/issues)** — early feedback directly shapes the roadmap. 💙

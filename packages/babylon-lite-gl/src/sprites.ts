@@ -7,8 +7,8 @@
  * This is the lite-gl equivalent of Babylon's `SpriteRenderer` + `ThinSprite`
  * (`Sprites/spriteRenderer.js`, `Sprites/thinSprite.js`). The vertex layout,
  * per-cell UV math and corner/rotation transform are copied verbatim from the
- * non-instanced path of Babylon's `SpriteRenderer` so a future NeonBrush port
- * renders identically. The shaders are the GLSL ES 3.00 translation of
+ * non-instanced path of Babylon's `SpriteRenderer` so a ported `ThinEngine`
+ * consumer renders identically. The shaders are the GLSL ES 3.00 translation of
  * Babylon's `Shaders/sprites.vertex.js` / `sprites.fragment.js`, with the
  * fog / log-depth / pixel-perfect / alpha-test branches removed (lite-gl has
  * no depth attachment by default — see notes on `disableDepthWrite` below).
@@ -222,8 +222,6 @@ export interface GLSpriteRenderer {
     disableDepthWrite: boolean;
     /** Maximum sprites per draw, fixed at creation. */
     readonly capacity: number;
-    /** @internal The engine the renderer was created for. */
-    _engine: GLEngineContext;
     /** @internal The compiled sprite effect this renderer owns. */
     _effect: GLEffect;
     /** @internal Sprite VAO (attribute pointers + element binding). Null until
@@ -236,10 +234,8 @@ export interface GLSpriteRenderer {
     /** @internal Preallocated CPU-side vertex scratch — reused every frame
      *  (`renderSprites` performs zero allocations). */
     _vertexData: Float32Array;
-    /** @internal Preallocated index data, uploaded once. */
-    _indices: Uint16Array;
     /** @internal Context-restored handler — rebuilds the GPU buffers. */
-    _restore: () => void;
+    _restore?: () => void;
     /** @internal True once disposed; subsequent calls are no-ops. */
     _disposed: boolean;
 }
@@ -252,7 +248,9 @@ export interface GLSpriteRenderer {
  * Preallocates the CPU vertex scratch and the index buffer at `capacity`, so
  * {@link renderSprites} performs no allocations. The sprite GPU buffers are
  * rebuilt automatically on `webglcontextrestored` (the owned effect is rebuilt
- * by the engine's context-restore protocol).
+ * by the engine's context-restore protocol), unless the engine is host-owned
+ * (`createHostOwnedGLEngine`). Static index data is regenerated on rebuild, not
+ * retained.
  *
  * @param engine - The engine to create GL resources on.
  * @param options - See {@link GLSpriteRendererOptions}.
@@ -282,19 +280,6 @@ export function createSpriteRenderer(engine: GLEngineContext, options: GLSpriteR
         attributeNames: SPRITE_ATTRIBUTES,
     });
 
-    // Build the static index buffer data once: [0,1,2, 0,2,3] per sprite.
-    const indices = new Uint16Array(capacity * INDICES_PER_SPRITE);
-    for (let i = 0; i < capacity; i++) {
-        const v = i * VERTS_PER_SPRITE;
-        const o = i * INDICES_PER_SPRITE;
-        indices[o] = v;
-        indices[o + 1] = v + 1;
-        indices[o + 2] = v + 2;
-        indices[o + 3] = v;
-        indices[o + 4] = v + 2;
-        indices[o + 5] = v + 3;
-    }
-
     const renderer: GLSpriteRenderer = {
         texture: options.texture,
         cellWidth,
@@ -304,22 +289,21 @@ export function createSpriteRenderer(engine: GLEngineContext, options: GLSpriteR
         autoResetAlpha: options.autoResetAlpha ?? true,
         disableDepthWrite: options.disableDepthWrite ?? false,
         capacity,
-        _engine: engine,
         _effect: effect,
         _vao: null,
         _vbo: null,
         _ibo: null,
         _vertexData: new Float32Array(capacity * VERTS_PER_SPRITE * FLOATS_PER_VERTEX),
-        _indices: indices,
-        _restore: () => {},
         _disposed: false,
     };
 
-    renderer._restore = (): void => {
-        buildSpriteBuffers(renderer);
-    };
-    onContextRestored(engine, renderer._restore);
-    buildSpriteBuffers(renderer);
+    buildSpriteBuffers(engine, renderer);
+    if (!engine._noRestore) {
+        renderer._restore = (): void => {
+            buildSpriteBuffers(engine, renderer);
+        };
+        onContextRestored(engine, renderer._restore);
+    }
     return renderer;
 }
 
@@ -349,7 +333,7 @@ export function renderSprites(
     viewMatrix: Float32Array | number[],
     projectionMatrix: Float32Array | number[]
 ): void {
-    const engine = renderer._engine;
+    const engine = renderer._effect._engine;
     if (engine._isLost || engine._disposed || renderer._disposed) {
         return;
     }
@@ -363,7 +347,7 @@ export function renderSprites(
         return;
     }
     const effect = renderer._effect;
-    if (!isEffectReady(engine, effect)) {
+    if (!isEffectReady(effect)) {
         return;
     }
     if (renderer._vao === null || renderer._vbo === null) {
@@ -472,7 +456,7 @@ export function renderSprites(
     const floatCount = visible * VERTS_PER_SPRITE * FLOATS_PER_VERTEX;
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, vd, 0, floatCount);
 
-    useEffect(engine, effect);
+    useEffect(effect);
     const viewLoc = effect.uniformLocations["view"];
     if (viewLoc !== null && viewLoc !== undefined) {
         gl.uniformMatrix4fv(viewLoc, false, viewMatrix);
@@ -481,7 +465,7 @@ export function renderSprites(
     if (projLoc !== null && projLoc !== undefined) {
         gl.uniformMatrix4fv(projLoc, false, projectionMatrix);
     }
-    setEffectTexture(engine, effect, "diffuseSampler", tex);
+    setEffectTexture(effect, "diffuseSampler", tex);
 
     setBlendMode(engine, renderer.blendMode);
     applyGLStates(engine);
@@ -498,7 +482,11 @@ export function renderSprites(
 /** Swap the sprite-sheet texture (≙ Babylon assigning `SpriteRenderer.texture`
  *  after an async load). The cell size is unchanged — adjust `cellWidth` /
  *  `cellHeight` on the renderer directly if the new sheet differs. No-op when
- *  the renderer is disposed. */
+ *  the renderer is disposed.
+ *  No GL call is made — the texture is bound at draw time.
+ *
+ *  @param renderer - The renderer to update.
+ *  @param texture - The new sprite-sheet texture. */
 export function setSpriteRendererTexture(renderer: GLSpriteRenderer, texture: GLTexture): void {
     if (renderer._disposed) {
         return;
@@ -508,15 +496,19 @@ export function setSpriteRendererTexture(renderer: GLSpriteRenderer, texture: GL
 
 /** Release the renderer's VAO/VBO/IBO and the effect it owns, and unregister
  *  its context-restore handler. Idempotent. Does NOT dispose the texture — the
- *  consumer that supplied it owns its lifetime. */
+ *  consumer that supplied it owns its lifetime.
+ *
+ *  @param renderer - The renderer to dispose. */
 export function disposeSpriteRenderer(renderer: GLSpriteRenderer): void {
+    const engine = renderer._effect._engine;
     if (renderer._disposed) {
         return;
     }
     renderer._disposed = true;
-    const engine = renderer._engine;
-    offContextRestored(engine, renderer._restore);
-    disposeEffect(engine, renderer._effect);
+    if (renderer._restore) {
+        offContextRestored(engine, renderer._restore);
+    }
+    disposeEffect(renderer._effect);
     if (!engine._isLost && !engine._disposed) {
         const gl = engine.gl;
         const s = engine._state;
@@ -550,8 +542,7 @@ export function disposeSpriteRenderer(renderer: GLSpriteRenderer): void {
  *  Called from `createSpriteRenderer` and from the `webglcontextrestored`
  *  handler (the prior handles are dead per the WebGL spec — not deleted here).
  *  No-op when the context is lost/disposed. */
-function buildSpriteBuffers(renderer: GLSpriteRenderer): void {
-    const engine = renderer._engine;
+function buildSpriteBuffers(engine: GLEngineContext, renderer: GLSpriteRenderer): void {
     if (engine._isLost || engine._disposed) {
         return;
     }
@@ -597,5 +588,14 @@ function buildSpriteBuffers(renderer: GLSpriteRenderer): void {
     renderer._ibo = ibo;
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
     s.boundElementBuffer = ibo;
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, renderer._indices, gl.STATIC_DRAW);
+    // Regenerate the static [0,1,2, 0,2,3] pattern instead of retaining it:
+    // creation and the rare restore pay one transient array, nothing per frame.
+    const indices = new Uint16Array(renderer.capacity * INDICES_PER_SPRITE);
+    for (let i = 0, v = 0; i < indices.length; i += INDICES_PER_SPRITE, v += VERTS_PER_SPRITE) {
+        indices[i] = indices[i + 3] = v;
+        indices[i + 1] = v + 1;
+        indices[i + 2] = indices[i + 4] = v + 2;
+        indices[i + 5] = v + 3;
+    }
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
 }

@@ -222,6 +222,8 @@ export interface NodeBuildState {
     /** When false (default), InstancesBlock passes through the uniform world
      *  matrix. Set to true when thin-instance attributes are bound. */
     hasInstances: boolean;
+    /** Set by InstancesBlock.instanceID. Adds the WGSL vertex instance builtin only for graphs that read it. */
+    usesInstanceIndex: boolean;
     /** @internal Populated by {@link GeometryTextureOutputBlock} during a
      *  geometry-pass re-emit (see node-geometry-view.ts). Maps each CONNECTED
      *  geometry input to its already-resolved WGSL expression so the node
@@ -229,6 +231,9 @@ export interface NodeBuildState {
      *  (undefined) for the normal colour pass, keeping zero footprint on
      *  non-geometry node scenes. */
     _geometryInputs?: Map<GeometryTextureType, NodeExpr>;
+    /** @internal FragmentOutputBlock `glow` input (Babylon's `additionalColor`, cast to vec3f) and its `a` (f32), when
+     *  connected. The colour pass keeps its own output; a glow task replaces only the final output assignment with these. */
+    _glowOutput?: readonly [color: NodeExpr, alpha: NodeExpr | null];
 }
 
 export interface NodeTextureBinding {
