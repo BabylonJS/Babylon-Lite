@@ -10,13 +10,13 @@ import type { RenderTargetSignature } from "../engine/render-target.js";
 import type { SceneContext } from "../scene/scene-core.js";
 import { _isRuntimeBuildLive, _reportRuntimeBuildError } from "../scene/scene-material-swap.js";
 
-function buildRuntimeThinMesh(scene: SceneContext, mesh: Mesh, pending?: Promise<void>, material = mesh.material): Promise<void> {
+function buildRuntimeThinMesh(scene: SceneContext, mesh: Mesh, pending?: Promise<void>, material = mesh.material, generation = mesh._renderableGen): Promise<void> {
     // A failed import (or an error before the build is tracked) is thrown from the next frame, like a build
-    // failure, while the request is still live (the mesh was not removed or queued again meanwhile).
+    // failure, while this request is still the mesh's current one (not removed, rebuilt or queued again meanwhile).
     return import("../scene/scene-runtime-mesh-build.js")
         .then((module) => module.A(scene, material, mesh, pending))
         .catch((error: unknown) => {
-            if (_isRuntimeBuildLive(scene, mesh)) {
+            if (_isRuntimeBuildLive(scene, mesh, generation)) {
                 _reportRuntimeBuildError(scene, error);
             }
         });

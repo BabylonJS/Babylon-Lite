@@ -16,7 +16,9 @@ export function processMaterialSwaps(scene: SceneContext): Promise<void> | void 
     // allocated so a drain without any such mesh — the overwhelmingly common case — allocates nothing.
     // Everything else about this path (coalescing, dispatch) lives in the lazily-imported runtime build
     // module, so scenes that never introduce a material family at runtime pay only this one branch.
-    let firstBuilds: (Mesh | [Mesh, Material])[] | undefined;
+    // Each entry is one runtime build request: the mesh, the material it is for, and the mesh's renderable
+    // generation when the request was made, which identifies the request (see the load failure below).
+    let firstBuilds: RuntimeBuildRequest[] | undefined;
     const renderables = scene._renderables;
     for (const mesh of q) {
         const mat = mesh.material;
@@ -34,19 +36,17 @@ export function processMaterialSwaps(scene: SceneContext): Promise<void> | void 
         // below.
         const group = scene._groups.get(mat._buildGroup);
         const rebuild = group?.r;
-        if (!rebuild) {
-            // No built group for this material. Either the mesh was added at runtime as the FIRST of
-            // its material family (`addToScene` creates the group but pushes no deferred builder once
-            // `_built` — deferred builders only run at boot), or its material was just reassigned to a
-            // family with no group at all (the `mesh.material` setter only enqueues, it never creates
-            // a group). Both used to fall through here and then be discarded when the queue is cleared
-            // below: a silently invisible mesh, no error, no warning. Hand them to the runtime build
-            // path instead, which knows how to materialize a never-built group.
-            (firstBuilds ??= []).push(mesh);
-            continue;
-        }
-        if (group._w?.(mesh)) {
-            (firstBuilds ??= []).push([mesh, mat]);
+        // No built group for this material: either the mesh was added at runtime as the FIRST of its
+        // material family (`addToScene` creates the group but pushes no deferred builder once `_built` —
+        // deferred builders only run at boot), or its material was just reassigned to a family with no
+        // group at all (the `mesh.material` setter only enqueues, it never creates a group). Both used to
+        // fall through here and then be discarded when the queue is cleared below: a silently invisible
+        // mesh, no error, no warning. The group's build may also not cover this mesh's capabilities (`_w`).
+        // Hand them to the runtime build path instead, which knows how to materialize such a group. The
+        // material is the drain's: if it changes before the build runs, the setter has queued the mesh
+        // again and the runtime build skips this request.
+        if (!rebuild || group!._w?.(mesh)) {
+            (firstBuilds ??= []).push([mesh, mat, mesh._renderableGen]);
             continue;
         }
         const old = scene._meshDisposables.get(mesh);
@@ -105,19 +105,24 @@ export function processMaterialSwaps(scene: SceneContext): Promise<void> | void 
         // The chunk itself failed to load. Route it the same way a build failure goes — the whole point of
         // this path is that a mesh must never disappear silently — while one of the requests is still live.
         (error: unknown) => {
-            if (builds.some((entry) => _isRuntimeBuildLive(scene, Array.isArray(entry) ? entry[0] : entry))) {
+            if (builds.some(([mesh, , generation]) => _isRuntimeBuildLive(scene, mesh, generation))) {
                 _reportRuntimeBuildError(scene, error);
             }
         }
     ));
 }
 
-/** @internal Whether a runtime build request still needs reporting: the scene is alive, still owns the mesh, and
- *  the mesh has not been queued again since the request's drain. A re-queued mesh (e.g. given another material)
- *  has a newer request, which retries the build and reports its own failure. A failure of a dead request is not
- *  reported, so removing a mesh while its build loads cannot stop the rest of the scene from rendering. */
-export function _isRuntimeBuildLive(scene: SceneContext, mesh: Mesh): boolean {
-    return !scene._z && scene.meshes.includes(mesh) && !scene._materialSwapQueue.includes(mesh);
+/** @internal One runtime build request: the mesh, the material it is for, and the mesh's `_renderableGen` when it
+ *  was made. Consumed by the runtime build module (`C`). */
+export type RuntimeBuildRequest = [mesh: Mesh, material: Material, generation: number | undefined];
+
+/** @internal Whether a runtime build request is still the mesh's current one, so its failure needs reporting: the
+ *  scene is alive and still owns the mesh, no rebuild has replaced the mesh's renderable since the request
+ *  (`_renderableGen` is unchanged; e.g. a later drain rebuilt it with a material of an already-built group), and
+ *  no newer request is queued. A failure of a superseded request is not reported, so removing or replacing a mesh
+ *  while its build loads cannot stop the rest of the scene from rendering. */
+export function _isRuntimeBuildLive(scene: SceneContext, mesh: Mesh, generation: number | undefined): boolean {
+    return !scene._z && scene.meshes.includes(mesh) && mesh._renderableGen === generation && !scene._materialSwapQueue.includes(mesh);
 }
 
 /** @internal Throw a runtime-build failure from the next rendered frame. `_runtimeBuilds` is installed by the

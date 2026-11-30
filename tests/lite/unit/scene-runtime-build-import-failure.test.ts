@@ -112,6 +112,40 @@ describe("runtime build chunk that fails to load", () => {
         expect(() => renderFrameCallbacks(scene)).not.toThrow();
     });
 
+    it("does not report the failure for a request superseded by a rebuild with an already-built material", async () => {
+        const scene = await makeBuiltScene();
+        const callbacks = scene._beforeRender.length;
+        const builtMaterial = (scene.meshes[0] as Mesh).material!;
+        const mesh = makeMesh(makeBuilder());
+        addToScene(scene, mesh);
+        // First drain: a new material family, so the runtime build chunk starts loading.
+        void processMaterialSwaps(scene);
+
+        // Before that import rejects, the mesh switches to a material of an already-built group, and a second
+        // drain rebuilds it synchronously and clears the queue.
+        mesh.material = builtMaterial;
+        scene._materialSwapQueue.push(mesh);
+        void processMaterialSwaps(scene);
+        expect(scene._materialSwapQueue).toHaveLength(0);
+        expect(scene._renderables.some((renderable) => renderable.mesh === mesh)).toBe(true);
+
+        await expect(whenSceneBuildsComplete(scene)).resolves.toBeUndefined();
+        expect(scene._beforeRender).toHaveLength(callbacks);
+        expect(() => renderFrameCallbacks(scene)).not.toThrow();
+    });
+
+    it.each([
+        ["a mesh of a new material family", () => makeMesh(makeBuilder())],
+        ["a thin-instanced mesh", makeThinMesh],
+    ])("still reports the failure for %s whose request was not superseded", async (_kind, createMesh) => {
+        const scene = await makeBuiltScene();
+        addToScene(scene, createMesh());
+        void processMaterialSwaps(scene);
+
+        await expect(whenSceneBuildsComplete(scene)).resolves.toBeUndefined();
+        expect(() => renderFrameCallbacks(scene)).toThrow(IMPORT_FAILURE);
+    });
+
     it("still reports the failure while another request of the same drain is live", async () => {
         const scene = await makeBuiltScene();
         const removed = makeMesh(makeBuilder());

@@ -298,11 +298,14 @@ rendering:
   build's) has no `_runtimeBuilds` to report to. `_reportRuntimeBuildError` (`scene-material-swap.ts`) then
   installs a temporary before-render callback that removes itself as it throws the error (the throw ends
   that frame's callback loop, so the removal skips no other callback); with hooks present it uses `_x()`.
-  The failure is reported only while a request is still live (`_isRuntimeBuildLive`: the scene is not
-  disposed, still owns the mesh, and the mesh has not been queued again since the drain). A re-queued mesh
-  (e.g. given another material) has a newer request, which retries the build and reports its own failure.
-  For a drain batch, one live request is enough. Removing a mesh while its build loads therefore cannot
-  stop the rest of the scene from rendering.
+  The failure is reported only while a request is still the mesh's current one (`_isRuntimeBuildLive`).
+  Each request (`RuntimeBuildRequest`: mesh, material, and the mesh's `_renderableGen` when the drain ran)
+  is identified by that generation, which every renderable rebuild increments. So the request is live while
+  the scene is not disposed, still owns the mesh, the generation is unchanged (no later drain or rebuild
+  replaced the renderable, e.g. after a switch to a material of an already-built group), and no newer
+  request is queued. For a drain batch, one live request is enough. Removing or replacing a mesh while its
+  build loads therefore cannot stop the rest of the scene from rendering. The generation is per mesh, so a
+  rebuild of a mesh shared with another scene also supersedes the request.
 - A rebuild that throws synchronously while the helper drains the queue stops its draining (draining again
   would only repeat the error). The caught error is passed to `_reportRuntimeBuildError`, so the next frame
   throws it once from its before-render callbacks. The queue still holds the meshes, and that frame's drain
