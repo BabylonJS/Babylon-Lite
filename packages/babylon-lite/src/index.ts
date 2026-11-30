@@ -497,6 +497,8 @@ export { setStandardSpecularTexture } from "./material/standard/set-std-specular
 export { setStandardAmbientTexture } from "./material/standard/set-std-ambient.js";
 export { setStandardLightmapTexture } from "./material/standard/set-std-lightmap.js";
 export { setStandardOpacityTexture } from "./material/standard/set-std-opacity.js";
+export { setStandardSoftTransparentShadow } from "./material/standard/set-std-soft-transparent-shadow.js";
+export { setNodeSoftTransparentShadow } from "./material/node/set-node-soft-transparent-shadow.js";
 export { setStandardReflectionTexture } from "./material/standard/set-std-reflection.js";
 export { setStandardReflectionCubeTexture } from "./material/standard/set-std-cube-reflection.js";
 export {

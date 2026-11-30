@@ -7,8 +7,7 @@
 import { createMaterialView } from "../material-view.js";
 import type { MaterialView } from "../material.js";
 import type { PbrMaterialProps } from "./pbr-material.js";
-import { PBR_HAS_ALPHA_BLEND, PBR_HAS_NORMAL_MAP, PBR_HAS_SPEC_GLOSS, PBR2_HAS_REFRACTION, PBR2_NO_COLOR_OUTPUT } from "./pbr-flags.js";
-import { _computePbrMaterialFeatures } from "./pbr-material-features.js";
+import { PBR_HAS_ALPHA_BLEND, PBR_HAS_NORMAL_MAP, PBR_HAS_SPEC_GLOSS, PBR2_HAS_REFRACTION, PBR2_NO_COLOR_OUTPUT, _computePbrMaterialFeatures } from "./pbr-flags.js";
 
 /** Create a no-color view over a PBR source material.
  *  The view references the source; material state is never copied. It drops the normal-map and spec-gloss features,

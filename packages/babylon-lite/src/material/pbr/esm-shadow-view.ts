@@ -2,9 +2,8 @@
 
 import { createMaterialView } from "../material-view.js";
 import type { MaterialView } from "../material.js";
-import { PBR_HAS_ALPHA_BLEND, PBR_HAS_NORMAL_MAP, PBR_HAS_SPEC_GLOSS, PBR2_ESM_SHADOW_OUTPUT, PBR2_HAS_REFRACTION } from "./pbr-flags.js";
+import { PBR_HAS_ALPHA_BLEND, PBR_HAS_NORMAL_MAP, PBR_HAS_SPEC_GLOSS, PBR2_ESM_SHADOW_OUTPUT, PBR2_HAS_REFRACTION, _computePbrMaterialFeatures } from "./pbr-flags.js";
 import type { PbrMaterialProps } from "./pbr-material.js";
-import { _computePbrMaterialFeatures } from "./pbr-material-features.js";
 import { wgsl } from "../../shader/wgsl.js";
 
 export interface PbrEsmShadowMaterialView extends MaterialView {

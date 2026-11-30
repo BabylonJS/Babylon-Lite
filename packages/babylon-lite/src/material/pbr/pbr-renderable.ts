@@ -33,11 +33,11 @@ import {
     PBR_HAS_TONEMAP,
     PBR_HAS_FOG,
     PBR2_ESM_SHADOW_OUTPUT,
+    _computePbrMaterialFeatures,
 } from "./pbr-flags.js";
 import type { PbrExt } from "./pbr-flags.js";
 import { createPbrComposer, _pbrLazyWgslNeeds, PBR_LAZY_COTANGENT_NORMAL, PBR_LAZY_SPEC_GLOSS, PBR_LAZY_TANGENT_NORMAL } from "./pbr-compose.js";
 import { StandardToneMapping, type ToneMapping } from "./tone-mapping.js";
-import { _computePbrMaterialFeatures } from "./pbr-material-features.js";
 import type { ShadowGenerator } from "../../shadow/shadow-generator.js";
 import type { MaterialShadowBindings } from "../../shadow/material-shadow-bindings.js";
 import type { ThinInstanceData } from "../../mesh/thin-instance.js";

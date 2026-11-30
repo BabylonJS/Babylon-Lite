@@ -299,7 +299,7 @@ describe("PBR soft transparent shadows", () => {
     const noColor = { _colorFormat: null, _depthStencilFormat: "depth32float", _sampleCount: 1 } as unknown as RenderTargetSignature;
     const esmColor = { _colorFormat: "rgba16float", _depthStencilFormat: "depth32float", _sampleCount: 1 } as RenderTargetSignature;
     const colour = { _colorFormat: "rgba8unorm", _depthStencilFormat: "depth24plus", _sampleCount: 1 } as RenderTargetSignature;
-    const dither = "if(f32(b1*16u+b2*4u+b4)>=alpha*material.materialAlpha*64.0){discard;}";
+    const dither = "if(f32(_s1*16u+_s2*4u+_s4)>=alpha*material.materialAlpha*64.0){discard;}";
     const views = [
         ["no-colour", createPbrNoColorMaterialView, noColor],
         ["ESM", (material: PbrMaterialProps) => createPbrEsmShadowMaterialView(material, {} as GPUBuffer), esmColor],
@@ -308,14 +308,14 @@ describe("PBR soft transparent shadows", () => {
     it.each(views)("dithers the opted-in material's %s shadow pass by its opacity", async (_name, makeView, signature) => {
         const fragment = await fragmentOf(true, makeView, signature);
         expect(fragment.replace(/\s+/g, "")).toContain(dither);
-        expect(fragment.indexOf("var alpha=")).toBeLessThan(fragment.indexOf("let b1="));
+        expect(fragment.indexOf("var alpha=")).toBeLessThan(fragment.indexOf("let _s1="));
     });
 
     it.each(views)("leaves a material that did not opt in untouched in its %s pass", async (_name, makeView, signature) => {
-        expect(await fragmentOf(false, makeView, signature)).not.toContain("b1*16u");
+        expect(await fragmentOf(false, makeView, signature)).not.toContain("_s1*16u");
     });
 
     it("does not dither the opted-in material's own colour pass", async () => {
-        expect(await fragmentOf(true, null, colour)).not.toContain("b1*16u");
+        expect(await fragmentOf(true, null, colour)).not.toContain("_s1*16u");
     });
 });

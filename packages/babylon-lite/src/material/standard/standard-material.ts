@@ -93,6 +93,8 @@ export interface StandardMaterialProps extends Material {
     _hasUvTx?: boolean;
     /** @internal Pending lazy registration started by enableMaterialUvTransform. */
     _uvTxExt?: Promise<void>;
+    /** @internal Set via {@link setStandardSoftTransparentShadow}; dithers the shadow-map coverage of this caster. */
+    _softTransparentShadow?: boolean;
     /** Back-face culling. Default true (BJS convention). False = double-sided. */
     backFaceCulling: boolean;
     /** When true, skip all lighting and output emissive * diffuse * baseColor. Default false. */

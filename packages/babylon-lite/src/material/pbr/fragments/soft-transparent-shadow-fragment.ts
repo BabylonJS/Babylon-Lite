@@ -20,19 +20,11 @@ import type { ShaderFragment } from "../../../shader/fragment-types.js";
 import type { PbrMaterialProps } from "../pbr-material.js";
 import type { PbrExt } from "../pbr-flags.js";
 import { PBR2_ESM_SHADOW_OUTPUT, PBR2_NO_COLOR_OUTPUT } from "../pbr-flag-bits.js";
-import { wgsl } from "../../../shader/wgsl.js";
+import { _softShadowDither } from "../../soft-transparent-shadow-dither.js";
 
 // Material bank bit 2, free there: PBR_HAS_ENV occupies it only in the separate sceneFeatures bank.
 const PBR_HAS_SOFT_TRANSPARENT_SHADOW = 1 << 2;
 const CASTER_FLAGS = PBR2_NO_COLOR_OUTPUT | PBR2_ESM_SHADOW_OUTPUT;
-
-// bayerDither8(floor(position.xy % 8)): each coordinate bit pair contributes one base-4 digit of the 2x2 Bayer matrix
-// ((2y + x + 1) % 4), the finest pair being the most significant digit.
-const DITHER = wgsl`let sh=vec2u(input.clipPos.xy);
-let b1=(((sh.x&1u)|((sh.y&1u)<<1u))+1u)&3u;
-let b2=((((sh.x>>1u)&1u)+(sh.y&2u))+1u)&3u;
-let b4=((((sh.x>>2u)&1u)+((sh.y>>1u)&2u))+1u)&3u;
-if(f32(b1*16u+b2*4u+b4)>=alpha*material.materialAlpha*64.0){discard;}`;
 
 /** @internal PBR extension that dithers the shadow-map coverage of materials opted in by `setPbrSoftTransparentShadow`. */
 export const pbrExt: PbrExt = {
@@ -40,5 +32,7 @@ export const pbrExt: PbrExt = {
     phase: "fragment",
     detect: (mat) => ({ f: (mat as PbrMaterialProps)._softTransparentShadow ? PBR_HAS_SOFT_TRANSPARENT_SHADOW : 0, f2: 0 }),
     frag: (ctx): ShaderFragment | null =>
-        ctx._features & PBR_HAS_SOFT_TRANSPARENT_SHADOW && ctx._features2 & CASTER_FLAGS ? { _id: "soft-transparent-shadow", _fragmentSlots: { AT: DITHER } } : null,
+        ctx._features & PBR_HAS_SOFT_TRANSPARENT_SHADOW && ctx._features2 & CASTER_FLAGS
+            ? { _id: "soft-transparent-shadow", _fragmentSlots: { AT: _softShadowDither("input.clipPos", "alpha*material.materialAlpha") } }
+            : null,
 };

@@ -193,14 +193,7 @@ function casterMaterialsChanged(sg: ShadowGenerator, state: EsmTaskState, caster
         const terminal = material && casterTerminal(material);
         const features = terminal?._renderFeatures;
         if (signature[i * 4] !== material || signature[i * 4 + 1] !== terminal || signature[i * 4 + 2] !== terminal?._csmGen || (features && signature[i * 4 + 3] !== features)) {
-            const family = terminal?._buildGroup._materialFamily;
-            if (
-                family === "standard"
-                    ? !createStandardEsmShadowMaterialView
-                    : family === "pbr"
-                      ? !createPbrEsmShadowMaterialView
-                      : family === "node" && !createNodeEsmShadowMaterialView
-            ) {
+            if (terminal && !esmViewFactory(terminal)) {
                 _preloadRegisteredShadowCasters(sg);
                 return false;
             }
@@ -208,6 +201,18 @@ function casterMaterialsChanged(sg: ShadowGenerator, state: EsmTaskState, caster
         }
     }
     return false;
+}
+
+/** The ESM view factory of the family of a terminal caster material, once imported. */
+function esmViewFactory(terminal: Material): ((material: never, shadowParamsUBO: GPUBuffer) => MaterialView) | undefined {
+    const family = terminal._buildGroup._materialFamily;
+    return family === "standard"
+        ? createStandardEsmShadowMaterialView
+        : family === "pbr"
+          ? createPbrEsmShadowMaterialView
+          : family === "node"
+            ? createNodeEsmShadowMaterialView
+            : undefined;
 }
 function nearestBestKernel(idealKernel: number): number {
     const v = Math.round(Math.max(idealKernel, 1));
@@ -415,17 +420,9 @@ function getEsmShadowView(material: Material, cache: Map<Material, MaterialView>
     if (cached) {
         return cached;
     }
-    const family = terminal._buildGroup._materialFamily;
-    let view: MaterialView;
-    if (family === "standard") {
-        view = createStandardEsmShadowMaterialView(terminal as Parameters<StandardEsmFactory>[0], shadowParamsUBO);
-    } else if (family === "pbr") {
-        view = createPbrEsmShadowMaterialView(terminal as Parameters<PbrEsmFactory>[0], shadowParamsUBO);
-    } else if (family === "node") {
-        view = createNodeEsmShadowMaterialView(terminal as Parameters<NodeEsmFactory>[0], shadowParamsUBO);
-    }
-    cache.set(terminal, view!);
-    return view!;
+    const view = esmViewFactory(terminal)!(terminal as never, shadowParamsUBO);
+    cache.set(terminal, view);
+    return view;
 }
 
 function updateShadowMatrix(a: Float32Array, b: Float32Array): boolean {

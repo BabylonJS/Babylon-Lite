@@ -2,9 +2,8 @@
 
 import { createMaterialView } from "../material-view.js";
 import type { MaterialView } from "../material.js";
-import { ESM_SHADOW_OUTPUT, MATERIAL_ALPHA_BLEND } from "./standard-flags.js";
+import { ESM_SHADOW_OUTPUT, MATERIAL_ALPHA_BLEND, _computeStandardMaterialFeatures } from "./standard-flags.js";
 import type { StandardMaterialProps } from "./standard-material.js";
-import { _computeStandardMaterialFeatures } from "./standard-material-features.js";
 import { wgsl } from "../../shader/wgsl.js";
 
 export interface StandardEsmShadowMaterialView extends MaterialView {

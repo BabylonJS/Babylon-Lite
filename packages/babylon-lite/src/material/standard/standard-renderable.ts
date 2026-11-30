@@ -11,7 +11,6 @@ import type { Mesh } from "../../mesh/mesh.js";
 import type { Renderable, MeshGroupBuildResult, MeshRebuildResources } from "../../render/renderable.js";
 import { collectStdBoundTextures } from "./collect-std-bound-textures.js";
 import type { StandardMaterialProps, StandardSceneShaderContext } from "./standard-material.js";
-import { _computeStandardMaterialFeatures } from "./standard-material-features.js";
 import { acquireTexture } from "../../resource/texture-acquire.js";
 import { releaseTexture } from "../../resource/texture-release.js";
 import { createUniformBuffer } from "../../resource/uniform-buffer.js";
@@ -32,6 +31,7 @@ import {
     HAS_DIFFUSE_TEXTURE,
     MATERIAL_ALPHA_BLEND,
     VERTEX_ALPHA,
+    _computeStandardMaterialFeatures,
     _getStdExtsSorted,
     _stdMaterialVariantKey,
 } from "./standard-flags.js";
