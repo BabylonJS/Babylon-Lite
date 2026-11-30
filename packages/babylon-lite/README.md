@@ -32,6 +32,18 @@ async function main(): Promise<void> {
 main().catch(console.error);
 ```
 
+## Bundling
+
+Optional features load on demand through `import()`, so an empty scene built
+with Vite 8, Rolldown, or Rollup loads a single chunk up front.
+
+- Keep startup code in an `async function main()` rather than using top-level
+  `await` in your entry module. With top-level `await`, bundlers keep modules
+  shared with lazy chunks out of the entry, which adds small up-front chunks.
+- With esbuild, bundle without `--splitting`. Its code splitting turns every
+  `import()` in the package into a separate entry and splits shared code per
+  file, so even an empty scene loads many small chunks.
+
 ## OpenUSD
 
 `loadUsd()` loads `.usd`, `.usda`, `.usdc`, and `.usdz` with the same

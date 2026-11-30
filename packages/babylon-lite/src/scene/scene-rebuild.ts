@@ -374,7 +374,7 @@ async function rebuildSceneGroups(scene: SceneContext, family: "standard" | "pbr
                 }
             };
 
-            const { X } = await import("./scene-runtime-mesh-build.js");
+            const { X } = await import("./scene-runtime-build-hooks.js");
             // A merged build that raced concurrent mutation is retried against the settled membership. The
             // attempt count is bounded: if the group keeps moving, its previous output is dropped rather than
             // left drawing meshes whose buffers may already be freed.
