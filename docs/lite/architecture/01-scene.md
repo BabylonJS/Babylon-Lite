@@ -86,6 +86,11 @@ export function onSceneDispose(scene: SceneContext, cb: () => void): void;
  *  Rebuilds the scene first when its light/shadow topology changed since the initial build. */
 export function registerScene(scene: SceneContext): Promise<void>;
 
+/** Resolves once the meshes added (or given a material) after registration have been built, starting the
+ *  builds of still-queued meshes without a frame. Errors are thrown from the next frame, not rejected; await
+ *  explicit rebuild APIs (e.g. `rebuildMaterial()`) separately. See "Runtime Adds & Removals". */
+export function whenSceneBuildsComplete(scene: SceneContext): Promise<void>;
+
 /** Remove the scene from the engine render list without disposing scene-owned resources. */
 export function unregisterScene(scene: SceneContext): void;
 
@@ -265,9 +270,53 @@ reasons back for the next frame's drain (27-render-pipeline, PBR Material Rebuil
 
 > **Introducing a material family at runtime is ASYNCHRONOUS.** It requires a dynamic module import plus
 > shader compilation and a full group build, so the mesh becomes visible some frames after `addToScene`
-> returns — `addToScene` itself returns `void` and offers no readiness signal. Adding at least one mesh of
-> each material family before `registerScene` keeps everything synchronous. Build failures surface through
-> the scene's before-render error hook rather than being swallowed.
+> returns — `addToScene` itself returns `void`. Adding at least one mesh of each material family before
+> `registerScene` keeps everything synchronous. Build failures surface through the scene's before-render
+> error hook rather than being swallowed.
+
+`whenSceneBuildsComplete(scene)` (`scene-builds-complete.ts`) is the readiness signal for these builds, for
+applications that render on demand and would otherwise never render the frame that shows the mesh. Its
+scope is the material-swap queue: mesh adds and material assignments after registration. Explicit rebuild
+APIs (`rebuildMaterial()`, `enableMaterialPlugins()`, `rebuildSceneRenderables()`) return their own
+promise, which callers await separately; for example, the first PBR `rebuildMaterial()` starts with a
+preload chain that is neither a drain nor tracked by `_runtimeBuilds` until later. It loops until nothing
+is left:
+
+1. On a registered scene (`_built`), it drains meshes still in `_materialSwapQueue` itself, so no frame has
+   to be rendered first. The drain returns early while an exclusive build runs; the next pass retries.
+2. It awaits, with `Promise.allSettled`, the latest asynchronous drain (`scene._swapDrain`) and
+   `_runtimeBuilds.inFlight()` (tracked builds plus the exclusive group rebuild).
+3. It returns once the drain is unchanged since the previous pass and nothing is in flight.
+
+`processMaterialSwaps` records `_swapDrain` whenever a drain starts asynchronous work (runtime mesh or
+thin-instance builds). That covers the dynamic import of `scene-runtime-mesh-build.ts`, during which
+`_runtimeBuilds` does not track the builds yet and may not exist. A thin-instance build is published the
+moment it starts, so a later mesh of the same drain that throws synchronously cannot hide it from the
+waiter. A disposed scene (`_z`) or a scene not yet registered resolves immediately.
+
+**Errors never reject the promise; they are thrown from the next rendered frame**, as with continuous
+rendering:
+
+- A failed runtime build goes through `_runtimeBuilds._x()`, rethrown by its before-render hook.
+- A failed load of `scene-runtime-mesh-build.ts` itself (the drain's import, or the thin-instance runtime
+  build's) has no `_runtimeBuilds` to report to. `_reportRuntimeBuildError` (`scene-material-swap.ts`) then
+  installs a temporary before-render callback that removes itself as it throws the error (the throw ends
+  that frame's callback loop, so the removal skips no other callback); with hooks present it uses `_x()`.
+  The failure is reported only while a request is still the mesh's current one (`_isRuntimeBuildLive`).
+  Each request (`RuntimeBuildRequest`: mesh, material, and the mesh's `_renderableGen` when the drain ran)
+  is identified by that generation, which every renderable rebuild increments. So the request is live while
+  the scene is not disposed, still owns the mesh, the generation is unchanged (no later drain or rebuild
+  replaced the renderable, e.g. after a switch to a material of an already-built group), and the mesh still
+  has the request's material (another material means a newer request, which reports its own failure). Queue
+  membership is not consulted: a drain that throws synchronously leaves meshes it already dispatched queued,
+  and their requests are still wanted. For a drain batch, one live request is enough. Removing or replacing a mesh while its
+  build loads therefore cannot stop the rest of the scene from rendering. The generation is per mesh, so a
+  rebuild of a mesh shared with another scene also supersedes the request.
+- A rebuild that throws synchronously while the helper drains the queue stops its draining (draining again
+  would only repeat the error). The caught error is passed to `_reportRuntimeBuildError`, so the next frame
+  throws it once from its before-render callbacks. The queue still holds the meshes, and that frame's drain
+  retries them only afterwards: the retry may succeed (e.g. an `onBeforeRender` callback fixed the cause),
+  so the frame cannot rely on it to surface the original error.
 
 `removeFromScene` mirrors this asymmetry on the teardown side: scene bookkeeping (list splices, group and
 frame-graph eviction, renderable-version bump) is synchronous, but **GPU teardown is deferred** —

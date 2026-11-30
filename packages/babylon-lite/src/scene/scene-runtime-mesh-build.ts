@@ -28,6 +28,7 @@ import type { Mesh } from "../mesh/mesh.js";
 import type { MeshGroupBuilder } from "../render/renderable.js";
 import type { SceneContext } from "./scene-core.js";
 import type { Material } from "../material/material.js";
+import type { RuntimeBuildRequest } from "./scene-material-swap.js";
 import { installRuntimeBuilds } from "./scene-runtime-build-hooks.js";
 
 /** @internal Start one runtime build and return a promise covering it plus every earlier build in this drain. */
@@ -49,12 +50,11 @@ export function A(scene: SceneContext, material: Material | null, mesh: Mesh, pe
  *  `moveRuntimeMeshToGroup` call puts it there. Non-PBR families then build each mesh on its own. For
  *  the PBR family `B` rebuilds the whole group, so each member moves itself into the group first and
  *  then joins the pending group rebuild: N meshes joining one brand-new group share a single rebuild. */
-export function C(scene: SceneContext, meshes: readonly (Mesh | [Mesh, Material])[], pending?: Promise<void>): Promise<void> {
+export function C(scene: SceneContext, requests: readonly RuntimeBuildRequest[], pending?: Promise<void>): Promise<void> {
     let chain = pending;
-    for (const entry of meshes) {
-        const pair = Array.isArray(entry);
-        const mesh = pair ? entry[0] : entry;
-        chain = A(scene, pair ? entry[1] : mesh.material, mesh, chain);
+    // `A` skips a request whose mesh has another material by now: the setter queued the mesh again.
+    for (const [mesh, material] of requests) {
+        chain = A(scene, material, mesh, chain);
     }
     // Route a build failure through the scene's runtime-build error hook, which rethrows it from the
     // next `onBeforeRender` — the caller only catches module-load failures.

@@ -1074,7 +1074,7 @@ describe("shared PBR group rebuild", () => {
         const running = rebuildMaterial(scene, material);
         await started;
         scene.meshes.push(late);
-        const followUp = materializeRuntimeMeshes(scene, [late]);
+        const followUp = materializeRuntimeMeshes(scene, [[late, material, late._renderableGen]]);
         finish();
         await Promise.all([running, followUp]);
 
