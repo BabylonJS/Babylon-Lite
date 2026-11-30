@@ -30,6 +30,7 @@ import {
     writeShadowUboFields,
 } from "./shadow-base.js";
 import type { ShadowGenerator, ShadowTaskInternalState } from "./shadow-generator.js";
+import { _preloadRegisteredShadowCasters } from "../frame-graph/shadow-inputs.js";
 import blurVertSrc from "../../shaders/shadow-blur.vertex.wgsl?raw";
 import { wgsl } from "../shader/wgsl.js";
 
@@ -105,6 +106,9 @@ interface EsmTaskState extends ShadowTaskInternalState {
     _casterMeshes: readonly Mesh[];
     /** @internal Owning scene — used to read the live floating-origin offset (camera world position). */
     _scene: SceneContext;
+    /** @internal Four entries per caster mesh: its material, the terminal material it casts through, that terminal's
+     *  generation and its render features, as they were when the view was built. */
+    _casterSignature: unknown[];
 }
 
 type StandardEsmFactory = typeof import("../material/standard/esm-shadow-view.js").createStandardEsmShadowMaterialView;
@@ -139,7 +143,8 @@ async function preloadEsmShadowTaskState(casterMeshes: readonly Mesh[]): Promise
     let needsPbr = false;
     let needsNode = false;
     for (const mesh of casterMeshes) {
-        const family = mesh.material?._buildGroup._materialFamily;
+        // The family of the material the caster casts through, which an override can change.
+        const family = mesh.material ? casterTerminal(mesh.material)._buildGroup._materialFamily : undefined;
         needsStandard ||= family === "standard";
         needsPbr ||= family === "pbr";
         needsNode ||= family === "node";
@@ -168,6 +173,42 @@ async function preloadEsmShadowTaskState(casterMeshes: readonly Mesh[]): Promise
     await Promise.all(loads);
 }
 
+/** The material a caster casts through: the end of its `setShadowCasterMaterial` chain. */
+function casterTerminal(material: Material): Material {
+    while (material._shadowCasterMaterial) {
+        material = material._shadowCasterMaterial;
+    }
+    return material;
+}
+
+/** Whether a caster was given another material or override, or its terminal material was rebuilt or gained render
+ *  features, since its view was built, so the task must be rebuilt. Features that were dropped and not recomputed yet do
+ *  not count: a view built now would read none of them. A terminal whose ESM view factory is not imported yet is not
+ *  rebuilt now: the registered set is re-supplied instead, which parks the generator while the factory imports, as for a
+ *  new caster array. */
+function casterMaterialsChanged(sg: ShadowGenerator, state: EsmTaskState, casterMeshes: readonly Mesh[]): boolean {
+    const signature = state._casterSignature;
+    for (let i = 0; i < casterMeshes.length; i++) {
+        const material = casterMeshes[i]!.material;
+        const terminal = material && casterTerminal(material);
+        const features = terminal?._renderFeatures;
+        if (signature[i * 4] !== material || signature[i * 4 + 1] !== terminal || signature[i * 4 + 2] !== terminal?._csmGen || (features && signature[i * 4 + 3] !== features)) {
+            const family = terminal?._buildGroup._materialFamily;
+            if (
+                family === "standard"
+                    ? !createStandardEsmShadowMaterialView
+                    : family === "pbr"
+                      ? !createPbrEsmShadowMaterialView
+                      : family === "node" && !createNodeEsmShadowMaterialView
+            ) {
+                _preloadRegisteredShadowCasters(sg);
+                return false;
+            }
+            return true;
+        }
+    }
+    return false;
+}
 function nearestBestKernel(idealKernel: number): number {
     const v = Math.round(Math.max(idealKernel, 1));
     // Paired-tap kernels are 4k+1; equidistant candidates prefer the smaller kernel.
@@ -248,7 +289,7 @@ export function ensureEsmShadowTaskState(
 ): EsmTaskState {
     const existing = existingState as EsmTaskState | null;
     if (existing) {
-        if (existing._casterMeshes === casterMeshes) {
+        if (existing._casterMeshes === casterMeshes && !casterMaterialsChanged(sg, existing, casterMeshes)) {
             return existing;
         }
         // Same lifetime rule as the PCF and CSM hooks: the frame being recorded may still reference the
@@ -283,6 +324,7 @@ export function ensureEsmShadowTaskState(
         _lastFoVersion: -1,
         _casterMeshes: casterMeshes,
         _scene: scene,
+        _casterSignature: [],
     };
 
     for (const mesh of casterMeshes) {
@@ -290,6 +332,9 @@ export function ensureEsmShadowTaskState(
         if (material) {
             addMeshToTask(taskState._task, mesh, { material: getEsmShadowView(material, materialViews, sg._shadowParamsUBO) });
         }
+        // After the view exists: building it computes the terminal's render features, which the signature captures.
+        const terminal = material && casterTerminal(material);
+        taskState._casterSignature.push(material, terminal, terminal?._csmGen, terminal?._renderFeatures);
     }
 
     return taskState;
@@ -363,20 +408,23 @@ function updateShadowCamera(state: EsmTaskState, matrix: EsmLightMatrix): void {
 }
 
 function getEsmShadowView(material: Material, cache: Map<Material, MaterialView>, shadowParamsUBO: GPUBuffer): MaterialView {
-    const cached = cache.get(material);
+    // A `setShadowCasterMaterial` override casts through its terminal material, as in the PCF and CSM hooks, and receive
+    // materials sharing a terminal share one view.
+    const terminal = casterTerminal(material);
+    const cached = cache.get(terminal);
     if (cached) {
         return cached;
     }
-    const family = material._buildGroup._materialFamily;
+    const family = terminal._buildGroup._materialFamily;
     let view: MaterialView;
     if (family === "standard") {
-        view = createStandardEsmShadowMaterialView(material as Parameters<StandardEsmFactory>[0], shadowParamsUBO);
+        view = createStandardEsmShadowMaterialView(terminal as Parameters<StandardEsmFactory>[0], shadowParamsUBO);
     } else if (family === "pbr") {
-        view = createPbrEsmShadowMaterialView(material as Parameters<PbrEsmFactory>[0], shadowParamsUBO);
+        view = createPbrEsmShadowMaterialView(terminal as Parameters<PbrEsmFactory>[0], shadowParamsUBO);
     } else if (family === "node") {
-        view = createNodeEsmShadowMaterialView(material as Parameters<NodeEsmFactory>[0], shadowParamsUBO);
+        view = createNodeEsmShadowMaterialView(terminal as Parameters<NodeEsmFactory>[0], shadowParamsUBO);
     }
-    cache.set(material, view!);
+    cache.set(terminal, view!);
     return view!;
 }
 

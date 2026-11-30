@@ -1,5 +1,4 @@
 import {
-    addMeshToTask,
     addToScene,
     createBox,
     createDirectionalLight,
@@ -13,17 +12,14 @@ import {
     createSphere,
     createSpotLight,
     createStandardMaterial,
-    enableMaterialPlugins,
     loadTexture2D,
     onBeforeRender,
     registerSceneWithShadowSupport,
     setPbrAlphaCutoff,
     setPbrGammaAlbedo,
-    setShadowCasterMaterial,
+    setPbrSoftTransparentShadow,
     setShadowTaskCasterMeshes,
     startEngine,
-    type MaterialPlugin,
-    type PbrMaterialProps,
 } from "babylon-lite";
 import {
     bias,
@@ -56,29 +52,6 @@ import {
     sphereSize,
 } from "../shared/scene366-transparent-shadows";
 
-const coverage: MaterialPlugin = {
-    name: "comparison-bayer-coverage",
-    getCustomCode: (stage) =>
-        stage === "fragment"
-            ? {
-                  // Encode the three coordinate bit pairs as base-4 Bayer digits, finest pair first.
-                  CUSTOM_FRAGMENT_UPDATE_ALPHA: `
-let texel = vec2u(input.clipPos.xy);
-let low = (((texel.x & 1u) | ((texel.y & 1u) << 1u)) + 1u) & 3u;
-let mid = (((texel.x >> 1u) & 1u) + (texel.y & 2u) + 1u) & 3u;
-let high = (((texel.x >> 2u) & 1u) + ((texel.y >> 1u) & 2u) + 1u) & 3u;
-if (f32(low * 16u + mid * 4u + high) >= alpha * 64.0) { discard; }`,
-              }
-            : null,
-};
-
-export function createCoverageMaterial(props: Partial<PbrMaterialProps>, cutoff: number): PbrMaterialProps {
-    const caster = createPbrMaterial(props);
-    setPbrAlphaCutoff(caster, cutoff);
-    caster.plugins = [coverage];
-    return caster;
-}
-
 async function startLiteShadowScene366(canvas: HTMLCanvasElement): Promise<void> {
     const engine = await createEngine(canvas);
     const scene = createSceneContext(engine);
@@ -97,35 +70,23 @@ async function startLiteShadowScene366(canvas: HTMLCanvasElement): Promise<void>
     ground.receiveShadows = true;
     addToScene(scene, ground);
 
-    // ESM uses the mesh's own material. Shade the same mesh without dither in the explicit color pass.
-    const colorTask = noDither ? null : scene.defaultRenderTask!;
-    if (colorTask) {
-        addMeshToTask(colorTask, ground);
-    }
     const cloud = await loadTexture2D(engine, cloudUrl);
-    const buildPair = (z: number, esm: boolean) =>
+    const buildPair = (z: number) =>
         objects.map(({ name, x, y, color, doubleSided }) => {
             const mesh = name === "sphere" ? createSphere(engine, sphereSize) : createBox(engine, cubeSize);
             mesh.position.set(x, y, z);
-            const visible = createPbrMaterial({ baseColorTexture: cloud, baseColorFactor: [...color, 1], alphaBlend: true, doubleSided, metallicFactor: 0 });
-            setPbrGammaAlbedo(visible);
-            setPbrAlphaCutoff(visible, cloudCutoff);
-            mesh.material = visible;
-            if (colorTask) {
-                const caster = createCoverageMaterial({ baseColorTexture: cloud, doubleSided }, cloudCutoff);
-                if (esm) {
-                    setPbrGammaAlbedo(caster);
-                    mesh.material = caster;
-                } else {
-                    setShadowCasterMaterial(visible, caster);
-                }
-                addMeshToTask(colorTask, mesh, { material: visible });
+            const material = createPbrMaterial({ baseColorTexture: cloud, baseColorFactor: [...color, 1], alphaBlend: true, doubleSided, metallicFactor: 0 });
+            setPbrGammaAlbedo(material);
+            setPbrAlphaCutoff(material, cloudCutoff);
+            if (!noDither) {
+                setPbrSoftTransparentShadow(material);
             }
+            mesh.material = material;
             addToScene(scene, mesh);
             return mesh;
         });
-    const pcfCasters = buildPair(pcfRowZ, false);
-    const esmCasters = buildPair(esmRowZ, true);
+    const pcfCasters = buildPair(pcfRowZ);
+    const esmCasters = buildPair(esmRowZ);
 
     const spot = createSpotLight([...lightPosition], [...lightDirection], cone, 1);
     spot.intensity = lightIntensity;
@@ -150,9 +111,6 @@ async function startLiteShadowScene366(canvas: HTMLCanvasElement): Promise<void>
     const animate = prepareCasterMotion(pcfCasters, esmCasters);
     if (animate) {
         onBeforeRender(scene, animate);
-    }
-    if (!noDither) {
-        enableMaterialPlugins(scene);
     }
     await registerSceneWithShadowSupport(scene);
     await startEngine(engine);

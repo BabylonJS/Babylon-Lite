@@ -457,7 +457,33 @@ builder. Detection runs before applying the view's pass-specific feature mask. T
 base-color factors, textures, culling and registered extension detection (including PBR plugin preparation) even when
 the source has never been assigned to a mesh. Existing cached features are reused without modification; pass flags
 belong only to the view. Optional features must still be enabled through their normal public enablers before creating
-the view. `setShadowCasterMaterial()` remains family-independent and is honoured by PCF/CSM, not ESM.
+the view. `setShadowCasterMaterial()` remains family-independent and is honoured by PCF, CSM and ESM alike: each resolves the
+caster's terminal material and snapshots its generation and render features (ESM keeps them as a flat per-caster signature); the ESM task
+is rebuilt (the old one retired behind the frame fence) when an override is re-pointed, cleared or rebuilt, or a caster's
+material is replaced. A terminal whose ESM view factory is not imported yet parks the generator, as for a new caster array.
+
+### Soft Transparent Shadows
+
+`setPbrSoftTransparentShadow(material)` (`material/pbr/set-soft-transparent-shadow.ts`) is the Lite counterpart of Babylon.js
+`ShadowGenerator.enableSoftTransparentShadow`. It registers the opt-in PBR extension
+`fragments/soft-transparent-shadow-fragment.ts`, which is bundled only when the setter is imported. The extension needs
+no second caster material, so textures, uniforms and bind groups are shared with the visible material:
+
+- `detect` sets the extension-local material bit `1 << 2` (free in the material bank: `PBR_HAS_ENV` uses it only in
+  `sceneFeatures`) for opted-in materials.
+- `frag` emits a fragment into the `AT` slot only when that bit is set **and** the variant is a caster view
+  (`PBR2_NO_COLOR_OUTPUT` or `PBR2_ESM_SHADOW_OUTPUT`). The material's colour pass keeps its normal shader.
+- The fragment discards when the 8x8 Bayer threshold `bayer(floor(position.xy % 8)) / 64` is not below
+  `alpha * material.materialAlpha`, the coverage the alpha test already reads (base-colour texture and factor alpha
+  times the material alpha). Each coordinate bit pair contributes one base-4 digit of the 2x2 Bayer matrix `(2y + x + 1) % 4`,
+  the finest pair being the most significant digit.
+- Every filter then averages the dithered map over its footprint (PCF 5x5 taps, CSM the same, ESM the kernel blur), turning the pattern
+  into partial shadowing without temporal accumulation. The map stays valid while nothing moves, so the shadow-map caches
+  are unaffected.
+
+Standard and Node materials have no free feature bit for the extension and are not supported. For ESM the filtered
+coverage is multiplied by `exp(depthScale * receiverDepthGap)` before it is clamped, so the default `depthScale` of 50
+saturates partial coverage into a full shadow; lower `depthScale` (the lab scene uses `1`) to see it.
 
 **Pipeline state:**
 

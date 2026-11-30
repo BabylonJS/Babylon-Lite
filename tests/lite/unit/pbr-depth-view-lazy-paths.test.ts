@@ -9,6 +9,7 @@ import { _computePbrMaterialFeatures, createPbrMaterial } from "../../../package
 import type { PbrMaterialProps } from "../../../packages/babylon-lite/src/material/pbr/pbr-material";
 import { clearPbrPipelineCache } from "../../../packages/babylon-lite/src/material/pbr/pbr-pipeline";
 import { setPbrAlphaCutoff } from "../../../packages/babylon-lite/src/material/pbr/set-alpha-cutoff";
+import { setPbrSoftTransparentShadow } from "../../../packages/babylon-lite/src/material/pbr/set-soft-transparent-shadow";
 import { setPbrTransmission } from "../../../packages/babylon-lite/src/material/pbr/set-transmission";
 import { buildPbrGeometryRenderable } from "../../../packages/babylon-lite/src/material/pbr/pbr-geometry-renderable";
 import { createPbrGeometryMaterialView } from "../../../packages/babylon-lite/src/material/pbr/pbr-geometry-view";
@@ -270,5 +271,51 @@ describe("PBR depth and geometry views of a transmissive material", () => {
         const signature = { _colorFormat: "rgba8unorm", _depthStencilFormat: "depth24plus", _sampleCount: 1 } as RenderTargetSignature;
         const owner = { _lifetimeDisposers: [] as (() => void)[] };
         expect(() => buildPbrGeometryRenderable(scene, mesh, view, owner).bind(engine, signature)).not.toThrow();
+    });
+});
+
+describe("PBR soft transparent shadows", () => {
+    beforeEach(() => {
+        clearPbrPipelineCache();
+        clearSceneBGLCache();
+    });
+
+    /** The fragment WGSL a rebuilt view or colour renderable of `material` compiles into. */
+    async function fragmentOf(optIn: boolean, makeView: ((material: PbrMaterialProps) => MaterialView) | null, signature: RenderTargetSignature): Promise<string> {
+        const { engine, createShaderModule } = makeEngine();
+        const scene = createSceneContext(engine, { defaultRenderTask: false });
+        const material = createPbrMaterial({ alpha: 0.5, alphaBlend: true });
+        if (optIn) {
+            setPbrSoftTransparentShadow(material);
+        }
+        const mesh = makeMesh(material, false);
+        scene._groups.set(material._buildGroup, [mesh]);
+        const { rebuildSingle } = await buildPbrRenderables(scene, [mesh], undefined);
+        createShaderModule.mockClear();
+        rebuildSingle(scene, mesh, makeView?.(material)).bind(engine, signature);
+        return createShaderModule.mock.calls.map((call) => (call[0] as GPUShaderModuleDescriptor).code).find((code) => code.includes("@fragment fn main"))!;
+    }
+
+    const noColor = { _colorFormat: null, _depthStencilFormat: "depth32float", _sampleCount: 1 } as unknown as RenderTargetSignature;
+    const esmColor = { _colorFormat: "rgba16float", _depthStencilFormat: "depth32float", _sampleCount: 1 } as RenderTargetSignature;
+    const colour = { _colorFormat: "rgba8unorm", _depthStencilFormat: "depth24plus", _sampleCount: 1 } as RenderTargetSignature;
+    const dither = "if(f32(b1*16u+b2*4u+b4)>=alpha*material.materialAlpha*64.0){discard;}";
+    const views = [
+        ["no-colour", createPbrNoColorMaterialView, noColor],
+        ["ESM", (material: PbrMaterialProps) => createPbrEsmShadowMaterialView(material, {} as GPUBuffer), esmColor],
+    ] as const;
+
+    it.each(views)("dithers the opted-in material's %s shadow pass by its opacity", async (_name, makeView, signature) => {
+        const fragment = await fragmentOf(true, makeView, signature);
+        expect(fragment.replace(/\s+/g, "")).toContain(dither);
+        expect(fragment.indexOf("var alpha=")).toBeLessThan(fragment.indexOf("let b1="));
+    });
+
+    it.each(views)("leaves a material that did not opt in untouched in its %s pass", async (_name, makeView, signature) => {
+        expect(await fragmentOf(false, makeView, signature)).not.toContain("b1*16u");
+    });
+
+    it("does not dither the opted-in material's own colour pass", async () => {
+        expect(await fragmentOf(true, null, colour)).not.toContain("b1*16u");
     });
 });

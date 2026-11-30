@@ -53,6 +53,9 @@ export interface PbrMaterialProps extends Material {
      *  alpha-test extension — assigning this field directly would leave the ext unregistered and
      *  silently render no alpha test (and suppress alpha blending). */
     _alphaCutOff?: number;
+    /** @internal Set via {@link setPbrSoftTransparentShadow}. The material's shadow-map passes dither their coverage by
+     *  opacity. Assigning this field directly would leave the extension unregistered and cast an opaque shadow. */
+    _softTransparentShadow?: boolean;
     /** Scale factor for environment/IBL contribution. Default 1.0. */
     environmentIntensity?: number;
     /** Scale factor for direct light contribution. Default 1.0. */

@@ -3321,12 +3321,11 @@
         "id": 366,
         "slug": "scene366-transparent-shadow-casters",
         "name": "Scene 366 — Transparent Shadow Casters",
-        "maxMad": 1,
-        "maxRawKB": 130,
-        "description": "Two cloud-textured sphere-and-cube pairs from Playground LKA8VM cast dithered transparent shadows on one ground plane: spotlight PCF at the back, directional blurred ESM at the front.",
-        "note": "The ESM depth scale is reduced in both engines so exponential depth attenuation does not saturate the filtered coverage. The Babylon.js golden is committed; Lite parity is enabled once the final Lite caster implementation is validated against it.",
+        "maxMad": 0.1,
+        "maxRawKB": 92,
+        "description": "Two cloud-textured sphere-and-cube pairs from Playground LKA8VM cast dithered transparent shadows on one ground plane through setPbrSoftTransparentShadow: spotlight PCF at the back, directional blurred ESM at the front. Compared against Babylon.js enableSoftTransparentShadow.",
+        "note": "The ESM depth scale is reduced to 1 in both engines so the exponential depth term does not saturate the filtered coverage.",
         "tags": ["pbr", "shadow", "pcf", "esm", "procedural"],
-        "skipPerf": true,
-        "skipParity": true
+        "skipPerf": true
     }
 ]
