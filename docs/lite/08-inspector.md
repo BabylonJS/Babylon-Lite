@@ -12,7 +12,7 @@ For the features described on this page, use `@babylonjs/inspector` 9.37.0 or la
 npm install "@babylonjs/lite@^1.39.3" "@babylonjs/inspector@^9.37.0"
 ```
 
-The packages also require peer dependencies, including Fluent UI and `@babylonjs/core` utilities. npm installs required peers automatically. If your package manager does not install peers automatically, install the required peers listed by the packages explicitly.
+The packages also require peer dependencies, including Fluent UI and `@babylonjs/core` utilities. npm v7 and later install required peers automatically by default. If your package manager does not install peers automatically, install the required peers listed by the packages explicitly.
 
 If TypeScript reports conflicting WebXR declarations from Babylon Lite and `@babylonjs/core`, set `"skipLibCheck": true` in `tsconfig.json`. This skips checking library declarations while still checking your application code.
 
