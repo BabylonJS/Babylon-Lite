@@ -143,8 +143,11 @@ export function disposeEffect(effect: GLEffect): void {
     }
 }
 
-/** Records a changed declared uniform of a live effect and reports whether to upload it. */
-function changed(effect: GLEffect, name: string, count: number, x: number, y = 0, z = 0, w = 0): boolean {
+/**
+ * Records a changed declared uniform of a live effect and reports whether to upload it.
+ * Fixed arity avoids per-call allocations introduced by downlevel parameter transforms; callers pass unused components explicitly.
+ */
+function changed(effect: GLEffect, name: string, count: number, x: number, y: number, z: number, w: number): boolean {
     const values = effect._values[name];
     if (!values || !effect._uniforms[name] || effect._disposed || effect._engine._disposed) {
         return false;
@@ -175,7 +178,7 @@ function uniformCommand(effect: GLEffect, name: string, command: NativeHandle): 
 
 /** Uploads a changed scalar float. */
 export function setEffectFloat(effect: GLEffect, name: string, x: number): void {
-    if (changed(effect, name, 1, x)) {
+    if (changed(effect, name, 1, x, 0, 0, 0)) {
         const engine = effect._engine;
         uniformCommand(effect, name, engine._runtime.Engine.COMMAND_SETFLOAT);
         engine._commands.float(x);
@@ -185,7 +188,7 @@ export function setEffectFloat(effect: GLEffect, name: string, x: number): void 
 
 /** Uploads a changed two-component float. */
 export function setEffectFloat2(effect: GLEffect, name: string, x: number, y: number): void {
-    if (changed(effect, name, 2, x, y)) {
+    if (changed(effect, name, 2, x, y, 0, 0)) {
         const engine = effect._engine;
         uniformCommand(effect, name, engine._runtime.Engine.COMMAND_SETFLOAT2);
         engine._commands.float(x);
@@ -196,7 +199,7 @@ export function setEffectFloat2(effect: GLEffect, name: string, x: number, y: nu
 
 /** Uploads a changed three-component float. */
 export function setEffectFloat3(effect: GLEffect, name: string, x: number, y: number, z: number): void {
-    if (changed(effect, name, 3, x, y, z)) {
+    if (changed(effect, name, 3, x, y, z, 0)) {
         const engine = effect._engine;
         uniformCommand(effect, name, engine._runtime.Engine.COMMAND_SETFLOAT3);
         engine._commands.float(x);
@@ -221,7 +224,7 @@ export function setEffectFloat4(effect: GLEffect, name: string, x: number, y: nu
 
 /** Uploads a changed scalar integer or Boolean uniform. */
 export function setEffectInt(effect: GLEffect, name: string, value: number): void {
-    if (changed(effect, name, 1, value)) {
+    if (changed(effect, name, 1, value, 0, 0, 0)) {
         const engine = effect._engine;
         uniformCommand(effect, name, engine._runtime.Engine.COMMAND_SETINT);
         engine._commands.int(value);
