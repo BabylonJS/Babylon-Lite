@@ -12,7 +12,7 @@ import { _geometryProjection } from "../../../packages/babylon-lite/src/frame-gr
 import type { GeometryRendererTask } from "../../../packages/babylon-lite/src/frame-graph/geometry-renderer-task";
 import type { RenderTask } from "../../../packages/babylon-lite/src/frame-graph/render-task";
 import type { Task } from "../../../packages/babylon-lite/src/frame-graph/task";
-import { createTaaPostProcessTask } from "../../../packages/babylon-lite/src/post-process/taa";
+import { createTaaPostProcessTask, getTaaJitterToRef } from "../../../packages/babylon-lite/src/post-process/taa";
 
 function equalVersionCameras(): [Camera, Camera, Camera] {
     const a = createFreeCamera({ x: 100, y: 0, z: 0 }, { x: 0, y: 0, z: 0 });
@@ -99,5 +99,40 @@ describe("TAA tracks the source task's effective camera", () => {
         expect(projection(post)).toEqual(source._suData);
         expect(write).toHaveBeenCalledTimes(2);
         expect(write).toHaveBeenLastCalledWith(source._sceneUBO, 0, source._suData, 0, 16);
+    });
+
+    it("reads the jitter actually uploaded for the frame, on either side of TAA and across sequence wrap", () => {
+        const [camera, other] = equalVersionCameras();
+        const { taa, source, frame, write } = taaOverOverride(camera, other);
+        const before = { x: 1, y: 1 };
+        const after = { x: 0, y: 0 };
+        getTaaJitterToRef(taa, before);
+        expect(before).toEqual({ x: 0, y: 0 });
+
+        taa.sourceTexture._width = 64;
+        taa.sourceTexture._height = 48;
+        source._suData[15] = 1;
+        getTaaJitterToRef(taa, before);
+        const first = { ...before };
+        expect(first.y).toBeCloseTo(-1 / (3 * 48), 8);
+
+        for (let i = 0; i < taa.samples; i++) {
+            getTaaJitterToRef(taa, before);
+            getTaaJitterToRef(taa, after);
+            expect(before).toEqual(after);
+            frame();
+            getTaaJitterToRef(taa, after, "after");
+            const matrix = write.mock.lastCall![2] as Float32Array;
+            expect(after).toEqual(before);
+            expect([Math.fround(after.x), Math.fround(after.y)]).toEqual([matrix[12], matrix[13]]);
+        }
+        getTaaJitterToRef(taa, before);
+        expect(before).toEqual(first);
+
+        taa.executionEnabled = false;
+        getTaaJitterToRef(taa, before);
+        getTaaJitterToRef(taa, after, "after");
+        expect(before).toEqual({ x: 0, y: 0 });
+        expect(after).toEqual(before);
     });
 });
