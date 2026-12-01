@@ -16,6 +16,8 @@ const lite = vi.hoisted(() => {
     const reflections = { ...task("reflections"), maxDistance: 0, maxSteps: 0, thickness: 0, minReflectance: 0, roughnessBlur: 0, edgeFade: 0, environment: null as unknown };
     const composite = { ...task("composite"), outputTexture: {}, strength: 0 };
     const image = task("image");
+    const surface = {};
+    const tasks = [original] as Array<ReturnType<typeof task> & Record<string, unknown>>;
     return {
         original,
         target,
@@ -24,8 +26,15 @@ const lite = vi.hoisted(() => {
         reflections,
         composite,
         image,
-        addTask: vi.fn(),
-        removeTask: vi.fn(),
+        surface,
+        tasks,
+        addTask: vi.fn((_scene: unknown, added: (typeof tasks)[number]) => tasks.push(added)),
+        removeTask: vi.fn((_scene: unknown, removed: (typeof tasks)[number]) => {
+            const index = tasks.indexOf(removed);
+            if (index >= 0) {
+                tasks.splice(index, 1);
+            }
+        }),
         buildFrameGraphTask: vi.fn(),
         disposeRenderTargetTexture: vi.fn(),
         disposePrefilteredCubeTexture: vi.fn(),
@@ -40,14 +49,14 @@ vi.mock("babylon-lite", async (importOriginal) => ({
     removeTask: lite.removeTask,
     buildFrameGraphTask: lite.buildFrameGraphTask,
     getFrameGraph: vi.fn(() => ({})),
-    getFrameGraphTasks: vi.fn(() => [lite.original]),
+    getFrameGraphTasks: vi.fn(() => lite.tasks),
     createSurfaceRenderTargetTexture: vi.fn(() => lite.target),
     disposeRenderTargetTexture: lite.disposeRenderTargetTexture,
     createEnvironmentSpecularTextureDescription: vi.fn(() => ({ type: 12 })),
     createGeometryRendererTask: vi.fn(() => lite.geometry),
     createDepthPyramid: vi.fn(() => ({})),
     createDepthPyramidTask: vi.fn(() => lite.depth),
-    createScreenSpaceReflectionTask: vi.fn(() => lite.reflections),
+    createScreenSpaceReflectionTask: vi.fn((config: { environment: unknown }) => Object.assign(lite.reflections, { environment: config.environment })),
     createScreenSpaceReflectionCompositeTask: vi.fn(() => lite.composite),
     createImageProcessingTask: vi.fn(() => lite.image),
     disposePrefilteredCubeTexture: lite.disposePrefilteredCubeTexture,
@@ -56,6 +65,7 @@ vi.mock("babylon-lite", async (importOriginal) => ({
 }));
 
 import { SSRRenderingPipeline, SSRRenderingPipelineParse } from "../src/post-processes/ssr-rendering-pipeline";
+import { PostProcessRenderPipelineManager } from "../src/post-processes/post-process-render-pipeline-manager";
 import type { Camera } from "../src/cameras/cameras";
 import type { Scene } from "../src/scene/scene";
 import { CubeTexture, HDRCubeTexture } from "../src/textures/textures";
@@ -63,7 +73,7 @@ import { CubeTexture, HDRCubeTexture } from "../src/textures/textures";
 function fakeScene(started = false): {
     scene: Scene;
     startup: Array<() => Promise<void>>;
-    engine: { _startupComplete: boolean };
+    engine: { _startupComplete: boolean; _resumeAfterSceneMutation: () => Promise<void> };
     flush: () => void;
     addPipeline: ReturnType<typeof vi.fn>;
 } {
@@ -74,7 +84,7 @@ function fakeScene(started = false): {
     const engine = {
         _headless: false,
         _startupComplete: started,
-        _lite: {},
+        _lite: { scRT: lite.surface },
         _registerStartupWork: vi.fn((work: () => Promise<void>) => startup.push(work)),
         _registerLateWork: vi.fn((work: () => Promise<void>) => startup.push(work)),
         _pauseForSceneMutation: vi.fn(),
@@ -85,7 +95,7 @@ function fakeScene(started = false): {
         cameras: [camera],
         fogMode: 0,
         environmentTexture: null,
-        _lite: { defaultRenderTask: lite.original, clearColor: {}, _envTextures: undefined },
+        _lite: { defaultRenderTask: lite.original, clearColor: { r: 0, g: 0, b: 0, a: 1 }, imageProcessing: { contrast: 1 }, _envTextures: undefined },
         getEngine: () => engine,
         _registerBeforeRenderFlush: vi.fn((callback: () => void) => {
             beforeRender = callback;
@@ -107,6 +117,7 @@ function fakeScene(started = false): {
 describe("SSRRenderingPipeline", () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        lite.tasks.splice(0, lite.tasks.length, lite.original);
         lite.original.executionEnabled = true;
         lite.geometry.executionEnabled = true;
     });
@@ -166,7 +177,21 @@ describe("SSRRenderingPipeline", () => {
     it("validates parse settings before registering a pipeline", () => {
         const { scene, addPipeline } = fakeScene();
         expect(() => SSRRenderingPipelineParse({ _name: "parsed", thickness: "wide" }, scene)).toThrow(/finite number/);
+        expect(() => SSRRenderingPipelineParse({ _name: "parsed", reflectivityThreshold: 2 }, scene)).toThrow(/between 0 and 1/);
+        expect(() => SSRRenderingPipelineParse({ _name: "parsed", maxSteps: 0 }, scene)).toThrow(/positive integer/);
         expect(addPipeline).not.toHaveBeenCalled();
+    });
+
+    it("allows manager observers to dispose before startup work is queued", () => {
+        const { scene, startup } = fakeScene();
+        const manager = new PostProcessRenderPipelineManager();
+        Object.defineProperty(scene, "postProcessRenderPipelineManager", { value: manager });
+        manager.onNewPipelineAddedObservable.add((pipeline) => pipeline.dispose());
+
+        new SSRRenderingPipeline("ssr", scene);
+        expect(manager.supportedPipelines).toEqual([]);
+        expect(startup).toHaveLength(0);
+        expect(() => new SSRRenderingPipeline("ssr", scene)).not.toThrow();
     });
 
     it("builds the native task chain and restores a live default task on disposal", async () => {
@@ -213,6 +238,84 @@ describe("SSRRenderingPipeline", () => {
         expect(lite.original.executionEnabled).toBe(false);
     });
 
+    it("applies control changes made while replacement tasks preload", async () => {
+        const { scene, startup } = fakeScene(true);
+        let release!: () => void;
+        lite.geometry._preload.mockImplementationOnce(() => new Promise<void>((resolve) => (release = resolve)));
+        const pipeline = new SSRRenderingPipeline("ssr", scene);
+
+        const initialization = startup[0]!();
+        await Promise.resolve();
+        pipeline.strength = 0;
+        pipeline.maxDistance = 25;
+        release();
+        await initialization;
+
+        expect(lite.composite.strength).toBe(0);
+        expect(lite.reflections.maxDistance).toBe(25);
+    });
+
+    it("restarts preparation when the fallback changes during preload", async () => {
+        const { scene, startup } = fakeScene(true);
+        let release!: () => void;
+        lite.geometry._preload.mockImplementationOnce(() => new Promise<void>((resolve) => (release = resolve)));
+        const pipeline = new SSRRenderingPipeline("ssr", scene);
+        pipeline.environmentTexture = new CubeTexture("/sky/day");
+
+        const initialization = startup[0]!();
+        await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+        pipeline.environmentTexture = new CubeTexture("/sky/night");
+        release();
+        await initialization;
+
+        expect(lite.reflections.environment).toBe(lite.prefilterCubeTexture.mock.results[1]!.value);
+        expect(lite.disposePrefilteredCubeTexture).toHaveBeenCalledWith(lite.prefilterCubeTexture.mock.results[0]!.value);
+    });
+
+    it("rolls back the graph before rendering resumes when live recording fails", async () => {
+        const { scene, startup, engine } = fakeScene(true);
+        let restoredAtResume = false;
+        engine._resumeAfterSceneMutation = vi.fn(async () => {
+            restoredAtResume = lite.original.executionEnabled && lite.tasks.length === 1;
+        });
+        lite.buildFrameGraphTask.mockImplementationOnce(() => {
+            throw new Error("record failed");
+        });
+        new SSRRenderingPipeline("ssr", scene);
+
+        await expect(startup[0]!()).rejects.toThrow("record failed");
+        expect(restoredAtResume).toBe(true);
+        expect(lite.tasks).toEqual([lite.original]);
+    });
+
+    it("rejects output-owning tasks added before commit", async () => {
+        const { scene, startup } = fakeScene(true);
+        let release!: () => void;
+        lite.geometry._preload.mockImplementationOnce(() => new Promise<void>((resolve) => (release = resolve)));
+        new SSRRenderingPipeline("ssr", scene);
+        const initialization = startup[0]!();
+        await Promise.resolve();
+        lite.tasks.push({ ...lite.geometry, name: "glow", outputTexture: lite.surface });
+        release();
+
+        await expect(initialization).rejects.toThrow(/already owns the scene output/);
+        expect(lite.original.executionEnabled).toBe(true);
+    });
+
+    it("rejects camera changes made while replacement tasks preload", async () => {
+        const { scene, startup } = fakeScene(true);
+        let release!: () => void;
+        lite.geometry._preload.mockImplementationOnce(() => new Promise<void>((resolve) => (release = resolve)));
+        const pipeline = new SSRRenderingPipeline("ssr", scene);
+        const initialization = startup[0]!();
+        await Promise.resolve();
+        pipeline.removeCamera(pipeline.cameras[0]!);
+        pipeline.addCamera({} as Camera);
+        release();
+
+        await expect(initialization).rejects.toThrow(/camera attachment changed/);
+    });
+
     it("falls back to the original producer while disabled, detached, inactive, or fogged", async () => {
         const { scene, startup, flush } = fakeScene();
         const pipeline = new SSRRenderingPipeline("ssr", scene);
@@ -234,6 +337,21 @@ describe("SSRRenderingPipeline", () => {
 
         scene.fogMode = 0;
         flush();
+        expect(lite.original.executionEnabled).toBe(false);
+    });
+
+    it("keeps ordinary rendering for backgrounds the native SSR present would transform", async () => {
+        const { scene, startup, flush } = fakeScene();
+        const pipeline = new SSRRenderingPipeline("ssr", scene);
+        await startup[0]!();
+
+        scene._lite.clearColor = { r: 0.2, g: 0.3, b: 0.4, a: 1 };
+        flush();
+        expect(lite.original.executionEnabled).toBe(true);
+
+        scene._lite.clearColor = { r: 0, g: 0, b: 0, a: 1 };
+        pipeline.isEnabled = false;
+        pipeline.isEnabled = true;
         expect(lite.original.executionEnabled).toBe(false);
     });
 
