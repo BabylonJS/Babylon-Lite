@@ -35,6 +35,11 @@ class FakeNode {
         this.insertBefore(child, null);
     }
     insertBefore(child: FakeNode, ref: FakeNode | null): void {
+        if (ref !== null && ref.parentNode !== this) {
+            const error = new Error("The node before which the new node is to be inserted is not a child of this node.");
+            error.name = "NotFoundError";
+            throw error;
+        }
         child.parentNode?.removeChild(child);
         const index = ref === null ? this.children.length : this.children.indexOf(ref);
         this.children.splice(index, 0, child);
@@ -219,6 +224,31 @@ describe("lite-gl: HTML-in-Canvas hosting", () => {
         createHtmlInCanvasTexture(first.engine, el);
         expect(() => createHtmlInCanvasTexture(second.engine, el)).toThrow(/another canvas/);
         expect(second.canvas.getAttribute("content")).toBeNull();
+        expect(second.engine._textures.size).toBe(0);
+        expect(second.canvas.__listeners.some((l) => l.type === "paint")).toBe(false);
+
+        const atlas = createHtmlInCanvasAtlas(second.engine, 16, 16);
+        expect(() => setHtmlInCanvasAtlasElement(atlas, el, 0, 0)).toThrow(/another canvas/);
+        expect(atlas.regions).toEqual([]);
+    });
+
+    it("restores adjacent hosted siblings in their original order, whatever the release order", () => {
+        for (const releaseFirst of ["a", "b"] as const) {
+            const { engine } = setup();
+            const parent = new FakeNode("parent");
+            const a = element("a", parent);
+            const b = element("b", parent);
+            const c = new FakeNode("c");
+            parent.appendChild(c);
+            const atlas = createHtmlInCanvasAtlas(engine, 64, 64);
+            setHtmlInCanvasAtlasElement(atlas, a, 0, 0);
+            setHtmlInCanvasAtlasElement(atlas, b, 16, 0);
+            expect(parent.children).toEqual([c]);
+
+            removeHtmlInCanvasAtlasElement(atlas, releaseFirst === "a" ? a : b);
+            disposeHtmlInCanvasTexture(atlas);
+            expect(parent.children).toEqual([a, b, c]);
+        }
     });
 });
 
@@ -419,10 +449,32 @@ describe("lite-gl: HTML-in-Canvas atlas", () => {
         const h = setup();
         const atlas = createHtmlInCanvasAtlas(h.engine, 16, 16);
         expect(() => setHtmlInCanvasAtlasElement(atlas, element(), 8, 8, { width: 16, height: 8 })).toThrow(RangeError);
+        expect(atlas.regions).toEqual([]);
+        await whenHtmlInCanvasTextureReady(atlas);
         const el = element();
         setHtmlInCanvasAtlasElement(atlas, el, 12, 0);
         h.paint();
         expect((await rejection(whenHtmlInCanvasTextureReady(atlas, el))).code).toBe("out-of-bounds");
+
+        // A retry must not upload out of range.
+        requestHtmlInCanvasTextureUpdate(atlas, el);
+        h.paint([el]);
+        expect((await rejection(whenHtmlInCanvasTextureReady(atlas, el))).code).toBe("out-of-bounds");
+        expect(h.uploads()).toEqual([]);
+    });
+
+    it("clears a previous failure when a region is moved", async () => {
+        const h = setup();
+        const atlas = createHtmlInCanvasAtlas(h.engine, 16, 16, { autoUpdate: false });
+        const el = element();
+        setHtmlInCanvasAtlasElement(atlas, el, 12, 0);
+        h.paint();
+        expect((await rejection(whenHtmlInCanvasTextureReady(atlas, el))).code).toBe("out-of-bounds");
+
+        setHtmlInCanvasAtlasElement(atlas, el, 0, 0);
+        h.paint();
+        await whenHtmlInCanvasTextureReady(atlas, el);
+        expect(h.uploads().map((args) => args.slice(2, 4))).toEqual([[0, 0]]);
     });
 
     it("passes source rects and regenerates mipmaps", async () => {

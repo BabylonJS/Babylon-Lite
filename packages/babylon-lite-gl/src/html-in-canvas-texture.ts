@@ -247,7 +247,12 @@ export function createHtmlInCanvasTexture(engine: GLEngineContext, source: HTMLE
     const o = options ?? {};
     const tex = createTexture(engine, o.width && o.height ? o.width : 0, o.width && o.height ? o.height : 0, o);
     tex._single = true;
-    setHtmlInCanvasAtlasElement(tex, source, 0, 0, o);
+    try {
+        setHtmlInCanvasAtlasElement(tex, source, 0, 0, o);
+    } catch (error) {
+        disposeHtmlInCanvasTexture(tex);
+        throw error;
+    }
     return tex;
 }
 
@@ -290,7 +295,12 @@ export function setHtmlInCanvasAtlasElement(
         throw new Error("lite-gl: the HTML-in-Canvas texture is disposed");
     }
     const o = options ?? {};
+    const sized = !!(o.width && o.height);
+    if (sized && !atlas._single && (x < 0 || y < 0 || x + o.width! > atlas.width || y + o.height! > atlas.height)) {
+        throw new RangeError("lite-gl: HTML-in-Canvas region does not fit in the atlas");
+    }
     let region = findRegion(atlas, source);
+    const added = region === undefined;
     if (region === undefined) {
         region = {
             source,
@@ -312,11 +322,6 @@ export function setHtmlInCanvasAtlasElement(
             _error: null,
             _wait: null,
         };
-        atlas._regions.push(region);
-    }
-    const sized = !!(o.width && o.height);
-    if (sized && !atlas._single && (x < 0 || y < 0 || x + o.width! > atlas.width || y + o.height! > atlas.height)) {
-        throw new RangeError("lite-gl: HTML-in-Canvas region does not fit in the atlas");
     }
     region.x = x;
     region.y = y;
@@ -327,7 +332,12 @@ export function setHtmlInCanvasAtlasElement(
     if (sized) {
         placeRegion(atlas, region);
     }
+    // Register a new region only once scheduling succeeded: hosting throws for an
+    // element owned by another canvas, and such a region could never upload.
     requestUpload(atlas, region, false);
+    if (added) {
+        atlas._regions.push(region);
+    }
     return region;
 }
 
@@ -362,8 +372,6 @@ export function requestHtmlInCanvasTextureUpdate(tex: GLHtmlInCanvasTexture, sou
     }
     for (const region of tex._regions) {
         if (source === undefined || region.source === source) {
-            region._error = null;
-            region._attempts = 0;
             requestUpload(tex, region, false);
         }
     }
@@ -523,8 +531,13 @@ function isElement(source: HTMLElement | GLElementImage): source is HTMLElement 
 }
 
 /** Schedule `region`'s upload: snapshots now, live elements on the next paint.
- *  `replay` re-uploads a retained `captureOnce` snapshot instead of re-capturing. */
+ *  `replay` re-uploads a retained `captureOnce` snapshot instead of re-capturing;
+ *  otherwise (a placement or an explicit request) any previous failure is cleared. */
 function requestUpload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion, replay: boolean): void {
+    if (!replay) {
+        region._error = null;
+        region._attempts = 0;
+    }
     const engine = tex._engine;
     if (engine._isLost || engine._disposed) {
         // `_onRestored` re-requests every region.
@@ -579,11 +592,13 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
                 tex.width = region.width;
                 tex.height = region.height;
                 tex._upload(engine);
-            } else if (region.x < 0 || region.y < 0 || region.x + region.width > tex.width || region.y + region.height > tex.height) {
-                fail(region, "out-of-bounds");
-                return false;
             }
             placeRegion(tex, region);
+        }
+        // Checked on every attempt: a retry of a failed region must not issue an out-of-range upload.
+        if (region.x < 0 || region.y < 0 || region.x + region.width > tex.width || region.y + region.height > tex.height) {
+            fail(region, "out-of-bounds");
+            return false;
         }
         setUnpackState(engine, tex._invertY!, tex._premultiplyAlpha!);
         bindTextureForUpload(engine, tex.handle);
@@ -730,7 +745,13 @@ function unhostElement(host: HTMLCanvasElement, element: HTMLElement): void {
         elementRefs!.delete(element);
         if (element.parentNode === host) {
             if (ref.parent !== null) {
-                ref.parent.insertBefore(element, ref.next);
+                // The original next sibling may itself still be hosted (or moved by the page);
+                // follow the hosted siblings' own saved positions to a node that is still in place.
+                let next = ref.next;
+                while (next !== null && next.parentNode !== ref.parent) {
+                    next = elementRefs!.get(next as HTMLElement)?.next ?? null;
+                }
+                ref.parent.insertBefore(element, next);
             } else {
                 host.removeChild(element);
             }

@@ -170,7 +170,9 @@ pixels (CSS px × `canvas.width / clientWidth`, independent of
 `devicePixelRatio`). With a `sourceRect` the size is
 `ceil(rect × default.width / element.offsetWidth)`. Sizes are `max(1, ceil(…))`.
 An atlas region that does not fit rejects `"out-of-bounds"`; an explicit size
-that does not fit throws `RangeError` from `setHtmlInCanvasAtlasElement`.
+that does not fit throws `RangeError` from `setHtmlInCanvasAtlasElement` before
+any region is added or changed. Placing a region (new or moved) clears its
+previous failure and retry count.
 
 ### Hosting (ref-counted, lazily-allocated `WeakMap`s)
 
@@ -180,9 +182,14 @@ that does not fit throws `RangeError` from `setHtmlInCanvasAtlasElement`.
 - Element: the first host records `parentNode`, `nextSibling`, `inert` and
   whether `drawable` was present, then sets `drawable`, `inert = true` and
   appends the element to the canvas. The last release reinserts it before its
-  original next sibling (or removes it from the canvas), restores `inert` and
-  removes `drawable` only if it was absent. An element hosted by another canvas
-  throws before any opt-in is changed.
+  original next sibling; when that sibling is itself still hosted (or no longer
+  in the parent), it follows that sibling's own saved next sibling until it
+  finds a node still in the parent (or appends). Adjacent hosted siblings can
+  therefore be released in any order and keep their original order. Without an
+  original parent the element is removed from the canvas. The release restores
+  `inert` and removes `drawable` only if it was absent. An element hosted by
+  another canvas throws before any opt-in is changed; the new region is not
+  kept, and `createHtmlInCanvasTexture` disposes its texture before rethrowing.
 
 ### Upload
 
@@ -190,6 +197,7 @@ that does not fit throws `RangeError` from `setHtmlInCanvasAtlasElement`.
 upload(tex, region):
   source = region._image ?? region.source
   if region.width == 0: resolve size (see above), place UVs
+  region outside the texture → reject "out-of-bounds" (checked on every attempt)
   setUnpackState(engine, invertY, premultiplyAlpha)     // cached pixelStorei
   bindTextureForUpload(engine, tex.handle)              // cached unit-0 bind
   gl.texElementSubImage2D(TEXTURE_2D, 0, region.x, region.y, source,
