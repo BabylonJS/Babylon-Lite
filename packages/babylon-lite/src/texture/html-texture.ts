@@ -293,18 +293,23 @@ export function createHtmlTexture(engine: EngineContext, element: HTMLElement, o
                 updateHtmlTexture(engine, tex);
                 tex._uploadAttempts = 0;
             } catch (error) {
-                if ((error as Error | null)?.name !== "InvalidStateError") {
-                    throw error;
-                }
                 // A newly hosted element has no paint record until a later rendering
-                // update ("No cached paint record for element"). Retry on a bounded
-                // number of paints whatever `autoUpdate` is, then reject readiness.
-                if (++tex._uploadAttempts < MAX_HTML_UPLOAD_ATTEMPTS) {
-                    tex._forceNext = true;
-                    (host as unknown as HtmlInCanvasHost).requestPaint?.();
-                } else {
-                    tex._uploadAttempts = 0;
-                    failFirstUpload(tex, error);
+                // update ("No cached paint record for element"). That failure, and any
+                // failure before the first upload, is retried on a bounded number of
+                // paints whatever `autoUpdate` is, then rejects readiness.
+                const missingRecord = (error as Error | null)?.name === "InvalidStateError";
+                if (missingRecord || tex._readyState === "pending") {
+                    if (++tex._uploadAttempts < MAX_HTML_UPLOAD_ATTEMPTS) {
+                        tex._forceNext = true;
+                        (host as unknown as HtmlInCanvasHost).requestPaint?.();
+                    } else {
+                        tex._uploadAttempts = 0;
+                        failFirstUpload(tex, error);
+                    }
+                }
+                // Other failures stay visible to the page's error handling.
+                if (!missingRecord) {
+                    throw error;
                 }
             }
         };
@@ -322,10 +327,11 @@ export function createHtmlTexture(engine: EngineContext, element: HTMLElement, o
     return tex;
 }
 
-/** Resolve when the texture's first native or SVG upload succeeds. A newly hosted
- *  element's transient "No cached paint record" failure is retried on up to 8
- *  paints (even with `autoUpdate: false`) before the promise rejects; it also
- *  rejects when no upload path exists or the texture is disposed first. */
+/** Resolve when the texture's first native or SVG upload succeeds. A failed first
+ *  native upload (such as a newly hosted element's transient "No cached paint
+ *  record") is retried on up to 8 paints, even with `autoUpdate: false`, before
+ *  the promise rejects; it also rejects when no upload path exists or the
+ *  texture is disposed first. */
 export function whenHtmlTextureReady(tex: HtmlTexture2D): Promise<void> {
     return tex._ready;
 }

@@ -360,6 +360,26 @@ describe("createHtmlTexture (native path)", () => {
         expect(host.paintRequests).toBe(8);
     });
 
+    it("rejects readiness after repeated non-retryable first-upload failures, still surfacing each error", async () => {
+        const host = makeHost({ withRequestPaint: false });
+        host.requestPaint = (): void => {
+            host.paintRequests++;
+        };
+        const engine = makeEngine(host, newCap());
+        const queue = engine._device.queue as unknown as { drawElementImageToTexture: () => void };
+        const failure = new Error("native upload failed");
+        queue.drawElementImageToTexture = (): void => {
+            throw failure;
+        };
+        const tex = createHtmlTexture(engine, makeElement(), { invertY: false, autoUpdate: false });
+        const ready = whenHtmlTextureReady(tex);
+        for (let i = 0; i < 8; i++) {
+            expect(() => host.dispatchPaint([])).toThrow(failure);
+        }
+        await expect(ready).rejects.toBe(failure);
+        expect(host.paintRequests).toBe(8);
+    });
+
     it("uses the legacy copyElementImageToTexture and layoutSubtree on Chrome 150–154", () => {
         const host = makeHost({ legacy: true });
         const cap = newCap();

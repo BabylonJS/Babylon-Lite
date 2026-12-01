@@ -113,23 +113,40 @@ dispose functions take the texture alone; it carries its engine.
 ### Usage: sprite overlays from one atlas
 
 ```ts
-const atlas = createHtmlInCanvasAtlas(engine, 1024, 1024);
-const regions = overlays.map((el, i) => setHtmlInCanvasAtlasElement(atlas, el, (i % 4) * 256, Math.floor(i / 4) * 256));
-try {
-    await whenHtmlInCanvasTextureReady(atlas);
-} catch {
-    disposeHtmlInCanvasTexture(atlas); // restores every element to its DOM position
-    return useDomOverlays();
+// `renderer` is a `createSpriteRenderer(engine, { …, epsilon: 0 })` drawing the overlays.
+let atlas: GLHtmlInCanvasTexture | null = null;
+
+/** Host the overlays in one atlas; on failure hand them back to the page. */
+async function useSpriteOverlays(): Promise<void> {
+    atlas = createHtmlInCanvasAtlas(engine, 1024, 1024);
+    overlays.forEach((el, i) => setHtmlInCanvasAtlasElement(atlas!, el, (i % 4) * 256, Math.floor(i / 4) * 256));
+    try {
+        await whenHtmlInCanvasTextureReady(atlas);
+        setSpriteRendererTexture(renderer, atlas); // sprites copy each region's uOffset / vOffset / uSize / vSize
+    } catch {
+        useDomOverlays();
+    }
 }
-const renderer = createSpriteRenderer(engine, { capacity: regions.length, texture: atlas, epsilon: 0 });
-const sprites = regions.map((r) => ({ position: { x: 0, y: 0, z: 0 }, width: 1, height: 1, angle: 0, uOffset: r.uOffset, vOffset: r.vOffset, uSize: r.uSize, vSize: r.vSize }));
-onContextLost(engine, () => {
-    useDomOverlays();
-    void whenHtmlInCanvasTextureReady(atlas).then(useSpriteOverlays);
-});
+
+/** Disposing returns every element to its original DOM position, so the page renders it again. */
+function useDomOverlays(): void {
+    if (atlas) {
+        disposeHtmlInCanvasTexture(atlas);
+        atlas = null;
+    }
+}
+
+onContextLost(engine, useDomOverlays);
+onContextRestored(engine, () => void useSpriteOverlays());
+await useSpriteOverlays();
 ```
 
-Each frame, position the sprites and set `isVisible = region.isReady`.
+Each frame, position the sprites and set `isVisible = region.isReady`. While
+an atlas is alive its live elements stay hosted (inert, not drawn by the page)
+even during a context loss; the atlas restores its pixels automatically on
+`webglcontextrestored`. Keeping it alive suits fallbacks that use separate DOM;
+to show the hosted elements themselves while the context is lost, dispose the
+atlas on loss and create it again on restore, as above.
 
 ## Internal Architecture
 
@@ -140,8 +157,9 @@ the engine's existing context-restore replay creates its fresh handle and calls
 its `_upload`. Internal fields (all `@internal`): `_regions` (mutable alias of
 `regions`), `_host` (the DOM canvas when supported and it is an
 `HTMLCanvasElement`, else `null`), `_single`, `_autoUpdate`, `_captureOnce`,
-`_mipMaps`, the `_onPaint` / `_onLost` / `_onRestored` listeners, and the
-shared `_invertY` / `_premultiplyAlpha` upload flags.
+the `_onPaint` / `_onLost` / `_onRestored` listeners, and the shared
+`GLTexture` fields `_invertY` / `_premultiplyAlpha` (upload flags) and
+`_hasMipMaps` (set from `mipMaps`).
 
 Storage is immutable RGBA8 (`texStorage2D`, levels =
 `floor(log2(max(w, h))) + 1` with `mipMaps`, else 1). `_upload` binds through
@@ -149,6 +167,17 @@ Storage is immutable RGBA8 (`texStorage2D`, levels =
 `isReady = true` and applies the creation sampling state
 (`setBoundTextureParams`). `isReady` therefore means "storage exists"; content
 readiness is per region.
+
+Because `_hasMipMaps` is the shared `GLTexture` field, `updateTextureSamplingPreset`
+picks the mipmapped `TRILINEAR` filter for a `mipMaps` texture. Storage is
+immutable: calling `generateTextureMipMaps` on a texture created without
+`mipMaps` sets `_hasMipMaps` (uploads then regenerate) but there is only one
+level to fill, so create the texture with `mipMaps: true` instead.
+
+Sizes are validated before anything is allocated: `createHtmlInCanvasAtlas`
+and an explicit `createHtmlInCanvasTexture` size throw `RangeError` unless both
+are positive integers up to `caps.maxTextureSize`. A paint-derived size that
+exceeds the limit allocates nothing and rejects `"out-of-bounds"`.
 
 A single-element texture (`_single`) without an explicit size has no storage
 until the first paint: `getElementImageDefaultSize` throws `InvalidStateError`
@@ -169,27 +198,31 @@ Size resolution: `getElementImageDefaultSize(source)` returns canvas grid
 pixels (CSS px × `canvas.width / clientWidth`, independent of
 `devicePixelRatio`). With a `sourceRect` the size is
 `ceil(rect × default.width / element.offsetWidth)`. Sizes are `max(1, ceil(…))`.
-An atlas region that does not fit rejects `"out-of-bounds"`; an explicit size
-that does not fit throws `RangeError` from `setHtmlInCanvasAtlasElement` before
-any region is added or changed. Placing a region (new or moved) clears its
-previous failure and retry count.
+An atlas region that does not fit rejects `"out-of-bounds"`.
+`setHtmlInCanvasAtlasElement` throws `RangeError` before any region is added or
+changed unless `x` / `y` are non-negative integers and an explicit size is
+positive integers that fit. Placing a region (new or moved) clears its previous
+failure, retry count and snapshot.
 
 ### Hosting (ref-counted, lazily-allocated `WeakMap`s)
 
 - Canvas: the first hosted element saves the raw `content` attribute (null when
   absent — the reflected property reads `"fallback"` then) and sets
   `content = "drawable"`; the last release restores or removes the attribute.
-- Element: the first host records `parentNode`, `nextSibling`, `inert` and
-  whether `drawable` was present, then sets `drawable`, `inert = true` and
-  appends the element to the canvas. The last release reinserts it before its
-  original next sibling; when that sibling is itself still hosted (or no longer
-  in the parent), it follows that sibling's own saved next sibling until it
-  finds a node still in the parent (or appends). Adjacent hosted siblings can
-  therefore be released in any order and keep their original order. Without an
-  original parent the element is removed from the canvas. The release restores
-  `inert` and removes `drawable` only if it was absent. An element hosted by
-  another canvas throws before any opt-in is changed; the new region is not
-  kept, and `createHtmlInCanvasTexture` disposes its texture before rethrowing.
+- Element: the first host rejects an element that is, or contains, the
+  rendering canvas (it could never move into it), then inserts an empty comment
+  placeholder at the element's position (when it has a parent), records
+  `inert` and whether `drawable` was present, sets `drawable`, `inert = true`
+  and appends the element to the canvas. The last release replaces the
+  placeholder with the element (or removes it from the canvas when the
+  placeholder was detached), removes the placeholder, restores `inert` and
+  removes `drawable` only if it was absent. Placeholders keep each element's
+  own position, so siblings return in their original order whatever order they
+  were hosted and released in.
+- Errors: an element hosted by another canvas, or one containing the canvas,
+  throws before the DOM or any opt-in changes; the new region is not kept, and
+  `createHtmlInCanvasTexture` disposes its texture before rethrowing. The canvas
+  opt-in is taken last.
 
 ### Upload
 
@@ -203,7 +236,9 @@ upload(tex, region):
   gl.texElementSubImage2D(TEXTURE_2D, 0, region.x, region.y, source,
       { [sx, sy, swidth, sheight from sourceRect,] width: region.width, height: region.height })
   on success: attempts = 0, error = null, isReady = true,
-              captureOnce → keep captureElementImage(element), unhost; resolve waiter
+              captureOnce → keep captureElementImage(element), unhost
+                            (capture unavailable or throwing → stay hosted and tracked);
+              resolve waiter
   on InvalidStateError for a live element:
       canvas or element fails checkVisibility({ visibilityProperty: true }) → reject "not-rendered"
       else ++attempts ≥ 8 → reject "retry-exhausted"
@@ -211,7 +246,9 @@ upload(tex, region):
   any other failure → reject "upload-failed" (cause = browser error)
 ```
 
-With `mipMaps`, `generateMipmap` runs once after each batch of uploads.
+With `_hasMipMaps`, `generateMipmap` runs once after each batch of uploads: one
+paint, one `requestHtmlInCanvasTextureUpdate` call, one restore, or one
+placement (`requestUpload` reports snapshot uploads to its caller).
 
 ### Paint listener (one per texture)
 
@@ -221,7 +258,8 @@ onPaint(ev):
   engine lost → return                       // never uploads while lost
   for each hosted region:
      touched = autoUpdate && (no changedElements || some changed c: c === el || el.contains(c))
-     skip unless touched || (!error && (!isReady || force))
+     skip if error (terminal until the next placement or request)
+     skip if isReady && !force && !touched
      force = false
      if !upload(): if no error → force = pending = true
   generate mipmaps if anything uploaded
@@ -237,11 +275,13 @@ Chrome fires `paint` even for a `visibility:hidden` / `display:none` canvas
 - `ElementImage` source, or `replay` with a retained snapshot → upload now
   (snapshots upload outside `paint`); success ends, a failed snapshot replay
   falls through to a live re-capture.
-- Live element: drop any stale snapshot; no DOM host → reject `"unsupported"`;
-  host it if not hosted, `force = true`, `canvas.requestPaint()`.
+- Live element: no DOM host → reject `"unsupported"`; host it if not hosted,
+  `force = true`, `canvas.requestPaint()`.
 
 `setHtmlInCanvasAtlasElement` and `requestHtmlInCanvasTextureUpdate` schedule
-with `replay = false` (re-capture); the restore handler uses `replay = true`.
+with `replay = false`, which first clears the failure, retry count and any
+`captureOnce` snapshot — even while the context is lost — so the live element
+is captured again; the restore handler uses `replay = true`.
 
 ## State Machine / Lifecycle
 
@@ -250,13 +290,15 @@ Region readiness (`whenHtmlInCanvasTextureReady` per region):
 | Condition                     | Result                                   |
 | ----------------------------- | ---------------------------------------- |
 | texture disposed              | reject `"disposed"`                      |
+| `source` not in the texture   | reject `"disposed"`                      |
 | host-owned engine lost        | reject `"context-lost"`                  |
 | `isReady` and engine not lost | resolve                                  |
 | `_error` set                  | reject with it                           |
 | otherwise                     | pending until the next upload or failure |
 
 Without `source`, the texture call waits for every current region
-(`Promise.all`); an empty atlas resolves.
+(`Promise.all`); an empty atlas resolves. Removing a region clears its
+`isReady`.
 
 Context loss (via `onContextLost` / `onContextRestored`, registered at
 creation, removed on dispose):
@@ -264,7 +306,10 @@ creation, removed on dispose):
 1. Lost: every region `isReady = false`, attempts reset; on a host-owned
    engine every region rejects `"context-lost"` (it is never restored). A
    readiness call made while lost — even from an earlier-registered
-   `onContextLost` callback — returns a pending promise.
+   `onContextLost` callback — returns a pending promise. No `paint` runs while
+   lost, so the texture checks once per animation frame whether its engine was
+   disposed meanwhile and then releases everything (DOM restored, waiters
+   rejected `"disposed"`); the check stops on restore or disposal.
 2. Restored: the engine replays `_upload` (new handle, storage, sampling
    state). The module then re-requests every non-failed region with
    `replay = true`: snapshots (ElementImage sources, `captureOnce` captures)
@@ -276,14 +321,18 @@ creation, removed on dispose):
 `ElementImage` (closed on re-capture, removal and disposal; not kept on
 host-owned engines), restores the element's DOM state and ignores its paint
 changes. The application may hide or detach the element. A restore replays the
-snapshot; `requestHtmlInCanvasTextureUpdate` re-hosts and re-captures.
+snapshot; `requestHtmlInCanvasTextureUpdate` re-hosts and re-captures, also
+when requested during a loss. If `captureElementImage` is missing or throws,
+the element stays hosted and tracked as without `captureOnce`.
 
 Disposal: `disposeHtmlInCanvasTexture` rejects pending readiness
 (`"disposed"`), releases every region (DOM restored, snapshots closed),
 detaches the listeners and calls `disposeTexture`. It is not gated on
 `_disposed`, so it still restores the DOM after `disposeGLEngine` disposed the
 texture. If the engine is disposed under a pending upload, the next `paint`
-performs the same release. Use it instead of `disposeTexture`.
+(or, during a loss, the next animation frame) performs the same release. With
+no pending upload, hosted elements stay hosted after `disposeGLEngine` until
+`disposeHtmlInCanvasTexture` runs. Use it instead of `disposeTexture`.
 
 ## Orientation and alpha
 
@@ -305,6 +354,14 @@ performs the same release. Use it instead of `disposeTexture`.
   canvas composited over the page needs `premultipliedAlpha: true` (the
   `createGLEngine` default); otherwise semi-transparent edges show a gray
   halo. With `premultiplyAlpha: true`, draw with `GLBlendMode.PREMULTIPLIED`.
+- Both presets keep Babylon's alpha factors (`ONE, ONE`): destination alpha
+  becomes `srcA + dstA`, not source-over `srcA + dstA × (1 − srcA)`. Where
+  translucent sprites overlap on a transparent canvas, alpha over-accumulates
+  (two 50 % layers write 1.0 instead of 0.75), so the page behind shows
+  through less. Colour is unaffected, and an opaque canvas (`alpha: false`)
+  ignores it. When overlapping translucent overlays must composite exactly,
+  avoid the overlap or draw them with your own effect using `setBlendState`
+  with `srcAlpha: ONE, dstAlpha: ONE_MINUS_SRC_ALPHA`.
 
 ## Pitfalls
 
@@ -322,6 +379,12 @@ performs the same release. Use it instead of `disposeTexture`.
 - Region size is fixed once resolved; a larger element is scaled to fit. Remove
   and re-add (or re-create the texture) after a resize.
 - Removing or moving a region leaves its old pixels in the atlas.
+- **Atlas regions are not isolated by filtering.** Regions are packed edge to
+  edge with exact UVs, so a scaled sprite sampled with `LINEAR` can blend in the
+  neighbouring region's edge texels, and whole-atlas mipmaps mix neighbours at
+  coarser levels. When strict isolation matters, leave padding between regions
+  (and keep content edges extruded or transparent), use `NEAREST` without
+  mipmaps for 1:1 drawing, or use separate textures.
 - An `OffscreenCanvas` engine accepts only `GLElementImage` sources
   (`isHtmlInCanvasSupported` then reports whether snapshot uploads exist); live
   elements reject `"unsupported"`. Snapshots are caller-owned and replayed on
@@ -354,9 +417,14 @@ Babylon Lite's WebGPU `html-texture.ts` (see table above) and Babylon's
   re-upload with a fresh pending promise, host-owned `context-lost`,
   `captureOnce` snapshot replay and re-capture, atlas offsets/UVs and
   change-filtered re-upload, bounds, source rects + mipmaps, ElementImage
-  sources.
+  sources; sibling order for every hosting and release order, rejecting a
+  canvas-containing source without DOM changes, engine disposal during a loss
+  (no paint), re-capture requested during a loss, `captureOnce` without a
+  snapshot, size/position validation, terminal failures, removed-source waits,
+  shared mipmap state and one mip regeneration per snapshot batch.
 - `tests/gl/integration/html-in-canvas.spec.ts` + `lab/gl/html-in-canvas-test.html`
-  (Chrome 157+, skipped when unsupported): corner pixels and orientation drawn
+  (Chrome 157+; skipped only when an independent capability probe finds no
+  HTML-in-Canvas support, and `isHtmlInCanvasSupported` must agree with it): corner pixels and orientation drawn
   through `createSpriteRenderer`, `invertY` / `premultiplyAlpha`, `autoUpdate`,
   manual update, `WEBGL_lose_context` loss/restore, `captureOnce` replay, atlas
   with independent region updates, `visibility:hidden` rejection.

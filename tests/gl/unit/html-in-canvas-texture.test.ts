@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createGLEngine, createHostOwnedGLEngine, disposeGLEngine } from "../../../packages/babylon-lite-gl/src/context";
 import {
     createHtmlInCanvasAtlas,
@@ -12,11 +12,27 @@ import {
     type GLElementImage,
     type GLHtmlInCanvasError,
 } from "../../../packages/babylon-lite-gl/src/html-in-canvas-texture";
+import { GLSamplingMode, updateTextureSamplingPreset } from "../../../packages/babylon-lite-gl/src/texture";
 import { createMockCanvas, createMockGL, fireLost, fireRestored, type MockCanvas, type MockGL } from "./_lite-gl-mock";
 
 // A mocked WICG HTML-in-Canvas surface: a tiny DOM (parent/child order,
 // attributes, `inert`, `checkVisibility`), canvas paint events and the
 // `texElementSubImage2D` upload, whose paint-record availability tests control.
+
+// Frame callbacks are queued and run explicitly by `runFrames`.
+let frames: (() => void)[] = [];
+beforeEach(() => {
+    frames = [];
+    (globalThis as Record<string, unknown>).requestAnimationFrame = (cb: () => void) => frames.push(cb);
+});
+afterEach(() => {
+    delete (globalThis as Record<string, unknown>).requestAnimationFrame;
+});
+function runFrames(): void {
+    const pending = frames;
+    frames = [];
+    pending.forEach((cb) => cb());
+}
 
 class FakeNode {
     nodeType = 1;
@@ -26,6 +42,7 @@ class FakeNode {
     visible = true;
     offsetWidth = 10;
     attributes = new Map<string, string>();
+    ownerDocument = { createComment: () => Object.assign(new FakeNode("#comment"), { nodeType: 8 }) };
     constructor(readonly name: string) {}
     get nextSibling(): FakeNode | null {
         const siblings = this.parentNode?.children ?? [];
@@ -34,7 +51,12 @@ class FakeNode {
     appendChild(child: FakeNode): void {
         this.insertBefore(child, null);
     }
-    insertBefore(child: FakeNode, ref: FakeNode | null): void {
+    insertBefore(child: FakeNode, ref: FakeNode | null): FakeNode {
+        if (child.contains(this)) {
+            const error = new Error("The new child element contains the parent.");
+            error.name = "HierarchyRequestError";
+            throw error;
+        }
         if (ref !== null && ref.parentNode !== this) {
             const error = new Error("The node before which the new node is to be inserted is not a child of this node.");
             error.name = "NotFoundError";
@@ -44,6 +66,14 @@ class FakeNode {
         const index = ref === null ? this.children.length : this.children.indexOf(ref);
         this.children.splice(index, 0, child);
         child.parentNode = this;
+        return child;
+    }
+    replaceChild(child: FakeNode, old: FakeNode): void {
+        this.insertBefore(child, old);
+        this.removeChild(old);
+    }
+    remove(): void {
+        this.parentNode?.removeChild(this);
     }
     removeChild(child: FakeNode): void {
         this.children.splice(this.children.indexOf(child), 1);
@@ -243,12 +273,44 @@ describe("lite-gl: HTML-in-Canvas hosting", () => {
             const atlas = createHtmlInCanvasAtlas(engine, 64, 64);
             setHtmlInCanvasAtlasElement(atlas, a, 0, 0);
             setHtmlInCanvasAtlasElement(atlas, b, 16, 0);
-            expect(parent.children).toEqual([c]);
+            expect(parent.children.filter((n) => n.nodeType === 1)).toEqual([c]);
 
             removeHtmlInCanvasAtlasElement(atlas, releaseFirst === "a" ? a : b);
             disposeHtmlInCanvasTexture(atlas);
             expect(parent.children).toEqual([a, b, c]);
         }
+    });
+
+    it("restores sibling order whatever order the siblings were hosted in", () => {
+        for (const releaseFirst of ["a", "b"] as const) {
+            const { engine } = setup();
+            const parent = new FakeNode("parent");
+            const a = element("a", parent);
+            const b = element("b", parent);
+            const c = new FakeNode("c");
+            parent.appendChild(c);
+            const atlas = createHtmlInCanvasAtlas(engine, 64, 64);
+            setHtmlInCanvasAtlasElement(atlas, b, 16, 0);
+            setHtmlInCanvasAtlasElement(atlas, a, 0, 0);
+            removeHtmlInCanvasAtlasElement(atlas, releaseFirst === "a" ? a : b);
+            disposeHtmlInCanvasTexture(atlas);
+            expect(parent.children).toEqual([a, b, c]);
+        }
+    });
+
+    it("rejects an element that contains the canvas without changing the DOM", () => {
+        const { engine, canvas } = setup();
+        const container = new FakeNode("container");
+        container.appendChild(canvas);
+        const sibling = new FakeNode("sibling");
+        container.appendChild(sibling);
+        const source = container as unknown as HTMLElement;
+        expect(() => createHtmlInCanvasTexture(engine, source)).toThrow(/contains the rendering canvas/);
+        expect(container.inert).toBe(false);
+        expect(container.hasAttribute("drawable")).toBe(false);
+        expect(canvas.getAttribute("content")).toBeNull();
+        expect(container.children).toEqual([canvas, sibling]);
+        expect(engine._textures.size).toBe(0);
     });
 });
 
@@ -353,6 +415,75 @@ describe("lite-gl: HTML-in-Canvas readiness", () => {
 });
 
 describe("lite-gl: HTML-in-Canvas context loss", () => {
+    it("releases the DOM and pending readiness when the engine is disposed during a loss", async () => {
+        const h = setup();
+        const parent = new FakeNode("parent");
+        const el = element("el", parent);
+        const tex = createHtmlInCanvasTexture(h.engine, el);
+        h.paint();
+        await whenHtmlInCanvasTextureReady(tex);
+        fireLost(h.canvas);
+        const ready = whenHtmlInCanvasTextureReady(tex);
+        runFrames();
+        disposeGLEngine(h.engine);
+        runFrames();
+        expect((await rejection(ready)).code).toBe("disposed");
+        expect(parent.children).toEqual([el]);
+        expect(el.inert).toBe(false);
+        expect(h.canvas.getAttribute("content")).toBeNull();
+        expect(frames).toEqual([]);
+    });
+
+    it("stops watching for disposal once the context is restored", () => {
+        const h = setup();
+        createHtmlInCanvasTexture(h.engine, element());
+        fireLost(h.canvas);
+        fireRestored(h.canvas);
+        runFrames();
+        expect(frames).toEqual([]);
+    });
+
+    it("re-captures a captureOnce element requested during a loss instead of replaying its old snapshot", async () => {
+        const h = setup();
+        const parent = new FakeNode("parent");
+        const el = element("el", parent);
+        const tex = createHtmlInCanvasTexture(h.engine, el, { captureOnce: true });
+        h.paint();
+        await whenHtmlInCanvasTextureReady(tex);
+        fireLost(h.canvas);
+        requestHtmlInCanvasTextureUpdate(tex);
+        fireRestored(h.canvas);
+        expect((el as unknown as FakeNode).parentNode).toBe(h.canvas);
+        h.paint();
+        await whenHtmlInCanvasTextureReady(tex);
+        expect(h.uploads().map((args) => args[4])).toEqual([el, el]);
+    });
+
+    it("keeps a captureOnce element hosted when no snapshot can be captured", async () => {
+        for (const capture of ["missing", "throws"] as const) {
+            const h = setup();
+            const canvas = h.canvas as unknown as Record<string, unknown>;
+            if (capture === "missing") {
+                delete canvas.captureElementImage;
+            } else {
+                canvas.captureElementImage = () => {
+                    throw new Error("capture failed");
+                };
+            }
+            const el = element();
+            const tex = createHtmlInCanvasTexture(h.engine, el, { captureOnce: true });
+            h.paint();
+            await whenHtmlInCanvasTextureReady(tex);
+            expect(tex.regions[0]!.isReady).toBe(true);
+            expect((el as unknown as FakeNode).parentNode).toBe(h.canvas);
+            h.mock.clear();
+            fireLost(h.canvas);
+            fireRestored(h.canvas);
+            h.paint();
+            expect(h.uploads().map((args) => args[4])).toEqual([el]);
+        }
+    });
+
     it("re-creates storage and re-uploads after a restore", async () => {
         const h = setup();
         const el = element();
@@ -461,6 +592,80 @@ describe("lite-gl: HTML-in-Canvas atlas", () => {
         h.paint([el]);
         expect((await rejection(whenHtmlInCanvasTextureReady(atlas, el))).code).toBe("out-of-bounds");
         expect(h.uploads()).toEqual([]);
+    });
+
+    it("validates sizes and positions before allocating or publishing UVs", async () => {
+        const h = setup();
+        for (const [w, ht] of [
+            [-1, 16],
+            [16.5, 16],
+            [4097, 16],
+        ]) {
+            expect(() => createHtmlInCanvasAtlas(h.engine, w!, ht!)).toThrow(RangeError);
+            expect(() => createHtmlInCanvasTexture(h.engine, element(), { width: w, height: ht })).toThrow(RangeError);
+        }
+        expect(() => createHtmlInCanvasAtlas(h.engine, 0, 16)).toThrow(RangeError);
+        expect(h.mock.count("texStorage2D")).toBe(0);
+        const atlas = createHtmlInCanvasAtlas(h.engine, 16, 16);
+        expect(() => setHtmlInCanvasAtlasElement(atlas, element(), 1.5, 0)).toThrow(RangeError);
+        expect(() => setHtmlInCanvasAtlasElement(atlas, element(), -1, 0)).toThrow(RangeError);
+        expect(() => setHtmlInCanvasAtlasElement(atlas, element(), 0, 0, { width: 4.5, height: 4 })).toThrow(RangeError);
+        expect(atlas.regions).toEqual([]);
+
+        const big = element();
+        h.sizes.set(big, { width: 5000, height: 10 });
+        const single = createHtmlInCanvasTexture(h.engine, big);
+        h.mock.clear();
+        h.paint();
+        expect((await rejection(whenHtmlInCanvasTextureReady(single))).code).toBe("out-of-bounds");
+        expect(h.mock.count("texStorage2D")).toBe(0);
+        expect(single.isReady).toBe(false);
+    });
+
+    it("keeps a failure terminal on later matching paints", async () => {
+        const h = setup();
+        const atlas = createHtmlInCanvasAtlas(h.engine, 16, 16);
+        const el = element();
+        setHtmlInCanvasAtlasElement(atlas, el, 12, 0);
+        h.paint([el]);
+        const first = await rejection(whenHtmlInCanvasTextureReady(atlas, el));
+        h.paint([el]);
+        h.paint();
+        expect(await rejection(whenHtmlInCanvasTextureReady(atlas, el))).toBe(first);
+    });
+
+    it("rejects a wait for a removed source and clears its readiness", async () => {
+        const h = setup();
+        const atlas = createHtmlInCanvasAtlas(h.engine, 16, 16);
+        const el = element();
+        const region = setHtmlInCanvasAtlasElement(atlas, el, 0, 0);
+        h.paint();
+        await whenHtmlInCanvasTextureReady(atlas, el);
+        removeHtmlInCanvasAtlasElement(atlas, el);
+        expect(region.isReady).toBe(false);
+        expect((await rejection(whenHtmlInCanvasTextureReady(atlas, el))).code).toBe("disposed");
+        await whenHtmlInCanvasTextureReady(atlas);
+    });
+
+    it("shares mipmap state with the generic texture APIs and regenerates once per snapshot batch", async () => {
+        const h = setup();
+        const atlas = createHtmlInCanvasAtlas(h.engine, 32, 32, { mipMaps: true });
+        expect(atlas._hasMipMaps).toBe(true);
+        const gl = h.engine.gl;
+        h.mock.clear();
+        updateTextureSamplingPreset(atlas, GLSamplingMode.TRILINEAR);
+        expect(h.mock.log).toContainEqual({ name: "texParameteri", args: [gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR] });
+
+        const images: GLElementImage[] = [{ close: () => undefined }, { close: () => undefined }];
+        images.forEach((image, i) => setHtmlInCanvasAtlasElement(atlas, image, i * 16, 0));
+        h.mock.clear();
+        requestHtmlInCanvasTextureUpdate(atlas);
+        expect(h.mock.count("generateMipmap")).toBe(1);
+        h.mock.clear();
+        fireLost(h.canvas);
+        fireRestored(h.canvas);
+        expect(h.uploads()).toHaveLength(2);
+        expect(h.mock.count("generateMipmap")).toBe(1);
     });
 
     it("clears a previous failure when a region is moved", async () => {

@@ -86,14 +86,16 @@ export interface GLHtmlInCanvasAtlasOptions extends Pick<GLTextureOptions, "inve
      *  its element. Default true. Unready regions always retry. */
     autoUpdate?: boolean;
     /** Allocate a full mip chain and regenerate it after uploads. The default
-     *  `minFilter` then becomes `LINEAR_MIPMAP_LINEAR`. Default false. */
+     *  `minFilter` then becomes `LINEAR_MIPMAP_LINEAR`. Storage is immutable, so
+     *  a texture created without it has a single level. Default false. */
     mipMaps?: boolean;
     /** After a region's first successful upload, keep an `ElementImage`
      *  snapshot, restore the element to its original DOM position and stop
      *  tracking it. The application may then hide or detach the element without
      *  losing pixels; a context restore replays the snapshot, and
-     *  {@link requestHtmlInCanvasTextureUpdate} re-hosts and re-captures it.
-     *  Default false. */
+     *  {@link requestHtmlInCanvasTextureUpdate} re-hosts and re-captures it. When
+     *  the browser cannot capture a snapshot, the element stays hosted and
+     *  tracked as without this option. Default false. */
     captureOnce?: boolean;
 }
 
@@ -164,8 +166,6 @@ export interface GLHtmlInCanvasTexture extends GLTexture {
     _autoUpdate: boolean;
     /** @internal */
     _captureOnce: boolean;
-    /** @internal */
-    _mipMaps: boolean;
     /** @internal Attached `paint`, lost and restored listeners. */
     _onPaint: (ev: Event) => void;
     /** @internal */
@@ -197,8 +197,8 @@ const MAX_UPLOAD_ATTEMPTS = 8;
 interface HostedElement {
     count: number;
     host: HTMLCanvasElement;
-    parent: Node | null;
-    next: Node | null;
+    /** Placeholder at the original DOM position, or null for a detached element. */
+    marker: Comment | null;
     inert: boolean;
     drawable: boolean;
 }
@@ -245,7 +245,11 @@ export function isHtmlInCanvasSupported(engine: GLEngineContext): boolean {
  */
 export function createHtmlInCanvasTexture(engine: GLEngineContext, source: HTMLElement | GLElementImage, options?: GLHtmlInCanvasTextureOptions): GLHtmlInCanvasTexture {
     const o = options ?? {};
-    const tex = createTexture(engine, o.width && o.height ? o.width : 0, o.width && o.height ? o.height : 0, o);
+    const sized = !!(o.width && o.height);
+    if (sized) {
+        checkSize(engine, o.width!, o.height!);
+    }
+    const tex = createTexture(engine, sized ? o.width! : 0, sized ? o.height! : 0, o);
     tex._single = true;
     try {
         setHtmlInCanvasAtlasElement(tex, source, 0, 0, o);
@@ -265,8 +269,10 @@ export function createHtmlInCanvasTexture(engine: GLEngineContext, source: HTMLE
  * @param height - Atlas height in texels.
  * @param options - See {@link GLHtmlInCanvasAtlasOptions}.
  * @returns The atlas texture.
+ * @throws RangeError unless both sizes are positive integers up to `caps.maxTextureSize`.
  */
 export function createHtmlInCanvasAtlas(engine: GLEngineContext, width: number, height: number, options?: GLHtmlInCanvasAtlasOptions): GLHtmlInCanvasTexture {
+    checkSize(engine, width, height);
     return createTexture(engine, width, height, options ?? {});
 }
 
@@ -282,7 +288,8 @@ export function createHtmlInCanvasAtlas(engine: GLEngineContext, width: number, 
  * @param y - First texel row.
  * @param options - Explicit size and source rectangle.
  * @returns The region (also listed in `atlas.regions`).
- * @throws RangeError when an explicit size does not fit at (`x`, `y`).
+ * @throws RangeError unless `x` / `y` are non-negative integers and an explicit
+ *  size is positive integers that fit at (`x`, `y`).
  */
 export function setHtmlInCanvasAtlasElement(
     atlas: GLHtmlInCanvasTexture,
@@ -296,8 +303,10 @@ export function setHtmlInCanvasAtlasElement(
     }
     const o = options ?? {};
     const sized = !!(o.width && o.height);
-    if (sized && !atlas._single && (x < 0 || y < 0 || x + o.width! > atlas.width || y + o.height! > atlas.height)) {
-        throw new RangeError("lite-gl: HTML-in-Canvas region does not fit in the atlas");
+    const w = o.width!;
+    const h = o.height!;
+    if (!isTexels(x, 0) || !isTexels(y, 0) || (sized && (!isTexels(w, 1) || !isTexels(h, 1) || (!atlas._single && (x + w > atlas.width || y + h > atlas.height))))) {
+        throw new RangeError("lite-gl: HTML-in-Canvas region must use integer texels and fit in the atlas");
     }
     let region = findRegion(atlas, source);
     const added = region === undefined;
@@ -325,16 +334,16 @@ export function setHtmlInCanvasAtlasElement(
     }
     region.x = x;
     region.y = y;
-    region.width = sized ? o.width! : 0;
-    region.height = sized ? o.height! : 0;
+    region.width = sized ? w : 0;
+    region.height = sized ? h : 0;
     region._rect = o.sourceRect;
     region.isReady = false;
     if (sized) {
         placeRegion(atlas, region);
     }
     // Register a new region only once scheduling succeeded: hosting throws for an
-    // element owned by another canvas, and such a region could never upload.
-    requestUpload(atlas, region, false);
+    // element it cannot host, and such a region could never upload.
+    finishUploads(atlas, requestUpload(atlas, region, false));
     if (added) {
         atlas._regions.push(region);
     }
@@ -370,11 +379,13 @@ export function requestHtmlInCanvasTextureUpdate(tex: GLHtmlInCanvasTexture, sou
     if (tex._disposed) {
         return;
     }
+    let uploaded = false;
     for (const region of tex._regions) {
         if (source === undefined || region.source === source) {
-            requestUpload(tex, region, false);
+            uploaded = requestUpload(tex, region, false) || uploaded;
         }
     }
+    finishUploads(tex, uploaded);
 }
 
 /**
@@ -387,8 +398,8 @@ export function requestHtmlInCanvasTextureUpdate(tex: GLHtmlInCanvasTexture, sou
  *   once the restore re-upload completes;
  * - rejects with a {@link GLHtmlInCanvasError} when the API is unavailable,
  *   the canvas or element is not rendered, retries are exhausted, the region
- *   does not fit, the texture is disposed first, or a host-owned engine loses
- *   its context.
+ *   does not fit, the texture (or its engine) is disposed first, `source` is
+ *   not in the texture, or a host-owned engine loses its context.
  *
  * @param tex - The texture or atlas.
  * @param source - Wait for this element or snapshot only.
@@ -396,8 +407,8 @@ export function requestHtmlInCanvasTextureUpdate(tex: GLHtmlInCanvasTexture, sou
  */
 export function whenHtmlInCanvasTextureReady(tex: GLHtmlInCanvasTexture, source?: HTMLElement | GLElementImage): Promise<void> {
     const regions = source === undefined ? tex._regions : tex._regions.filter((region) => region.source === source);
-    if (tex._disposed || regions.length === 0) {
-        return tex._disposed ? Promise.reject(htmlInCanvasError("disposed")) : Promise.resolve();
+    if (tex._disposed || (source !== undefined && regions.length === 0)) {
+        return Promise.reject(htmlInCanvasError("disposed"));
     }
     return Promise.all(regions.map(regionReady)).then(() => undefined);
 }
@@ -452,7 +463,7 @@ function createTexture(engine: GLEngineContext, width: number, height: number, o
         _single: false,
         _autoUpdate: o.autoUpdate ?? true,
         _captureOnce: o.captureOnce ?? false,
-        _mipMaps: mipMaps,
+        _hasMipMaps: mipMaps,
         // Context-restore replay: immutable storage on the fresh handle, plus
         // the creation sampling state. Pixels come back through `_onRestored`.
         _upload: (target) => {
@@ -481,8 +492,8 @@ function createTexture(engine: GLEngineContext, width: number, height: number, o
                 if (!region._hosted) {
                     continue;
                 }
-                const touched = tex._autoUpdate && (!changed || changed.some((c) => c === element || element.contains(c)));
-                if (!touched && (region._error !== null || (region.isReady && !region._force))) {
+                // A failure stays terminal until the region is placed or requested again.
+                if (region._error !== null || (region.isReady && !region._force && !(tex._autoUpdate && (!changed || changed.some((c) => c === element || element.contains(c)))))) {
                     continue;
                 }
                 region._force = false;
@@ -505,13 +516,25 @@ function createTexture(engine: GLEngineContext, width: number, height: number, o
                     fail(region, "context-lost");
                 }
             }
+            // No paint runs while the context is lost, so watch for the engine
+            // being disposed meanwhile and release the DOM and waiters then.
+            const watch = (): void => {
+                if (tex._disposed) {
+                    releaseTexture(tex);
+                } else if (engine._isLost) {
+                    requestAnimationFrame(watch);
+                }
+            };
+            requestAnimationFrame(watch);
         },
         _onRestored: () => {
+            let uploaded = false;
             for (const region of regions) {
                 if (region._error === null) {
-                    requestUpload(tex, region, true);
+                    uploaded = requestUpload(tex, region, true) || uploaded;
                 }
             }
+            finishUploads(tex, uploaded);
         },
     };
     tex._upload(engine);
@@ -531,40 +554,42 @@ function isElement(source: HTMLElement | GLElementImage): source is HTMLElement 
 }
 
 /** Schedule `region`'s upload: snapshots now, live elements on the next paint.
- *  `replay` re-uploads a retained `captureOnce` snapshot instead of re-capturing;
- *  otherwise (a placement or an explicit request) any previous failure is cleared. */
-function requestUpload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion, replay: boolean): void {
+ *  `replay` re-uploads a retained `captureOnce` snapshot; otherwise (a placement
+ *  or an explicit request) the previous failure and snapshot are dropped, even
+ *  while the context is lost, so the live element is captured again.
+ *  Returns true when a snapshot uploaded now (the caller regenerates mipmaps). */
+function requestUpload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion, replay: boolean): boolean {
     if (!replay) {
         region._error = null;
         region._attempts = 0;
+        region._image?.close();
+        region._image = null;
     }
     const engine = tex._engine;
     if (engine._isLost || engine._disposed) {
         // `_onRestored` re-requests every region.
-        return;
+        return false;
     }
-    const image = region._image;
-    if ((replay && image !== null) || !isElement(region.source)) {
+    if (region._image !== null || !isElement(region.source)) {
         // Snapshots upload outside paint events.
         if (!isHtmlInCanvasSupported(engine)) {
             fail(region, "unsupported");
-            return;
+            return false;
         }
         if (upload(tex, region)) {
-            finishUploads(tex, true);
-            return;
+            return true;
         }
-        if (image === null) {
-            return;
+        if (region._image === null) {
+            return false;
         }
+        // A failed snapshot replay falls back to a live re-capture.
+        region._image.close();
+        region._image = null;
     }
-    // Re-capture the live element; a stale snapshot is dropped.
-    image?.close();
-    region._image = null;
     const host = tex._host;
     if (host === null) {
         fail(region, "unsupported");
-        return;
+        return false;
     }
     if (!region._hosted) {
         hostElement(host, region.source as HTMLElement);
@@ -572,6 +597,7 @@ function requestUpload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion,
     }
     region._force = true;
     host.requestPaint!();
+    return false;
 }
 
 /** Upload one region, resolving its default size first. Returns true on success. */
@@ -588,7 +614,9 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
             const scale = rect && isElement(element) ? size.width / (element.offsetWidth || size.width) : 1;
             region.width = Math.max(1, Math.ceil(rect ? rect.width * scale : size.width));
             region.height = Math.max(1, Math.ceil(rect ? rect.height * scale : size.height));
-            if (tex._single && tex.width === 0) {
+            // An oversized element allocates nothing and fails the bounds check below.
+            const max = engine.caps.maxTextureSize;
+            if (tex._single && tex.width === 0 && region.width <= max && region.height <= max) {
                 tex.width = region.width;
                 tex.height = region.height;
                 tex._upload(engine);
@@ -627,10 +655,15 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
     region.isReady = true;
     if (tex._captureOnce && region._hosted) {
         // Keep the pixels recoverable, then hand the element back to the page.
-        region._image?.close();
-        region._image = engine._noRestore ? null : tex._host!.captureElementImage!(region.source as HTMLElement);
-        unhostElement(tex._host!, region.source as HTMLElement);
-        region._hosted = false;
+        // Without a snapshot (no `captureElementImage`, or it throws) the element
+        // stays hosted and tracked, so it can still be re-captured.
+        try {
+            region._image = engine._noRestore ? null : tex._host!.captureElementImage!(region.source as HTMLElement);
+            unhostElement(tex._host!, region.source as HTMLElement);
+            region._hosted = false;
+        } catch {
+            region._image = null;
+        }
     }
     region._wait?.resolve();
     region._wait = null;
@@ -638,7 +671,7 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
 }
 
 function finishUploads(tex: GLHtmlInCanvasTexture, uploaded: boolean): void {
-    if (uploaded && tex._mipMaps) {
+    if (uploaded && tex._hasMipMaps) {
         bindTextureForUpload(tex._engine, tex.handle);
         tex._engine.gl.generateMipmap(tex._engine.gl.TEXTURE_2D);
     }
@@ -705,6 +738,7 @@ function releaseTexture(tex: GLHtmlInCanvasTexture): void {
 function releaseRegion(region: GLHtmlInCanvasRegion): void {
     const tex = region._tex;
     fail(region, "disposed");
+    region.isReady = false;
     if (region._hosted) {
         unhostElement(tex._host!, region.source as HTMLElement);
         region._hosted = false;
@@ -716,9 +750,29 @@ function releaseRegion(region: GLHtmlInCanvasRegion): void {
 function hostElement(host: HTMLCanvasElement & HicCanvas, element: HTMLElement): void {
     const elements = (elementRefs ??= new WeakMap());
     let ref = elements.get(element);
-    if (ref !== undefined && ref.host !== host) {
+    if (ref === undefined) {
+        // Reject before changing anything: an element containing the canvas cannot move into it.
+        if (element.contains(host)) {
+            throw new Error("lite-gl: an element that contains the rendering canvas cannot be hosted");
+        }
+        // A placeholder keeps the original position, whatever order siblings are hosted and released in.
+        const parent = element.parentNode;
+        ref = {
+            count: 0,
+            host,
+            marker: parent && parent.insertBefore(element.ownerDocument.createComment(""), element),
+            inert: element.inert,
+            drawable: element.hasAttribute("drawable"),
+        };
+        elements.set(element, ref);
+        element.setAttribute("drawable", "");
+        element.inert = true;
+        host.appendChild(element);
+    } else if (ref.host !== host) {
         throw new Error("lite-gl: the element is already hosted by another canvas");
     }
+    ref.count++;
+
     const hosts = (hostRefs ??= new WeakMap());
     let hostRef = hosts.get(host);
     if (hostRef === undefined) {
@@ -728,34 +782,21 @@ function hostElement(host: HTMLCanvasElement & HicCanvas, element: HTMLElement):
         host.content = "drawable";
     }
     hostRef.count++;
-
-    if (ref === undefined) {
-        ref = { count: 0, host, parent: element.parentNode, next: element.nextSibling, inert: element.inert, drawable: element.hasAttribute("drawable") };
-        elements.set(element, ref);
-        element.setAttribute("drawable", "");
-        element.inert = true;
-        host.appendChild(element);
-    }
-    ref.count++;
 }
 
 function unhostElement(host: HTMLCanvasElement, element: HTMLElement): void {
     const ref = elementRefs?.get(element);
     if (ref !== undefined && --ref.count === 0) {
         elementRefs!.delete(element);
+        const marker = ref.marker;
         if (element.parentNode === host) {
-            if (ref.parent !== null) {
-                // The original next sibling may itself still be hosted (or moved by the page);
-                // follow the hosted siblings' own saved positions to a node that is still in place.
-                let next = ref.next;
-                while (next !== null && next.parentNode !== ref.parent) {
-                    next = elementRefs!.get(next as HTMLElement)?.next ?? null;
-                }
-                ref.parent.insertBefore(element, next);
+            if (marker?.parentNode) {
+                marker.parentNode.replaceChild(element, marker);
             } else {
                 host.removeChild(element);
             }
         }
+        marker?.remove();
         element.inert = ref.inert;
         if (!ref.drawable) {
             element.removeAttribute("drawable");
@@ -770,4 +811,16 @@ function unhostElement(host: HTMLCanvasElement, element: HTMLElement): void {
             host.setAttribute("content", hostRef.content);
         }
     }
+}
+
+/** Throws unless both sizes are texel counts the device can allocate. */
+function checkSize(engine: GLEngineContext, width: number, height: number): void {
+    const max = engine.caps.maxTextureSize;
+    if (!isTexels(width, 1) || !isTexels(height, 1) || width > max || height > max) {
+        throw new RangeError("lite-gl: HTML-in-Canvas texture size must be a positive integer up to caps.maxTextureSize");
+    }
+}
+
+function isTexels(value: number, min: number): boolean {
+    return Number.isInteger(value) && value >= min;
 }

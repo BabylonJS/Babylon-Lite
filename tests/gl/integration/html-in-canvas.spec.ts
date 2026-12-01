@@ -10,6 +10,7 @@ interface Corners {
 }
 interface Hic {
     supported: boolean;
+    probe: boolean;
     single(options?: { invertY?: boolean; premultiplyAlpha?: boolean; autoUpdate?: boolean; alpha?: boolean }): Promise<Corners>;
     captureOnce(): Promise<{ released: boolean }>;
     read(name?: string): Corners;
@@ -33,8 +34,12 @@ const YELLOW: Rgba = [255, 255, 0, 255];
 async function open(page: Page): Promise<void> {
     await page.goto("/gl/html-in-canvas-test.html");
     await expect(page.locator("#renderCanvas")).toHaveAttribute("data-result", "loaded");
-    const supported = await page.evaluate(() => (window as unknown as { hic: Hic }).hic.supported);
-    test.skip(!supported, "HTML-in-Canvas (texElementSubImage2D) is unavailable in this browser");
+    const { supported, probe } = await page.evaluate(() => {
+        const { supported, probe } = (window as unknown as { hic: Hic }).hic;
+        return { supported, probe };
+    });
+    test.skip(!probe, "HTML-in-Canvas (texElementSubImage2D) is unavailable in this browser");
+    expect(supported, "isHtmlInCanvasSupported disagrees with the browser capability probe").toBe(true);
 }
 
 function hic<T>(page: Page, fn: (api: Hic, arg: unknown) => T | Promise<T>, arg?: unknown): Promise<T> {

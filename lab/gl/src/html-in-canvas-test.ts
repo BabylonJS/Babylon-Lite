@@ -36,6 +36,11 @@ const canvas = document.getElementById("renderCanvas") as HTMLCanvasElement;
 const result = document.getElementById("result") as HTMLParagraphElement;
 const engine = createGLEngine(canvas);
 const supported = isHtmlInCanvasSupported(engine);
+// Independent of the production detector, so a detector regression fails the tests instead of skipping them.
+const probe =
+    typeof (WebGL2RenderingContext.prototype as unknown as Record<string, unknown>).texElementSubImage2D === "function" &&
+    typeof (HTMLCanvasElement.prototype as unknown as Record<string, unknown>).requestPaint === "function" &&
+    typeof (HTMLCanvasElement.prototype as unknown as Record<string, unknown>).getElementImageDefaultSize === "function";
 const renderer = createSpriteRenderer(engine, { capacity: 1, texture: createRawTexture(engine, null, 1, 1), epsilon: 0, blendMode: GLBlendMode.DISABLE });
 
 /** Wait until the sprite effect is linked (at load and after a context restore). */
@@ -128,6 +133,7 @@ const elements: Record<string, HTMLElement> = {};
 
 const api = {
     supported,
+    probe,
     async single(options: { invertY?: boolean; premultiplyAlpha?: boolean; autoUpdate?: boolean; captureOnce?: boolean; alpha?: boolean } = {}) {
         const el = quadrants(options.alpha ? (["rgba(255, 0, 0, 0.5)", ...quad.slice(1)] as typeof quad) : quad);
         const tex = createHtmlInCanvasTexture(engine, el, options);
