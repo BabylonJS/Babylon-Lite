@@ -14,6 +14,7 @@ interface TaskTimingRecord {
     readonly name: string;
     readonly beginQueryIndex: number;
     readonly endQueryIndex: number;
+    readonly scope?: true;
 }
 
 interface PendingTaskTimingReadback {
@@ -22,6 +23,7 @@ interface PendingTaskTimingReadback {
     readonly frameIndex: number;
     readonly records: readonly TaskTimingRecord[];
     readonly droppedTaskCount: number;
+    readonly droppedScopeCount: number;
     readonly publish: (snapshot: RenderTaskGpuTimings) => void;
 }
 
@@ -48,6 +50,14 @@ interface ActiveTaskTiming {
     dropped: boolean;
 }
 
+interface ActiveScopeTiming {
+    readonly name: string;
+    readonly index: number;
+    beginQueryIndex: number;
+    endQueryIndex: number;
+    dropped: boolean;
+}
+
 interface PatchedEncoderMethods {
     readonly encoder: GPUCommandEncoder;
     readonly beginRenderPass: PropertyDescriptor | undefined;
@@ -69,11 +79,15 @@ export interface GpuTaskTimer {
     currentEncoder: GPUCommandEncoder | null;
     patchedEncoderMethods: PatchedEncoderMethods | null;
     activeTaskTiming: ActiveTaskTiming | null;
+    activeScopeTiming: ActiveScopeTiming | null;
     nextQueryIndex: number;
     nextTaskIndex: number;
+    nextScopeIndex: number;
+    scopeQueryCount: number;
     frameIndex: number;
     lastPublishedFrameIndex: number;
     droppedTaskCount: number;
+    droppedScopeCount: number;
     inFlight: number;
     skipFrame: boolean;
     disposed: boolean;
@@ -84,7 +98,7 @@ export function createGpuTaskTimer(device: GPUDevice): GpuTaskTimer | null {
     if (!device.features.has("timestamp-query")) {
         return null;
     }
-    const queryCount = INITIAL_TASK_CAPACITY * 2;
+    const queryCount = INITIAL_TASK_CAPACITY * 3;
     return {
         device,
         querySet: device.createQuerySet({ type: "timestamp", count: queryCount }),
@@ -102,11 +116,15 @@ export function createGpuTaskTimer(device: GPUDevice): GpuTaskTimer | null {
         currentEncoder: null,
         patchedEncoderMethods: null,
         activeTaskTiming: null,
+        activeScopeTiming: null,
         nextQueryIndex: 0,
         nextTaskIndex: 0,
+        nextScopeIndex: 0,
+        scopeQueryCount: 0,
         frameIndex: 0,
         lastPublishedFrameIndex: 0,
         droppedTaskCount: 0,
+        droppedScopeCount: 0,
         inFlight: 0,
         skipFrame: false,
         disposed: false,
@@ -125,7 +143,12 @@ export function installGpuTaskTimer(timer: GpuTaskTimer, engine: EngineContext, 
         }
     };
     const removePostSubmit = addFramePostSubmitHook(engine, "persistent", resolveTaskTiming);
+    const scopeTiming = (name: string, begin: boolean) => recordTaskScope(timer, name, begin);
+    engine._gpuTaskTimerScope = scopeTiming;
     return () => {
+        if (engine._gpuTaskTimerScope === scopeTiming) {
+            engine._gpuTaskTimerScope = undefined;
+        }
         restoreWrappedFrameGraphs(timer, removePostSubmit);
         disposeGpuTaskTimer(timer);
     };
@@ -242,15 +265,48 @@ function gpuTaskTimerExecute(timer: GpuTaskTimer, task: Task): number {
     }
 
     const timing: ActiveTaskTiming = { beginQueryIndex: -1, endQueryIndex: -1, passCount: 0, conflicted: false, dropped: false };
+    const scopeRecordStart = timer.records.length;
+    let measured = false;
     timer.activeTaskTiming = timing;
     try {
         const drawCalls = executeTask(task);
         if (timing.passCount > 0 && !timing.conflicted && !timing.dropped) {
             timer.records.push({ index: taskIndex, name: task.name, beginQueryIndex: timing.beginQueryIndex, endQueryIndex: timing.endQueryIndex });
+            measured = true;
         }
         return drawCalls;
     } finally {
+        if (!measured) {
+            if (timing.dropped) {
+                timer.droppedScopeCount += timer.records.length - scopeRecordStart;
+            }
+            timer.records.length = scopeRecordStart;
+        }
+        timer.activeScopeTiming = null;
         timer.activeTaskTiming = null;
+    }
+}
+
+function recordTaskScope(timer: GpuTaskTimer, name: string, begin: boolean): void {
+    if (!timer.activeTaskTiming) {
+        return;
+    }
+    const scope = timer.activeScopeTiming;
+    if (begin) {
+        if (scope) {
+            throw new Error("GPU timing scopes must not overlap.");
+        }
+        timer.activeScopeTiming = { index: timer.nextScopeIndex++, name, beginQueryIndex: -1, endQueryIndex: -1, dropped: false };
+    } else if (scope) {
+        if (scope.name !== name) {
+            throw new Error("GPU timing scope end does not match its beginning.");
+        }
+        timer.activeScopeTiming = null;
+        if (scope.dropped) {
+            timer.droppedScopeCount++;
+        } else if (scope.beginQueryIndex >= 0) {
+            timer.records.push({ index: scope.index, name: scope.name, beginQueryIndex: scope.beginQueryIndex, endQueryIndex: scope.endQueryIndex, scope: true });
+        }
     }
 }
 
@@ -272,7 +328,10 @@ function beginTaskTimingFrame(timer: GpuTaskTimer, encoder: GPUCommandEncoder): 
     timer.records.length = 0;
     timer.nextQueryIndex = 0;
     timer.nextTaskIndex = 0;
+    timer.nextScopeIndex = 0;
+    timer.scopeQueryCount = 0;
     timer.droppedTaskCount = 0;
+    timer.droppedScopeCount = 0;
     timer.skipFrame = timer.inFlight > MAX_IN_FLIGHT_READBACKS;
 }
 
@@ -293,7 +352,14 @@ function patchTimingEncoder(timer: GpuTaskTimer, encoder: GPUCommandEncoder): Pa
 
 function withTaskTimestamps<T extends GPURenderPassDescriptor | GPUComputePassDescriptor | undefined>(timer: GpuTaskTimer, descriptor: T): T {
     const timing = timer.activeTaskTiming;
-    if (!timing || timing.conflicted || timing.dropped) {
+    if (!timing || timing.conflicted) {
+        return descriptor;
+    }
+    const scope = timer.activeScopeTiming;
+    if (timing.dropped) {
+        if (scope) {
+            scope.dropped = true;
+        }
         return descriptor;
     }
     if (descriptor?.timestampWrites !== undefined) {
@@ -301,35 +367,42 @@ function withTaskTimestamps<T extends GPURenderPassDescriptor | GPUComputePassDe
         return descriptor;
     }
     const queryCapacity = timer.taskCapacity * 2;
-    if (timing.passCount === 0) {
-        if (timer.nextQueryIndex + 2 > queryCapacity) {
-            timing.dropped = true;
-            timer.droppedTaskCount++;
-            return descriptor;
-        }
-        timing.beginQueryIndex = timer.nextQueryIndex++;
-        timing.endQueryIndex = timer.nextQueryIndex++;
-        timing.passCount++;
-        return {
-            ...descriptor,
-            timestampWrites: {
-                querySet: timer.querySet,
-                beginningOfPassWriteIndex: timing.beginQueryIndex,
-                endOfPassWriteIndex: timing.endQueryIndex,
-            },
-        } as T;
-    }
-    if (timer.nextQueryIndex >= queryCapacity) {
+    const firstPass = timing.passCount === 0;
+    if (timer.nextQueryIndex + (firstPass ? 2 : 1) > queryCapacity) {
         timing.dropped = true;
         timer.droppedTaskCount++;
+        if (scope) {
+            scope.dropped = true;
+        }
         return descriptor;
+    }
+    let beginQueryIndex = -1;
+    if (firstPass) {
+        beginQueryIndex = timing.beginQueryIndex = timer.nextQueryIndex++;
     }
     timing.endQueryIndex = timer.nextQueryIndex++;
     timing.passCount++;
+    // Share task boundaries when possible; use a separate query budget for
+    // interior scope starts so scopes cannot crowd out later tasks.
+    if (scope && !scope.dropped) {
+        if (scope.beginQueryIndex < 0) {
+            if (firstPass) {
+                scope.beginQueryIndex = beginQueryIndex;
+            } else if (timer.scopeQueryCount < timer.taskCapacity) {
+                scope.beginQueryIndex = beginQueryIndex = queryCapacity + timer.scopeQueryCount++;
+            } else {
+                scope.dropped = true;
+            }
+        }
+        scope.endQueryIndex = timing.endQueryIndex;
+    }
     const timestampWrites: NonNullable<GPUComputePassDescriptor["timestampWrites"]> = {
         querySet: timer.querySet,
         endOfPassWriteIndex: timing.endQueryIndex,
     };
+    if (beginQueryIndex >= 0) {
+        timestampWrites.beginningOfPassWriteIndex = beginQueryIndex;
+    }
     return { ...descriptor, timestampWrites } as T;
 }
 
@@ -342,6 +415,7 @@ function restoreTimingEncoder(timer: GpuTaskTimer): void {
     timer.currentEncoder = null;
     timer.patchedEncoderMethods = null;
     timer.activeTaskTiming = null;
+    timer.activeScopeTiming = null;
 }
 
 function restoreEncoderMethod(encoder: GPUCommandEncoder, property: "beginRenderPass" | "beginComputePass", descriptor: PropertyDescriptor | undefined): void {
@@ -359,19 +433,22 @@ function finishTaskTimingFrame(timer: GpuTaskTimer, publish: (snapshot: RenderTa
     }
     timer.frameIndex++;
     const records = timer.records.slice();
-    const taskCount = records.length;
-    const queryCount = timer.nextQueryIndex;
+    // The scope-only range follows the task range. Gaps are safe to resolve:
+    // only query indices referenced by completed records are read back.
+    const queryCount = timer.scopeQueryCount > 0 ? timer.taskCapacity * 2 + timer.scopeQueryCount : timer.nextQueryIndex;
     const droppedTaskCount = timer.droppedTaskCount;
+    const droppedScopeCount = timer.droppedScopeCount;
     timer.records.length = 0;
-    timer.nextQueryIndex = 0;
-    timer.droppedTaskCount = 0;
+    timer.nextQueryIndex = timer.scopeQueryCount = 0;
+    timer.droppedTaskCount = timer.droppedScopeCount = 0;
     restoreTimingEncoder(timer);
     if (timer.skipFrame || timer.inFlight > MAX_IN_FLIGHT_READBACKS) {
         return;
     }
-    if (taskCount === 0) {
-        if (droppedTaskCount > 0) {
-            publishTaskTimingSnapshot(timer, publish, makeTimingSnapshot("available", true, true, timer.frameIndex, [], droppedTaskCount, 0));
+    if (records.length === 0) {
+        if (droppedTaskCount > 0 || droppedScopeCount > 0) {
+            const snapshot = makeTimingSnapshot("available", true, true, timer.frameIndex, [], droppedTaskCount, 0);
+            publishTaskTimingSnapshot(timer, publish, withScopes(snapshot, [], droppedScopeCount));
         }
         return;
     }
@@ -390,13 +467,14 @@ function finishTaskTimingFrame(timer: GpuTaskTimer, publish: (snapshot: RenderTa
         frameIndex: timer.frameIndex,
         records,
         droppedTaskCount,
+        droppedScopeCount,
         publish,
     });
 }
 
 function createReadbackBuffer(timer: GpuTaskTimer): GPUBuffer {
     return timer.device.createBuffer({
-        size: timer.taskCapacity * 16,
+        size: timer.taskCapacity * 3 * 8,
         usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
 }
@@ -412,13 +490,20 @@ async function finishTaskTimingReadback(timer: GpuTaskTimer, pending: PendingTas
         }
         const raw = new BigUint64Array(buffer.getMappedRange(0, pending.byteLength));
         const tasks: RenderTaskGpuTiming[] = [];
+        const scopes: RenderTaskGpuTiming[] = [];
         let earliestBegin: bigint | null = null;
         let latestEnd: bigint | null = null;
         for (const record of pending.records) {
             const begin = raw[record.beginQueryIndex]!;
             const end = raw[record.endQueryIndex]!;
-            if (end >= begin) {
-                tasks.push({ index: record.index, name: record.name, durationMs: Number(end - begin) / 1e6 });
+            if (end < begin) {
+                if (record.scope) {
+                    throw new Error(`Invalid GPU timestamp interval for ${record.name}.`);
+                }
+                continue;
+            }
+            (record.scope ? scopes : tasks).push({ index: record.index, name: record.name, durationMs: Number(end - begin) / 1e6 });
+            if (!record.scope) {
                 earliestBegin = earliestBegin === null || begin < earliestBegin ? begin : earliestBegin;
                 latestEnd = latestEnd === null || end > latestEnd ? end : latestEnd;
             }
@@ -428,7 +513,8 @@ async function finishTaskTimingReadback(timer: GpuTaskTimer, pending: PendingTas
         timer.pendingReadbacks.delete(buffer);
         timer.readbackPool.push(buffer);
         timer.inFlight--;
-        publishTaskTimingSnapshot(timer, pending.publish, makeTimingSnapshot("available", true, true, pending.frameIndex, tasks, pending.droppedTaskCount, totalDurationMs));
+        const snapshot = makeTimingSnapshot("available", true, true, pending.frameIndex, tasks, pending.droppedTaskCount, totalDurationMs);
+        publishTaskTimingSnapshot(timer, pending.publish, withScopes(snapshot, scopes, pending.droppedScopeCount));
     } catch (error) {
         if (timer.disposed) {
             return;
@@ -442,6 +528,10 @@ async function finishTaskTimingReadback(timer: GpuTaskTimer, pending: PendingTas
             makeTimingSnapshot("error", true, true, pending.frameIndex, [], pending.droppedTaskCount, 0, readbackErrorMessage(error))
         );
     }
+}
+
+function withScopes(snapshot: RenderTaskGpuTimings, scopes: RenderTaskGpuTiming[], droppedScopeCount: number): RenderTaskGpuTimings {
+    return droppedScopeCount ? { ...snapshot, scopes, droppedScopeCount } : scopes.length ? { ...snapshot, scopes } : snapshot;
 }
 
 function publishTaskTimingSnapshot(timer: GpuTaskTimer, publish: (snapshot: RenderTaskGpuTimings) => void, snapshot: RenderTaskGpuTimings): void {

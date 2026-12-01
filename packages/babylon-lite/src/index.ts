@@ -64,6 +64,7 @@ export {
     registerSceneWithShadowSupport,
     unregisterScene,
 } from "./scene/scene.js";
+export { whenSceneBuildsComplete } from "./scene/scene-builds-complete.js";
 // Opt-in scene overlays: composite a scene onto an explicit base scene on the same surface.
 export { createOverlayScene } from "./scene/overlay-scene.js";
 export type { OverlaySceneOptions } from "./scene/overlay-scene.js";
@@ -115,7 +116,7 @@ export { addPassDependencies } from "./frame-graph/pass.js";
 export type { RenderPass } from "./frame-graph/render-pass.js";
 export type { RenderTask, RenderTaskConfig } from "./frame-graph/render-task.js";
 export { createRenderTask, addMeshToTask, addMeshesToTask, removeMeshFromTask, removeMeshesFromTask } from "./frame-graph/render-task.js";
-export type { DepthPyramid, DepthPyramidOptions, DepthPyramidReduce, DepthPyramidTaskOptions } from "./frame-graph/depth-pyramid.js";
+export type { DepthPyramid, DepthPyramidOptions, DepthPyramidReduce, DepthPyramidRenderTargetTaskOptions, DepthPyramidTaskOptions } from "./frame-graph/depth-pyramid.js";
 export { createDepthPyramid, createDepthPyramidTask } from "./frame-graph/depth-pyramid.js";
 export { createImageProcessingTask } from "./frame-graph/image-processing-task.js";
 export type { ImageProcessingSource, ImageProcessingTaskConfig } from "./frame-graph/image-processing-task.js";
@@ -130,6 +131,8 @@ export { createClearTextureTask } from "./frame-graph/clear-texture-task.js";
 export type { ClearTextureTask, ClearTextureTaskConfig } from "./frame-graph/clear-texture-task.js";
 export { createGenerateMipMapsTask } from "./frame-graph/generate-mipmaps-task.js";
 export type { GenerateMipMapsTask, GenerateMipMapsTaskConfig } from "./frame-graph/generate-mipmaps-task.js";
+export { tentMipmapFilter } from "./texture/tent-mipmaps.js";
+export type { MipmapFilter } from "./texture/tent-mipmaps.js";
 export { createDepthResolveTask } from "./frame-graph/depth-resolve-task.js";
 export type { DepthResolveTaskConfig } from "./frame-graph/depth-resolve-task.js";
 export { createGeometryRendererTask } from "./frame-graph/geometry-renderer-task.js";
@@ -155,6 +158,46 @@ export { acquireTexture } from "./resource/texture-acquire.js";
 export { releaseTexture } from "./resource/texture-release.js";
 export { enableSceneTransmission, enableRenderTaskTransmission } from "./frame-graph/transmission.js";
 export type { TransmissionOptions, SceneColorGrab } from "./frame-graph/transmission.js";
+export { splitLinearSceneTasks } from "./frame-graph/linear-scene-tasks.js";
+export type { LinearSceneTasks } from "./frame-graph/linear-scene-tasks.js";
+export { createMsaaResolveTask } from "./frame-graph/msaa-resolve-task.js";
+export type { MsaaResolveTask, MsaaResolveTaskConfig } from "./frame-graph/msaa-resolve-task.js";
+export { enableVolumetricFog, disposeVolumetricFog } from "./volumetric-fog/volumetric-fog.js";
+export { enableVolumetricFogTransparency } from "./volumetric-fog/volumetric-fog-transparent.js";
+export { enableVolumetricFogSunAttenuation } from "./volumetric-fog/volumetric-fog-sun-attenuation.js";
+export { enableVolumetricFogLights } from "./volumetric-fog/volumetric-fog-lights.js";
+export { enableVolumetricFogShadowControls } from "./volumetric-fog/volumetric-fog-shadow-controls.js";
+export type { VolumetricFogShadowControls } from "./volumetric-fog/volumetric-fog-shadow-controls.js";
+export { enableVolumetricFogColorField } from "./volumetric-fog/volumetric-fog-color-field.js";
+export type { VolumetricFogColorField } from "./volumetric-fog/volumetric-fog-color-field.js";
+export { enableVolumetricFogEmissionField } from "./volumetric-fog/volumetric-fog-emission.js";
+export type { VolumetricFogEmissionField } from "./volumetric-fog/volumetric-fog-emission.js";
+export { enableVolumetricFogEnvironmentAmbient } from "./volumetric-fog/volumetric-fog-environment.js";
+export type { VolumetricFogEnvironmentAmbient } from "./volumetric-fog/volumetric-fog-environment.js";
+export type { VolumetricFogField } from "./volumetric-fog/volumetric-fog-medium.js";
+export { enableVolumetricFogFarField } from "./volumetric-fog/volumetric-fog-far-field.js";
+export { enableVolumetricFogSelfShadowing } from "./volumetric-fog/volumetric-fog-self-shadow.js";
+export { enableLinearStandardMaterials } from "./material/standard/std-linear-output.js";
+export type { VolumetricFogSelfShadowing } from "./volumetric-fog/volumetric-fog-self-shadow.js";
+export type { VolumetricFogFarField } from "./volumetric-fog/volumetric-fog-far-field.js";
+export { enableVolumetricFogClusteredLights } from "./volumetric-fog/volumetric-fog-clustered.js";
+export type { VolumetricFogClusteredLightOptions } from "./volumetric-fog/volumetric-fog-clustered.js";
+export type { VolumetricFogLight, VolumetricFogLightSource } from "./volumetric-fog/volumetric-fog-lights.js";
+export type { VolumetricFog, VolumetricFogOptions, VolumetricFogDensitySource, VolumetricFogDepthMapping } from "./volumetric-fog/volumetric-fog.js";
+export { createFogVolume } from "./volumetric-fog/fog-volume.js";
+export type {
+    FogVolume,
+    FogVolumeOptions,
+    FogVolumeShape,
+    FogVolumeBounds,
+    FogVolumeDensitySource,
+    FogVolumeBlendMode,
+    FogVolumeDensityMask,
+} from "./volumetric-fog/fog-volume.js";
+export { createFogVolumeDensityTexture, createFogVolumeNoiseData } from "./volumetric-fog/fog-volume-texture.js";
+export { enableVolumetricFogVolumes } from "./volumetric-fog/volumetric-fog-volumes.js";
+export { createVolumetricFogDustTask } from "./volumetric-fog/volumetric-fog-dust.js";
+export type { VolumetricFogDustOptions, VolumetricFogDustTask } from "./volumetric-fog/volumetric-fog-dust.js";
 export { enableRenderTaskMeshRefresh } from "./frame-graph/render-task-mesh-refresh.js";
 
 // ─── Fullscreen Effects ─────────────────────────────────────────────
@@ -206,6 +249,12 @@ export { enableSsaoMotionPruning } from "./post-process/ssao/ssao-motion-pruning
 export type { SsaoMotionPruningSettings } from "./post-process/ssao/ssao-motion-pruning.js";
 export { enableSsaoHalfResolution } from "./post-process/ssao/ssao-half-resolution.js";
 export type { SsaoHalfResolutionSettings } from "./post-process/ssao/ssao-half-resolution.js";
+export { createScreenSpaceReflectionTask } from "./post-process/screen-space-reflections.js";
+export type { ScreenSpaceReflectionEnvironment, ScreenSpaceReflectionTask, ScreenSpaceReflectionTaskConfig } from "./post-process/screen-space-reflections.js";
+export { enableScreenSpaceReflectionReducedResolution } from "./post-process/screen-space-reflections-reduced-resolution.js";
+export type { ScreenSpaceReflectionReducedResolutionSettings } from "./post-process/screen-space-reflections-reduced-resolution.js";
+export { createScreenSpaceReflectionCompositeTask, createEnvironmentSpecularTextureDescription } from "./post-process/screen-space-reflection-composite.js";
+export type { ScreenSpaceReflectionCompositeTask, ScreenSpaceReflectionCompositeTaskConfig } from "./post-process/screen-space-reflection-composite.js";
 
 // ─── Camera ──────────────────────────────────────────────────────────
 export { createArcRotateCamera } from "./camera/arc-rotate.js";
@@ -281,6 +330,8 @@ export { createDirectionalLight } from "./light/directional-light.js";
 export { createSpotLight } from "./light/spot-light.js";
 export { setLightIntensity } from "./light/set-light-intensity.js";
 export { setLightDiffuseColor } from "./light/set-light-diffuse-color.js";
+export { enableLightCookie, disableLightCookie } from "./light/light-cookie.js";
+export type { LightCookie, LightCookieLight, LightCookieOptions } from "./light/light-cookie.js";
 export type {
     ClusteredLightContainer,
     ClusteredLightContainerOptions,
@@ -792,6 +843,8 @@ export { loadHdrEnvironment } from "./loader-hdr/load-hdr.js";
 export { loadTexture2D, cloneTexture2D } from "./texture/texture-2d.js";
 export { loadCubeTexture } from "./texture/cube-texture.js";
 export type { CubeTexture } from "./texture/cube-texture.js";
+export { disposePrefilteredCubeTexture, prefilterCubeTexture } from "./texture/prefilter-cube-texture.js";
+export type { PrefilterCubeTextureOptions } from "./texture/prefilter-cube-texture.js";
 export { getTextureReadbackInfo, readTexturePixelsRGBA8 } from "./texture/texture-pixel-readback.js";
 export type { TextureReadbackInfo, TextureReadbackOptions, TextureReadbackResult } from "./texture/texture-pixel-readback.js";
 export { loadSkybox } from "./loader-skybox/load-skybox.js";
@@ -819,6 +872,7 @@ export type { LinearDepthMaterialOptions } from "./render/linear-depth-material.
 export { createEsmDirectionalShadowGenerator } from "./shadow/esm-directional-shadow-generator.js";
 export { createPcfSpotlightShadowGenerator } from "./shadow/pcf-spotlight-shadow-generator.js";
 export { createPcfDirectionalShadowGenerator } from "./shadow/pcf-directional-shadow-generator.js";
+export { enablePcfReceiverPlaneBias } from "./shadow/pcf-receiver-plane-bias.js";
 export { createCsmDirectionalShadowGenerator, getCsmReceiverTexture, onCsmReceiverUpdate } from "./shadow/csm-directional-shadow-generator.js";
 export { enableCsmStaticCache } from "./shadow/enable-csm-static-cache.js";
 export { createCsmRefitGate } from "./shadow/csm-refit-gate.js";
@@ -826,6 +880,7 @@ export { enableMorphTargetShadows } from "./shadow/enable-morph-target-shadows.j
 export { enableSkeletonShadows } from "./shadow/enable-skeleton-shadows.js";
 export { setShadowTaskCasterMeshes, setShadowCasterMaxCascade } from "./frame-graph/shadow-inputs.js";
 export { setShadowGeneratorEnabled } from "./shadow/shadow-enabled.js";
+export { isShadowGeneratorReady, whenShadowGeneratorReady } from "./shadow/shadow-ready.js";
 export { setShadowCasterMaterial } from "./material/set-shadow-caster-material.js";
 
 // ─── Animation ───────────────────────────────────────────────────────
@@ -918,7 +973,7 @@ export { lengthVec3 } from "./math/length-vec3.js";
 export { negateVec3 } from "./math/negate-vec3.js";
 export { lerpVec3 } from "./math/lerp-vec3.js";
 export { inverseLerp } from "./math/inverse-lerp.js";
-export { sampleHermiteSpline, sampleCatmullRomSpline } from "./math/curve-splines.js";
+export { sampleHermiteSpline, sampleCatmullRomSpline, sampleArcThroughThreePoints } from "./math/curve-splines.js";
 export { expDampFactor, dampScalar, lerpAngleShortest } from "./math/damp.js";
 export {
     addVec3InPlace,

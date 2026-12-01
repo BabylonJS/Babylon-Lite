@@ -34,8 +34,15 @@ export async function rebuildSceneEnvironment(engine: EngineContext, scene: Scen
         const hdr = parser.parseRGBE(buffer);
         const irradianceSH = parser.computeSHFromEquirect(hdr.data, hdr.width, hdr.height);
         const sourceCube = pipeline.equirectToCubemapGPU(engine, hdr, source.faceSize);
-        const specularCube = pipeline.prefilterCubemapGPU(engine, sourceCube, source.faceSize, Math.floor(Math.log2(source.faceSize)) + 1);
-        replacement = assembleEnvironmentTextures(specularCube, pipeline.generateBrdfLut(engine), irradianceSH, pipeline.HDR_LOD_GENERATION_SCALE, engine, sphericalHarmonics);
+        const specularCube = pipeline.prefilterHdrCubemap(engine, sourceCube);
+        replacement = assembleEnvironmentTextures(
+            specularCube,
+            pipeline.generateBrdfLut(engine),
+            irradianceSH,
+            pipeline.PREFILTER_LOD_GENERATION_SCALE,
+            engine,
+            sphericalHarmonics
+        );
     }
 
     Object.assign(current, replacement);

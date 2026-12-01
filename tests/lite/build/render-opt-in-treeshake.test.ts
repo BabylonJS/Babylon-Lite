@@ -7,7 +7,8 @@ import { BUILD_LIB_DIR, cleanupTempDirs, ensureLibBuilt, isExternalRequest, LIB_
 beforeAll(ensureLibBuilt, 300_000);
 afterAll(cleanupTempDirs);
 
-async function initialViteCode(source: string): Promise<string> {
+/** Code reachable from the entry through static imports; with `includeDynamic`, lazily imported chunks too. */
+async function initialViteCode(source: string, includeDynamic = false): Promise<string> {
     const entry = makeTempEntry(source);
     const result = await build({
         root: dirname(entry),
@@ -44,7 +45,7 @@ async function initialViteCode(source: string): Promise<string> {
         }
         visited.add(chunk.fileName);
         initialCode += chunk.code;
-        for (const imported of chunk.imports) {
+        for (const imported of includeDynamic ? [...chunk.imports, ...chunk.dynamicImports] : chunk.imports) {
             const dependency = chunks.get(imported);
             if (dependency) {
                 pending.push(dependency);
@@ -55,6 +56,53 @@ async function initialViteCode(source: string): Promise<string> {
 }
 
 describe("rendering opt-in boundaries", () => {
+    it("keeps bounded fog-volume implementation out of legacy fog and plain volume data", async () => {
+        const plain = await initialViteCode(`import { enableVolumetricFog } from ${JSON.stringify(LIB_ENTRY)}; console.log(enableVolumetricFog);`);
+        expect(plain).not.toContain("fogVolumeDensityAt");
+        expect(plain).not.toContain("projectFogVolume");
+        const data = await initialViteCode(`import { createFogVolume } from ${JSON.stringify(LIB_ENTRY)}; console.log(createFogVolume);`);
+        expect(data).not.toContain("fogVolumeDensityAt");
+        expect(data).not.toContain("fog-selected-lights");
+        const integrated = await initialViteCode(`import { enableVolumetricFogVolumes } from ${JSON.stringify(LIB_ENTRY)}; console.log(enableVolumetricFogVolumes);`);
+        expect(integrated).toContain("fogVolumeDensityAt");
+    });
+
+    it("keeps selected and clustered fog-light code isolated until explicitly imported", async () => {
+        const plain = await initialViteCode(`import { enableVolumetricFog } from ${JSON.stringify(LIB_ENTRY)}; console.log(enableVolumetricFog);`);
+        expect(plain).not.toContain("fog-selected-lights");
+        expect(plain).not.toContain("enableVolumetricFogLights");
+        expect(plain).not.toContain("fog-cluster-control");
+        const selected = await initialViteCode(`import { enableVolumetricFogLights } from ${JSON.stringify(LIB_ENTRY)}; console.log(enableVolumetricFogLights);`);
+        expect(selected).toContain("fog-selected-lights");
+        expect(selected).not.toContain("fog-cluster-control");
+        const clustered = await initialViteCode(
+            `import { enableVolumetricFogClusteredLights } from ${JSON.stringify(LIB_ENTRY)}; console.log(enableVolumetricFogClusteredLights);`
+        );
+        expect(clustered).toContain("fog-cluster-control");
+    });
+
+    it("keeps task-owned fog resources and material binding work out of ordinary PBR", async () => {
+        const code = await initialViteCode(`import { buildPbrRenderables } from ${JSON.stringify(join(BUILD_LIB_DIR, "material", "pbr", "pbr-renderable.js"))};
+console.log(buildPbrRenderables);`);
+        expect(code).not.toContain("volumetric-fog-surface");
+        expect(code).not.toContain("fog-surface-control");
+        expect(code).not.toContain("_prepareBindGroup");
+        expect(code).not.toContain("_resolvePbrTaskExtension");
+    });
+
+    it("keeps fog out of every chunk the ordinary PBR path can load lazily", async () => {
+        // Material preparation resolves shader modules through dynamic imports; none of them may pull fog code in.
+        const source = `import { buildPbrRenderables } from ${JSON.stringify(join(BUILD_LIB_DIR, "material", "pbr", "pbr-renderable.js"))};
+console.log(buildPbrRenderables);`;
+        const code = await initialViteCode(source, true);
+        // The lazy graph must really be traversed: it is larger than the static one.
+        expect(code.length).toBeGreaterThan((await initialViteCode(source)).length);
+        expect(code).not.toContain("volumetric-fog-surface");
+        expect(code).not.toContain("fog-surface-control");
+        expect(code).not.toContain("fogVolumeDensityAt");
+        expect(code).not.toContain("fog-selected-lights");
+    });
+
     it.each([false, true])("retains the custom post-process adapter only when requested (%s)", async (custom) => {
         const result = await runRollup({
             entrySource: `export { ${custom ? "createCustomPostProcessTask" : "createBlackAndWhitePostProcessTask"} } from ${JSON.stringify(LIB_ENTRY)};`,
@@ -202,6 +250,8 @@ console.log(createRenderTargetTexture(globalThis.engine, {
         ["createClearTextureTask", "function prepareMipmaps", false],
         ["createGenerateMipMapsTask", "function prepareMipmaps", true],
         ["createGenerateMipMapsTask", "function createMipMappedRenderTarget", false],
+        ["createGenerateMipMapsTask", "function prepareTentMipmaps", false],
+        ["createGenerateMipMapsTask, tentMipmapFilter", "function prepareTentMipmaps", true],
         ["createMipMappedRenderTarget", "function createMipMappedRenderTarget", true],
     ] as const)("keeps only requested capabilities for %s", async (imports, marker, retained) => {
         const result = await runRollup({

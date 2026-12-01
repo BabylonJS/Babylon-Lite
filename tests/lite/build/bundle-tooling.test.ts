@@ -269,6 +269,9 @@ export { x as a, y as b, calculate as c, calculate as alias, reservedExport as i
         expect(demoOwnsBundleFile("racer.js", "racer", slugs)).toBe(true);
         expect(demoOwnsBundleFile("racer.js.map", "racer", slugs)).toBe(true);
         expect(demoOwnsBundleFile("unrelated.js", "racer", slugs)).toBe(false);
+        expect(demoOwnsBundleFile("fluid.js.map", "fluid", slugs)).toBe(true);
+        expect(demoOwnsBundleFile("fluid-worker.js.map", "fluid", slugs)).toBe(false);
+        expect(demoOwnsBundleFile("fluid-worker.js.map", "fluid-worker", slugs)).toBe(true);
     });
 
     it("recognizes support bundle files whose slug is not in the demo config", () => {

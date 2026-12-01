@@ -592,13 +592,20 @@ export interface ClearTextureTask extends Task {
 
 export function createClearTextureTask(config: ClearTextureTaskConfig, engine: EngineContext, scene?: SceneContext): ClearTextureTask;
 
+export interface MipmapFilter {
+    /** @internal */ _prepare(engine: EngineContext, texture: GPUTexture, face?: number): PreparedMipmapLevel[];
+}
+export const tentMipmapFilter: MipmapFilter;
+
 export interface GenerateMipMapsTaskConfig<T extends RenderTarget | Texture2D = RenderTarget | Texture2D> {
     name?: string;
     targetTexture: T;
+    filter?: MipmapFilter; // default: 2x2 box
 }
 
 export interface GenerateMipMapsTask<T extends RenderTarget | Texture2D = RenderTarget | Texture2D> extends Task {
     targetTexture: T;
+    filter?: MipmapFilter;
     readonly outputTexture: T;
 }
 
@@ -655,7 +662,19 @@ textures, and 1D/3D textures are rejected with explicit errors. A one-level 1x1
 texture is a valid no-op; larger one-level textures are rejected. Texture arrays
 and cube allocations regenerate each layer independently with 2D views.
 Preparation reuses `prepareMipmaps()` for mip-specific views, pipelines, bind
-groups, and descriptors. Execution calls `recordPreparedMipmaps()` on the current
+groups, and descriptors, or `filter._prepare` when a filter is set (read at build).
+The default kernel is Babylon.js's 2×2 box: one bilinear tap at the destination
+texel centre. `tentMipmapFilter` (`src/texture/tent-mipmaps.ts`,
+`prepareTentMipmaps()`) takes four bilinear taps 0.75 source texels from the centre
+on both axes, the separable binomial `[1 3 3 1] / 8`; its own lazily created
+shader, layout and per-format pipelines are tree-shaken unless the filter is
+imported. Box levels keep hard edges within one texel, so a level read between
+texels shows its grid and coarse levels change abruptly as content moves by a
+pixel; consumers reading coarse levels under camera motion (rough screen-space
+reflections) shimmer. The binomial kernel attenuates what a level cannot hold
+before decimating. Read trilinearly, a level blurs by about `σ = 0.62·2^lod`
+level-0 texels instead of the box chain's `0.5·2^lod` (both measured by 1D
+impulse responses). It costs four taps per generated texel instead of one. Execution calls `recordPreparedMipmaps()` on the current
 frame encoder, returns one draw per generated level per layer, and creates no
 views, bind groups, descriptors, shaders, or auxiliary command submissions.
 Rebuilding releases the previous prepared CPU state and rebinds the live allocation.
@@ -1200,6 +1219,7 @@ Fixed-size eager RTTs are not reallocated by graph rebuilds because their GPU te
 | `src/frame-graph/image-processing-task.ts`   | Reusable fullscreen image-processing task for swapchain output                                |
 | `src/frame-graph/clear-texture-task.ts`      | Drawless color/MRT, depth, and stencil clears with live settings                              |
 | `src/frame-graph/generate-mipmaps-task.ts`   | Prepared in-place mip generation in the frame encoder                                         |
+| `src/texture/tent-mipmaps.ts`                | Opt-in binomial `[1 3 3 1] / 8` mip downsampling (`tentMipmapFilter`, `prepareTentMipmaps`)   |
 | `src/frame-graph/texture-task-pass.ts`       | Deferred texture-pass initialization and shared pass lifecycle                                |
 | `src/engine/render-target-mipmaps.ts`        | Opt-in full-mip-chain render-target allocation through existing target hooks                  |
 | `src/texture/mipmap-format.ts`               | Device-feature-aware filterable/renderable color-format predicate                             |

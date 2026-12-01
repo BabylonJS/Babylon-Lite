@@ -251,31 +251,28 @@ transparent bindings.
 
 ## Pipeline configuration
 
-| Route                                  | Opacity 1                 | Opacity in (0, 1)                                      | Opacity 0            |
-| -------------------------------------- | ------------------------- | ------------------------------------------------------ | -------------------- |
-| Standard/PBR main and offscreen colour | Existing variant/bindings | Blend on, depth writes off, sorted transparent queue   | No draw              |
-| PBR refraction                         | Existing variant          | Same per-mesh factor; texture-group policy unchanged   | No draw              |
-| Standard/PBR geometry output           | Existing variant          | Blend on, depth writes off; alpha reaches `> 0.4` gate | No draw/outputs      |
-| No-colour/CSM/PCF/ESM shadows          | Unchanged                 | Full-strength caster; no opacity fragment/binding      | Full-strength caster |
-| Picking, culling, bounds and `visible` | Unchanged                 | Unchanged                                              | Unchanged            |
-| Transmission opaque capture/GPS depth  | Existing classification   | Transparent, excluded from opaque/depth capture        | Transparent, no draw |
+| Route                                  | Opacity 1                 | Opacity in (0, 1)                                            | Opacity 0            |
+| -------------------------------------- | ------------------------- | ------------------------------------------------------------ | -------------------- |
+| Standard/PBR main and offscreen colour | Existing variant/bindings | Blend on, depth writes off, sorted transparent queue         | No draw              |
+| PBR refraction                         | Existing variant          | Same per-mesh factor; texture-group policy unchanged         | No draw              |
+| Standard/PBR geometry output           | Existing variant          | Depth writes off, geometry outputs masked; real color blends | No draw/outputs      |
+| No-colour/CSM/PCF/ESM shadows          | Unchanged                 | Full-strength caster; no opacity fragment/binding            | Full-strength caster |
+| Picking, culling, bounds and `visible` | Unchanged                 | Unchanged                                                    | Unchanged            |
+| Transmission opaque capture/GPS depth  | Existing classification   | Transparent, excluded from opaque/depth capture              | Transparent, no draw |
 
-Fading a mesh in a geometry task makes it a blended participant. Every colour
-target must be blendable: default `VIEW_DEPTH` (`r32float`) requires the device
-feature `float32-blendable`, or an `r16float` format override. Integer tag targets
-are never blended. This is the same requirement as a material's own BLEND policy.
-PBR, Standard, and Node geometry pipeline creation enforces the format contract
-through `_geometryColorTarget`. A blended 32-bit float target without the feature
-throws the existing error:
-`Transparent geometry output format "${format}" requires the float32-blendable WebGPU feature or a blendable format override.`
-Validation also rejects blended integer formats; the mesh-blending tag target
-remains explicitly unblended.
+Fading a mesh in a geometry task makes it transparent there, like a material's
+own BLEND policy: it writes no depth and no geometry output (its attachment
+targets are masked and unblended, so any attachment format works), and only
+blends into the task's real-color output; without one it is not drawn. PBR,
+Standard, and Node geometry pipeline creation builds its targets through
+`_geometryColorTargets`, which validates that blended color output: a 32-bit
+float one without the device feature `float32-blendable` throws
+`Transparent geometry color output format "${format}" requires the float32-blendable WebGPU feature.`
+(an integer one cannot hold the `vec4<f32>` color output at all, blended or not).
 
 Faded cutouts discard geometry fragments whose post-opacity `alpha <= 0.4`,
-before any data or mesh-blending tag write. They therefore preserve underlying
-tags rather than writing a cutout's raw tag through a suppressed data sample.
-The trade-off is that these samples also stop contributing to an extra
-emit-colour slot. Forward cutout coverage is unchanged.
+so these samples do not contribute to an extra emit-colour slot. Forward cutout
+coverage is unchanged.
 
 PBR main transparent order is 150; Standard main and both geometry routes use 200. Existing material-level alpha-to-coverage and `:a2c` pipeline identity
 remain; A2C and blending both see final alpha. No material alpha, alpha-test cutoff,

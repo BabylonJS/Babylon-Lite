@@ -24,18 +24,23 @@
 import type { Mesh } from "../mesh/mesh.js";
 import type { WgslSource } from "../shader/wgsl.js";
 
-/** @internal Validate blended geometry targets before pipeline creation. */
-export function _geometryColorTarget(format: GPUTextureFormat, blend: GPUBlendState | undefined, device: GPUDevice): GPUColorTargetState {
-    if (!blend) {
-        return { format };
-    }
-    if (format.endsWith("uint") || format.endsWith("sint")) {
-        throw new Error(`Transparent geometry output cannot blend integer format "${format}".`);
-    }
-    if (format.endsWith("32float") && !device.features.has("float32-blendable")) {
-        throw new Error(`Transparent geometry output format "${format}" requires the float32-blendable WebGPU feature or a blendable format override.`);
-    }
-    return { format, blend };
+/** @internal Color targets of a geometry MRT pipeline: its `attachments` geometry outputs, then the optional real color.
+ *  Alpha-blended surfaces (`blend`) write no depth, so they leave every geometry output to the surface behind them, the one
+ *  the depth buffer keeps, and blend into the real color only, whose blendability is validated before the pipeline's
+ *  creation. An integer real color needs no check: it cannot hold the `vec4<f32>` color output at all, blended or not. */
+export function _geometryColorTargets(formats: readonly GPUTextureFormat[], attachments: number, blend: GPUBlendState | undefined, device: GPUDevice): GPUColorTargetState[] {
+    return formats.map((format, i) => {
+        if (!blend) {
+            return { format };
+        }
+        if (i < attachments) {
+            return { format, writeMask: 0 };
+        }
+        if (format.endsWith("32float") && !device.features.has("float32-blendable")) {
+            throw new Error(`Transparent geometry color output format "${format}" requires the float32-blendable WebGPU feature.`);
+        }
+        return { format, blend };
+    });
 }
 
 /** Identifies a single geometry texture supported by `createGeometryRendererTask`. */
@@ -64,6 +69,8 @@ export enum GeometryTextureType {
     LINEAR_VELOCITY = 10,
     /** Unsigned byte R — packed mesh-blending group/radius tag. */
     MESH_BLEND_TAG = 11,
+    // 12 is the PBR environment-specular share, whose description and writer only exist once
+    // `createEnvironmentSpecularTextureDescription` (screen-space-reflection-composite.ts) installs them.
 }
 
 /** Clear behaviour applied to a geometry attachment at the start of a geometry pass. */
@@ -111,22 +118,27 @@ export const GEOMETRY_TEXTURE_DESCRIPTIONS: readonly GeometryTextureDescription[
     },
 ];
 
-/** Optional typed geometry-output support installed only by an opt-in attachment. */
-export interface GeometryOutputExtension {
+/** Optional typed geometry output, installed only by an opt-in attachment, that the material composers write. */
+export interface GeometryOutputWriter {
     readonly type: GeometryTextureType;
     field(index: number): WgslSource;
     standardWrite(index: number, features: number): WgslSource;
     pbrWrite(index: number, features: number): WgslSource;
     nodeWrite(index: number): WgslSource;
-    value(mesh: Mesh): number;
-    colorTarget(format: GPUTextureFormat, blend: GPUBlendState | undefined, device: GPUDevice): GPUColorTargetState;
-    validateNode(material: { readonly _needsAlphaBlending: boolean }): void;
 }
 
-/** @internal Optional typed geometry-output extension. */
+/** Optional typed geometry output that also packs a per-mesh value into the mesh uniforms. */
+export interface GeometryOutputExtension extends GeometryOutputWriter {
+    value(mesh: Mesh): number;
+}
+
+/** @internal Installed typed geometry outputs, indexed by type. */
+export const _geometryOutputWriters: GeometryOutputWriter[] = [];
+
+/** @internal Optional typed geometry-output extension packing a per-mesh value. */
 export let _geometryOutputExtension: GeometryOutputExtension | null = null;
 
 /** @internal Install typed geometry output without retaining its implementation in ordinary geometry bundles. */
 export function _installGeometryOutputExtension(extension: GeometryOutputExtension): void {
-    _geometryOutputExtension = extension;
+    _geometryOutputExtension = _geometryOutputWriters[extension.type] = extension;
 }

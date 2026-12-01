@@ -23,13 +23,17 @@ const mocks = vi.hoisted(() => ({
     equirectToCubemapGPU: vi.fn(
         () =>
             ({
+                width: 1,
+                format: "rgba16float",
+                usage: TU.TEXTURE_BINDING | TU.STORAGE_BINDING | TU.COPY_SRC,
+                mipLevelCount: 1,
                 createView: vi.fn(() => ({}) as GPUTextureView),
                 destroy: vi.fn(),
             }) as unknown as GPUTexture
     ),
     generateBrdfLut: vi.fn(() => ({ label: "brdf" }) as unknown as GPUTexture),
     getBilinearSampler: vi.fn(() => ({}) as GPUSampler),
-    createEmptyUniformBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+    getTrilinearSampler: vi.fn(() => ({}) as GPUSampler),
 }));
 
 vi.mock("../../../packages/babylon-lite/src/resource/gpu-texture-acquire.js", () => ({
@@ -66,10 +70,7 @@ vi.mock("../../../packages/babylon-lite/src/loader-hdr/hdr-ibl-pipeline.js", asy
 vi.mock("../../../packages/babylon-lite/src/resource/samplers.js", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../../../packages/babylon-lite/src/resource/samplers.js")>()),
     getBilinearSampler: mocks.getBilinearSampler,
-}));
-
-vi.mock("../../../packages/babylon-lite/src/resource/empty-uniform-buffer.js", () => ({
-    createEmptyUniformBuffer: mocks.createEmptyUniformBuffer,
+    getTrilinearSampler: mocks.getTrilinearSampler,
 }));
 
 function makeDdsBuffer(): ArrayBuffer {
@@ -83,6 +84,7 @@ function makeDdsBuffer(): ArrayBuffer {
 
 function makeEngine(descriptors: GPUTextureDescriptor[]): EngineContext {
     const texture = {
+        format: "rgba16float",
         createView: vi.fn(() => ({}) as GPUTextureView),
         destroy: vi.fn(),
     } as unknown as GPUTexture;
@@ -146,7 +148,6 @@ describe("PBR local cubemap loader ordering", () => {
 
         expect(Number(descriptors[2]!.usage) & TU.COPY_SRC).toBe(TU.COPY_SRC);
         expect(Number(descriptors[3]!.usage) & TU.COPY_SRC).toBe(TU.COPY_SRC);
-        expect(mocks.createEmptyUniformBuffer).toHaveBeenCalledTimes(2);
         expect(mocks.acquireGPUTexture).toHaveBeenCalledTimes(8);
     });
 });

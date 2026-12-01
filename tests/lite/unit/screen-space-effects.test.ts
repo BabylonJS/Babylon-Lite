@@ -35,6 +35,7 @@ import {
 import {
     createScreenSpaceGlobalIlluminationPostProcessTask,
     clampScreenSpaceGlobalIlluminationConfig,
+    screenSpaceGlobalIlluminationAccumulateWGSL,
     screenSpaceGlobalIlluminationProducerWGSL,
     SS_GI_PRODUCER_UNIFORM_FLOATS,
 } from "../../../packages/babylon-lite/src/post-process/screen-space-global-illumination";
@@ -839,6 +840,18 @@ describe("createScreenSpaceContactShadowsPostProcessTask validation", () => {
 });
 
 describe("createScreenSpaceGlobalIlluminationPostProcessTask validation", () => {
+    it.each(["additive", "accumulate"] as const)("rejects an albedo output alias in %s mode", (composition) => {
+        const engine = makeMockEngine({ beginRenderPassCount: 0, draws: 0 });
+        const camera = createArcRotateCamera(0, 1, 10, { x: 0, y: 0, z: 0 });
+        const source = makeSceneColorDepthRT(64, 64);
+        const albedo = makeSceneColorDepthRT(64, 64);
+        const config = { sourceTexture: source, camera, composition, albedoTexture: albedo };
+        expect(() => createScreenSpaceGlobalIlluminationPostProcessTask({ ...config, targetTexture: albedo }, engine)).toThrow(/sampled albedoTexture/);
+        const sameBacking = { ...albedo, _colorView: {} as GPUTextureView };
+        expect(() => createScreenSpaceGlobalIlluminationPostProcessTask({ ...config, targetTexture: sameBacking }, engine)).toThrow(/sampled albedoTexture/);
+        expect(() => createScreenSpaceGlobalIlluminationPostProcessTask({ ...config, composition: "color-bleed", targetTexture: albedo }, engine)).not.toThrow();
+    });
+
     it("throws when sourceTexture is multisampled", () => {
         const capture: Capture = { beginRenderPassCount: 0, draws: 0 };
         const engine = makeMockEngine(capture);
@@ -907,6 +920,22 @@ describe("screen-space contact shadows task lifecycle", () => {
 });
 
 describe("screen-space global illumination task lifecycle", () => {
+    it.each(["additive", "accumulate"] as const)("rejects a target reallocated onto albedo backing in %s mode", (composition) => {
+        const capture: Capture = { beginRenderPassCount: 0, draws: 0 };
+        const engine = makeMockEngine(capture);
+        const camera = createArcRotateCamera(0, 1, 10, { x: 0, y: 0, z: 0 });
+        const source = makeSceneColorDepthRT(64, 64);
+        const albedo = makeSceneColorDepthRT(64, 64);
+        const target = makeSceneColorDepthRT(64, 64);
+        const task = createScreenSpaceGlobalIlluminationPostProcessTask({ sourceTexture: source, camera, composition, albedoTexture: albedo, targetTexture: target }, engine);
+        task.record();
+        task.execute!();
+
+        target._colorTexture = albedo._colorTexture;
+        target._colorView = {} as GPUTextureView;
+        expect(() => task.execute!()).toThrow(/sampled albedoTexture/);
+    });
+
     it("records and executes without throwing, producing draw calls while enabled", () => {
         const capture: Capture = { beginRenderPassCount: 0, draws: 0 };
         const engine = makeMockEngine(capture);
@@ -930,6 +959,77 @@ describe("screen-space global illumination task lifecycle", () => {
         task.record();
         expect(() => task.execute!()).not.toThrow();
         expect(task.outputTexture).not.toBe(task.illuminationTexture);
+    });
+
+    it("multiplies the additive composite by the receiver albedo", () => {
+        const capture: Capture = { beginRenderPassCount: 0, draws: 0 };
+        const engine = makeMockEngine(capture);
+        const camera = createArcRotateCamera(0, 1, 10, { x: 0, y: 0, z: 0 });
+        const source = makeSceneColorDepthRT(64, 64);
+        const albedo = createRenderTarget({ format: "rgba8unorm", samples: 1, size: { width: 64, height: 64 } });
+        albedo._colorView = { albedo: true } as unknown as GPUTextureView;
+        const shaders: string[] = [];
+        const bindGroups: GPUBindGroupDescriptor[] = [];
+        const device = engine._device as unknown as { createShaderModule(d: GPUShaderModuleDescriptor): unknown; createBindGroup(d: GPUBindGroupDescriptor): unknown };
+        const createShaderModule = device.createShaderModule;
+        const createBindGroup = device.createBindGroup;
+        device.createShaderModule = (d) => (shaders.push(d.code), createShaderModule(d));
+        device.createBindGroup = (d) => (bindGroups.push(d), createBindGroup(d));
+
+        const task = createScreenSpaceGlobalIlluminationPostProcessTask({ name: "gi", sourceTexture: source, camera, albedoTexture: albedo }, engine);
+        task.record();
+        expect(task.albedoTexture).toBe(albedo);
+        const composite = bindGroups.find((d) => d.label === "gi-composite-bind-group")!;
+        const entries = composite.entries as GPUBindGroupEntry[];
+        expect(entries.find((entry) => entry.binding === 3)?.resource).toBe(albedo._colorView);
+        expect(entries.some((entry) => entry.binding === 4)).toBe(true);
+        expect(shaders.find((code) => code.includes("ssGiAlbedo"))).toContain("illum*=textureSample(ssGiAlbedo,sourceSampler,uv).rgb;");
+        const multisampled = createRenderTarget({ format: "rgba8unorm", samples: 4, size: { width: 64, height: 64 } });
+        expect(() => createScreenSpaceGlobalIlluminationPostProcessTask({ sourceTexture: source, camera, albedoTexture: multisampled }, engine)).toThrow(/single-sample/);
+    });
+
+    it("accumulates albedo × bounce onto a multisampled target without rewriting its alpha", () => {
+        const capture: Capture = { beginRenderPassCount: 0, draws: 0 };
+        const engine = makeMockEngine(capture);
+        const camera = createArcRotateCamera(0, 1, 10, { x: 0, y: 0, z: 0 });
+        const source = makeSceneColorDepthRT(64, 64);
+        const albedo = createRenderTarget({ format: "rgba8unorm", samples: 1, size: { width: 64, height: 64 } });
+        albedo._colorView = {} as GPUTextureView;
+        expect(() => createScreenSpaceGlobalIlluminationPostProcessTask({ sourceTexture: source, camera, composition: "accumulate" }, engine)).toThrow(
+            /requires a color targetTexture/
+        );
+
+        const sceneTarget = createRenderTarget({ format: "rgba16float", dFormat: "depth24plus-stencil8", samples: 4, size: { width: 64, height: 64 } });
+        sceneTarget._colorView = { scene: true } as unknown as GPUTextureView;
+        const passes: GPURenderPassDescriptor[] = [];
+        const pipelines: GPURenderPipelineDescriptor[] = [];
+        const encoder = engine._currentEncoder as unknown as { beginRenderPass(d: GPURenderPassDescriptor): unknown };
+        const device = engine._device as unknown as { createRenderPipeline(d: GPURenderPipelineDescriptor): unknown };
+        const beginRenderPass = encoder.beginRenderPass;
+        const createRenderPipeline = device.createRenderPipeline;
+        encoder.beginRenderPass = (d) => (passes.push(d), beginRenderPass(d));
+        device.createRenderPipeline = (d) => (pipelines.push(d), createRenderPipeline(d));
+
+        const task = createScreenSpaceGlobalIlluminationPostProcessTask(
+            { name: "gi", sourceTexture: source, camera, composition: "accumulate", targetTexture: sceneTarget, albedoTexture: albedo },
+            engine
+        );
+        task.record();
+        expect(task.outputTexture).toBe(sceneTarget);
+        const pipeline = pipelines.find((d) => d.label === "gi-accumulate")!;
+        expect(pipeline.multisample?.count).toBe(4);
+        const output = (pipeline.fragment!.targets as GPUColorTargetState[])[0]!;
+        expect(output).toMatchObject({ format: "rgba16float", writeMask: 0x1 | 0x2 | 0x4, blend: { color: { srcFactor: "one", dstFactor: "one" } } });
+        task.execute!();
+        const accumulate = passes.find((d) => d.label === "gi-accumulate")!;
+        expect((accumulate.colorAttachments as GPURenderPassColorAttachment[])[0]).toMatchObject({ view: sceneTarget._colorView, loadOp: "load" });
+        expect(screenSpaceGlobalIlluminationAccumulateWGSL(true)).toContain("c*=textureSampleLevel(ssGiAlbedo,ssGiSampler,v.uv,0.0).rgb;");
+        expect(screenSpaceGlobalIlluminationAccumulateWGSL(false)).not.toContain("ssGiAlbedo");
+
+        task.enabled = false;
+        const count = passes.length;
+        task.execute!();
+        expect(passes.some((d, i) => i >= count && d.label === "gi-accumulate")).toBe(false);
     });
 });
 

@@ -2,7 +2,6 @@
 import js from "@eslint/js";
 import globals from "globals";
 import tseslint from "typescript-eslint";
-import eslintPluginPrettier from "eslint-plugin-prettier";
 import eslintConfigPrettier from "eslint-config-prettier";
 import tsdoc from "eslint-plugin-tsdoc";
 import babylonLiteRules from "./eslint-rules/underscore-requires-internal.mjs";
@@ -41,7 +40,7 @@ export default tseslint.config(
     eslintConfigPrettier,
 
     // ===========================================
-    // Global language options + Prettier
+    // Global language options (Prettier runs separately)
     // ===========================================
     {
         languageOptions: {
@@ -55,11 +54,7 @@ export default tseslint.config(
                 ecmaVersion: 2022,
             },
         },
-        plugins: {
-            prettier: eslintPluginPrettier,
-        },
         rules: {
-            "prettier/prettier": "error",
             "arrow-body-style": "off",
             "prefer-arrow-callback": "off",
         },

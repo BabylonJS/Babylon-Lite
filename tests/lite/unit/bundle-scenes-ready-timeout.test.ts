@@ -220,6 +220,7 @@ describe("bundle scene readiness timeout", () => {
         expect(readyTimeoutForScene("scene1")).toBe(50_000);
         expect(readyTimeoutForScene("scene129")).toBe(150_000);
         expect(readyTimeoutForScene("scene164")).toBe(150_000);
+        expect(readyTimeoutForScene("scene350")).toBe(300_000);
     });
 
     it("passes the per-scene timeout as waitForFunction options", async () => {

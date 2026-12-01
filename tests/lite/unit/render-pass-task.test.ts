@@ -884,7 +884,7 @@ describe("RenderPassTask transparent sorting", () => {
         expect(retired).toHaveBeenCalledTimes(refresh ? 1 : 0);
     });
 
-    it.each(["standard", "pbr"] as const)("keeps %s opacity live through 0.5 → 0 → 0.5 outside the cached opaque bundle and in geometry", async (family) => {
+    it.each(["standard", "pbr"] as const)("keeps %s opacity live through 0.5 → 0 → 0.5 outside the cached opaque bundle and out of a colorless geometry pass", async (family) => {
         const bundleDraws: (GPUBuffer | undefined)[] = [];
         const passDraws: (GPUBuffer | undefined)[] = [];
         const bundleReplays: GPURenderBundle[][] = [];
@@ -948,7 +948,8 @@ describe("RenderPassTask transparent sorting", () => {
             expect(bundleReplays[index]).toEqual([cached]);
             passDraws.length = 0;
             geometry.execute!();
-            expect(passDraws).toEqual(value ? [faded._gpu.positionBuffer, opaque._gpu.positionBuffer] : [opaque._gpu.positionBuffer]);
+            // A faded mesh writes no depth, hence no geometry output: a geometry pass without real color skips it.
+            expect(passDraws).toEqual([opaque._gpu.positionBuffer]);
         }
         geometry.dispose();
         task.dispose();

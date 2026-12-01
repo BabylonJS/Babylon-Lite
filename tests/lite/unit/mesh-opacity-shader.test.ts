@@ -50,6 +50,7 @@ import { clearPbrPipelineCache, getOrCreatePbrBindings, getOrCreatePbrPipeline }
 import { _registerPbrExt, PBR_HAS_ALPHA_BLEND, PBR_HAS_ENV } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags";
 import { _computeMeshFeatures } from "../../../packages/babylon-lite/src/material/mesh-features";
 import { makeRefractionRttExt } from "../../../packages/babylon-lite/src/material/pbr/fragments/refraction-rtt-fragment";
+import { makeLinearImageProcessingExt, registerLinearImageProcessing } from "../../../packages/babylon-lite/src/material/pbr/fragments/linear-image-processing-fragment";
 import { pbrExt as iblExt } from "../../../packages/babylon-lite/src/material/pbr/fragments/ibl-fragment";
 import { pbrExt as vatExt } from "../../../packages/babylon-lite/src/material/pbr/fragments/vat-fragment";
 import { setPbrAlphaCutoff } from "../../../packages/babylon-lite/src/material/pbr/set-alpha-cutoff";
@@ -409,7 +410,8 @@ describe("mesh-opacity shader, binding and route contracts", () => {
                 expect(code.indexOf("mix(scene.vFogColor.rgb,color.rgb,fog)")).toBeGreaterThan(multiply);
             }
             expect(pipeline(binding).depthStencil!.depthWriteEnabled).toBe(false);
-            expect([...pipeline(binding).fragment!.targets][0]!.blend).toBeDefined();
+            // The forward pass blends its color; the geometry pass writes no geometry output for a faded mesh.
+            expect([...pipeline(binding).fragment!.targets][0]).toMatchObject(binding === main ? { blend: expect.any(Object) } : { writeMask: 0 });
         }
         const color = compact(fragment(main));
         expect(color.indexOf("color.a*input.vInstanceColor.a")).toBeGreaterThan(color.indexOf("color.a*meshOpacity.value"));
@@ -470,7 +472,7 @@ describe("mesh-opacity shader, binding and route contracts", () => {
             const multiply = code.indexOf(binding === main ? "finalAlpha=finalAlpha*meshOpacity.value;" : "alpha=select(alpha,1.0,meshOpacity.policy>0.5)*meshOpacity.value;");
             expect(multiply).toBeGreaterThan(code.indexOf("discard;"));
             expect(pipeline(binding).depthStencil!.depthWriteEnabled).toBe(false);
-            expect([...pipeline(binding).fragment!.targets][0]!.blend).toBeDefined();
+            expect([...pipeline(binding).fragment!.targets][0]).toMatchObject(binding === main ? { blend: expect.any(Object) } : { writeMask: 0 });
         }
         const color = compact(fragment(main));
         const multiply = color.indexOf("finalAlpha=finalAlpha*meshOpacity.value;");
@@ -489,13 +491,16 @@ describe("mesh-opacity shader, binding and route contracts", () => {
         expect(isPbrForwardBuildCurrent(f.scene, forward, target)).toBe(false);
     });
 
-    it.each([false, true])("puts geometry opacity outside the real linear-image-processing refraction brace (BLEND: %s)", (alphaBlend) => {
+    it.each([false, true])("puts geometry opacity outside the real linear-image-processing brace of a refractive material (BLEND: %s)", (alphaBlend) => {
         const material = createPbrMaterial({ _subsurface: { refraction: { intensity: 1 } }, _transmissive: true, alphaBlend });
         Object.assign(material, { _linearImageProcessing: true });
         const refraction = makeRefractionRttExt();
         _registerPbrExt(iblExt);
         _registerPbrExt(refraction);
-        const detected = refraction.detect!(material);
+        registerLinearImageProcessing();
+        const refracted = refraction.detect!(material);
+        const linear = makeLinearImageProcessingExt().detect!(material);
+        const detected = { f: refracted.f | linear.f, f2: refracted.f2 | linear.f2 };
         const target = mesh(material);
         setMeshOpacity(target, 0.5);
         const meshFeatures = _computeMeshFeatures(target);
@@ -515,6 +520,7 @@ describe("mesh-opacity shader, binding and route contracts", () => {
         );
         expect(composed._fragmentKey).toContain("refraction");
         const code = compact(composed._fragmentWGSL);
+        expect(code.match(/if\(scene\.vImageInfos\.w>=0\.0\)\{/g)).toHaveLength(1);
         const start = code.indexOf("if(scene.vImageInfos.w>=0.0){");
         expect(start).toBeGreaterThan(-1);
         let depth = 1;

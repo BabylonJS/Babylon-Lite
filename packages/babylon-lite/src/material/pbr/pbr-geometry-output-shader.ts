@@ -26,7 +26,7 @@
  *  the lit `color` written to the optional real-colour attachment. */
 
 import type { ComposedShader, ShaderFragment, Varying } from "../../shader/fragment-types.js";
-import { GeometryTextureType, _geometryOutputExtension } from "../../frame-graph/geometry-types.js";
+import { GeometryTextureType, _geometryOutputWriters } from "../../frame-graph/geometry-types.js";
 import { PBR_HAS_ALPHA_BLEND, PBR_HAS_ENV, _registerPbrExt, type _PbrBindCtx, type _PbrFragCtx, type PbrExt } from "./pbr-flags.js";
 import type { createPbrComposer, PbrLightMode } from "./pbr-compose.js";
 import type { MeshVbLayout } from "../../mesh/mesh.js";
@@ -189,7 +189,7 @@ export function composePbrGeometryShader(
 ): ComposedShader {
     // Strip PBR_HAS_ALPHA_BLEND: the template's alpha-blend branch returns
     // `finalAlpha = saturate(alpha + luminanceOverAlpha²)` which we don't need
-    // — we drive blending per attachment via the geometry pipeline state and
+    // — the geometry pipeline state blends the real color output only and
     // gate writes via the `writeGeometryInfo` mask. Stripping yields the
     // simple `return vec4<f32>(color,alpha*material.materialAlpha);` alpha
     // block which is easier to pattern-match for the replacement.
@@ -230,9 +230,8 @@ export function composePbrGeometryShader(
     //    real lit colour (matches BJS `targetTexture`).
     const colorSlot = attachments.length;
     const extraColorLine = emitColor ? wgsl`\n@location(${colorSlot}) color: vec4<f32>,` : wgsl``;
-    const extension = _geometryOutputExtension && attachments.includes(_geometryOutputExtension.type) ? _geometryOutputExtension : null;
     const outputStruct = wgsl`struct FragmentOutput {
-${attachments.map((type, i) => (type === extension?.type ? extension.field(i) : wgsl`@location(${i}) f${i}: vec4<f32>,`)).join("\n")}${extraColorLine}
+${attachments.map((type, i) => _geometryOutputWriters[type]?.field(i) ?? wgsl`@location(${i}) f${i}: vec4<f32>,`).join("\n")}${extraColorLine}
 };
 `;
     frag = frag.replace("@fragment fn main", wgsl`${outputStruct}@fragment fn main`);
@@ -240,9 +239,7 @@ ${attachments.map((type, i) => (type === extension?.type ? extension.field(i) : 
     // 3) Replace the alpha-block return with MRT writes. With ALPHA_BLEND
     //    stripped, the template emits the simpler return form.
     const wg = `select(0.0, 1.0, alpha > 0.4)`;
-    const writes = wgsl`${attachments
-        .map((type, i) => (type === extension?.type ? extension.pbrWrite(i, features) : wgsl`out.f${i} = ${attachmentExpr(type, wg, hasIbl)};`))
-        .join("\n")}`;
+    const writes = wgsl`${attachments.map((type, i) => _geometryOutputWriters[type]?.pbrWrite(i, features) ?? wgsl`out.f${i} = ${attachmentExpr(type, wg, hasIbl)};`).join("\n")}`;
     const extraColorWrite = emitColor ? wgsl`\nout.color = vec4<f32>(color, alpha * material.materialAlpha);` : wgsl``;
     const replacement = wgsl`var out: FragmentOutput;
 ${writes}${extraColorWrite}

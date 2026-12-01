@@ -28,6 +28,80 @@ Both generators return the same `ShadowGenerator` interface, so the downstream r
 
 ## Public API Surface
 
+### Opt-in PCF receiver-plane depth correction
+
+```typescript
+export function enablePcfReceiverPlaneBias(generator: ShadowGenerator): void;
+```
+
+Install on a PCF generator before scene registration. Default PCF, ESM and CSM
+behavior remain unchanged. Reject a different technique or a generator whose
+shadow task has already been prepared. Repeated installation of this same
+receiver variant is idempotent.
+
+A wide PCF filter must not compare all neighboring shadow texels against the
+centre fragment's depth on a sloped receiver. That creates repeated false
+self-shadow bands; a larger constant caster bias only masks them by moving
+the whole shadow. The optional receiver evaluates the local receiver plane
+at every existing PCF sample without changing geometry, maps or filter size.
+
+Compute `dpdx`/`dpdy` of `(shadowUv.x, shadowUv.y, lightNdcDepth)` before any
+shadow-frustum early return. Solve the 2x2 UV derivative system for the depth
+gradient in shadow-UV coordinates; a singular system uses zero gradient.
+Evaluate the plane at each optimized tap and find the minimum plane depth
+at that bilinear lookup's actual four neighboring texel centres. Subtract
+`1e-6` for float32 roundoff. Precompute the three U and V contributions independently,
+then combine one of each at every tap. Do not apply a blanket whole-texel
+depth offset: using the actual fractional texel positions avoids excessive
+edge bias and contact-shadow detachment. Keep the existing nine comparisons,
+tent weights, darkness and map bindings.
+
+Bound the shadow-reducing part of this local plane extrapolation. A grazing
+receiver can have an arbitrarily large depth gradient even when its UV
+Jacobian passes the determinant epsilon; an unrestricted comparison reference
+then passes through genuine nearer occluders and creates light leaks. Use
+the five-texel tent's radius of two as the normalized-depth bias budget:
+
+```wgsl
+let depthRef=clipSpace.z-1e-6;
+let minimumReceiverDepth=clamp(depthRef-2.0*invMapSz,0.0,1.0);
+// At each existing tap:
+let reference=clamp(receiverBase+receiverU[column]+receiverV[row],minimumReceiverDepth,1.0);
+```
+
+This is a receiver-bias clamp, not a larger constant caster bias, a world-space
+distance or a depth-format quantization step. The budget decreases with map
+resolution. Moderate slopes retain the full plane correction; extreme grazing
+slopes conservatively retain occlusion rather than forcing every self comparison
+to pass. Positive depth adjustments remain unchanged because they do not erase
+occluders. Compute the lower bound once per fragment and keep the same nine
+hardware comparisons, without additional textures, passes or receiver uniforms.
+
+The enabler owns the corrected algorithm and its complete WGSL, projection
+included, because the derivatives must precede the shadow-frustum early return;
+the shared PCF helper and projection stay unchanged. On first use it installs
+module-local nullable seams: the shared fallback builder and the Node emitter
+resolve a slot's algorithm from its generator's `@internal` `_receiverAlgorithm`,
+and Standard and PBR append a variant-key suffix so corrected and ordinary
+pipelines never share their per-device caches (PBR geometry views cache per view
+and need no key). Bundles that never call the enabler tree-shake the installers,
+so the seams fold away without adding receiver-correction code. Slots carry
+their generator (`gen`) for this lookup; the `ShadowAlgorithm` type must not leak
+into public light-layout declarations. The default helper emits no gradient code.
+Volumetric PCF sampling remains its own unchanged single comparison.
+
+Verify an actual sloped planar depth map at subtexel positions: the plane is
+fully lit with correction while a genuine closer occluder remains shadowed.
+Also check singular gradients, shadow-frustum edges, grazing and curved receivers
+behind a genuinely nearer blocker, default-variant/cache isolation and the
+actual Sponza cloth at the same camera. Reproduce the reported Arcade column
+view as well as the original cloth view: the bright shaft streak must disappear
+without reintroducing cloth bands. In the actual column view, compare physical-HDR
+pixels with correction off, bounded correction on and an unbounded negative control;
+the last must reproduce the original leak in the same measured region. Do not remove the
+normal map, disable shadow receiving or increase constant bias to disguise
+the artifact.
+
 ### Runtime enablement (`shadow-enabled.ts`)
 
 ```typescript
@@ -39,6 +113,114 @@ writes effective darkness `1` to the existing receiver UBO, returns fully lit be
 sampling, and skips shadow-map rendering. Re-enabling restores the configured darkness and resumes
 the existing generator before the scene pass. The feature state is installed only when this setter
 is imported and called.
+
+### Readiness (`shadow-ready.ts`)
+
+```typescript
+export function isShadowGeneratorReady(shadowGenerator: ShadowGenerator): boolean;
+export function whenShadowGeneratorReady(shadowGenerator: ShadowGenerator): Promise<void>;
+```
+
+The helpers are for runtime caster updates. They do **not** replace awaiting
+`registerSceneWithShadowSupport()`: in the setup order above, the first caster list is supplied before
+the shadow task is installed, so nothing is parked yet and both helpers report ready although the list
+has not been prepared. Registration prepares it.
+
+```typescript
+setShadowTaskCasterMeshes(light.shadowGenerator, casters);
+await registerSceneWithShadowSupport(scene); // prepares the initial casters
+
+// Later, at runtime (e.g. a new model):
+setShadowTaskCasterMeshes(light.shadowGenerator, modelMeshes);
+await whenShadowGeneratorReady(light.shadowGenerator); // or poll isShadowGeneratorReady() per frame
+requestRender();
+```
+
+Supplying a caster set (at registration or through `setShadowTaskCasterMeshes()`) parks it in
+`_preloadPending` while the no-colour material views of its caster families are imported, and the
+shadow task skips a parked generator, so its map is not rendered meanwhile.
+
+Each preparation is identified by a promise unique to it, `_preloadReady`
+(`Promise.resolve(_preloadShadowTask(casters)).then()`), not by the caster array: an application may
+re-supply the same array after changing a caster's material, and the family import may be a cached
+promise shared by two preparations. `preloadShadowTaskInput` lifts the park only while its own promise
+is still `_preloadReady`, so an older load of the same array cannot clear a newer park.
+
+`isShadowGeneratorReady()` is `!_preloadPending`; an on-demand renderer can skip frames while it is
+`false` instead of showing receivers with a stale or empty map. `whenShadowGeneratorReady()` races the
+active preparation against the next preparation change, so a waiter follows a replacement at once
+instead of waiting for the obsolete import. The change signal is a callback slot
+(`_onPreloadChange`) that only the waiters install; the scheduler calls it when it starts a new
+preparation. The race is created once per preparation and shared by all waiters (`_preloadWait`, keyed
+by the `_preloadReady` it covers and dropped by the change signal), so repeated calls after a failure
+with an unchanged caster set reuse it instead of adding reactions to the pending signal. The promise
+rejects only with the failure of the active preparation; a superseded one's failure is ignored, and
+the generator stays not ready after a failure. A generator without a pending set is ready. Both
+functions live in their own module, so applications that don't import them carry only the scheduler's
+token and the optional callback call.
+
+Device-lost recovery (`shadow-recovery.ts`) keeps the generator parked while it rebuilds the GPU
+resources, then clears the park and immediately re-supplies the registered casters
+(`_preloadRegisteredShadowCasters`). That starts a real new preparation on the replacement device, and
+the scheduler wakes the waiters onto it: they report success only once its views are imported. Only a
+generator without registered casters, which has nothing left to prepare, wakes its waiters directly.
+
+**Caster readiness is not a GPU recovery signal.** Recovery hands over the waiters that are still
+pending when it re-supplies the caster list, but a preparation started before the device loss can
+finish before that hand-over and resolve its waiters while recovery is still running. An on-demand
+renderer therefore waits for GPU recovery through the `onRecovered` option of
+`enableDeviceLostSceneRecovery()`, and uses `isShadowGeneratorReady()` / `whenShadowGeneratorReady()`
+only for caster preparation, before it requests a frame.
+
+Scene recovery supports only directional ESM and CSM generators: every shadow generator of the
+recovered scene must be one of them, otherwise recovery fails (see
+[Device-Lost Recovery](50-device-lost-recovery.md), "Scene"). The example uses the generator it
+created, not the optional `light.shadowGenerator`, and keeps three rules:
+
+- A newer device loss makes a pending redraw obsolete: `onLost` advances a recovery generation, and the
+  redraw checks it both before it is queued and when the queued frame is submitted.
+- A failed caster preparation rejects after `onRecovered` returned, so `onRecoveryFailed` does not see
+  it: the example reports it and leaves the redraw unscheduled.
+- Readiness is awaited only after `onRecovered`, never instead of it.
+
+```typescript
+const shadowGenerator = createEsmDirectionalShadowGenerator(engine, light);
+light.shadowGenerator = shadowGenerator;
+setShadowTaskCasterMeshes(shadowGenerator, casters);
+await registerSceneWithShadowSupport(scene);
+
+let recovery = 0; // advanced by every device loss
+
+// The application's on-demand redraw: submits a frame only if no newer loss happened meanwhile.
+function requestRender(isCurrent: () => boolean): void {
+    requestAnimationFrame(() => {
+        if (isCurrent()) {
+            renderFrame(engine, 0);
+        }
+    });
+}
+
+enableDeviceLostSceneRecovery(engine, {
+    onLost: () => {
+        recovery++;
+    },
+    onRecovered: () => {
+        const current = recovery;
+        const isCurrent = (): boolean => current === recovery;
+        // GPU resources are rebuilt; the registered casters are being prepared again.
+        whenShadowGeneratorReady(shadowGenerator)
+            .then(() => {
+                if (isCurrent()) {
+                    requestRender(isCurrent);
+                }
+            })
+            .catch((error: unknown) => {
+                // Caster preparation failed on the replacement device; the shadow map stays unrendered.
+                console.error(error);
+            });
+    },
+});
+```
 
 ### Shared Base (`shadow-base.ts`)
 
@@ -860,7 +1042,7 @@ Returns: casters.length  (depth draws only — no blur passes)
 9. **PCF default config** — Verify: `mapSize=512, bias=0.00005, darkness=0, normalBias=0, near=1, far=10000 or light.range, forceRefreshEveryFrame=false`.
 10. **PCF spot light matrix** — Verify perspective projection uses `light.angle` as FOV, 1:1 aspect, correct near/far.
 11. **PCF shadowsInfo packing** — `[darkness, mapSize, 1/mapSize, 0]`.
-12. **Caster dirty tracking** — After mutating a mesh's worldMatrixVersion, `ShadowTask` detects the task-owned caster input versions and re-executes the material-view render task.
+12. **Caster dirty tracking** — After mutating a mesh's worldMatrixVersion, `ShadowTask` detects the task-owned caster input versions and re-executes the material-view render task. `setMeshVisible`/`setSubtreeVisible` bump the node's `_visVersion` when its flag changes, which the caster version sum includes, so hiding or re-showing a caster redraws a cached map; a bare `mesh.visible` write does not.
     12b. **Forced refresh** — With `forceRefreshEveryFrame=true`, `ShadowTask` re-executes the PCF material-view render task even if light and caster world matrix versions are unchanged, covering morph targets and other GPU-driven deformations.
 13. **writeShadowUboFields** — Output Float32Array(24) matches expected layout: [lightMatrix×16, depthValues.x, depthValues.y, 0, 0, shadowsInfo×4].
 14. **Receiver output stability** — Empty, ESM-only, PCF-only, mixed, and non-contiguous Standard/PBR slot lists reproduce byte-exact fragment objects, including binding order and PBR `AD` → `AS` remapping.

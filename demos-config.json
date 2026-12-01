@@ -1,5 +1,13 @@
 [
     {
+        "slug": "volumetric-fog",
+        "name": "Volumetric Fog",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/d6d73ba841e1c37d9439a2dc5903c6209ad2ceaf/textures/lite/demo-volumetric-fog.jpg",
+        "description": "Froxel volumetric fog showcase with a scene selector. Gothic cloister (Playground WLGEJB#45): shadowed sun shafts under a sunrise skybox, with live controls for the medium, shaft styling, environment ambient, self-shadowing, an analytic far field, a wind gust, per-point color, emission and the 3D texture resolution. Fog volumes: a global ground haze, a scrolling 3D-noise cloud with distance fade, an outlined blend zone and Standard-material pillars. Pine forest: the Poly Haven forest cropped around its ruins, loaded from the Babylon.js Assets repository, with CSM cascades and moonlit shafts. Stained-glass church: sun light cookies through ten stained-glass windows, with optional screen-space GI, bloom and dust motes, also loaded from the Babylon.js Assets repository.",
+        "tags": ["fog", "lighting", "showcase"],
+        "mobile": false
+    },
+    {
         "slug": "navcat",
         "name": "Navcat Navigation",
         "description": "Query an offline-baked pure-JavaScript navmesh, compare filtered routes, inspect debug geometry, and dispose/reload the backend. No generator, crowd, Recast or Wasm is loaded by this demo.",
@@ -47,6 +55,14 @@
         "name": "Screen-Space Effects",
         "description": "Interactive contact shadows and one-bounce screen-space global illumination running as composable Babylon Lite frame-graph tasks. Toggle each effect independently while the camera moves to inspect temporal reprojection, disocclusion handling, and colored light bleed.",
         "tags": ["effect", "lighting", "showcase"],
+        "mobile": false
+    },
+    {
+        "slug": "screen-space-reflections",
+        "name": "Screen-Space Reflections",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/7f559549ff480cc140197086980602c3b8395fc3/textures/lite/demo-screen-space-reflections.jpg",
+        "description": "Diagnostic view of Babylon Lite's opt-in Hi-Z reflection tracer over a polished metallic floor, scored against an exact mirrored-camera ground truth. Inspect the composite, error classification, reflection buffer and hit confidence while tuning ray steps, distance, thickness, edge fade, and roughness; the chess scene (Khronos glTF \"A Beautiful Game\", CC BY 4.0) composites reflections into PBR materials with image-based lighting through the engine's PBR composite.",
+        "tags": ["effect", "lighting"],
         "mobile": false
     },
     {
