@@ -9,6 +9,7 @@ import {
     createScreenSpaceReflectionCompositeTask,
     createScreenSpaceReflectionTask,
     createSurfaceRenderTargetTexture,
+    disposePrefilteredCubeTexture,
     disposeRenderTargetTexture,
     GeometryTextureType,
     getFrameGraph,
@@ -32,7 +33,10 @@ import type { AbstractEngine } from "../engine/engine.js";
 import { unsupported } from "../error.js";
 import { Logger } from "../misc/misc-utils.js";
 import type { Scene } from "../scene/scene.js";
-import type { CubeTexture } from "../textures/textures.js";
+import { CubeTexture, HDRCubeTexture } from "../textures/textures.js";
+
+type CompatEnvironmentTexture = CubeTexture | HDRCubeTexture;
+type ResolvedEnvironment = { environment: ScreenSpaceReflectionEnvironment | null; owned: LiteCubeTexture | null };
 
 /** Babylon.js `SSRRenderingPipeline` over Lite's native Hi-Z reflection tasks. */
 export class SSRRenderingPipeline {
@@ -53,6 +57,10 @@ export class SSRRenderingPipeline {
     private _composite: ScreenSpaceReflectionCompositeTask | null = null;
     private _originalTask: Task | null = null;
     private _colorTarget: RenderTargetTextureResult | null = null;
+    private _ownedEnvironment: LiteCubeTexture | null = null;
+    private _environmentRevision = 0;
+    private readonly _clearColor = { r: 0, g: 0, b: 0, a: 1 };
+    private readonly _disposeBeforeRenderFlush: () => void;
     private _disposed = false;
     private _initialized = false;
     private _samples = 1;
@@ -69,7 +77,7 @@ export class SSRRenderingPipeline {
     private _blurDispersionStrength = 0.03;
     private _blurDownsample = 0;
     private _enableSmoothReflections = false;
-    private _environmentTexture: CubeTexture | null = null;
+    private _environmentTexture: CompatEnvironmentTexture | null = null;
     private _environmentTextureIsProbe = false;
     private _attenuateScreenBorders = true;
     private _attenuateIntersectionDistance = true;
@@ -93,9 +101,14 @@ export class SSRRenderingPipeline {
         this._forceGeometryBuffer = forceGeometryBuffer;
         this._textureType = textureType;
         this._useScreenspaceDepth = useScreenspaceDepth;
+        const manager = scene.postProcessRenderPipelineManager;
+        if (manager._getPipeline(name)) {
+            throw new Error(`SSRRenderingPipeline '${name}' is already registered.`);
+        }
         const attached = cameras ?? scene.cameras;
         this._attachCameras(attached);
-        scene.postProcessRenderPipelineManager.addPipeline(this);
+        manager.addPipeline(this);
+        this._disposeBeforeRenderFlush = scene._registerBeforeRenderFlush(() => this._syncExecution());
         const engine = scene.getEngine();
         engine._registerStartupWork(() => this._initialize(engine._startupComplete));
     }
@@ -238,11 +251,15 @@ export class SSRRenderingPipeline {
             this._warnUnsupported("enableSmoothReflections", value);
         }
     }
-    public get environmentTexture(): CubeTexture | null {
+    public get environmentTexture(): CompatEnvironmentTexture | null {
         return this._environmentTexture;
     }
-    public set environmentTexture(value: CubeTexture | null) {
+    public set environmentTexture(value: CompatEnvironmentTexture | null) {
         this._environmentTexture = value;
+        const revision = ++this._environmentRevision;
+        if (this._initialized && !this._disposed) {
+            this._scene.getEngine()._registerLateWork(() => this._replaceEnvironment(value, revision));
+        }
     }
     public get environmentTextureIsProbe(): boolean {
         return this._environmentTextureIsProbe;
@@ -312,6 +329,9 @@ export class SSRRenderingPipeline {
     }
     public set useFresnel(value: boolean) {
         this._useFresnel = value;
+        if (value) {
+            this._warnUnsupported("useFresnel", value);
+        }
     }
     public get enableAutomaticThicknessComputation(): boolean {
         return this._enableAutomaticThicknessComputation;
@@ -351,9 +371,7 @@ export class SSRRenderingPipeline {
     }
     public set isEnabled(value: boolean) {
         this._isEnabled = value;
-        if (this._reflections) {
-            this._reflections.enabled = value;
-        }
+        this._syncExecution();
     }
     public get inputTextureColorIsInGammaSpace(): boolean {
         return this._inputTextureColorIsInGammaSpace;
@@ -416,6 +434,7 @@ export class SSRRenderingPipeline {
             blurDispersionStrength: this.blurDispersionStrength,
             blurDownsample: this.blurDownsample,
             enableSmoothReflections: this.enableSmoothReflections,
+            environmentTexture: this.environmentTexture,
             environmentTextureIsProbe: this.environmentTextureIsProbe,
             attenuateScreenBorders: this.attenuateScreenBorders,
             attenuateIntersectionDistance: this.attenuateIntersectionDistance,
@@ -435,16 +454,20 @@ export class SSRRenderingPipeline {
     }
 
     /** @internal */
-    public _attachCameras(cameras: Camera[] | Camera, unique = false): void {
+    public _attachCameras(cameras: Camera[] | Camera, _unique = false): void {
         const list = Array.isArray(cameras) ? cameras : [cameras];
-        for (const camera of list) {
-            if (!unique || !this.cameras.includes(camera)) {
-                this.cameras.push(camera);
-            }
-        }
-        if (this.cameras.length > 1) {
+        const additions = list.filter((camera) => !this.cameras.includes(camera));
+        if (this.cameras.length + additions.length > 1) {
             unsupported("SSRRenderingPipeline cameras", "Lite's native SSR frame-graph path supports one fullscreen camera per scene.");
         }
+        if (this._initialized && additions.some((camera) => camera !== this.cameras[0])) {
+            unsupported(
+                "SSRRenderingPipeline camera replacement",
+                "Lite records the SSR and geometry tasks against one camera; changing that camera requires rebuilding the owned frame-graph chain."
+            );
+        }
+        this.cameras.push(...additions);
+        this._syncExecution();
     }
     /** @internal */
     public _detachCameras(cameras: Camera[] | Camera): void {
@@ -454,14 +477,21 @@ export class SSRRenderingPipeline {
                 this.cameras.splice(index, 1);
             }
         }
+        this._syncExecution();
     }
     /** @internal */
-    public _enableEffect(): void {
-        this.isEnabled = true;
+    public _enableEffect(renderEffectName: string, _cameras?: Camera[] | Camera): void {
+        unsupported(
+            `SSRRenderingPipeline.${renderEffectName}`,
+            "Lite exposes SSR as one atomic geometry/reflection/composite chain, so Babylon.js per-effect enablement cannot be mapped without changing the output graph. Use pipeline.isEnabled for the whole chain."
+        );
     }
     /** @internal */
-    public _disableEffect(): void {
-        this.isEnabled = false;
+    public _disableEffect(renderEffectName: string, _cameras?: Camera[] | Camera): void {
+        unsupported(
+            `SSRRenderingPipeline.${renderEffectName}`,
+            "Lite exposes SSR as one atomic geometry/reflection/composite chain, so Babylon.js per-effect disablement cannot be mapped without changing the output graph. Use pipeline.isEnabled for the whole chain."
+        );
     }
     /** @internal */
     public _update(): void {}
@@ -473,6 +503,10 @@ export class SSRRenderingPipeline {
             return;
         }
         this._disposed = true;
+        this._disposeBeforeRenderFlush();
+        if (this._originalTask) {
+            this._originalTask.executionEnabled = true;
+        }
         const scene = this._scene._lite;
         for (const task of this._tasks) {
             removeTask(scene, task);
@@ -483,11 +517,11 @@ export class SSRRenderingPipeline {
             disposeRenderTargetTexture(this._colorTarget);
         }
         this._colorTarget = null;
-        this._restoreOriginalTask(this._scene.getEngine()._startupComplete);
+        this._disposeOwnedEnvironment();
         this._reflections = null;
         this._composite = null;
         this.cameras.length = 0;
-        this._scene.postProcessRenderPipelineManager.removePipeline(this._name);
+        this._scene.postProcessRenderPipelineManager.removePipeline(this._name, this);
     }
 
     private async _initialize(liveGraph: boolean): Promise<void> {
@@ -497,51 +531,61 @@ export class SSRRenderingPipeline {
         if (this._forceGeometryBuffer || this._useScreenspaceDepth || this._textureType !== 0) {
             this._warnUnsupported("constructor options", `${this._forceGeometryBuffer}/${this._textureType}/${this._useScreenspaceDepth}`);
         }
-        const camera = this.cameras[0] ?? this._scene.activeCamera;
+        const camera = this.cameras[0];
         if (!camera) {
-            throw new Error("SSRRenderingPipeline requires an active camera.");
+            throw new Error("SSRRenderingPipeline requires exactly one attached camera.");
         }
         const scene = this._scene._lite;
         const tasks = getFrameGraphTasks(getFrameGraph(scene));
         const original = scene.defaultRenderTask;
-        if (!original || tasks.length !== 1 || tasks[0] !== original) {
+        const otherProducer = tasks.find((task) => task !== original && "_renderables" in task);
+        const hasTransmission = !!(original as { _config?: { transmission?: unknown } } | null)?._config?.transmission;
+        if (!original || !tasks.includes(original) || otherProducer || hasTransmission) {
             unsupported(
                 "SSRRenderingPipeline frame graph",
-                "Lite can back SSR on the default scene graph, but safely composing it with an already-customized frame graph requires an explicit task-order and render-target ownership contract."
+                "Lite can preserve shadow/system tasks, but SSR cannot replace a second scene producer or a transmission-owned forward producer without a render-target and task-order ownership contract."
             );
         }
         this._originalTask = original;
-        removeTask(scene, original);
 
+        const engineWrapper = this._scene.getEngine();
+        const engine = engineWrapper._lite;
+        let colorTarget: RenderTargetTextureResult | null = null;
+        let ownedEnvironment: LiteCubeTexture | null = null;
+        const pendingTasks: Task[] = [];
         try {
-            const engine = this._scene.getEngine()._lite;
-            this._colorTarget = createSurfaceRenderTargetTexture(engine, { lbl: `${this._name}-color`, format: "rgba16float", samples: 1, size: engine });
-            const color = this._colorTarget.rt;
+            colorTarget = createSurfaceRenderTargetTexture(engine, { lbl: `${this._name}-color`, format: "rgba16float", samples: 1, size: engine });
+            const color = colorTarget.rt;
+            Object.assign(this._clearColor, scene.clearColor);
             const geometry = createGeometryRendererTask(
                 {
                     name: `${this._name}-geometry`,
+                    camera: camera._lite,
                     samples: 1,
                     textureDescriptions: [{ type: GeometryTextureType.VIEW_NORMAL }, { type: GeometryTextureType.REFLECTIVITY }, createEnvironmentSpecularTextureDescription()],
                     targetTexture: color,
-                    targetTextureClearColor: scene.clearColor,
+                    targetTextureClearColor: this._clearColor,
                 },
                 engine,
                 scene
             );
             const pyramid = createDepthPyramid(engine, { width: 1, height: 1, reduce: "nearestFarthest" });
             const depth = createDepthPyramidTask(engine, scene, { name: `${this._name}-depth`, pyramid, source: () => geometry.geometryDepthTexture });
-            this._tasks.push(geometry, depth);
-            const environment = await this._resolveEnvironment();
-            if (this._disposed) {
-                for (const task of this._tasks) {
+            pendingTasks.push(geometry, depth);
+            const environmentRevision = this._environmentRevision;
+            const resolved = await this._resolveEnvironment(this._environmentTexture);
+            ownedEnvironment = resolved.owned;
+            if (this._disposed || environmentRevision !== this._environmentRevision) {
+                for (const task of pendingTasks) {
                     task.dispose();
                 }
-                this._tasks.length = 0;
-                if (this._colorTarget) {
-                    disposeRenderTargetTexture(this._colorTarget);
+                if (ownedEnvironment) {
+                    disposePrefilteredCubeTexture(ownedEnvironment);
                 }
-                this._colorTarget = null;
-                this._restoreOriginalTask(liveGraph);
+                disposeRenderTargetTexture(colorTarget);
+                if (!this._disposed) {
+                    await this._initialize(liveGraph);
+                }
                 return;
             }
             const reflections = createScreenSpaceReflectionTask(
@@ -558,7 +602,7 @@ export class SSRRenderingPipeline {
                     edgeFade: this._attenuateScreenBorders ? 0.05 : 0,
                     minReflectance: this._reflectivityThreshold,
                     roughnessBlur: 0,
-                    environment,
+                    environment: resolved.environment,
                 },
                 engine,
                 scene
@@ -575,64 +619,118 @@ export class SSRRenderingPipeline {
                 scene
             );
             const image = createImageProcessingTask({ name: `${this._name}-image-processing`, source: composite.outputTexture }, engine, scene);
-            reflections.enabled = this._isEnabled;
-            this._tasks.push(reflections, composite, image);
-            for (const task of this._tasks) {
-                addTask(scene, task);
-                if (liveGraph) {
-                    await task._preload?.();
-                    buildFrameGraphTask(getFrameGraph(scene), task);
+            pendingTasks.push(reflections, composite, image);
+            for (const task of pendingTasks) {
+                task.executionEnabled = false;
+                await task._preload?.();
+                if (this._disposed) {
+                    for (const pending of pendingTasks) {
+                        pending.dispose();
+                    }
+                    if (ownedEnvironment) {
+                        disposePrefilteredCubeTexture(ownedEnvironment);
+                    }
+                    disposeRenderTargetTexture(colorTarget);
+                    return;
                 }
             }
-            this._reflections = reflections;
-            this._composite = composite;
-            this._initialized = true;
+
+            engineWrapper._pauseForSceneMutation();
+            try {
+                const currentTasks = getFrameGraphTasks(getFrameGraph(scene));
+                if (!currentTasks.includes(original) || currentTasks.some((task) => task !== original && task !== otherProducer && "_renderables" in task)) {
+                    throw new Error("SSRRenderingPipeline frame graph changed while its replacement chain was preparing.");
+                }
+                for (const task of pendingTasks) {
+                    addTask(scene, task);
+                    if (liveGraph) {
+                        buildFrameGraphTask(getFrameGraph(scene), task);
+                    }
+                }
+                this._tasks.push(...pendingTasks);
+                this._colorTarget = colorTarget;
+                this._ownedEnvironment = ownedEnvironment;
+                this._reflections = reflections;
+                this._composite = composite;
+                this._initialized = true;
+                this._syncExecution();
+            } finally {
+                await engineWrapper._resumeAfterSceneMutation();
+            }
         } catch (error) {
-            for (const task of this._tasks) {
+            for (const task of pendingTasks) {
                 removeTask(scene, task);
                 task.dispose();
             }
-            this._tasks.length = 0;
-            if (this._colorTarget) {
-                disposeRenderTargetTexture(this._colorTarget);
+            if (colorTarget) {
+                disposeRenderTargetTexture(colorTarget);
             }
-            this._colorTarget = null;
-            this._restoreOriginalTask(liveGraph);
+            if (ownedEnvironment) {
+                disposePrefilteredCubeTexture(ownedEnvironment);
+            }
+            original.executionEnabled = true;
             throw error;
         }
     }
 
-    private _restoreOriginalTask(liveGraph: boolean): void {
-        if (!this._originalTask) {
+    private _syncExecution(): void {
+        if (!this._initialized || !this._originalTask) {
             return;
         }
-        addTask(this._scene._lite, this._originalTask);
-        if (liveGraph) {
-            buildFrameGraphTask(getFrameGraph(this._scene._lite), this._originalTask);
+        Object.assign(this._clearColor, this._scene._lite.clearColor);
+        const camera = this.cameras[0];
+        const active = this._isEnabled && this.cameras.length === 1 && camera === this._scene.activeCamera && this._scene.fogMode === 0;
+        if (this._scene.fogMode !== 0) {
+            this._warnUnsupported("fog", this._scene.fogMode);
         }
-        this._originalTask = null;
+        this._originalTask.executionEnabled = !active;
+        for (const task of this._tasks) {
+            task.executionEnabled = active;
+        }
     }
 
-    private async _resolveEnvironment(): Promise<ScreenSpaceReflectionEnvironment | null> {
-        const texture = this._environmentTexture;
+    private async _resolveEnvironment(texture: CompatEnvironmentTexture | null): Promise<ResolvedEnvironment> {
         if (!texture) {
-            return null;
+            return { environment: null, owned: null };
         }
-        const url = texture.url.toLowerCase();
-        if (url.endsWith(".env") || url.endsWith(".dds") || url.endsWith(".hdr")) {
-            if (!this._scene._lite._envTextures && this._scene.environmentTexture === texture) {
+        const pathname = new URL(texture.url, "https://lite.invalid/").pathname.toLowerCase();
+        if (texture instanceof HDRCubeTexture || pathname.endsWith(".env") || pathname.endsWith(".dds") || pathname.endsWith(".hdr")) {
+            if (this._scene.environmentTexture === texture && !this._scene._hasLoadedEnvironment(texture)) {
                 await this._scene._loadPendingEnvironment();
             }
             const loadedSceneEnvironment = this._scene._lite._envTextures as EnvironmentTextures | undefined;
-            if (loadedSceneEnvironment && this._scene.environmentTexture === texture) {
-                return loadedSceneEnvironment;
+            if (loadedSceneEnvironment && this._scene._hasLoadedEnvironment(texture)) {
+                return { environment: loadedSceneEnvironment, owned: null };
             }
             return unsupported(
                 "SSRRenderingPipeline.environmentTexture",
                 "Lite's .env/.dds/.hdr loaders install scene-owned environment resources, while Babylon.js permits a pipeline-local SSR fallback. Assign the same texture to scene.environmentTexture so the native resources can be shared."
             );
         }
-        return prefilterCubeTexture(this._scene.getEngine()._lite, await loadCubeTexture(this._scene.getEngine()._lite, texture.url)) as LiteCubeTexture;
+        const owned = prefilterCubeTexture(this._scene.getEngine()._lite, await loadCubeTexture(this._scene.getEngine()._lite, texture.url), {
+            gammaSpace: texture.gammaSpace,
+        }) as LiteCubeTexture;
+        return { environment: owned, owned };
+    }
+
+    private async _replaceEnvironment(texture: CompatEnvironmentTexture | null, revision: number): Promise<void> {
+        const resolved = await this._resolveEnvironment(texture);
+        if (this._disposed || revision !== this._environmentRevision || !this._reflections) {
+            if (resolved.owned) {
+                disposePrefilteredCubeTexture(resolved.owned);
+            }
+            return;
+        }
+        this._reflections.environment = resolved.environment;
+        this._disposeOwnedEnvironment();
+        this._ownedEnvironment = resolved.owned;
+    }
+
+    private _disposeOwnedEnvironment(): void {
+        if (this._ownedEnvironment) {
+            disposePrefilteredCubeTexture(this._ownedEnvironment);
+            this._ownedEnvironment = null;
+        }
     }
     private _warnUnsupported(setting: string, value: unknown): void {
         if (this._warned.has(setting)) {
@@ -644,11 +742,76 @@ export class SSRRenderingPipeline {
 }
 
 export function SSRRenderingPipelineParse(source: Record<string, unknown>, scene: Scene, _rootUrl = ""): SSRRenderingPipeline {
-    const pipeline = new SSRRenderingPipeline(String(source._name ?? "ssr"), scene);
-    for (const key of Object.keys(source)) {
-        if (key in pipeline && key !== "_name") {
-            (pipeline as unknown as Record<string, unknown>)[key] = source[key];
+    const numericSettings = [
+        "samples",
+        "maxDistance",
+        "step",
+        "thickness",
+        "strength",
+        "reflectionSpecularFalloffExponent",
+        "maxSteps",
+        "roughnessFactor",
+        "selfCollisionNumSkip",
+        "reflectivityThreshold",
+        "ssrDownsample",
+        "blurDispersionStrength",
+        "blurDownsample",
+        "backfaceDepthTextureDownsample",
+    ] as const;
+    const booleanSettings = [
+        "enableSmoothReflections",
+        "environmentTextureIsProbe",
+        "attenuateScreenBorders",
+        "attenuateIntersectionDistance",
+        "attenuateIntersectionIterations",
+        "attenuateFacingCamera",
+        "attenuateBackfaceReflection",
+        "clipToFrustum",
+        "useFresnel",
+        "enableAutomaticThicknessComputation",
+        "backfaceForceDepthWriteTransparentMeshes",
+        "isEnabled",
+        "inputTextureColorIsInGammaSpace",
+        "generateOutputInGammaSpace",
+        "debug",
+    ] as const;
+    for (const key of numericSettings) {
+        const value = source[key];
+        if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value))) {
+            throw new TypeError(`SSRRenderingPipelineParse.${key} must be a finite number.`);
         }
+    }
+    for (const key of booleanSettings) {
+        const value = source[key];
+        if (value !== undefined && typeof value !== "boolean") {
+            throw new TypeError(`SSRRenderingPipelineParse.${key} must be a boolean.`);
+        }
+        if (source.enableAutomaticThicknessComputation === true) {
+            unsupported(
+                "SSRRenderingPipeline.enableAutomaticThicknessComputation",
+                "Babylon.js automatic thickness requires a second back-face depth pass and transparent-depth ownership policy; Lite's native SSR accepts an explicit thickness only."
+            );
+        }
+    }
+    const environmentTexture = source.environmentTexture;
+    if (environmentTexture !== undefined && environmentTexture !== null && !(environmentTexture instanceof CubeTexture) && !(environmentTexture instanceof HDRCubeTexture)) {
+        throw new TypeError("SSRRenderingPipelineParse.environmentTexture must be a CubeTexture, HDRCubeTexture, or null.");
+    }
+
+    const pipeline = new SSRRenderingPipeline(String(source._name ?? "ssr"), scene);
+    const target = pipeline as unknown as Record<string, unknown>;
+    for (const key of numericSettings) {
+        if (source[key] !== undefined) {
+            target[key] = source[key];
+        }
+    }
+    for (const key of booleanSettings) {
+        if (source[key] !== undefined) {
+            target[key] = source[key];
+        }
+    }
+    if (environmentTexture !== undefined) {
+        pipeline.environmentTexture = environmentTexture;
     }
     return pipeline;
 }

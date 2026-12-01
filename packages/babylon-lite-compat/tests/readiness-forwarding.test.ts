@@ -15,6 +15,23 @@ vi.mock("babylon-lite", async (importOriginal) => ({
 
 import { Scene } from "../src/scene/scene";
 import { ShadowGenerator } from "../src/shadows/shadow-generator";
+import type { Light } from "../src/lights/lights";
+
+function realUnbuiltGenerator(started: boolean): ShadowGenerator {
+    const scene = {
+        _hasStarted: started,
+        _registerShadowGenerator: vi.fn(),
+        _unregisterShadowGenerator: vi.fn(),
+        _registerBeforeRenderFlush: vi.fn(() => vi.fn()),
+    };
+    const light = {
+        _lite: {},
+        _shadowGenerator: null,
+        getScene: () => scene,
+        getClassName: () => "DirectionalLight",
+    } as unknown as Light;
+    return new ShadowGenerator(1024, light);
+}
 
 describe("readiness forwarding", () => {
     beforeEach(() => vi.clearAllMocks());
@@ -31,9 +48,18 @@ describe("readiness forwarding", () => {
         expect(lite.whenShadowGeneratorReady).toHaveBeenCalledWith(native);
     });
 
-    it("keeps an unbuilt generator pending until Lite construction", async () => {
+    it("rejects force compilation instead of waiting forever before or after startup", async () => {
+        for (const generator of [realUnbuiltGenerator(false), realUnbuiltGenerator(true)]) {
+            expect(generator.isReady()).toBe(false);
+            await expect(generator.forceCompilationAsync()).rejects.toThrow(/before startup or on a generator added after startup/);
+        }
+    });
+
+    it("reports a newly queued caster set as not ready", () => {
         const generator = Object.create(ShadowGenerator.prototype) as ShadowGenerator;
-        generator._liteGen = undefined;
+        generator._liteGen = {} as NonNullable<ShadowGenerator["_liteGen"]>;
+        (generator as unknown as { _casterSyncDirty: boolean })._casterSyncDirty = true;
+        lite.isShadowGeneratorReady.mockReturnValue(true);
 
         expect(generator.isReady()).toBe(false);
     });

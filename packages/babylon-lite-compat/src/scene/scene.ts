@@ -1202,6 +1202,11 @@ export class Scene extends AbstractScene {
         this._environmentLoaded = true;
     }
 
+    /** @internal Whether the native scene environment belongs to this exact compat texture. */
+    public _hasLoadedEnvironment(texture: CubeTexture | HDRCubeTexture): boolean {
+        return this._environmentLoaded && this._envTexture === texture && this._lite._envTextures !== undefined;
+    }
+
     /** Create and activate a default arc-rotate camera framing the scene. */
     public createDefaultCamera(_createArcRotateCamera = true, _replace = true, _attachControl = false): Camera {
         const lite = liteCreateDefaultCamera(this._lite) as LiteArcRotateCamera;
@@ -1221,7 +1226,10 @@ export class Scene extends AbstractScene {
         // Intentionally empty: Lite renders registered scenes via startEngine.
     }
 
-    /** Babylon.js readiness gate over Lite's runtime mesh/material build queue. */
+    /**
+     * Babylon.js readiness gate over Lite's runtime mesh/material build queue.
+     * Render-target readiness and initial scene registration are not represented by Lite's queue.
+     */
     public whenReadyAsync(_checkRenderTargets = false): Promise<void> {
         return whenSceneBuildsComplete(this._lite);
     }

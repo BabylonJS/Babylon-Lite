@@ -39,10 +39,6 @@ export class ShadowGenerator {
     private readonly _casterDisposeObservers = new Map<LiteMesh, { caster: AbstractMesh; observer: ObserverCallback<Node> }>();
     private _casterSyncScheduled = false;
     private _casterSyncDirty = false;
-    private _resolveBuilt!: () => void;
-    private readonly _built = new Promise<void>((resolve) => {
-        this._resolveBuilt = resolve;
-    });
     private readonly _disposeBeforeRenderFlush: (() => void) | undefined = undefined;
     /** @internal The built Lite shadow generator (set in `_build`). Used to wire NME receivers. */
     public _liteGen: LiteShadowGenerator | undefined;
@@ -208,15 +204,18 @@ export class ShadowGenerator {
 
     /** Babylon.js readiness check, widened to Lite's whole prepared caster set. */
     public isReady(_subMesh?: unknown, _useInstances?: boolean, _isTransparent?: boolean): boolean {
-        return this._liteGen !== undefined && isShadowGeneratorReady(this._liteGen);
+        return this._liteGen !== undefined && !this._casterSyncDirty && isShadowGeneratorReady(this._liteGen);
     }
 
     /** Await preparation of the latest runtime caster set. */
     public async forceCompilationAsync(_options?: Partial<{ useInstances: boolean }>): Promise<void> {
-        await this._built;
-        if (this._liteGen) {
-            await whenShadowGeneratorReady(this._liteGen);
+        if (!this._liteGen) {
+            throw new Error(
+                "ShadowGenerator.forceCompilationAsync requires a generator built during engine startup; calling it before startup or on a generator added after startup is unsupported."
+            );
         }
+        this._flushCasterSync();
+        await whenShadowGeneratorReady(this._liteGen);
     }
 
     public dispose(): void {
@@ -229,7 +228,6 @@ export class ShadowGenerator {
         this._casterSyncScheduled = false;
         this._casterSyncDirty = false;
         this._liteGen = undefined;
-        this._resolveBuilt();
         this._light._lite.shadowGenerator = undefined;
         if (this._light._shadowGenerator === this) {
             this._light._shadowGenerator = null;
@@ -292,7 +290,6 @@ export class ShadowGenerator {
 
         (liteLight as { shadowGenerator?: unknown }).shadowGenerator = liteGen;
         this._liteGen = liteGen;
-        this._resolveBuilt();
         this._casterSyncDirty = false;
         setShadowTaskCasterMeshes(liteGen, this._liteCasterMeshes());
     }
