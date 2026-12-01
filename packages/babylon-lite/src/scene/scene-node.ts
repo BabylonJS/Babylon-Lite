@@ -53,6 +53,9 @@ export interface SceneNode {
      *  descendants and invalidates cached opaque render bundles. A plain field write would do
      *  neither, leaving a hidden mesh drawing or a revealed mesh missing. */
     readonly visible?: boolean;
+    /** @internal Incremented by `setMeshVisible` whenever `visible` changes, so cached shadow maps
+     *  that compare caster versions notice a hidden or re-shown caster. */
+    _visVersion?: number;
     /** User metadata. glTF loads populate `metadata.gltf.extras` when source extras exist. */
     metadata?: LiteMetadata;
     /** @internal Creates an independent clone for specialized SceneNode implementations.

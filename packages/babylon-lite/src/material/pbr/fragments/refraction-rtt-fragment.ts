@@ -11,7 +11,7 @@ export const PBR2_HAS_REFRACTION_MAP = 1 << 6;
 const PBR2_HAS_THICKNESS_GLTF_CHANNEL = 1 << 7;
 const PBR2_LINEAR_IMAGE_PROCESSING = 1 << 14;
 const PBR2_HAS_DISPERSION = 1 << 20;
-const LINEAR_IMAGE_PROCESSING_SLOTS = { NI: wgsl`if(scene.vImageInfos.w>=0.0){`, BC: wgsl`}` };
+const LINEAR_IMAGE_PROCESSING_SLOTS = { IP_BEGIN: wgsl`if(scene.vImageInfos.w>=0.0){`, IP_END: wgsl`}` };
 
 function makeRefractionMod(
     hasVolume: boolean,

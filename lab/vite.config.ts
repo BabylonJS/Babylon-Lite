@@ -398,6 +398,16 @@ function serveReferenceImages(): Plugin {
                 // is why the file looks present yet demos break). Serving these build outputs
                 // ourselves — before Vite's internal middlewares — makes a freshly regenerated
                 // bundle load immediately without a dev-server restart.
+                if ((url.startsWith("/bundle/") || url.startsWith("/lite/bundle/")) && url.endsWith(".js.map")) {
+                    // Source maps of debug demo bundles (build-bundle-demo --debug), resolved next to their chunk.
+                    const filePath = resolve(__dirname, "public", url.startsWith("/lite/bundle/") ? url.slice("/lite/".length) : url.slice(1));
+                    if (existsSync(filePath) && statSync(filePath).isFile()) {
+                        res.setHeader("Content-Type", "application/json; charset=utf-8");
+                        res.setHeader("Cache-Control", "no-cache");
+                        createReadStream(filePath).pipe(res);
+                        return;
+                    }
+                }
                 if ((url.startsWith("/bundle/") || url.startsWith("/lite/bundle/")) && (url.endsWith(".js") || url.endsWith(".mjs"))) {
                     const bundlePath = url.startsWith("/lite/bundle/") ? url.slice("/lite/".length) : url.slice(1);
                     const filePath = resolve(__dirname, "public", bundlePath);
@@ -444,6 +454,8 @@ function serveReferenceImages(): Plugin {
                         ".bin": "application/octet-stream",
                         ".glb": "model/gltf-binary",
                         ".env": "application/octet-stream",
+                        ".hdr": "application/octet-stream",
+                        ".ktx2": "image/ktx2",
                         ".mp3": "audio/mpeg",
                         ".wad": "application/octet-stream",
                         ".txt": "text/plain; charset=utf-8",

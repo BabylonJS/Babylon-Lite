@@ -1,6 +1,10 @@
 /**
  * Nonvisual WebGPU pipeline/readback tests on the same BrowserStack CDP/tunnel
  * infrastructure as parity. No scene bundles, golden captures, or perf runs.
+ *
+ * Also hosts the plumbing checks that need a hardware GPU: the volumetric fog
+ * gallery-scene specs and the `@hardware-gpu` tests, which software WebGPU
+ * (SwiftShader, used by the CI plumbing step) cannot render in time.
  */
 import { defineConfig } from "@playwright/test";
 import { buildBrowserStackEndpoint, loadBrowserStackEnv } from "./browserstack-cdp";
@@ -16,13 +20,29 @@ const swiftShaderArgs =
         : [];
 
 export default defineConfig({
-    testDir: "../tests/lite/integration",
-    testMatch: [
-        "gaussian-point-reprojection.spec.ts",
-        "gaussian-point-sampling.spec.ts",
-        "parallax-occlusion.spec.ts",
-        "ssao-depth-validity.spec.ts",
-        "texture-pixel-readback.spec.ts",
+    projects: [
+        {
+            name: "integration",
+            testDir: "../tests/lite/integration",
+            testMatch: [
+                "gaussian-point-reprojection.spec.ts",
+                "gaussian-point-sampling.spec.ts",
+                "parallax-occlusion.spec.ts",
+                "ssao-depth-validity.spec.ts",
+                "texture-pixel-readback.spec.ts",
+            ],
+        },
+        {
+            name: "fog-scenes",
+            testDir: "../tests/lite/plumbing",
+            testMatch: ["scene350-sponza-fog.spec.ts", "scene351-352-fog-features.spec.ts", "scene371-*.spec.ts"],
+        },
+        {
+            name: "hardware-gpu",
+            testDir: "../tests/lite/plumbing",
+            testMatch: ["volumetric-fog.spec.ts", "volumetric-fog-temporal.spec.ts"],
+            grep: /@hardware-gpu/,
+        },
     ],
     timeout: 90_000,
     retries: isCI ? 1 : 0,

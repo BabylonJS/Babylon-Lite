@@ -4,7 +4,7 @@
 
 ## Purpose
 
-Provide opt-in screen-space ambient occlusion, contact shadows, and one-bounce screen-space global illumination for WebGPU scenes that already render color and depth into a single-sample offscreen target.
+Provide opt-in screen-space ambient occlusion, contact shadows, and one-bounce screen-space global illumination for WebGPU scenes that already render color and depth into a single-sample offscreen target. Volumetric-fog scenes can use `splitLinearSceneTasks` and `createMsaaResolveTask` ([Linear Scene Tasks](59-linear-scene-tasks.md)) to obtain single-sample inputs in linear HDR and apply illumination before fog.
 
 The implementation shares depth reconstruction, normal reconstruction, temporal reprojection, depth rejection, and neighborhood clamping. Contact shadows and GI also share dual-surface ray intersection. Applications pay no runtime bytes unless they import one of the public task factories.
 
@@ -81,7 +81,9 @@ export interface ScreenSpaceGlobalIlluminationPostProcessTaskConfig {
     temporalWeight?: number;
     temporalSamples?: number;
     resetVersion?: number;
-    composition?: "none" | "additive" | "color-bleed";
+    composition?: "none" | "additive" | "color-bleed" | "accumulate";
+    /** Diffuse albedo of the receivers (e.g. a geometry-renderer ALBEDO attachment); multiplies the bounce in the additive and accumulate compositions. */
+    albedoTexture?: RenderTarget;
     colorBleedGain?: number;
     colorBleedMax?: number;
 }
@@ -168,6 +170,8 @@ The mutable fields are sampled immediately before each frame is encoded. Applica
 
 The composite target must differ from `sourceTexture`; sampling and rendering the same texture in one WebGPU pass is invalid. Callers use two render targets when chaining effects.
 
+The `"accumulate"` composition requires `targetTexture` and adds the bounce onto its existing content instead of rewriting `sourceTexture` into it. The target may be multisampled. In a [split linear HDR scene](59-linear-scene-tasks.md), order GI after the opaque scene's single-sample resolve and before fog and transparents; the HDR scene target receives the bounce. GI itself does not track whether the opaque task executed.
+
 The ambient-occlusion task reads scene depth directly and reconstructs normals from the closest valid depth neighbours. It needs no application-managed normal prepass or mesh-registration list. Its texture stores `0` for unoccluded pixels and `1` for full occlusion, so the temporal owner's zero-clear identity is correct.
 
 ### Defaults and clamps
@@ -195,19 +199,19 @@ The default contact tint is `[0.35, 0.38, 0.48]`. The default compositions are `
 
 ### Ambient-occlusion defaults and clamps
 
-| Setting           | Default | Clamp                               |
-| ----------------- | ------: | ----------------------------------: |
-| `resolutionScale` | `0.5`   | `[0.25, 1]`                         |
-| `intensity`       | `1`     | `[0, 4]`                            |
-| `radius`          | `0.5`   | `[0.01, 20]` scene units            |
-| `bias`            | `0.05`  | `[0, 0.99]` cosine horizon cutoff   |
-| `power`           | `1.5`   | `[0.1, 8]`                          |
-| `sliceCount`      | `3`     | integer `[1, 8]`                    |
-| `stepCount`       | `4`     | integer `[1, 8]`                    |
-| `fadeStart`       | `20`    | `[0, 100000]` scene units           |
-| `fadeEnd`         | `60`    | at least `fadeStart + 0.001`        |
-| `temporalWeight`  | `1/32`  | `[0, 1]`                            |
-| `temporalSamples` | `64`    | integer `[1, 256]`                  |
+| Setting           | Default |                             Clamp |
+| ----------------- | ------: | --------------------------------: |
+| `resolutionScale` |   `0.5` |                       `[0.25, 1]` |
+| `intensity`       |     `1` |                          `[0, 4]` |
+| `radius`          |   `0.5` |          `[0.01, 20]` scene units |
+| `bias`            |  `0.05` | `[0, 0.99]` cosine horizon cutoff |
+| `power`           |   `1.5` |                        `[0.1, 8]` |
+| `sliceCount`      |     `3` |                  integer `[1, 8]` |
+| `stepCount`       |     `4` |                  integer `[1, 8]` |
+| `fadeStart`       |    `20` |         `[0, 100000]` scene units |
+| `fadeEnd`         |    `60` |      at least `fadeStart + 0.001` |
+| `temporalWeight`  |  `1/32` |                          `[0, 1]` |
+| `temporalSamples` |    `64` |                integer `[1, 256]` |
 
 The default composition is `"multiply"`. The producer and temporal history store raw occlusion; `intensity` is applied by the composite. With `composition: "none"`, callers can compose the raw `occlusionTexture` themselves.
 
@@ -290,6 +294,11 @@ The implementation uses dedicated pipelines rather than `createPostProcessTask`,
 
 At execute time, the task compares source color and depth `GPUTexture` identities with those used by its bind groups. A same-sized device-recovery or owner rebuild therefore rebuilds the affected bind groups instead of retaining destroyed texture references.
 
+In `"additive"` and `"accumulate"` composition the GI output must not alias
+the sampled `albedoTexture`: neither the target wrapper nor its color texture
+or view may be shared. The task checks an explicit target on creation and
+checks the live attachments when recording and when their identities change.
+
 No general render task, camera, material, or scene module imports these features. Root-index re-exports remain tree-shakable.
 
 ## Pipeline Configuration
@@ -318,14 +327,14 @@ The producer runs at half linear resolution by default.
 
 ### Ambient occlusion
 
-| Pass               | Target            | Format        | Sampling                            |
-| ------------------ | ----------------- | ------------- | ----------------------------------- |
-| AO depth producer  | raw occlusion     | `r8unorm`     | nearest scene depth                 |
-| Horizontal blur    | temporary AO      | `r8unorm`     | nearest raw AO and scene depth      |
-| Vertical blur      | blurred AO        | `r8unorm`     | nearest temporary AO and depth      |
-| Temporal resolve   | stable occlusion  | `rg16float`   | nearest AO/depth, linear history    |
-| History copy       | occlusion history | `rg16float`   | nearest                             |
-| Optional composite | configured target | source format | linear source/occlusion             |
+| Pass               | Target            | Format        | Sampling                         |
+| ------------------ | ----------------- | ------------- | -------------------------------- |
+| AO depth producer  | raw occlusion     | `r8unorm`     | nearest scene depth              |
+| Horizontal blur    | temporary AO      | `r8unorm`     | nearest raw AO and scene depth   |
+| Vertical blur      | blurred AO        | `r8unorm`     | nearest temporary AO and depth   |
+| Temporal resolve   | stable occlusion  | `rg16float`   | nearest AO/depth, linear history |
+| History copy       | occlusion history | `rg16float`   | nearest                          |
+| Optional composite | configured target | source format | linear source/occlusion          |
 
 The producer and blur targets run at `resolutionScale`; the default half-resolution path shades one quarter of the full-resolution pixels.
 
@@ -379,7 +388,7 @@ result.rgb = source.rgb * (1.0 - amount);
 5. Apply receiver-distance and screen-border fades.
 6. Store the average indirect color; misses contribute zero.
 
-The additive composite adds `illumination * intensity`.
+The additive composite adds `illumination * albedo * intensity`, where `albedo` is the `albedoTexture` sample, or 1 without it. The producer's value is the cosine-weighted average of the radiance seen by the rays, that is the incident irradiance divided by pi. Multiplying it by the receiver's diffuse albedo gives the reflected radiance of a Lambertian receiver, so `intensity = 1` is the physical value. Without `albedoTexture` every receiver behaves as a white surface: dark stone receives as much bounce as plaster.
 
 The optional `color-bleed` composite normalizes illumination by luminance and multiplies source chroma toward that hue:
 
@@ -388,6 +397,11 @@ let luminance = dot(illumination, vec3f(0.2126, 0.7152, 0.0722));
 let amount = min(intensity * min(luminance * colorBleedGain, 1), colorBleedMax);
 result.rgb = source.rgb * mix(vec3f(1), illumination / max(luminance, 1e-4), amount);
 ```
+
+The `accumulate` composite renders `illumination * albedo * intensity` into
+`targetTexture` using load and additive RGB blending (`src + dst`). It leaves
+alpha untouched via the write mask. It samples illumination and, when provided,
+the separate receiver albedo. When disabled, it skips the accumulate pass.
 
 `composition: "none"` skips the composite pass and sets `outputTexture` to the stable effect target. This supports application-owned composition without paying for an unused pass. Disabling either effect clears its stable and history targets to zero once; zero means no contact occlusion and no indirect illumination.
 
@@ -426,7 +440,7 @@ No render-target-specific Y flip is applied.
 - Run producer, temporal resolve, history copy, and optional composite.
 - Save the current view-projection for the next frame.
 
-When `enabled` is false, the producer is skipped. A configured composite copies the source unchanged; `"none"` clears the stable output to zero on the disable transition. Temporal history is invalidated so re-enabling starts from the current frame.
+When `enabled` is false, the producer is skipped. A configured composite copies the source unchanged; `"accumulate"` skips its draw and leaves the target untouched. The stable effect output clears to zero on the disable transition. Temporal history is invalidated so re-enabling starts from the current frame.
 
 ### Dispose
 
@@ -442,7 +456,7 @@ When `enabled` is false, the producer is skipped. A configured composite copies 
 - `resource/samplers.ts`.
 - `engine/gpu-flags.ts`.
 
-The effects do not depend on the geometry renderer, transmission, depth pyramid, shadows, or materials.
+The effects do not depend on the geometry renderer, transmission, depth pyramid, shadows, or materials. `albedoTexture` is an ordinary render target; the geometry renderer's `ALBEDO` attachment (PBR `surfaceAlbedo`, after the metallic split) is one way to produce it.
 
 Camera-only reprojection cannot preserve history for independently moving objects. Depth rejection and neighborhood clamping limit trails but do not replace motion vectors. A future optional velocity input can use `GeometryTextureType.LINEAR_VELOCITY` without changing the default dependency-free path.
 
@@ -460,6 +474,7 @@ Camera-only reprojection cannot preserve history for independently moving object
 - depth-normal shader contracts require a scale-relative angular degeneracy guard, not an absolute cross-product threshold that replaces valid close-camera normals with world-up;
 - public factories clamp invalid resolution, step, and temporal settings;
 - generated WGSL contains the scalar/color history layouts and the dual-surface/tangent-plane contracts;
+- the additive composite multiplies by `albedoTexture` when supplied, and the `accumulate` composite requires a target, loads it, blends additively without changing alpha, and binds only the albedo as an extra texture.
 - Ambient-occlusion defaults, depth-only requirements, target alias rejection, disabled identity, depth-binding replacement, target resizing, and default multiply composition are covered by unit/mock lifecycle tests.
 - AO rejects non-fullscreen camera viewports at creation, record, and execute, including later in-place mutations and disabled execution.
 - A numerical sloping-plane regression checks nearest-depth texel-center reconstruction at quarter, half, and full resolution; paired shader-contract assertions tie both receiver and march reconstruction to those coordinates.
@@ -482,7 +497,7 @@ The demo must:
 ### Bundle validation
 
 - A targeted demo build records the feature cost.
-- Representative non-feature scene byte counts remain unchanged; scene1 stays exactly 88,861 raw bytes.
+- Representative non-feature scene byte counts must not grow relative to the current master baseline.
 - No bundle ceiling is changed.
 
 ## File Manifest

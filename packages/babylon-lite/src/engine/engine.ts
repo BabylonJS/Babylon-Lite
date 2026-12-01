@@ -98,6 +98,8 @@ export interface EngineContext extends SurfaceContext {
     _gpuTaskTimerDisable?: () => void;
     /** @internal Optional task-profiler and frame-work resolver included in `_gpuTimerResolve` after the frame command buffer is submitted. */
     _gpuTaskTimerResolve?: (encoder?: GPUCommandEncoder, submitted?: boolean) => void;
+    /** @internal Optional task-profiler seam measuring a scope's first through last render or compute pass. */
+    _gpuTaskTimerScope?: (name: string, begin: boolean) => void;
 
     /**
      * When true, world matrices are computed using Float64 intermediate precision
@@ -199,17 +201,12 @@ export interface EngineContext extends SurfaceContext {
         scene: import("../scene/scene-core.js").SceneContext
     ) => (view: Float32Array, mat: import("../math/types.js").Mat4 | Float32Array | Float64Array, offsetFloats: number, srcOffsetFloats: number) => void;
 
-    /** @internal Active-camera floating-origin revision for the lights UBO version,
-     *  and the floating-origin offset applier for positional light entries.
-     *  Both are set only when the engine was created with
-     *  `useFloatingOrigin: true` (dynamic-imported from
-     *  `large-world/floating-origin.js`). The lights UBO folds
-     *  `engine._lightFoVersion?.(scene) ?? 0` into its version and calls
-     *  `engine._applyLightFoOffset?.(scratch, scene)` after filling;
-     *  non-LWR engines leave both undefined so the FO offset code stays out of
-     *  their light bundles (mirrors `_makePackMeshWorld` for mesh worlds). */
-    _lightFoVersion?: (scene: import("../scene/scene-core.js").SceneContext) => number;
-    /** @internal See `_lightFoVersion`. */
+    /** @internal Floating-origin offset applier for positional light entries.
+     *  Set only when the engine was created with `useFloatingOrigin: true`
+     *  (dynamic-imported from `large-world/floating-origin.js`). Each color pass
+     *  repacks the shared lights UBO and applies this offset before comparing
+     *  against the last upload. A camera move or replacement refreshes
+     *  changed positions without a separate version key. */
     _applyLightFoOffset?: (data: Float32Array, scene: import("../scene/scene-core.js").SceneContext) => void;
 }
 
@@ -416,16 +413,14 @@ export async function createEngine(canvas: RenderCanvas, options?: EngineOptions
     // drop the module either way.
     let _wrapRenderableForFO: EngineContext["_wrapRenderableForFO"];
     let _makePackMeshWorld: EngineContext["_makePackMeshWorld"];
-    let _lightFoVersion: EngineContext["_lightFoVersion"];
     let _applyLightFoOffset: EngineContext["_applyLightFoOffset"];
     if (useFO) {
-        const [{ wrapRenderableForFO, lightFoVersion, applyLightFoOffset }, { makePackMeshWorld }] = await Promise.all([
+        const [{ wrapRenderableForFO, applyLightFoOffset }, { makePackMeshWorld }] = await Promise.all([
             import("../large-world/floating-origin.js"),
             import("../large-world/pack-mat4-with-offset.js"),
         ]);
         _wrapRenderableForFO = wrapRenderableForFO;
         _makePackMeshWorld = makePackMeshWorld;
-        _lightFoVersion = lightFoVersion;
         _applyLightFoOffset = applyLightFoOffset;
     }
 
@@ -463,7 +458,6 @@ export async function createEngine(canvas: RenderCanvas, options?: EngineOptions
             _cbs: [],
             _wrapRenderableForFO,
             _makePackMeshWorld,
-            _lightFoVersion,
             _applyLightFoOffset,
         } satisfies Partial<EngineContext>,
         _buildSurface(engine, canvas, options)

@@ -3,6 +3,7 @@ import type * as FileSystem from "fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { measureLiteSceneWithRetry, measureLiveSizes, measurePage, measurementBrowserArgs, readyTimeoutForScene } from "../../../scripts/bundle-scenes-core.js";
+import { measureDemoPage } from "../../../scripts/bundle-demos-core.js";
 
 const owned = vi.hoisted(() => ({
     launch: vi.fn(),
@@ -220,6 +221,27 @@ describe("bundle scene readiness timeout", () => {
         expect(readyTimeoutForScene("scene1")).toBe(50_000);
         expect(readyTimeoutForScene("scene129")).toBe(150_000);
         expect(readyTimeoutForScene("scene164")).toBe(150_000);
+        expect(readyTimeoutForScene("scene350")).toBe(300_000);
+        expect(readyTimeoutForScene("demo-volumetric-fog")).toBe(300_000);
+        expect(readyTimeoutForScene("demo-racer")).toBe(50_000);
+    });
+
+    it("measures demos with their own readiness budget", async () => {
+        const sentinel = new Error("stop after waitForFunction");
+        const page = {
+            on: vi.fn(),
+            route: vi.fn(async () => undefined),
+            goto: vi.fn(async () => undefined),
+            waitForFunction: vi.fn(async () => {
+                throw sentinel;
+            }),
+            close: vi.fn(async () => undefined),
+        };
+
+        await expect(measureDemoPage({ newPage: vi.fn(async () => page) }, 4173, "volumetric-fog")).rejects.toBe(sentinel);
+
+        expect(page.goto).toHaveBeenCalledWith("http://localhost:4173/lite/demo-volumetric-fog.html");
+        expect(page.waitForFunction).toHaveBeenCalledWith(expect.any(Function), undefined, { timeout: 300_000 });
     });
 
     it("passes the per-scene timeout as waitForFunction options", async () => {

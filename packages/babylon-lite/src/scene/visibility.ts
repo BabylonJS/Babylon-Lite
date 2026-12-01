@@ -33,6 +33,9 @@ export function setSubtreeVisible(node: SceneNode, v: boolean): void {
 function cascade(node: SceneNode, v: boolean): boolean {
     let changed = node.visible !== v;
     (node as _WritableVisibility).visible = v;
+    if (changed) {
+        node._visVersion = ~~(node._visVersion as number) + 1;
+    }
     const kids = node.children;
     for (let i = 0; i < kids.length; i++) {
         if (cascade(kids[i]!, v)) {

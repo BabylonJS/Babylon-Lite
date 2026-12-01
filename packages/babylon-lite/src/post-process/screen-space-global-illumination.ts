@@ -13,7 +13,7 @@
  */
 
 import { F32 } from "../engine/typed-arrays.js";
-import { SS, BU } from "../engine/gpu-flags.js";
+import { SS, BU, CW } from "../engine/gpu-flags.js";
 import type { Camera } from "../camera/camera.js";
 import { getCameraPosition, getEffectiveAspectRatio, getViewMatrix, getViewProjectionMatrix, _cameraChangeKey } from "../camera/camera.js";
 import type { EngineContext } from "../engine/engine.js";
@@ -65,7 +65,11 @@ export interface ScreenSpaceGlobalIlluminationPostProcessTaskConfig {
     temporalWeight?: number;
     temporalSamples?: number;
     resetVersion?: number;
-    composition?: "none" | "additive" | "color-bleed";
+    /** `"accumulate"` adds the bounce onto `targetTexture`'s existing content (required; may be multisampled), keeping its alpha. */
+    composition?: "none" | "additive" | "color-bleed" | "accumulate";
+    /** Diffuse albedo of the receivers (single-sample, e.g. a geometry-renderer ALBEDO attachment). Multiplies the bounce in
+     *  the additive and accumulate compositions; without it every receiver reflects like a white surface. */
+    albedoTexture?: RenderTarget | null;
     colorBleedGain?: number;
     colorBleedMax?: number;
 }
@@ -79,6 +83,8 @@ export interface ScreenSpaceGlobalIlluminationPostProcessTask extends Task {
     outputTexture: RenderTarget;
     /** The resolved, temporally stable indirect-illumination target (`rgba16float`: color in `.rgb`, view distance in `.a`). */
     readonly illuminationTexture: RenderTarget;
+    /** Receiver albedo multiplying the bounce, or null. */
+    readonly albedoTexture: RenderTarget | null;
     enabled: boolean;
     intensity: number;
     stepCount: number;
@@ -209,10 +215,24 @@ export function screenSpaceGlobalIlluminationProducerWGSL(): string {
 }
 
 const COMPOSITE_EXTRA_TEXTURE_WGSL = wgsl`@group(0)@binding(2) var ssGiTex:texture_2d<f32>;`;
-const COMPOSITE_UNIFORM_WGSL = wgsl`struct SsGiCompositeParams{intensity:f32,enabled:f32,colorBleedGain:f32,colorBleedMax:f32}
-@group(0)@binding(3) var<uniform> ssGiComposite:SsGiCompositeParams;`;
+const COMPOSITE_ALBEDO_WGSL = wgsl`@group(0)@binding(3) var ssGiAlbedo:texture_2d<f32>;`;
+const compositeUniformWGSL = (binding: number): WgslSource => wgsl`struct SsGiCompositeParams{intensity:f32,enabled:f32,colorBleedGain:f32,colorBleedMax:f32}
+@group(0)@binding(${binding}) var<uniform> ssGiComposite:SsGiCompositeParams;`;
 
-function compositeFragmentWGSL(mode: "additive" | "color-bleed"): WgslSource {
+/** Accumulate composite: albedo × bounce × intensity added onto the target (blend one/one, RGB write mask). Exported for WGSL-contract unit tests. */
+export function screenSpaceGlobalIlluminationAccumulateWGSL(albedo: boolean): WgslSource {
+    return wgsl`@group(0)@binding(0) var ssGiTex:texture_2d<f32>;
+@group(0)@binding(1) var ssGiSampler:sampler;
+@group(0)@binding(2) var<uniform> ssGiIntensity:vec4f;
+${albedo ? wgsl`@group(0)@binding(3) var ssGiAlbedo:texture_2d<f32>;` : ""}
+struct SsGiAccOut{@builtin(position) position:vec4f,@location(0) uv:vec2f}
+@vertex fn ssGiAccVertex(@builtin(vertex_index) i:u32)->SsGiAccOut{let p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3))[i];return SsGiAccOut(vec4f(p,0,1),vec2f(p.x*0.5+0.5,0.5-p.y*0.5));}
+@fragment fn ssGiAccFragment(v:SsGiAccOut)->@location(0) vec4f{var c=textureSampleLevel(ssGiTex,ssGiSampler,v.uv,0.0).rgb*ssGiIntensity.x;
+${albedo ? wgsl`c*=textureSampleLevel(ssGiAlbedo,ssGiSampler,v.uv,0.0).rgb;` : ""}
+return vec4f(c,0.0);}`;
+}
+
+function compositeFragmentWGSL(mode: "additive" | "color-bleed", albedo: boolean): WgslSource {
     if (mode === "color-bleed") {
         return wgsl`fn applyPostProcess(color:vec4f, uv:vec2f)->vec4f{
   if(ssGiComposite.enabled<0.5){return color;}
@@ -224,9 +244,120 @@ function compositeFragmentWGSL(mode: "additive" | "color-bleed"): WgslSource {
     }
     return wgsl`fn applyPostProcess(color:vec4f, uv:vec2f)->vec4f{
   if(ssGiComposite.enabled<0.5){return color;}
-  let illum=textureSample(ssGiTex,sourceSampler,uv).rgb;
+  var illum=textureSample(ssGiTex,sourceSampler,uv).rgb;
+${albedo ? wgsl`  illum*=textureSample(ssGiAlbedo,sourceSampler,uv).rgb;` : ""}
   return vec4f(color.rgb+illum*ssGiComposite.intensity,color.a);
 }`;
+}
+
+interface AccumulatePass {
+    _record(): void;
+    _execute(intensity: number): number;
+    _dispose(): void;
+}
+
+function colorAttachmentIdentity(target: RenderTarget | null | undefined): GPUTexture | GPUTextureView | null {
+    return target?._colorTexture ?? target?._colorView ?? null;
+}
+
+function assertDistinctAlbedoTarget(name: string, albedo: RenderTarget, target: RenderTarget | null | undefined): void {
+    if (target === albedo || (target?._colorTexture && target._colorTexture === albedo._colorTexture) || (target?._colorView && target._colorView === albedo._colorView)) {
+        throw new Error(`ScreenSpaceGlobalIlluminationPostProcessTask "${name}": targetTexture must differ from the sampled albedoTexture.`);
+    }
+}
+
+/** The "accumulate" composite: a full-screen pass adding albedo × bounce onto the target (which it never rebuilds). */
+function createAccumulatePass(name: string, engine: EngineContext, illumination: RenderTarget, albedo: RenderTarget | null, target: RenderTarget): AccumulatePass {
+    const label = `${name}-accumulate`;
+    const data = new F32(4);
+    const attachment: GPURenderPassColorAttachment = { view: undefined as unknown as GPUTextureView, loadOp: "load", storeOp: "store" };
+    const descriptor: GPURenderPassDescriptor = { label, colorAttachments: [attachment] };
+    const add: GPUBlendComponent = { srcFactor: "one", dstFactor: "one", operation: "add" };
+    let device: GPUDevice | null = null;
+    let layout: GPUBindGroupLayout | null = null;
+    let pipeline: GPURenderPipeline | null = null;
+    let uniform: GPUBuffer | null = null;
+    let bindGroup: GPUBindGroup | null = null;
+    let boundIllumination: GPUTexture | null = null;
+    let boundAlbedo: GPUTexture | GPUTextureView | null = null;
+    let boundTarget: GPUTexture | GPUTextureView | null = null;
+    const bind = (): void => {
+        if (albedo) {
+            assertDistinctAlbedoTarget(name, albedo, target);
+        }
+        if (!illumination._colorView || (albedo && !albedo._colorView)) {
+            throw new Error(`ScreenSpaceGlobalIlluminationPostProcessTask "${name}": illumination or albedo texture is not built.`);
+        }
+        const entries: GPUBindGroupEntry[] = [
+            { binding: 0, resource: illumination._colorView },
+            { binding: 1, resource: getBilinearSampler(engine) },
+            { binding: 2, resource: { buffer: uniform! } },
+        ];
+        if (albedo) {
+            entries.push({ binding: 3, resource: albedo._colorView! });
+        }
+        bindGroup = device!.createBindGroup({ label, layout: layout!, entries });
+        boundIllumination = illumination._colorTexture;
+        boundAlbedo = colorAttachmentIdentity(albedo);
+        boundTarget = colorAttachmentIdentity(target);
+    };
+    return {
+        _record(): void {
+            if (device !== engine._device) {
+                device = engine._device;
+                uniform = device.createBuffer({ label, size: 16, usage: BU.UNIFORM | BU.COPY_DST });
+                const entries: GPUBindGroupLayoutEntry[] = [
+                    { binding: 0, visibility: SS.FRAGMENT, texture: { sampleType: "float" } },
+                    { binding: 1, visibility: SS.FRAGMENT, sampler: { type: "filtering" } },
+                    { binding: 2, visibility: SS.FRAGMENT, buffer: { type: "uniform" } },
+                ];
+                if (albedo) {
+                    entries.push({ binding: 3, visibility: SS.FRAGMENT, texture: { sampleType: "float" } });
+                }
+                layout = device.createBindGroupLayout({ label, entries });
+                const module = device.createShaderModule({ label, code: screenSpaceGlobalIlluminationAccumulateWGSL(!!albedo) });
+                pipeline = device.createRenderPipeline({
+                    label,
+                    layout: device.createPipelineLayout({ label, bindGroupLayouts: [layout] }),
+                    vertex: { module, entryPoint: "ssGiAccVertex" },
+                    // Adds to the target's colour; its alpha (coverage, background) is left untouched.
+                    fragment: {
+                        module,
+                        entryPoint: "ssGiAccFragment",
+                        targets: [{ format: target._descriptor.format!, blend: { color: add, alpha: add }, writeMask: CW.RED | CW.GREEN | CW.BLUE }],
+                    },
+                    primitive: { topology: "triangle-list" },
+                    multisample: { count: target._descriptor.samples ?? 1 },
+                });
+            }
+            bind();
+        },
+        _execute(intensity: number): number {
+            if (!target._colorView) {
+                throw new Error(`ScreenSpaceGlobalIlluminationPostProcessTask "${name}": targetTexture is not built.`);
+            }
+            if (
+                boundIllumination !== illumination._colorTexture ||
+                (albedo && (boundAlbedo !== colorAttachmentIdentity(albedo) || boundTarget !== colorAttachmentIdentity(target)))
+            ) {
+                bind();
+            }
+            data[0] = intensity;
+            device!.queue.writeBuffer(uniform!, 0, data);
+            attachment.view = target._colorView;
+            const pass = engine._currentEncoder.beginRenderPass(descriptor);
+            pass.setPipeline(pipeline!);
+            pass.setBindGroup(0, bindGroup!);
+            pass.draw(3);
+            pass.end();
+            return 1;
+        },
+        _dispose(): void {
+            uniform?.destroy();
+            uniform = pipeline = bindGroup = device = layout = null;
+            boundIllumination = boundAlbedo = boundTarget = null;
+        },
+    };
 }
 
 /**
@@ -254,6 +385,17 @@ export function createScreenSpaceGlobalIlluminationPostProcessTask(
         throw new Error(`ScreenSpaceGlobalIlluminationPostProcessTask "${name}": depth source has no depth attachment.`);
     }
     assertScreenSpaceTargetNotAliasingSource(`ScreenSpaceGlobalIlluminationPostProcessTask "${name}"`, config.targetTexture, source);
+    const accumulate = config.composition === "accumulate";
+    if (accumulate && !config.targetTexture?._descriptor.format) {
+        throw new Error(`ScreenSpaceGlobalIlluminationPostProcessTask "${name}": the accumulate composition requires a color targetTexture.`);
+    }
+    const albedo = config.albedoTexture ?? null;
+    if (albedo && (!albedo._descriptor.format || (albedo._descriptor.samples ?? 1) !== 1)) {
+        throw new Error(`ScreenSpaceGlobalIlluminationPostProcessTask "${name}": albedoTexture must be a single-sample color render target.`);
+    }
+    if (albedo && (accumulate || (config.composition ?? "additive") === "additive")) {
+        assertDistinctAlbedoTarget(name, albedo, config.targetTexture);
+    }
 
     const clamped = clampScreenSpaceGlobalIlluminationConfig(config);
     const params = {
@@ -274,8 +416,9 @@ export function createScreenSpaceGlobalIlluminationPostProcessTask(
     let boundDepthForProducer: GPUTexture | null = null;
     let boundColorForProducer: GPUTexture | null = null;
 
+    const compositeAlbedo = params.composition === "additive" ? albedo : null;
     const composite: PostProcessTask | null =
-        params.composition === "none"
+        params.composition === "none" || accumulate
             ? null
             : createPostProcessTask(
                   {
@@ -284,10 +427,10 @@ export function createScreenSpaceGlobalIlluminationPostProcessTask(
                       sourceSamplingMode: "linear",
                       targetTexture: config.targetTexture ?? null,
                       _shader: {
-                          extraTextureWGSL: COMPOSITE_EXTRA_TEXTURE_WGSL,
-                          extraTextures: [owner.stableTexture],
-                          uniformWGSL: COMPOSITE_UNIFORM_WGSL,
-                          uniformBinding: 3,
+                          extraTextureWGSL: compositeAlbedo ? wgsl`${COMPOSITE_EXTRA_TEXTURE_WGSL}\n${COMPOSITE_ALBEDO_WGSL}` : COMPOSITE_EXTRA_TEXTURE_WGSL,
+                          extraTextures: compositeAlbedo ? [owner.stableTexture, compositeAlbedo] : [owner.stableTexture],
+                          uniformWGSL: compositeUniformWGSL(compositeAlbedo ? 4 : 3),
+                          uniformBinding: compositeAlbedo ? 4 : 3,
                           uniformByteLength: 16,
                           writeUniforms(data) {
                               data[0] = task.intensity;
@@ -295,12 +438,36 @@ export function createScreenSpaceGlobalIlluminationPostProcessTask(
                               data[2] = task.colorBleedGain;
                               data[3] = task.colorBleedMax;
                           },
-                          fragmentWGSL: compositeFragmentWGSL(params.composition === "color-bleed" ? "color-bleed" : "additive"),
+                          fragmentWGSL: compositeFragmentWGSL(params.composition === "color-bleed" ? "color-bleed" : "additive", !!compositeAlbedo),
                       },
                   },
                   engine,
                   scene
               );
+    const accumulatePass = accumulate ? createAccumulatePass(name, engine, owner.stableTexture, albedo, config.targetTexture!) : null;
+    const compositeOutput = (): RenderTarget => (composite ? composite.outputTexture : accumulate ? config.targetTexture! : owner.stableTexture);
+    let boundCompositeAlbedo: GPUTexture | GPUTextureView | null = null;
+    let boundCompositeTarget: GPUTexture | GPUTextureView | null = null;
+
+    function executeComposite(): number {
+        if (!composite) {
+            return 0;
+        }
+        if (compositeAlbedo) {
+            const albedo = colorAttachmentIdentity(compositeAlbedo);
+            const target = colorAttachmentIdentity(composite.outputTexture);
+            if (albedo !== boundCompositeAlbedo || target !== boundCompositeTarget) {
+                assertDistinctAlbedoTarget(name, compositeAlbedo, composite.outputTexture);
+                if (albedo !== boundCompositeAlbedo) {
+                    composite._rebuildGpuState();
+                }
+                boundCompositeAlbedo = albedo;
+                boundCompositeTarget = target;
+            }
+        }
+        composite.updateUniforms();
+        return composite.execute!();
+    }
 
     let width = 0;
     let height = 0;
@@ -364,8 +531,9 @@ export function createScreenSpaceGlobalIlluminationPostProcessTask(
         sourceTexture: source,
         depthTexture: depthSource,
         targetTexture: config.targetTexture ?? null,
-        outputTexture: composite ? composite.outputTexture : owner.stableTexture,
+        outputTexture: compositeOutput(),
         illuminationTexture: owner.stableTexture,
+        albedoTexture: albedo,
         enabled: true,
         intensity: params.intensity,
         stepCount: params.stepCount,
@@ -399,7 +567,13 @@ export function createScreenSpaceGlobalIlluminationPostProcessTask(
                 pendingReallocation = true;
             }
             composite?.record();
-            task.outputTexture = composite ? composite.outputTexture : owner.stableTexture;
+            if (composite && compositeAlbedo) {
+                assertDistinctAlbedoTarget(name, compositeAlbedo, composite.outputTexture);
+                boundCompositeAlbedo = colorAttachmentIdentity(compositeAlbedo);
+                boundCompositeTarget = colorAttachmentIdentity(composite.outputTexture);
+            }
+            accumulatePass?._record();
+            task.outputTexture = compositeOutput();
         },
         execute(): number {
             const enabled = task.enabled;
@@ -411,8 +585,7 @@ export function createScreenSpaceGlobalIlluminationPostProcessTask(
                 lastResetVersion = task.resetVersion;
                 firstFrame = false;
                 pendingReallocation = false;
-                composite?.updateUniforms();
-                return composite?.execute?.() ?? 0;
+                return executeComposite();
             }
 
             const camera = params.camera;
@@ -432,8 +605,7 @@ export function createScreenSpaceGlobalIlluminationPostProcessTask(
                 firstFrame = false;
                 pendingReallocation = false;
                 owner.clearIdentity();
-                composite?.updateUniforms();
-                return composite?.execute?.() ?? 0;
+                return executeComposite();
             }
 
             const depthIdentityChanged = identityChanged(lastDepthTexture, depthSource._depthTexture);
@@ -518,12 +690,12 @@ export function createScreenSpaceGlobalIlluminationPostProcessTask(
             firstFrame = false;
             pendingReallocation = false;
 
-            composite?.updateUniforms();
-            return draws + (composite?.execute?.() ?? 0);
+            return draws + executeComposite() + (accumulatePass?._execute(task.intensity) ?? 0);
         },
         dispose(): void {
             task._passes.length = 0;
             composite?.dispose();
+            accumulatePass?._dispose();
             owner.dispose();
             raw._eager = false;
             disposeRenderTarget(raw);

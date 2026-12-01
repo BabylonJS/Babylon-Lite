@@ -466,9 +466,9 @@ ${directLightBlock}
 var color=directDiffuse+directSpecular+emissive;
 /*AI*/
 /*NI*/
-${fogBlock}
+/*IP_BEGIN*/${fogBlock}
 ${tonemapBlock}
-${PBR_DISPLAY_OUTPUT_WGSL}
+${PBR_DISPLAY_OUTPUT_WGSL}/*IP_END*/
 /*BC*/
 ${alphaBlock}`
 }

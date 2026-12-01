@@ -5,14 +5,14 @@ import type { Texture2D } from "../../texture/texture-2d.js";
 import { acquireTexture } from "../../resource/texture-acquire.js";
 import { releaseTexture } from "../../resource/texture-release.js";
 import { retireGpuResources } from "../../engine/gpu-resource-retirement.js";
-import { installPbrBindingDecorator, type ScopedPbrBindingDecorator } from "../pbr/pbr-binding-decorator.js";
+import { installPbrBindingDecorator, type PbrBindingResource, type ScopedPbrBindingDecorator } from "../pbr/pbr-binding-decorator.js";
 import { enablePbrPluginPasses, isPbrIblColorPass, selectPbrPlugins } from "./pbr-plugin-passes.js";
 import type { MaterialPlugin } from "./material-plugin.js";
 import { installDrawBindingLifecycle } from "../../render/draw-binding-lifecycle.js";
 
 interface BindingState {
     versions: number[];
-    group: GPUBindGroup;
+    resource: PbrBindingResource;
     leases: Texture2D[];
     disposed: boolean;
     users: number;
@@ -81,7 +81,7 @@ export function enableDynamicPbrBindings(): void {
             plugin._selectBindingScope?.(scope);
         }
     };
-    const decorate: ScopedPbrBindingDecorator = (binding, engine, plugins, fragmentKey, features, features2, makeGroup, drawGroup, disposers, scope) => {
+    const decorate: ScopedPbrBindingDecorator = (binding, engine, plugins, fragmentKey, features, features2, makeResource, drawResource, disposers, scope) => {
         if (scope) {
             prepare(plugins, scope);
         }
@@ -140,16 +140,16 @@ export function enableDynamicPbrBindings(): void {
                 let state = passStates.get(context);
                 if (!state) {
                     const leases = lease(watched);
-                    let group: GPUBindGroup;
+                    let resource: BindingState["resource"];
                     try {
-                        group = makeGroup();
+                        resource = makeResource();
                     } catch (error) {
                         release(engine, leases);
                         throw error;
                     }
                     const held: BindingState = {
                         versions: watched.map((plugin) => plugin._bindingVersion!()),
-                        group,
+                        resource,
                         leases,
                         disposed: false,
                         users: 0,
@@ -186,16 +186,16 @@ export function enableDynamicPbrBindings(): void {
                     return;
                 }
                 const replacementLeases = lease(watched);
-                let replacement: GPUBindGroup;
+                let replacement: BindingState["resource"];
                 try {
-                    replacement = makeGroup();
+                    replacement = makeResource();
                 } catch (error) {
                     release(engine, replacementLeases);
                     throw error;
                 }
                 const old = state.leases;
                 state.leases = replacementLeases;
-                state.group = replacement;
+                state.resource = replacement;
                 for (let i = 0; i < watched.length; i++) {
                     state.versions[i] = watched[i]!._bindingVersion!();
                 }
@@ -206,7 +206,7 @@ export function enableDynamicPbrBindings(): void {
                 if (!owned || owned.disposed) {
                     throw new Error("Dynamic material binding must be updated before drawing and must not be disposed.");
                 }
-                return drawGroup(pass, owned.group);
+                return drawResource(pass, owned.resource);
             },
         };
         retirements.set(decorated, () => {

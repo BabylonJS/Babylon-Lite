@@ -23,11 +23,13 @@ import type { RenderTask } from "../frame-graph/render-task-base.js";
 import { _createDirectRenderTarget } from "../engine/render-target.js";
 import type { AssetContainer } from "../asset-container.js";
 import type { SceneLightGpuState } from "../render/scene-lights-ubo.js";
-import type { ClusteredLightContainer } from "../light/clustered.js";
+import type { ClusteredLightContainer, ClusteredLightGpuState } from "../light/clustered.js";
+import type { _LightCookieSceneState } from "../light/light-cookie.js";
 import type { FgRuntime } from "../flow-graph/runtime.js";
 import type { PickSource } from "../picking/pick-contributor.js";
 import type { ToneMapping } from "../material/pbr/tone-mapping.js";
 import type { FgEventBus } from "../flow-graph/event-bus.js";
+import type { ShaderFragment } from "../shader/fragment-types.js";
 import type { MeshLoDSceneRegistry } from "../mesh-lod/mesh-lod-scene.js";
 import type { Material } from "../material/material.js";
 import type { SceneChangeState } from "./scene-change.js";
@@ -280,6 +282,8 @@ export interface SceneContext extends RenderingContext {
     /** @internal Resource-usage observer called after add/reassignment and before removal teardown.
      *  Undefined material detaches a mesh's main-material usage. */
     _meshMaterialChange?: (mesh: Mesh, material?: Mesh["material"]) => void;
+    /** @internal Invalidates the fog-installed linear HDR material guard on mesh/material changes. */
+    _linearMaterialRevision?: number;
     /** @internal Meshes whose material was changed via setter — drained before each render frame. */
     _materialSwapQueue: Mesh[];
     /** @internal Monotonic counter bumped when the renderable list changes (add/remove/rebuild). */
@@ -297,6 +301,8 @@ export interface SceneContext extends RenderingContext {
     // ─── Stashed internal state (typed to avoid `as any` casts) ────
     /** @internal */
     _envTextures?: EnvironmentTextures;
+    /** @internal Standard output fragment for linear scene color, installed by enableLinearStandardMaterials. */
+    _stdLinearOutput?: ShaderFragment;
     /** @internal Loader metadata retained only while Scene recovery capture is enabled. */
     _envRecoverySource?: EnvironmentRecoverySource;
     /** @internal Scene-owned shared LightsUniforms UBO state (group 0 binding 1). */
@@ -311,6 +317,10 @@ export interface SceneContext extends RenderingContext {
 
     /** @internal Optional clustered point/spot-light container. Only populated by the clustered-light extension API. */
     _clusteredLightContainer?: ClusteredLightContainer;
+    /** @internal Light-cookie state, installed only by `enableLightCookie`. */
+    _lightCookies?: _LightCookieSceneState;
+    /** @internal Scene-owned clustered resources shared by material and volume consumers. */
+    _clusteredLightGpuState?: ClusteredLightGpuState;
     /** @internal Updates clustered light cells for the camera used by the current render pass. */
     _clusteredLightUpdater?: (camera: Camera | null | undefined, targetWidth: number, targetHeight: number) => void;
 

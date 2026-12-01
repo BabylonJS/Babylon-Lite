@@ -2,11 +2,13 @@
  *  Tiny shared module imported by both pbr-pipeline and PBR fragments. */
 
 import type { ShaderFragment } from "../../shader/fragment-types.js";
+import type { PbrBindingDraw } from "./pbr-binding-decorator.js";
 import type { Texture2D } from "../../texture/texture-2d.js";
 import type { EngineContext } from "../../engine/engine.js";
 import type { SceneContext } from "../../scene/scene.js";
 import type { Mesh } from "../../mesh/mesh.js";
 import type { WgslSource } from "../../shader/wgsl.js";
+import type { RenderTargetSignature } from "../../engine/render-target.js";
 
 export * from "./pbr-flag-bits.js";
 
@@ -89,6 +91,25 @@ export interface PbrExt {
     bind?(ctx: _PbrBindCtx, entries: GPUBindGroupEntry[], b: number): number;
     /** Enumerate textures for acquire/release. */
     textures?(mat: unknown, out: Texture2D[]): void;
+}
+
+/** @internal Material-owned extension whose bindings depend on the active render task. Produced by the
+ *  per-scene task-extension multiplexer (`pbr-task-extensions.ts`) from one or more contributors. */
+export interface _PbrTaskExtension extends PbrExt {
+    /** @internal Adapt the deferred task draw to the resource lifecycle used by the PBR plugin decorator. */
+    _bindDraw(target: RenderTargetSignature, createBindGroup: () => GPUBindGroup, draw: PbrBindingDraw["_drawResource"], prepare: () => void): PbrBindingDraw;
+    /** @internal Own deferred binding and generation caching outside the shared renderer. */
+    _createDraw(
+        target: RenderTargetSignature,
+        createBindGroup: () => GPUBindGroup,
+        draw: (pass: GPURenderPassEncoder | GPURenderBundleEncoder, group: GPUBindGroup) => number
+    ): (pass: GPURenderPassEncoder | GPURenderBundleEncoder) => number;
+}
+
+/** @internal One opt-in, task-dependent PBR feature, composed into a `_PbrTaskExtension` by the multiplexer. */
+export interface _PbrTaskContributor extends PbrExt {
+    /** @internal Prepare live resources for `target` and return their stable bind-group generation. */
+    _prepareBindGroup(target: RenderTargetSignature): object;
 }
 
 // Lazy-init: a module-level `new Map()` would defeat tree-shaking for any

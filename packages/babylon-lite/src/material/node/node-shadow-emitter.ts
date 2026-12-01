@@ -4,7 +4,8 @@ import { SS } from "../../engine/gpu-flags.js";
 import { MAX_LIGHTS } from "../../light/types.js";
 import type { Varying } from "../../shader/fragment-types.js";
 import { wgsl } from "../../shader/wgsl.js";
-import { loadShadowAlgorithms, shadowProjectionCode, type PreparedShadowAlgorithms } from "../../shader/fragments/shadow-algorithms.js";
+import { loadShadowAlgorithms, shadowProjectionCode, type PreparedShadowAlgorithms, type ShadowAlgorithm } from "../../shader/fragments/shadow-algorithms.js";
+import type { ShadowGenerator } from "../../shadow/shadow-generator.js";
 
 const SHADOW_FACTORS_TYPE = wgsl`array<f32, ${MAX_LIGHTS}>`;
 const SHADOW_FACTORS_ONE = `${SHADOW_FACTORS_TYPE}(${/* @__PURE__ */ new Array(MAX_LIGHTS).fill("1.0").join(", ")})`;
@@ -38,8 +39,21 @@ export interface ShadowEmit {
     readonly _bindingCount: number;
 }
 
+/** Per-slot receiver override, null unless an opt-in enabler installs it, so default bundles fold the lookup away.
+ *  Node slots carry their generator only so the installed resolver can read its receiver. */
+let receiverAlgorithm: ((slot: Parameters<NodeShadowEmitter>[0][number]) => ShadowAlgorithm | undefined) | null = null;
+
+/** @internal Install the per-slot receiver override; called only by opt-in receiver enablers. */
+export function _installNodeShadowReceiverAlgorithm(resolve: (slot: Parameters<NodeShadowEmitter>[0][number]) => ShadowAlgorithm | undefined): void {
+    receiverAlgorithm = resolve;
+}
+
 /** @internal A synchronous emitter whose sampling algorithms have already been loaded. */
-export type NodeShadowEmitter = (shadowLights: readonly { lightIndex: number; shadowType: "esm" | "pcf" }[], startBinding: number, varyings: Varying[]) => ShadowEmit;
+export type NodeShadowEmitter = (
+    shadowLights: readonly { lightIndex: number; shadowType: "esm" | "pcf"; gen?: ShadowGenerator }[],
+    startBinding: number,
+    varyings: Varying[]
+) => ShadowEmit;
 
 /** @internal Prepare algorithm code before synchronous pipeline or material-view compilation. */
 export async function prepareNodeShadowEmitter(shadowLights: Parameters<NodeShadowEmitter>[0]): Promise<NodeShadowEmitter> {
@@ -75,7 +89,7 @@ export function emitPreparedShadow(shadowLights: Parameters<NodeShadowEmitter>[0
         const _sampBinding = nextBinding++;
         const _uboBinding = nextBinding++;
         const _shadowType = sl.shadowType;
-        const algorithm = _shadowType === "pcf" ? algorithms.pcf : algorithms.esm;
+        const algorithm = receiverAlgorithm?.(sl) ?? (_shadowType === "pcf" ? algorithms.pcf : algorithms.esm);
         if (!algorithm) {
             throw new Error(`${_shadowType.toUpperCase()} shadow receiver was not prepared.`);
         }
