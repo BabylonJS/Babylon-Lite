@@ -357,3 +357,35 @@ describe("createMsaaResolveTask", () => {
         expect(MSAA_RESOLVE_WGSL).toContain("t.rgb/max(1.0-max(t.r,max(t.g,t.b)),1e-4)");
     });
 });
+
+describe("linear render task execution", () => {
+    it("converts the effective clear color, including a task override, and restores both colors", () => {
+        const seen: { task?: GPUColorDict; scene: GPUColorDict }[] = [];
+        const scene = { clearColor: { r: 0.25, g: 0.25, b: 0.25, a: 1 }, imageProcessing: { exposure: 1, contrast: 1, toneMappingEnabled: false } };
+        const taskColor = { r: 0.25, g: 0.5, b: 1, a: 0.5 };
+        const task = {
+            scene,
+            _config: { clrColor: taskColor } as { clrColor?: GPUColorDict },
+            execute(): number {
+                const own = this._config.clrColor;
+                seen.push({ task: own && { ...own }, scene: { ...scene.clearColor } });
+                return 1;
+            },
+        };
+        installLinearRenderTaskExecution(task as unknown as RenderTaskBase);
+
+        expect(task.execute()).toBe(1);
+        expect(seen[0]!.task!.r).toBeCloseTo(0.25 ** 2.2, 6);
+        expect(seen[0]!.task!.g).toBeCloseTo(0.5 ** 2.2, 6);
+        expect(seen[0]!.task!.b).toBeCloseTo(1, 6);
+        expect(seen[0]!.task!.a).toBe(0.5);
+        expect(seen[0]!.scene).toEqual({ r: 0.25, g: 0.25, b: 0.25, a: 1 });
+        expect(task._config.clrColor).toBe(taskColor);
+
+        task._config.clrColor = undefined;
+        task.execute();
+        expect(seen[1]!.task).toBeUndefined();
+        expect(seen[1]!.scene.r).toBeCloseTo(0.25 ** 2.2, 6);
+        expect(scene.clearColor).toEqual({ r: 0.25, g: 0.25, b: 0.25, a: 1 });
+    });
+});

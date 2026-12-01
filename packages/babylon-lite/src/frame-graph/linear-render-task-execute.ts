@@ -23,16 +23,25 @@ export function installLinearRenderTaskExecution(task: RenderTaskBase): void {
         const toneMappingEnabled = imageProcessing.toneMappingEnabled;
         const toneMapping = toneMappingEnabled === true;
         const mode = refreshStandardMode?.(task, toneMapping) ?? -1;
+        // The pass clears with the task's own color when set, else the scene's: convert the effective one.
+        const config = task._config;
+        const taskClearColor = config.clrColor;
         const clearColor = scene.clearColor;
-        linearClearColor.r = inverseImageProcessedChannel(clearColor.r, imageProcessing.exposure, imageProcessing.contrast, toneMapping);
-        linearClearColor.g = inverseImageProcessedChannel(clearColor.g, imageProcessing.exposure, imageProcessing.contrast, toneMapping);
-        linearClearColor.b = inverseImageProcessedChannel(clearColor.b, imageProcessing.exposure, imageProcessing.contrast, toneMapping);
-        linearClearColor.a = clearColor.a;
-        scene.clearColor = linearClearColor;
+        const source = taskClearColor ?? clearColor;
+        linearClearColor.r = inverseImageProcessedChannel(source.r, imageProcessing.exposure, imageProcessing.contrast, toneMapping);
+        linearClearColor.g = inverseImageProcessedChannel(source.g, imageProcessing.exposure, imageProcessing.contrast, toneMapping);
+        linearClearColor.b = inverseImageProcessedChannel(source.b, imageProcessing.exposure, imageProcessing.contrast, toneMapping);
+        linearClearColor.a = source.a;
+        if (taskClearColor) {
+            config.clrColor = linearClearColor;
+        } else {
+            scene.clearColor = linearClearColor;
+        }
         imageProcessing.toneMappingEnabled = mode;
         try {
             return execute();
         } finally {
+            config.clrColor = taskClearColor;
             scene.clearColor = clearColor;
             imageProcessing.toneMappingEnabled = toneMappingEnabled;
         }
