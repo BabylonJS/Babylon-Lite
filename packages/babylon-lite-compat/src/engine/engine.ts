@@ -228,7 +228,10 @@ export abstract class AbstractEngine {
     protected readonly _loopCallbacks: Array<() => void> = [];
     protected _initialized = false;
     private _disposed = false;
-    private _startupComplete = false;
+    /** @internal Whether startup registration and the first frame have completed. */
+    public _startupComplete = false;
+    /** @internal Whether startup work can still join the pre-registration drain. */
+    private _acceptingStartupWork = true;
     private _startPromise: Promise<void> | null = null;
 
     /** @internal Whether scene registration and the first engine start have completed. */
@@ -480,6 +483,10 @@ export abstract class AbstractEngine {
 
     /** @internal Register deferred startup work (a thunk) awaited before the engine starts. */
     public _registerStartupWork(work: () => Promise<void>): void {
+        if (!this._acceptingStartupWork) {
+            this._registerLateWork(work);
+            return;
+        }
         this._startupWork.push(work);
     }
 
@@ -675,10 +682,11 @@ export abstract class AbstractEngine {
     private async _startCore(): Promise<void> {
         // Run deferred startup work (e.g. sprite-atlas loads) first, so any
         // resources a render context needs exist before the first frame.
-        if (this._startupWork.length > 0) {
-            await Promise.all(this._startupWork.map((w) => w()));
-            this._startupWork.length = 0;
+        while (this._startupWork.length > 0) {
+            const work = this._startupWork.splice(0);
+            await Promise.all(work.map((run) => run()));
         }
+        this._acceptingStartupWork = false;
         for (const scene of this._scenes) {
             // Build shadow generators first so NME materials can sample them at parse
             // time (Babylon Lite wires shadow receivers into the NME graph on parse).

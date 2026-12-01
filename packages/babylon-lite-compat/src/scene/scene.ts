@@ -39,6 +39,7 @@ import {
     getMeshSkeleton,
     getParticleSystems,
     getMaterialFamily,
+    whenSceneBuildsComplete,
 } from "babylon-lite";
 import type {
     SceneContext,
@@ -263,6 +264,7 @@ export class Scene extends AbstractScene {
     private readonly _pendingAdds: Array<() => void> = [];
     private _started = false;
     private _envTexture: CubeTexture | HDRCubeTexture | null = null;
+    private _environmentLoaded = false;
     /** Environment lighting rotation last forwarded to Lite. */
     private _envRotation = 0;
     private _brdfTexture: BaseTexture | null = null;
@@ -1011,6 +1013,7 @@ export class Scene extends AbstractScene {
     }
     public set environmentTexture(value: CubeTexture | HDRCubeTexture | null) {
         this._envTexture = value;
+        this._environmentLoaded = false;
         this._syncEnvironmentRotation();
     }
 
@@ -1044,6 +1047,7 @@ export class Scene extends AbstractScene {
     }
     public set environmentBRDFTexture(value: BaseTexture | null) {
         this._brdfTexture = value;
+        this._environmentLoaded = false;
     }
 
     /**
@@ -1094,6 +1098,7 @@ export class Scene extends AbstractScene {
             // Babylon.js EnvironmentHelper sets up image processing by default.
             applyImageProcessing: options.setupImageProcessing !== false,
         };
+        this._environmentLoaded = false;
         return { dispose(): void {} };
     }
 
@@ -1120,6 +1125,7 @@ export class Scene extends AbstractScene {
             skyboxFromEnv: true,
             ...(scale !== undefined ? { skyboxSize: scale } : {}),
         };
+        this._environmentLoaded = false;
         return { dispose(): void {} };
     }
 
@@ -1129,6 +1135,9 @@ export class Scene extends AbstractScene {
      * exist when the scene builds.
      */
     public async _loadPendingEnvironment(): Promise<void> {
+        if (this._environmentLoaded) {
+            return;
+        }
         // Babylon.js `createDefaultEnvironment` lights the scene from a built-in
         // environment even when no `environmentTexture` is assigned; fall back to
         // the default specular env so IBL-only scenes are lit correctly.
@@ -1190,6 +1199,7 @@ export class Scene extends AbstractScene {
             ip.exposure = opts.cameraExposure ?? 0.8;
             ip.contrast = opts.cameraContrast ?? 1.2;
         }
+        this._environmentLoaded = true;
     }
 
     /** Create and activate a default arc-rotate camera framing the scene. */
@@ -1211,13 +1221,9 @@ export class Scene extends AbstractScene {
         // Intentionally empty: Lite renders registered scenes via startEngine.
     }
 
-    /**
-     * Babylon.js readiness gate. Babylon Lite builds its scene synchronously and
-     * defers GPU work into `registerScene`/`startEngine` (driven by the engine's
-     * render loop), so there is nothing to await here — resolve immediately.
-     */
-    public whenReadyAsync(): Promise<void> {
-        return Promise.resolve();
+    /** Babylon.js readiness gate over Lite's runtime mesh/material build queue. */
+    public whenReadyAsync(_checkRenderTargets = false): Promise<void> {
+        return whenSceneBuildsComplete(this._lite);
     }
 
     /** Babylon.js synchronous readiness check — always ready in the compat layer. */
