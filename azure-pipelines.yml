@@ -194,7 +194,37 @@ stages:
                           tests/lite/plumbing/scene-readiness.spec.ts \
                           tests/lite/plumbing/export-gltf.spec.ts \
                           tests/lite/plumbing/scene176-startup.spec.ts \
-                          tests/lite/plumbing/splat-scene-startup.spec.ts
+                          tests/lite/plumbing/splat-scene-startup.spec.ts \
+                          tests/lite/plumbing/view-volume-wgsl.spec.ts \
+                          tests/lite/plumbing/linear-scene-composition.spec.ts \
+                          tests/lite/plumbing/volumetric-fog.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-generic.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-shadow.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-shadow-controls.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-shadow-ray-filter.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-self-shadow.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-temporal.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-phase-history.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-hdrp-jitter.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-ray-distance.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-camera-clip.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-far-field.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-dense.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-medium.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-color-field.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-clustered.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-lights.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-standard.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-transparent.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-resolution.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-static-reuse.spec.ts \
+                          tests/lite/plumbing/volumetric-fog-volumes.spec.ts \
+                          tests/lite/plumbing/pcf-receiver-plane-bias.spec.ts \
+                          tests/lite/plumbing/scene350-sponza-fog.spec.ts \
+                          tests/lite/plumbing/scene351-352-fog-features.spec.ts \
+                          tests/lite/plumbing/scene371-shadows.spec.ts \
+                          tests/lite/plumbing/scene371-sampling.spec.ts \
+                          tests/lite/plumbing/scene371-live-controls.spec.ts
                   displayName: "Run plumbing tests"
                   env:
                       HEADLESS: "true"

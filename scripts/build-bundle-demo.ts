@@ -20,6 +20,11 @@ import { buildSingleDemo } from "./bundle-demos-core";
 const args = process.argv.slice(2);
 const measure = args.includes("--measure");
 const debug = args.includes("--debug");
+if (measure && debug) {
+    // Debug bundles are unminified; measuring them would overwrite the published size badge with the wrong artifact.
+    console.error("--measure and --debug cannot be combined.");
+    process.exit(1);
+}
 const slug = args.find((a) => !a.startsWith("--"));
 
 if (!slug) {

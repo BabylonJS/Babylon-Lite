@@ -155,8 +155,46 @@ export { acquireTexture } from "./resource/texture-acquire.js";
 export { releaseTexture } from "./resource/texture-release.js";
 export { enableSceneTransmission, enableRenderTaskTransmission } from "./frame-graph/transmission.js";
 export type { TransmissionOptions, SceneColorGrab } from "./frame-graph/transmission.js";
+export { splitLinearSceneTasks } from "./frame-graph/linear-scene-tasks.js";
+export type { LinearSceneTasks } from "./frame-graph/linear-scene-tasks.js";
+export { createMsaaResolveTask } from "./frame-graph/msaa-resolve-task.js";
+export type { MsaaResolveTask, MsaaResolveTaskConfig } from "./frame-graph/msaa-resolve-task.js";
 export { enableVolumetricFog, disposeVolumetricFog } from "./volumetric-fog/volumetric-fog.js";
+export { enableVolumetricFogTransparency } from "./volumetric-fog/volumetric-fog-transparent.js";
+export { enableVolumetricFogSunAttenuation } from "./volumetric-fog/volumetric-fog-sun-attenuation.js";
+export { enableVolumetricFogLights } from "./volumetric-fog/volumetric-fog-lights.js";
+export { enableVolumetricFogShadowControls } from "./volumetric-fog/volumetric-fog-shadow-controls.js";
+export type { VolumetricFogShadowControls } from "./volumetric-fog/volumetric-fog-shadow-controls.js";
+export { enableVolumetricFogColorField } from "./volumetric-fog/volumetric-fog-color-field.js";
+export type { VolumetricFogColorField } from "./volumetric-fog/volumetric-fog-color-field.js";
+export { enableVolumetricFogEmissionField } from "./volumetric-fog/volumetric-fog-emission.js";
+export type { VolumetricFogEmissionField } from "./volumetric-fog/volumetric-fog-emission.js";
+export { enableVolumetricFogEnvironmentAmbient } from "./volumetric-fog/volumetric-fog-environment.js";
+export type { VolumetricFogEnvironmentAmbient } from "./volumetric-fog/volumetric-fog-environment.js";
+export type { VolumetricFogField } from "./volumetric-fog/volumetric-fog-medium.js";
+export { enableVolumetricFogFarField } from "./volumetric-fog/volumetric-fog-far-field.js";
+export { enableVolumetricFogSelfShadowing } from "./volumetric-fog/volumetric-fog-self-shadow.js";
+export { enableLinearStandardMaterials } from "./material/standard/std-linear-output.js";
+export type { VolumetricFogSelfShadowing } from "./volumetric-fog/volumetric-fog-self-shadow.js";
+export type { VolumetricFogFarField } from "./volumetric-fog/volumetric-fog-far-field.js";
+export { enableVolumetricFogClusteredLights } from "./volumetric-fog/volumetric-fog-clustered.js";
+export type { VolumetricFogClusteredLightOptions } from "./volumetric-fog/volumetric-fog-clustered.js";
+export type { VolumetricFogLight, VolumetricFogLightSource } from "./volumetric-fog/volumetric-fog-lights.js";
 export type { VolumetricFog, VolumetricFogOptions, VolumetricFogDensitySource, VolumetricFogDepthMapping } from "./volumetric-fog/volumetric-fog.js";
+export { createFogVolume } from "./volumetric-fog/fog-volume.js";
+export type {
+    FogVolume,
+    FogVolumeOptions,
+    FogVolumeShape,
+    FogVolumeBounds,
+    FogVolumeDensitySource,
+    FogVolumeBlendMode,
+    FogVolumeDensityMask,
+} from "./volumetric-fog/fog-volume.js";
+export { createFogVolumeDensityTexture, createFogVolumeNoiseData } from "./volumetric-fog/fog-volume-texture.js";
+export { enableVolumetricFogVolumes } from "./volumetric-fog/volumetric-fog-volumes.js";
+export { createVolumetricFogDustTask } from "./volumetric-fog/volumetric-fog-dust.js";
+export type { VolumetricFogDustOptions, VolumetricFogDustTask } from "./volumetric-fog/volumetric-fog-dust.js";
 export { enableRenderTaskMeshRefresh } from "./frame-graph/render-task-mesh-refresh.js";
 
 // ─── Fullscreen Effects ─────────────────────────────────────────────
@@ -283,6 +321,8 @@ export { createDirectionalLight } from "./light/directional-light.js";
 export { createSpotLight } from "./light/spot-light.js";
 export { setLightIntensity } from "./light/set-light-intensity.js";
 export { setLightDiffuseColor } from "./light/set-light-diffuse-color.js";
+export { enableLightCookie, disableLightCookie } from "./light/light-cookie.js";
+export type { LightCookie, LightCookieLight, LightCookieOptions } from "./light/light-cookie.js";
 export type {
     ClusteredLightContainer,
     ClusteredLightContainerOptions,
@@ -821,6 +861,7 @@ export type { LinearDepthMaterialOptions } from "./render/linear-depth-material.
 export { createEsmDirectionalShadowGenerator } from "./shadow/esm-directional-shadow-generator.js";
 export { createPcfSpotlightShadowGenerator } from "./shadow/pcf-spotlight-shadow-generator.js";
 export { createPcfDirectionalShadowGenerator } from "./shadow/pcf-directional-shadow-generator.js";
+export { enablePcfReceiverPlaneBias } from "./shadow/pcf-receiver-plane-bias.js";
 export { createCsmDirectionalShadowGenerator, getCsmReceiverTexture, onCsmReceiverUpdate } from "./shadow/csm-directional-shadow-generator.js";
 export { enableCsmStaticCache } from "./shadow/enable-csm-static-cache.js";
 export { createCsmRefitGate } from "./shadow/csm-refit-gate.js";

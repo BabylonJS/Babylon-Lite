@@ -1,5 +1,13 @@
 [
     {
+        "slug": "volumetric-fog",
+        "name": "Volumetric Fog",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/d6d73ba841e1c37d9439a2dc5903c6209ad2ceaf/textures/lite/demo-volumetric-fog.jpg",
+        "description": "Froxel volumetric fog showcase with a scene selector. Gothic cloister (Playground WLGEJB#45): shadowed sun shafts under a sunrise skybox, with live controls for the medium, shaft styling, environment ambient, self-shadowing, an analytic far field, a wind gust, per-point color, emission and the 3D texture resolution. Fog volumes: a global ground haze, a scrolling 3D-noise cloud with distance fade, an outlined blend zone and Standard-material pillars. Pine forest: the Poly Haven forest cropped around its ruins, loaded from the Babylon.js Assets repository, with CSM cascades and moonlit shafts. Stained-glass church: sun light cookies through ten stained-glass windows, with optional screen-space GI, bloom and dust motes, also loaded from the Babylon.js Assets repository.",
+        "tags": ["fog", "lighting", "showcase"],
+        "mobile": false
+    },
+    {
         "slug": "navcat",
         "name": "Navcat Navigation",
         "description": "Query an offline-baked pure-JavaScript navmesh, compare filtered routes, inspect debug geometry, and dispose/reload the backend. No generator, crowd, Recast or Wasm is loaded by this demo.",

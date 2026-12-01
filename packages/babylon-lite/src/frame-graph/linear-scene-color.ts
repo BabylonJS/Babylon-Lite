@@ -1,15 +1,117 @@
 import type { EngineContext } from "../engine/engine.js";
+import { retireGpuResources } from "../engine/gpu-resource-retirement.js";
 import { createRenderTarget, type RenderTarget } from "../engine/render-target.js";
-import { isPbrMaterial } from "../material/material-guards.js";
-import { _registerPbrExt } from "../material/pbr/pbr-flags.js";
-import { makeLinearImageProcessingExt } from "../material/pbr/fragments/linear-image-processing-fragment.js";
+import { isPbrMaterial, isStandardMaterial } from "../material/material-guards.js";
+import { registerLinearImageProcessing } from "../material/pbr/fragments/linear-image-processing-fragment.js";
 import type { Mesh } from "../mesh/mesh.js";
 import type { SceneContext } from "../scene/scene-core.js";
-import { createImageProcessingTask } from "./image-processing-task.js";
-import type { RenderTaskBase } from "./render-task-base.js";
+import { createImageProcessingPresent, type ImageProcessingSource } from "./image-processing-task.js";
+import { installLinearRenderTaskExecution } from "./linear-render-task-execute.js";
+import { setTaskPassState, type RenderTaskBase } from "./render-task-base.js";
+import { beginTaskPass } from "./render-task-phase-pass.js";
 import type { Task } from "./task.js";
+import { _installTransmissionLinearScene, TRANSMISSION_PRESENT, type TransmissionLinearScene } from "./transmission-linear-scene.js";
+import type { Renderable } from "../render/renderable.js";
 
 let preparedScenes: WeakSet<SceneContext> | null = null;
+let trackedTasks: WeakSet<RenderTaskBase> | null = null;
+
+/** @internal The shared final present implements only standard or disabled tone mapping. */
+export function assertLinearImageProcessing(scene: SceneContext): void {
+    const imageProcessing = scene.imageProcessing;
+    if (imageProcessing.toneMappingEnabled === true && imageProcessing.toneMapping && imageProcessing.toneMapping.id !== "standard") {
+        throw new Error("Linear scene color requires standard tone mapping (or tone mapping disabled).");
+    }
+}
+
+/** @internal Validate the shared present's tone mapping each frame, and record the command encoder in which the linear
+ *  render task completed its opaque pass. Installed only by this feature, so transmission-only bundles carry neither. */
+export function trackLinearOpaquePhase(task: RenderTaskBase): void {
+    const execute = task.execute?.bind(task);
+    if (!execute || (trackedTasks ??= new WeakSet()).has(task)) {
+        return;
+    }
+    trackedTasks.add(task);
+    task.execute = () => {
+        if (task.enabled === false || task.executionEnabled === false) {
+            return 0;
+        }
+        assertLinearImageProcessing(task.scene);
+        const draws = execute();
+        task._linearOpaqueEncoder = task.engine._currentEncoder;
+        return draws;
+    };
+}
+
+/** @internal Whether the linear render task completed its opaque pass in this frame's command encoder. */
+export function didLinearOpaquePhaseRun(task: RenderTaskBase): boolean {
+    const encoder = task._linearOpaqueEncoder;
+    return encoder !== undefined && encoder === task.engine._currentEncoder;
+}
+
+/** @internal Present to a linear scene's own surface, keeping superseded commands valid until their GPU fence. */
+export function createLinearScenePresent(name: string, source: ImageProcessingSource, engine: EngineContext, scene: SceneContext): Task {
+    const target = scene.surface.scRT;
+    let active: Task | undefined;
+    const dispose = (): void => {
+        if (active) {
+            const previous = active;
+            active = undefined;
+            retireGpuResources(engine, () => previous.dispose());
+        }
+    };
+    return {
+        name,
+        engine,
+        scene,
+        _passes: [],
+        record() {
+            const format = target._descriptor.format;
+            if (!format || (target._descriptor.samples ?? 1) !== 1) {
+                throw new Error("Image processing target must be a single-sample color render target.");
+            }
+            const next = createImageProcessingPresent({ name, source }, engine, scene, target, format);
+            next.record();
+            dispose();
+            active = next;
+        },
+        execute: () => active?.execute?.() ?? 0,
+        dispose,
+    };
+}
+
+/** @internal Present this render task's linear scene color to its own surface, regardless of opt-in order. A present
+ *  that transmission appended before this feature was installed is replaced in place. */
+export function ensureLinearScenePresent(owner: RenderTaskBase, engine: EngineContext, name: string): Task {
+    const scene = owner.scene;
+    const tasks = scene._frameGraph._tasks;
+    const source = owner._config.rt;
+    const target = scene.surface.scRT;
+    const existing = owner._linearPresent;
+    const previous = existing ? existing._task : tasks.find((task) => task.name === TRANSMISSION_PRESENT);
+    const position = previous ? tasks.indexOf(previous) : -1;
+    const presentName = previous?.name === TRANSMISSION_PRESENT ? TRANSMISSION_PRESENT : name;
+    if (existing && position !== -1 && existing._source === source && existing._target === target) {
+        // SSAO locates transmission's present by name; keep the existing task and its GPU state.
+        if (existing._task.name !== presentName) {
+            Object.assign(existing._task, { name: presentName });
+        }
+        return existing._task;
+    }
+    const present = createLinearScenePresent(presentName, () => scene._outputTexture ?? owner._config.rt, engine, scene);
+    if (position === -1) {
+        tasks.push(present);
+    } else if (previous) {
+        tasks[position] = present;
+        if (existing) {
+            previous.dispose();
+        } else {
+            retireGpuResources(engine, () => previous.dispose());
+        }
+    }
+    owner._linearPresent = { _task: present, _source: source, _target: target };
+    return present;
+}
 
 function markMaterialLinear(material: Mesh["material"] | undefined): void {
     if (material && isPbrMaterial(material)) {
@@ -20,7 +122,7 @@ function markMaterialLinear(material: Mesh["material"] | undefined): void {
 
 /** @internal Use the same PBR output variant for transmission and volumetric effects. */
 export function prepareSceneLinearPbr(scene: SceneContext): void {
-    _registerPbrExt(makeLinearImageProcessingExt());
+    registerLinearImageProcessing();
     for (const mesh of scene.meshes) {
         markMaterialLinear(mesh.material);
     }
@@ -48,13 +150,13 @@ export function trackSceneLinearPbr(scene: SceneContext): void {
 }
 
 /** @internal Retain the PBR linear-output contract for the lifetime of a fog-owned HDR target. */
-export function installLinearMaterialGuard(task: RenderTaskBase): void {
+export function installLinearMaterialGuard(task: RenderTaskBase, validateRenderable?: (renderable: Renderable) => void): void {
     let checkedRenderables: RenderTaskBase["_renderables"] | null = null;
     let checkedVersion: number | undefined;
     let checkedEpoch: number | undefined;
     let checkedRevision: number | undefined;
     task._assertLinearReady = () => {
-        if (task._transparentBindings.length > 0) {
+        if (task._transparentBindings.length > 0 && !validateRenderable) {
             throw new Error("Volumetric fog does not support transparent renderables while its HDR target is installed.");
         }
         const scene = task.scene;
@@ -69,9 +171,15 @@ export function installLinearMaterialGuard(task: RenderTaskBase): void {
         }
         for (const renderable of renderables) {
             const material = renderable.mesh?.material;
-            if (!material || !isPbrMaterial(material) || material._linearImageProcessing !== true) {
-                throw new Error("Linear scene color requires PBR renderables with linear image processing.");
+            if (
+                !material ||
+                !(isPbrMaterial(material) ? material._linearImageProcessing === true : !!scene._stdLinearOutput && !renderable.isTransparent && isStandardMaterial(material))
+            ) {
+                throw new Error(
+                    "Linear scene color requires PBR renderables with linear image processing, or opaque Standard materials after enableLinearStandardMaterials(scene)."
+                );
             }
+            validateRenderable?.(renderable);
         }
         checkedRenderables = renderables;
         checkedVersion = task._lastVersion;
@@ -80,20 +188,13 @@ export function installLinearMaterialGuard(task: RenderTaskBase): void {
     };
 }
 
-/** @internal The shared final present implements only standard or disabled tone mapping. */
-export function assertLinearImageProcessing(scene: SceneContext): void {
-    const imageProcessing = scene.imageProcessing;
-    if (imageProcessing.toneMappingEnabled === true && imageProcessing.toneMapping && imageProcessing.toneMapping.id !== "standard") {
-        throw new Error("Linear scene color requires standard tone mapping (or tone mapping disabled).");
-    }
-}
-
 /** @internal Retarget a scene render task only once, regardless of which feature enabled linear output first. */
 export function ensureLinearRenderTask(task: RenderTaskBase, engine: EngineContext): RenderTarget {
     if (task.engine !== engine) {
         throw new Error("Linear scene color: render task belongs to a different engine.");
     }
     if (task._linearSceneColor) {
+        trackLinearOpaquePhase(task);
         return task._config.rt;
     }
     const cfg = task._config;
@@ -106,8 +207,8 @@ export function ensureLinearRenderTask(task: RenderTaskBase, engine: EngineConte
         lbl: "scene-linear",
         format: "rgba16float",
         dFormat: cfg.depth ? undefined : (oldDesc.dFormat ?? "depth24plus-stencil8"),
-        _depthClearValue: oldDesc._depthClearValue,
-        _depthCompare: oldDesc._depthCompare,
+        depthClearValue: oldDesc.depthClearValue,
+        depthCompare: oldDesc.depthCompare,
         samples: sampleCount,
         size: cfg.rt === task.scene.surface.scRT ? task.scene.surface : oldDesc.size,
     });
@@ -121,73 +222,56 @@ export function ensureLinearRenderTask(task: RenderTaskBase, engine: EngineConte
     };
     signature._colorFormat = "rgba16float";
     signature._depthStencilFormat = cfg.depth?._descriptor.dFormat ?? newRt._descriptor.dFormat;
-    signature._depthCompare = newRt._descriptor._depthCompare;
+    signature._depthCompare = newRt._descriptor.depthCompare ?? cfg.depth?._descriptor.depthCompare;
     signature._sampleCount = sampleCount;
     task._ob.length = 0;
     task._lastVersion = -1;
 
-    const execute = task.execute?.bind(task);
-    if (execute) {
-        task.execute = () => executeRenderTaskLinear(task.scene, execute);
-    }
-    task._linearSceneColor = true;
+    installLinearRenderTaskExecution(task);
+    trackLinearOpaquePhase(task);
     return newRt;
 }
 
-/** @internal One scene-color present after all features have composited into the shared HDR target. */
-export function ensureLinearScenePresent(task: RenderTaskBase, engine: EngineContext, name: string): Task {
-    if (task._linearPresentTask) {
-        return task._linearPresentTask;
-    }
-    const present = createImageProcessingTask({ name, source: task._config.rt, target: task.scene.surface.scRT }, engine, task.scene);
-    task.scene._frameGraph._tasks.push(present);
-    task._linearPresentTask = present;
-    return present;
+let splitPasses: WeakSet<NonNullable<RenderTaskBase["_executeWithTransmission"]>> | null = null;
+let sharedTasks: WeakSet<RenderTaskBase> | null = null;
+
+/** @internal Whether scene-color transmission owns the task's split pass (rather than this feature). */
+export function isTransmissionInstalled(task: RenderTaskBase): boolean {
+    return !!task._executeWithTransmission && !splitPasses?.has(task._executeWithTransmission);
 }
 
-function executeRenderTaskLinear(scene: SceneContext, execute: () => number): number {
-    assertLinearImageProcessing(scene);
-    const imageProcessing = scene.imageProcessing as { exposure: number; contrast: number; toneMappingEnabled: boolean | number };
-    const toneMappingEnabled = imageProcessing.toneMappingEnabled;
-    const clearColor = scene.clearColor;
-    scene.clearColor = {
-        r: inverseImageProcessedChannel(clearColor.r, imageProcessing.exposure, imageProcessing.contrast, toneMappingEnabled === true),
-        g: inverseImageProcessedChannel(clearColor.g, imageProcessing.exposure, imageProcessing.contrast, toneMappingEnabled === true),
-        b: inverseImageProcessedChannel(clearColor.b, imageProcessing.exposure, imageProcessing.contrast, toneMappingEnabled === true),
-        a: clearColor.a,
-    };
-    imageProcessing.toneMappingEnabled = -1;
-    try {
-        return execute();
-    } finally {
-        scene.clearColor = clearColor;
-        imageProcessing.toneMappingEnabled = toneMappingEnabled;
+const transmissionHooks: TransmissionLinearScene = {
+    _installed: isTransmissionInstalled,
+    _retarget: ensureLinearRenderTask,
+    _present: ensureLinearScenePresent,
+    _afterOpaque: runAfterOpaquePhase,
+};
+
+/** @internal Install this feature's split pass unless transmission owns it; transmission then runs the after-opaque
+ *  phase from its own split pass, through the coordination installed below. */
+export function installLinearSplitPass(task: RenderTaskBase, execute: NonNullable<RenderTaskBase["_executeWithTransmission"]>): void {
+    (sharedTasks ??= new WeakSet()).add(task);
+    _installTransmissionLinearScene((owner) => (sharedTasks?.has(owner) ? transmissionHooks : undefined));
+    if (!isTransmissionInstalled(task)) {
+        (splitPasses ??= new WeakSet()).add(execute);
+        task._executeWithTransmission = execute;
     }
 }
 
-function inverseImageProcessedChannel(value: number, exposure: number, contrast: number, toneMapping: boolean): number {
-    let color = Math.min(Math.max(value, 0), 1);
-    if (contrast < 1) {
-        color = contrast > 0 ? Math.min(Math.max((color - 0.5 * (1 - contrast)) / contrast, 0), 1) : 0.5;
-    } else if (contrast > 1) {
-        const mixAmount = contrast - 1;
-        let lo = 0;
-        let hi = 1;
-        for (let i = 0; i < 16; i++) {
-            const mid = (lo + hi) * 0.5;
-            const high = mid * mid * (3 - 2 * mid);
-            const out = mid + (high - mid) * mixAmount;
-            if (out < color) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        color = (lo + hi) * 0.5;
+/** End the opaque segment, run the installed after-opaque phase, then resume the pass for transparencies (or report it ended). */
+function runAfterOpaquePhase(task: RenderTaskBase, pass: GPURenderPassEncoder, resolveView: GPUTextureView | null, sampleCount: number): [GPURenderPassEncoder | null, number] {
+    task._assertLinearReady?.();
+    const phase = task._afterOpaque;
+    if (!phase?.enabled()) {
+        return [pass, 0];
     }
-    color **= 2.2;
-    if (toneMapping) {
-        color = -Math.log2(Math.max(1 - color, 1e-6)) / 1.5905790328979492;
+    phase.validate?.();
+    pass.end();
+    const draws = phase.execute(task.engine, sampleCount);
+    if (task._transparentBindings.length === 0 && !resolveView) {
+        return [null, draws];
     }
-    return exposure > 0 ? color / exposure : color;
+    const next = beginTaskPass(task, resolveView, sampleCount, true);
+    setTaskPassState(task, next);
+    return [next, draws];
 }

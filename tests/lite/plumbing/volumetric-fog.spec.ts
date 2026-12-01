@@ -4,10 +4,22 @@ import { resolve } from "path";
 import { test, expect } from "../parity/parity-fixtures";
 import { integrateHomogeneousMedium } from "../../../packages/babylon-lite/src/render/volume/optical-transfer";
 import { fogInjectWgsl, fogIntegrateWgsl } from "../../../packages/babylon-lite/src/volumetric-fog/volumetric-fog-wgsl";
-import { createScene316CloudDensitySource } from "../../../lab/lite/src/shared/scene316-cloud-density";
+import { createScene371CloudDensitySource } from "../../../lab/lite/src/shared/scene371-cloud-density";
+import { createScene371CubeDensitySource } from "../../../lab/lite/src/shared/scene371-cube-density";
 
 const { PNG } = pngjs;
-const TEST_PAGE = "/lite/scene316.html";
+const TEST_PAGE = "/lite/scene371.html";
+/** Compares rendered pixels only: the fog page's control overlays differ from the baseline page's. */
+const CANVAS_ONLY = { style: "body > :not(canvas) { visibility: hidden !important; }" } as const;
+/** Pixel regions below were calibrated on the reference (native Unity) view and the 80-slice grid; explicit
+ *  query parameters still override them. */
+function scenePage(query: string): string {
+    const params = new URLSearchParams({ view: "reference", volumeSize: "standard", telemetry: "1" });
+    for (const [key, value] of new URLSearchParams(query)) {
+        params.set(key, value);
+    }
+    return `${TEST_PAGE}?${params}`;
+}
 const LITE_ENTRY = `/@fs/${resolve(__dirname, "../../../packages/babylon-lite/src/index.ts").replace(/\\/g, "/")}`;
 
 interface PixelRegion {
@@ -37,7 +49,7 @@ function meanRgbDifference(actual: Buffer, expected: Buffer, region?: PixelRegio
     if (actualImage.width !== expectedImage.width || actualImage.height !== expectedImage.height) {
         throw new Error("Fog comparison screenshots must have the same dimensions.");
     }
-    const { left = 0, top = 80, right = actualImage.width, bottom = actualImage.height } = region ?? {};
+    const { left = 0, top = 120, right = actualImage.width, bottom = actualImage.height } = region ?? {};
     if (left < 0 || top < 0 || right > actualImage.width || bottom > actualImage.height || left >= right || top >= bottom) {
         throw new RangeError("Fog comparison region must be inside the screenshot.");
     }
@@ -53,6 +65,28 @@ function meanRgbDifference(actual: Buffer, expected: Buffer, region?: PixelRegio
         }
     }
     return difference / channels;
+}
+
+function rgbDifferenceStats(actual: Buffer, expected: Buffer): { mean: number; maximum: number; changedChannels: number } {
+    const actualImage = PNG.sync.read(actual);
+    const expectedImage = PNG.sync.read(expected);
+    let difference = 0;
+    let maximum = 0;
+    let changedChannels = 0;
+    let channels = 0;
+    for (let y = 70; y < actualImage.height; y++) {
+        for (let x = 0; x < actualImage.width; x++) {
+            const pixel = (y * actualImage.width + x) * 4;
+            for (let channel = 0; channel < 3; channel++) {
+                const delta = Math.abs(actualImage.data[pixel + channel]! - expectedImage.data[pixel + channel]!);
+                difference += delta;
+                maximum = Math.max(maximum, delta);
+                changedChannels += Number(delta > 2);
+                channels++;
+            }
+        }
+    }
+    return { mean: difference / channels, maximum, changedChannels };
 }
 
 function cloudEdgeVariation(image: Buffer): number {
@@ -79,6 +113,23 @@ function cloudEdgeVariation(image: Buffer): number {
     return Math.max(...heights) - Math.min(...heights);
 }
 
+function horizontalFogVariation(image: Buffer): number {
+    const { width, data } = PNG.sync.read(image);
+    let total = 0;
+    let samples = 0;
+    const luminance = (x: number, y: number): number => {
+        const index = (y * width + x) * 4;
+        return data[index]! * 0.2126 + data[index + 1]! * 0.7152 + data[index + 2]! * 0.0722;
+    };
+    for (let y = 190; y < 410; y++) {
+        for (let x = 1; x < width; x++) {
+            total += Math.abs(luminance(x, y) - luminance(x - 1, y));
+            samples++;
+        }
+    }
+    return total / samples;
+}
+
 async function waitForReady(page: Page): Promise<void> {
     await page.waitForFunction(() => {
         const data = document.querySelector("canvas")?.dataset;
@@ -92,9 +143,9 @@ async function captureBaseline(page: Page): Promise<Buffer> {
     const reference = await page.context().newPage();
     try {
         await reference.setViewportSize(page.viewportSize() ?? { width: 720, height: 405 });
-        await reference.goto(`${TEST_PAGE}?baseline=1`);
+        await reference.goto(scenePage(`baseline=1`));
         await waitForReady(reference);
-        return await reference.locator("canvas").screenshot();
+        return await reference.locator("canvas").screenshot(CANVAS_ONLY);
     } finally {
         await reference.close();
     }
@@ -106,27 +157,27 @@ test.describe("volumetric fog integration", () => {
             const errors: string[] = [];
             page.on("pageerror", (error) => errors.push(error.message));
             await page.setViewportSize({ width: 720, height: 405 });
-            await page.goto(`${TEST_PAGE}?msaa=${msaa}&seekTime=0`);
+            await page.goto(scenePage(`msaa=${msaa}&seekTime=0`));
             await waitForReady(page);
             const canvas = page.locator("canvas");
-            const fogged = meanLuminance(await canvas.screenshot());
+            const fogged = meanLuminance(await canvas.screenshot(CANVAS_ONLY));
             const previousFrame = Number(await canvas.getAttribute("data-frames"));
             await page.locator("#fogToggle").click();
             await page.waitForFunction((frame) => Number(document.querySelector("canvas")?.dataset.frames) >= frame + 4, previousFrame);
-            const clear = meanLuminance(await canvas.screenshot());
+            const clear = meanLuminance(await canvas.screenshot(CANVAS_ONLY));
             expect(Math.abs(fogged - clear)).toBeGreaterThan(10);
             expect(await canvas.getAttribute("data-error")).toBeNull();
 
             await page.setViewportSize({ width: 864, height: 486 });
             await page.waitForFunction(() => document.querySelector("canvas")?.dataset.width === "864");
-            const beforeCameraMove = await canvas.screenshot();
+            const beforeCameraMove = await canvas.screenshot(CANVAS_ONLY);
             await page.mouse.move(340, 280);
             await page.mouse.down();
             await page.mouse.move(510, 315, { steps: 8 });
             await page.mouse.up();
             const rotatedFrame = Number(await canvas.getAttribute("data-frames"));
             await page.waitForFunction((frame) => Number(document.querySelector("canvas")?.dataset.frames) > frame + 4, rotatedFrame);
-            expect(meanRgbDifference(beforeCameraMove, await canvas.screenshot())).toBeGreaterThan(5);
+            expect(meanRgbDifference(beforeCameraMove, await canvas.screenshot(CANVAS_ONLY))).toBeGreaterThan(5);
 
             await page.mouse.move(390, 280);
             await page.mouse.down({ button: "right" });
@@ -135,11 +186,11 @@ test.describe("volumetric fog integration", () => {
             await page.mouse.wheel(0, 250);
             const movedFrame = Number(await canvas.getAttribute("data-frames"));
             await page.waitForFunction((frame) => Number(document.querySelector("canvas")?.dataset.frames) > frame + 4, movedFrame);
-            expect(meanRgbDifference(beforeCameraMove, await canvas.screenshot())).toBeGreaterThan(5);
+            expect(meanRgbDifference(beforeCameraMove, await canvas.screenshot(CANVAS_ONLY))).toBeGreaterThan(5);
             await page.locator("#cameraReset").click();
             const resetFrame = Number(await canvas.getAttribute("data-frames"));
             await page.waitForFunction((frame) => Number(document.querySelector("canvas")?.dataset.frames) > frame + 4, resetFrame);
-            expect(meanRgbDifference(beforeCameraMove, await canvas.screenshot())).toBeLessThan(2);
+            expect(meanRgbDifference(beforeCameraMove, await canvas.screenshot(CANVAS_ONLY))).toBeLessThan(2);
 
             const reenabledFrame = Number(await canvas.getAttribute("data-frames"));
             await page.locator("#fogToggle").click();
@@ -147,13 +198,13 @@ test.describe("volumetric fog integration", () => {
                 const data = document.querySelector("canvas")?.dataset;
                 return data?.fogEnabled === "true" && Number(data.frames) >= frame + 4;
             }, reenabledFrame);
-            const foggedAfterResize = await canvas.screenshot();
+            const foggedAfterResize = await canvas.screenshot(CANVAS_ONLY);
             const reference = await page.context().newPage();
             try {
                 await reference.setViewportSize({ width: 864, height: 486 });
-                await reference.goto(`${TEST_PAGE}?msaa=${msaa}&seekTime=0`);
+                await reference.goto(scenePage(`msaa=${msaa}&seekTime=0`));
                 await waitForReady(reference);
-                expect(meanRgbDifference(foggedAfterResize, await reference.locator("canvas").screenshot())).toBeLessThan(2);
+                expect(meanRgbDifference(foggedAfterResize, await reference.locator("canvas").screenshot(CANVAS_ONLY))).toBeLessThan(2);
             } finally {
                 await reference.close();
             }
@@ -163,11 +214,11 @@ test.describe("volumetric fog integration", () => {
             await page.mouse.up();
             const foggedCameraFrame = Number(await canvas.getAttribute("data-frames"));
             await page.waitForFunction((frame) => Number(document.querySelector("canvas")?.dataset.frames) > frame + 4, foggedCameraFrame);
-            expect(meanRgbDifference(foggedAfterResize, await canvas.screenshot())).toBeGreaterThan(5);
+            expect(meanRgbDifference(foggedAfterResize, await canvas.screenshot(CANVAS_ONLY))).toBeGreaterThan(5);
             await page.locator("#cameraReset").click();
             const restoredFrame = Number(await canvas.getAttribute("data-frames"));
             await page.waitForFunction((frame) => Number(document.querySelector("canvas")?.dataset.frames) > frame + 4, restoredFrame);
-            expect(meanRgbDifference(foggedAfterResize, await canvas.screenshot())).toBeLessThan(2);
+            expect(meanRgbDifference(foggedAfterResize, await canvas.screenshot(CANVAS_ONLY))).toBeLessThan(2);
             expect(await canvas.getAttribute("data-error")).toBeNull();
             expect(errors).toEqual([]);
         });
@@ -177,7 +228,7 @@ test.describe("volumetric fog integration", () => {
         test(`shares the HDR scene target when transmission is enabled ${order} fog`, async ({ page }) => {
             const errors: string[] = [];
             page.on("pageerror", (error) => errors.push(error.message));
-            await page.goto(`${TEST_PAGE}?transmission=${order}`);
+            await page.goto(scenePage(`transmission=${order}`));
             await waitForReady(page);
             expect(await page.locator("canvas").getAttribute("data-error")).toBeNull();
             expect(errors).toEqual([]);
@@ -186,14 +237,14 @@ test.describe("volumetric fog integration", () => {
 
     test("renders PBR meshes added after fog installation", async ({ page }) => {
         await page.setViewportSize({ width: 720, height: 405 });
-        await page.goto(`${TEST_PAGE}?early=1&seekTime=0`);
+        await page.goto(scenePage(`early=1&seekTime=0`));
         await waitForReady(page);
         const reference = await page.context().newPage();
         try {
             await reference.setViewportSize({ width: 720, height: 405 });
-            await reference.goto(`${TEST_PAGE}?seekTime=0`);
+            await reference.goto(scenePage(`seekTime=0`));
             await waitForReady(reference);
-            expect(meanRgbDifference(await page.locator("canvas").screenshot(), await reference.locator("canvas").screenshot())).toBeLessThan(2);
+            expect(meanRgbDifference(await page.locator("canvas").screenshot(CANVAS_ONLY), await reference.locator("canvas").screenshot(CANVAS_ONLY))).toBeLessThan(2);
         } finally {
             await reference.close();
         }
@@ -201,12 +252,12 @@ test.describe("volumetric fog integration", () => {
 
     test("keeps an opaque no-IBL unlit PBR mesh color when fog owns linear HDR", async ({ page }) => {
         await page.setViewportSize({ width: 720, height: 405 });
-        await page.goto(`${TEST_PAGE}?unlit=1&baseline=1&seekTime=0`);
+        await page.goto(scenePage(`unlit=1&baseline=1&seekTime=0`));
         await waitForReady(page);
-        const unlitBaseline = await page.locator("canvas").screenshot();
-        await page.goto(`${TEST_PAGE}?unlit=1&seekTime=0`);
+        const unlitBaseline = await page.locator("canvas").screenshot(CANVAS_ONLY);
+        await page.goto(scenePage(`unlit=1&seekTime=0`));
         await waitForReady(page);
-        const unlitWithFog = await page.locator("canvas").screenshot();
+        const unlitWithFog = await page.locator("canvas").screenshot(CANVAS_ONLY);
         const foregroundCube = { left: 172, top: 155, right: 239, bottom: 197 };
 
         expect(meanRgbDifference(unlitWithFog, unlitBaseline, foregroundCube)).toBeLessThan(2);
@@ -215,20 +266,20 @@ test.describe("volumetric fog integration", () => {
 
     test("morphs a billowing bank in place at constant density", async ({ page }) => {
         await page.setViewportSize({ width: 1280, height: 720 });
-        await page.goto(`${TEST_PAGE}?seekTime=0`);
+        await page.goto(scenePage(`seekTime=0`));
         await waitForReady(page);
         const canvas = page.locator("canvas");
         const startingDensity = Number(await canvas.getAttribute("data-fog-density"));
-        const initial = await canvas.screenshot();
+        const initial = await canvas.screenshot(CANVAS_ONLY);
 
-        await page.goto(`${TEST_PAGE}?seekTime=1`);
+        await page.goto(scenePage(`seekTime=1`));
         await waitForReady(page);
         const intermediateDensity = Number(await canvas.getAttribute("data-fog-density"));
-        const intermediate = await canvas.screenshot();
-        await page.goto(`${TEST_PAGE}?seekTime=2`);
+        const intermediate = await canvas.screenshot(CANVAS_ONLY);
+        await page.goto(scenePage(`seekTime=2`));
         await waitForReady(page);
         const finalDensity = Number(await canvas.getAttribute("data-fog-density"));
-        const final = await canvas.screenshot();
+        const final = await canvas.screenshot(CANVAS_ONLY);
         const baseline = await captureBaseline(page);
         const bank = { left: 900, top: 300, right: 1200, bottom: 370 };
 
@@ -246,7 +297,7 @@ test.describe("volumetric fog integration", () => {
         expect(meanRgbDifference(initial, baseline, { left: 900, top: 70, right: 1200, bottom: 150 })).toBeLessThan(1);
 
         await page.setViewportSize({ width: 640, height: 360 });
-        await page.goto(`${TEST_PAGE}?msaa=1`);
+        await page.goto(scenePage(`msaa=1`));
         await waitForReady(page);
         const initialTime = Number(await canvas.getAttribute("data-cloud-time"));
         await page.waitForFunction((time) => Number(document.querySelector("canvas")?.dataset.cloudTime) > time + 0.5, initialTime, { timeout: 15_000 });
@@ -255,38 +306,41 @@ test.describe("volumetric fog integration", () => {
 
     test("pauses and resumes cloud shape without changing extinction", async ({ page }) => {
         await page.setViewportSize({ width: 720, height: 405 });
-        await page.goto(TEST_PAGE);
+        await page.goto(scenePage(`temporal=off`));
         await waitForReady(page);
         const canvas = page.locator("canvas");
         const shapeButton = page.locator("#shapeToggle");
+        await expect(shapeButton).toHaveText("Pause animation");
         await shapeButton.click();
+        await expect(shapeButton).toHaveText("Resume animation");
         const frozenTime = await canvas.getAttribute("data-cloud-time");
         const density = await canvas.getAttribute("data-fog-density");
-        const frozenImage = await canvas.screenshot();
+        const frozenImage = await canvas.screenshot(CANVAS_ONLY);
         const frozenFrame = Number(await canvas.getAttribute("data-frames"));
         await page.waitForFunction((frame) => Number(document.querySelector("canvas")?.dataset.frames) > frame + 30, frozenFrame, { timeout: 15_000 });
-        expect(meanRgbDifference(frozenImage, await canvas.screenshot(), { left: 500, top: 140, right: 690, bottom: 220 })).toBeLessThan(1);
+        expect(meanRgbDifference(frozenImage, await canvas.screenshot(CANVAS_ONLY), { left: 500, top: 140, right: 690, bottom: 220 })).toBeLessThan(1);
         expect(await canvas.getAttribute("data-cloud-time")).toBe(frozenTime);
         expect(await canvas.getAttribute("data-fog-density")).toBe(density);
         expect(await canvas.getAttribute("data-animating")).toBe("false");
         expect(new URL(page.url()).searchParams.get("animate")).toBe("off");
 
         await shapeButton.click();
+        await expect(shapeButton).toHaveText("Pause animation");
         await page.waitForFunction((frozen) => Number(document.querySelector("canvas")?.dataset.cloudTime) > Number(frozen) + 1, frozenTime, { timeout: 15_000 });
-        expect(meanRgbDifference(frozenImage, await canvas.screenshot(), { left: 500, top: 140, right: 690, bottom: 220 })).toBeGreaterThan(5);
+        expect(meanRgbDifference(frozenImage, await canvas.screenshot(CANVAS_ONLY), { left: 500, top: 140, right: 690, bottom: 220 })).toBeGreaterThan(5);
         expect(await canvas.getAttribute("data-fog-density")).toBe(density);
         expect(await canvas.getAttribute("data-animating")).toBe("true");
         expect(new URL(page.url()).searchParams.has("animate")).toBe(false);
         expect(new URL(page.url()).searchParams.has("scroll")).toBe(false);
 
-        await page.goto(`${TEST_PAGE}?scroll=off`);
+        await page.goto(scenePage(`scroll=off`));
         await waitForReady(page);
-        expect(await page.locator("#shapeToggle").textContent()).toBe("Cloud shape: Off");
+        expect(await page.locator("#shapeToggle").textContent()).toBe("Resume animation");
         await page.locator("#shapeToggle").click();
         expect(new URL(page.url()).searchParams.has("scroll")).toBe(false);
         expect(await canvas.getAttribute("data-animating")).toBe("true");
 
-        await page.goto(`${TEST_PAGE}?seekTime=0`);
+        await page.goto(scenePage(`seekTime=0`));
         await waitForReady(page);
         expect(await page.locator("#shapeToggle").isDisabled()).toBe(true);
         expect(await page.locator("#shapeToggle").textContent()).toBe("Animation frozen");
@@ -294,9 +348,136 @@ test.describe("volumetric fog integration", () => {
         expect(await canvas.getAttribute("data-cloud-time")).toBe("0.000");
     });
 
+    test("toggles volumetric shadows without disabling surface shadows or reloading", async ({ page }) => {
+        await page.goto(scenePage(`seekTime=0&shadow=pcf`));
+        await waitForReady(page);
+        const canvas = page.locator("canvas");
+        const toggle = page.locator("#fogShadowToggle");
+        expect(await toggle.textContent()).toBe("Volumetric shadows: On");
+        expect(await toggle.getAttribute("aria-pressed")).toBe("true");
+        expect(await canvas.getAttribute("data-fog-shadows-enabled")).toBe("true");
+
+        await toggle.click();
+        expect(await toggle.textContent()).toBe("Volumetric shadows: Off");
+        expect(await toggle.getAttribute("aria-pressed")).toBe("false");
+        expect(await canvas.getAttribute("data-fog-shadows-enabled")).toBe("false");
+        expect(new URL(page.url()).searchParams.get("fogShadows")).toBe("off");
+        expect(new URL(page.url()).searchParams.get("shadow")).toBe("pcf");
+
+        await page.reload();
+        await waitForReady(page);
+        expect(await toggle.textContent()).toBe("Volumetric shadows: Off");
+        expect(await canvas.getAttribute("data-fog-shadows-enabled")).toBe("false");
+
+        await toggle.click();
+        expect(await toggle.textContent()).toBe("Volumetric shadows: On");
+        expect(await canvas.getAttribute("data-fog-shadows-enabled")).toBe("true");
+        expect(new URL(page.url()).searchParams.has("fogShadows")).toBe(false);
+    });
+
+    test("switches between cloud and cube volumes without losing scene options", async ({ page }) => {
+        await page.goto(scenePage(`shadow=pcf&animate=off&fogShadows=off&volumeSize=depth&density=0.02&msaa=1`));
+        await waitForReady(page);
+        await page.locator("#fogVolume").selectOption("cube");
+        await page.waitForURL((url) => url.searchParams.get("fogVolume") === "cube");
+        await waitForReady(page);
+        const canvas = page.locator("canvas");
+        expect(await canvas.getAttribute("data-fog-volume")).toBe("cube");
+        expect(await canvas.getAttribute("data-fog-density")).toBe("0.0200");
+        expect(await canvas.getAttribute("data-animating")).toBe("false");
+        expect(await canvas.getAttribute("data-fog-shadows-enabled")).toBe("false");
+        expect(await page.locator("#shapeToggle").isHidden()).toBe(true);
+        const url = new URL(page.url());
+        for (const [key, value] of Object.entries({ shadow: "pcf", animate: "off", fogShadows: "off", volumeSize: "depth", density: "0.02", msaa: "1" })) {
+            expect(url.searchParams.get(key)).toBe(value);
+        }
+        await page.locator("#fogVolume").selectOption("cloud");
+        await page.waitForURL((next) => next.searchParams.get("fogVolume") === "cloud");
+        await waitForReady(page);
+        expect(await canvas.getAttribute("data-fog-volume")).toBe("cloud");
+        expect(await canvas.getAttribute("data-fog-density")).toBe("0.0200");
+        expect(await page.locator("#shapeToggle").isVisible()).toBe(true);
+        expect(await page.locator("#shapeToggle").textContent()).toBe("Resume animation");
+    });
+
+    test("uniform cube fog renders visibly shadowed medium for ESM, PCF and CSM", async ({ page }) => {
+        await page.setViewportSize({ width: 960, height: 540 });
+        for (const method of ["esm", "pcf", "csm"]) {
+            await page.goto(scenePage(`fogVolume=cube&shadow=${method}`));
+            await waitForReady(page);
+            const canvas = page.locator("canvas");
+            expect(await canvas.getAttribute("data-fog-density")).toBe("0.0150");
+            expect(await page.locator("#shapeToggle").isHidden()).toBe(true);
+            let frame = Number(await canvas.getAttribute("data-frames"));
+            await page.waitForFunction((first) => Number(document.querySelector("canvas")?.dataset.frames) >= first + 64, frame);
+            const shadowed = await canvas.screenshot(CANVAS_ONLY);
+            await page.locator("#fogShadowToggle").click();
+            frame = Number(await canvas.getAttribute("data-frames"));
+            await page.waitForFunction((first) => Number(document.querySelector("canvas")?.dataset.frames) >= first + 64, frame);
+            expect(meanRgbDifference(shadowed, await canvas.screenshot(CANVAS_ONLY)), `${method} cube mode must show volumetric shadowing`).toBeGreaterThan(0.05);
+            expect(await canvas.getAttribute("data-error")).toBeNull();
+        }
+    });
+
+    test("volumetric shadow toggle visibly changes fog lighting for ESM, PCF and CSM", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 720 });
+        for (const mode of ["esm", "pcf", "csm"]) {
+            await page.goto(scenePage(`seekTime=0&shadow=${mode}&temporal=off`));
+            await waitForReady(page);
+            const canvas = page.locator("canvas");
+            const shadowed = await canvas.screenshot(CANVAS_ONLY);
+            const frame = Number(await canvas.getAttribute("data-frames"));
+            await page.locator("#fogShadowToggle").click();
+            await page.waitForFunction((previousFrame) => {
+                const data = document.querySelector("canvas")?.dataset;
+                return data?.fogShadowsEnabled === "false" && Number(data.frames) >= previousFrame + 4;
+            }, frame);
+            const unshadowed = await canvas.screenshot(CANVAS_ONLY);
+            const difference = rgbDifferenceStats(shadowed, unshadowed);
+            expect(difference.mean, `${mode} volumetric shadows are not visibly affecting the scene`).toBeGreaterThan(0.1);
+            expect(difference.maximum, `${mode} has no strong volumetric-shadow pixels`).toBeGreaterThan(30);
+            expect(difference.changedChannels, `${mode} affects too few fog pixels`).toBeGreaterThan(10_000);
+        }
+    });
+
+    test("temporal reprojection reduces visible froxel-edge energy", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 720 });
+        const capture = async (temporal: boolean): Promise<Buffer> => {
+            // Axial slices jitter the density lattice itself; radial sampling keeps density stable and jitters only lighting.
+            await page.goto(scenePage(`seekTime=0&shadow=pcf&volumeSize=low&sampling=axial${temporal ? "" : "&temporal=off"}`));
+            await waitForReady(page);
+            const canvas = page.locator("canvas");
+            const firstFrame = Number(await canvas.getAttribute("data-frames"));
+            await page.waitForFunction((frame) => Number(document.querySelector("canvas")?.dataset.frames) >= frame + 24, firstFrame);
+            return canvas.screenshot(CANVAS_ONLY);
+        };
+        const withoutTemporal = await capture(false);
+        const withTemporal = await capture(true);
+        expect(horizontalFogVariation(withTemporal)).toBeLessThan(horizontalFogVariation(withoutTemporal) * 0.99);
+    });
+
+    test("temporal reprojection converges without static-camera flicker", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await page.goto(scenePage(`seekTime=0&shadow=pcf&volumeSize=low`));
+        await waitForReady(page);
+        const canvas = page.locator("canvas");
+        const firstFrame = Number(await canvas.getAttribute("data-frames"));
+        await page.waitForFunction((frame) => Number(document.querySelector("canvas")?.dataset.frames) >= frame + 64, firstFrame);
+        let previous = await canvas.screenshot(CANVAS_ONLY);
+        for (let sample = 0; sample < 16; sample++) {
+            const frame = Number(await canvas.getAttribute("data-frames"));
+            await page.waitForFunction((previousFrame) => Number(document.querySelector("canvas")?.dataset.frames) > previousFrame, frame);
+            const current = await canvas.screenshot(CANVAS_ONLY);
+            const difference = rgbDifferenceStats(previous, current);
+            expect(difference.mean, `static temporal frame ${sample} flickers`).toBeLessThan(0.15);
+            expect(difference.maximum, `static temporal frame ${sample} contains a large flash`).toBeLessThanOrEqual(8);
+            previous = current;
+        }
+    });
+
     test("reloads both 3D fog textures at the selected size while preserving URL options", async ({ page }) => {
         await page.setViewportSize({ width: 720, height: 405 });
-        await page.goto(`${TEST_PAGE}?msaa=1&density=0.2&animate=off&volumeSize=standard`);
+        await page.goto(scenePage(`msaa=1&density=0.2&animate=off&volumeSize=standard`));
         await waitForReady(page);
         const canvas = page.locator("canvas");
         expect(await canvas.getAttribute("data-volume-size")).toBe("90×51×80");
@@ -323,30 +504,30 @@ test.describe("volumetric fog integration", () => {
 
     test("zero-density enabled fog preserves the unfogged image", async ({ page }) => {
         await page.setViewportSize({ width: 720, height: 405 });
-        await page.goto(`${TEST_PAGE}?density=0`);
+        await page.goto(scenePage(`density=0`));
         await waitForReady(page);
-        const zeroDensity = await page.locator("canvas").screenshot();
+        const zeroDensity = await page.locator("canvas").screenshot(CANVAS_ONLY);
         expect(meanRgbDifference(zeroDensity, await captureBaseline(page))).toBeLessThan(1);
     });
 
     test("a disabled fog path retains the unfogged scene's output", async ({ page }) => {
         await page.setViewportSize({ width: 720, height: 405 });
-        await page.goto(TEST_PAGE);
+        await page.goto(scenePage(""));
         await waitForReady(page);
         const canvas = page.locator("canvas");
         await page.locator("#fogToggle").click();
         await page.waitForFunction(() => Number(document.querySelector("canvas")?.dataset.frames) > 10);
-        expect(meanRgbDifference(await canvas.screenshot(), await captureBaseline(page))).toBeLessThan(2);
+        expect(meanRgbDifference(await canvas.screenshot(CANVAS_ONLY), await captureBaseline(page))).toBeLessThan(2);
     });
 
     test("restores fog GPU resources after device loss", async ({ page }) => {
         const errors: string[] = [];
         page.on("pageerror", (error) => errors.push(error.message));
         await page.setViewportSize({ width: 720, height: 405 });
-        await page.goto(`${TEST_PAGE}?recovery=1&seekTime=0`);
+        await page.goto(scenePage(`recovery=1&seekTime=0`));
         await waitForReady(page);
         const canvas = page.locator("canvas");
-        const before = await canvas.screenshot();
+        const before = await canvas.screenshot(CANVAS_ONLY);
         const previousFrame = Number(await canvas.getAttribute("data-frames"));
         await page.locator("#deviceLoss").click();
         await page.waitForFunction((frame) => {
@@ -354,7 +535,7 @@ test.describe("volumetric fog integration", () => {
             return !!data?.error || (data?.recovered === "true" && Number(data.frames) > frame + 3);
         }, previousFrame);
         expect(await canvas.getAttribute("data-error")).toBeNull();
-        expect(meanRgbDifference(before, await canvas.screenshot())).toBeLessThan(2);
+        expect(meanRgbDifference(before, await canvas.screenshot(CANVAS_ONLY))).toBeLessThan(2);
         expect(errors).toEqual([]);
     });
 });
@@ -434,6 +615,100 @@ test("invalid caller density shaders reject scene registration before publishing
     expect(results.gpuErrors).toEqual([]);
 });
 
+test("cube density contains every box corner, remains uniform inside, and is zero outside", async ({ page }) => {
+    await page.goto("/");
+    const points: number[][] = [[0, 6, 4]];
+    for (const point of [
+        [-7, 6, 4],
+        [7, 6, 4],
+        [0, -1, 4],
+        [0, 13, 4],
+        [0, 6, -3],
+        [0, 6, 11],
+    ]) {
+        points.push(point);
+    }
+    for (let box = 0; box < 3; box++) {
+        for (const x of [-1.1, 1.1]) {
+            for (const y of [0, 2.2]) {
+                for (const z of [-1.1, 1.1]) {
+                    points.push([(box - 1) * 3.2 + x, y, 1 + box * 3 + z]);
+                }
+            }
+        }
+    }
+    const insideCount = points.length;
+    points.push([-7.01, 6, 4], [7.01, 6, 4], [0, -1.01, 4], [0, 13.01, 4], [0, 6, -3.01], [0, 6, 11.01]);
+    const values = await page.evaluate(
+        async ({ source, points }) => {
+            const adapter = await navigator.gpu.requestAdapter();
+            if (!adapter) {
+                throw new Error("Cube-density validation needs a WebGPU adapter.");
+            }
+            const device = await adapter.requestDevice();
+            const input = new Float32Array(points.length * 4);
+            for (let point = 0; point < points.length; point++) {
+                input.set(points[point]!, point * 4);
+            }
+            const positions = device.createBuffer({ size: input.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+            const parameters = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+            const output = device.createBuffer({ size: points.length * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+            const readback = device.createBuffer({ size: points.length * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+            try {
+                const module = device.createShaderModule({
+                    code: `@group(0) @binding(0) var<uniform> baseDensity:vec4f;
+@group(0) @binding(1) var<storage,read> points:array<vec4f>;
+@group(0) @binding(2) var<storage,read_write> values:array<f32>;
+fn fogBaseExtinction()->f32{return baseDensity.x;}
+${source}
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id:vec3u){values[id.x]=fogDensityAt(points[id.x].xyz);}`,
+                });
+                const pipeline = await device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint: "main" } });
+                const binding = device.createBindGroup({
+                    layout: pipeline.getBindGroupLayout(0),
+                    entries: [
+                        { binding: 0, resource: { buffer: parameters } },
+                        { binding: 1, resource: { buffer: positions } },
+                        { binding: 2, resource: { buffer: output } },
+                    ],
+                });
+                device.queue.writeBuffer(positions, 0, input);
+                const results: number[][] = [];
+                for (const density of [0.015, 0]) {
+                    device.queue.writeBuffer(parameters, 0, new Float32Array([density, 0, 0, 0]));
+                    const encoder = device.createCommandEncoder();
+                    const pass = encoder.beginComputePass();
+                    pass.setPipeline(pipeline);
+                    pass.setBindGroup(0, binding);
+                    pass.dispatchWorkgroups(points.length);
+                    pass.end();
+                    encoder.copyBufferToBuffer(output, 0, readback, 0, points.length * 4);
+                    device.queue.submit([encoder.finish()]);
+                    await readback.mapAsync(GPUMapMode.READ);
+                    results.push(Array.from(new Float32Array(readback.getMappedRange())));
+                    readback.unmap();
+                }
+                return results;
+            } finally {
+                if (readback.mapState === "mapped") {
+                    readback.unmap();
+                }
+                readback.destroy();
+                output.destroy();
+                parameters.destroy();
+                positions.destroy();
+                device.destroy();
+            }
+        },
+        { source: createScene371CubeDensitySource().shader, points }
+    );
+    for (let point = 0; point < insideCount; point++) {
+        expect(values[0]![point]).toBeCloseTo(0.015, 7);
+    }
+    expect(values[0]!.slice(insideCount)).toEqual(Array(points.length - insideCount).fill(0));
+    expect(values[1]).toEqual(Array(points.length).fill(0));
+});
+
 test("injected scattering and ray integration match homogeneous media and evolve bounded cloud extinction", async ({ page }) => {
     await page.goto("/");
     const results = await page.evaluate(
@@ -470,7 +745,8 @@ result[1]=textureLoad(integrated,vec3i(0,0,3),0);
                     cloud?: { eyeX: number; eyeY: number; time: number },
                     sunIntensity = 0
                 ): Promise<{ injected: number[]; integrated: number[] }> => {
-                    const parameters = new Float32Array(52);
+                    const parameters = new Float32Array(68);
+                    parameters[52] = parameters[53] = 1;
                     parameters[0] = parameters[5] = parameters[10] = parameters[15] = 1;
                     const cloudParameters = cloud ? new Float32Array(4) : null;
                     if (cloud) {
@@ -604,7 +880,7 @@ result[1]=textureLoad(integrated,vec3i(0,0,3),0);
         {
             injectionShader: fogInjectWgsl(),
             integrationShader: fogIntegrateWgsl(),
-            cloudShader: fogInjectWgsl(createScene316CloudDensitySource({ time: 0 }).shader),
+            cloudShader: fogInjectWgsl(createScene371CloudDensitySource({ time: 0 }).shader),
         }
     );
 
@@ -613,7 +889,7 @@ result[1]=textureLoad(integrated,vec3i(0,0,3),0);
     const centerExpected = integrateHomogeneousMedium(source, extinction, 9.9);
     const offAxisExpected = integrateHomogeneousMedium(source, extinction, 19.8);
     const g = 0.35;
-    const sunPhase = (1 - g * g) / (4 * Math.PI * Math.pow(1 + g * g - 2 * g, 1.5));
+    const sunPhase = (3 * (1 - g * g)) / (4 * Math.PI * (2 + g * g) * Math.pow(1 + g * g - 2 * g, 1.5));
     const albedo = [0.5, 0.8, 1];
     const ambient = [0.3, 0.4, 0.5];
     const sunColor = [0.9, 0.6, 0.3];

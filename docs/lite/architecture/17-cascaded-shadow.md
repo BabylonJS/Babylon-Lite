@@ -58,6 +58,7 @@ function setShadowCasterMaxCascade(mesh: Mesh, maxCascade: number): void;
 interface CsmRefitCaster {
     readonly worldMatrixVersion: number;
     readonly thinInstances?: { readonly _version: number } | null;
+    readonly _visVersion?: number; // bumped by setMeshVisible/setSubtreeVisible
 }
 
 interface CsmRefitGateOptions {
@@ -153,7 +154,7 @@ and wire it with the public `setShadowCasterMaterial(visibleMaterial, casterMate
 Awaiting `enableCsmStaticCache(engine, generator, options)` enables the static
 shadow cache before scene registration or receiver-texture access. Casters begin in the dynamic
 overlay, become static after 120 quiet frames, and return to the dynamic set
-immediately when their world or thin-instance version changes. A refit recomputes
+immediately when their world, thin-instance or visibility version changes. A refit recomputes
 the cascades and refreshes the private static depth array after the light drifts by
 `options.refitAngle`, the camera changes (with `options.cascadeCoveragePadding`, only the
 changes listed under _Camera-coverage refit_ below), caster membership changes, a static

@@ -1,4 +1,5 @@
 import { BU } from "./gpu-flags.js";
+import { rebuildSceneClusteredLights } from "./clustered-light-recovery-hook.js";
 import type { EngineContext } from "./engine.js";
 import { isRenderingContextRegistered } from "./engine.js";
 import type { SceneContext } from "../scene/scene-core.js";
@@ -98,6 +99,12 @@ async function rebuildSceneGpu(engine: EngineContext, scene: SceneContext): Prom
     if (scene._lightGpuState) {
         scene._lightGpuState = undefined;
     }
+    if (rebuildSceneClusteredLights) {
+        await runRecoveryStep("rebuilding clustered lights", () => rebuildSceneClusteredLights!(scene));
+        if (scene._z) {
+            return;
+        }
+    }
 
     for (const [build, meshes] of scene._groups) {
         const result = await runRecoveryStep("rebuilding material groups", () => build(scene, meshes));
@@ -144,7 +151,7 @@ export async function rebuildRenderables(rebuilds: readonly NonNullable<Renderab
     return rebuilt;
 }
 
-async function runRecoveryStep<T>(description: string, action: () => Promise<T>): Promise<T> {
+async function runRecoveryStep<T>(description: string, action: () => T | Promise<T>): Promise<T> {
     try {
         return await action();
     } catch (error) {

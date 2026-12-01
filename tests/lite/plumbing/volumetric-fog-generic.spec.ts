@@ -230,7 +230,7 @@ test("generic composite reconstructs perspective and orthographic depth, includi
                     throw new Error("Composite math requires a WebGPU adapter.");
                 }
                 const device = await adapter.requestDevice();
-                const params = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+                const params = device.createBuffer({ size: 272, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
                 const integrated = device.createTexture({
                     size: [1, 1, 4],
                     dimension: "3d",
@@ -264,7 +264,8 @@ test("generic composite reconstructs perspective and orthographic depth, includi
                         ],
                     });
                     const values: number[][] = [];
-                    const data = new Float32Array(52);
+                    const data = new Float32Array(56);
+                    data[52] = data[53] = 1;
                     data.set([1, 1, 4, 1], 16);
                     data.set([0.5, 10, 1, 1], 20);
                     data.set([1, 1, 100, 0], 44);

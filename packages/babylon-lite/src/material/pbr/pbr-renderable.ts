@@ -34,7 +34,8 @@ import {
     PBR_HAS_FOG,
     PBR2_ESM_SHADOW_OUTPUT,
 } from "./pbr-flags.js";
-import type { PbrExt } from "./pbr-flags.js";
+import type { PbrExt, _PbrTaskExtension } from "./pbr-flags.js";
+import type { PbrBindingDraw } from "./pbr-binding-decorator.js";
 import { createPbrComposer, _pbrLazyWgslNeeds, PBR_LAZY_COTANGENT_NORMAL, PBR_LAZY_SPEC_GLOSS, PBR_LAZY_TANGENT_NORMAL } from "./pbr-compose.js";
 import { StandardToneMapping, type ToneMapping } from "./tone-mapping.js";
 import { _computePbrMaterialFeatures } from "./pbr-material-features.js";
@@ -48,6 +49,27 @@ import type { Material, MaterialRenderFeatures } from "../material.js";
 import { _computeMeshFeatures, _meshTangentFeature, MSH_HAS_INSTANCE_COLOR, MSH_HAS_THIN_INSTANCES, MSH_HAS_UV2, MSH_HAS_VERTEX_COLOR } from "../mesh-features.js";
 import { packMat4IntoF32 } from "../../math/pack-mat4-into-f32.js";
 import type { SingleLightShaderSource } from "../../light/lighting-extension.js";
+
+let _pbrTaskExtensionResolver: ((scene: SceneContext, features: number, features2: number) => _PbrTaskExtension | undefined) | null = null;
+
+/** @internal Install only from an opt-in task feature. Keep the nullable seam local for tree-shaking. */
+export function _installPbrTaskExtensionResolver(resolve: NonNullable<typeof _pbrTaskExtensionResolver>): void {
+    _pbrTaskExtensionResolver = resolve;
+}
+
+/** @internal Resolve task state without attaching scene references to materials. */
+export function _resolvePbrTaskExtension(scene: SceneContext, features: number, features2: number): _PbrTaskExtension | undefined {
+    return _pbrTaskExtensionResolver?.(scene, features, features2);
+}
+
+/** Variant-key suffix for per-slot receiver overrides (PBR bindings are cached per device, across scenes), null unless an
+ *  opt-in enabler installs it so default bundles fold it away. */
+let shadowReceiverKey: ((slots: readonly (PbrShadowLightSlot & { gen: ShadowGenerator })[]) => string) | null = null;
+
+/** @internal Install the receiver-override key suffix; called only by opt-in receiver enablers. */
+export function _installPbrShadowReceiverKey(key: (slots: readonly (PbrShadowLightSlot & { gen: ShadowGenerator })[]) => string): void {
+    shadowReceiverKey = key;
+}
 
 type SingleLightType = string;
 
@@ -117,7 +139,7 @@ export async function buildPbrRenderables(scene: SceneContext, meshes: Mesh[], e
     // Per-size scratch buffers for material UBO re-writes (zero allocation per frame).
     const materialScratch = new Map<number, Float32Array>();
     const hasEnv = !!envTextures;
-    const shadowLights: { lightIndex: number; shadowType: "esm" | "pcf" | "csm"; gen: ShadowGenerator }[] = [];
+    const shadowLights: (PbrShadowLightSlot & { gen: ShadowGenerator })[] = [];
     for (let i = 0; i < scene.lights.length; i++) {
         const sg = scene.lights[i]!.shadowGenerator;
         if (sg) {
@@ -244,7 +266,7 @@ export async function buildPbrRenderables(scene: SceneContext, meshes: Mesh[], e
             const shadowMod = await import("./fragments/pbr-shadow-fragment.js");
             _createPbrShadowFragment = await shadowMod.preparePbrShadowFragment(shadowLights);
             shadowBindings = shadowMod.createMaterialShadowBindings(engine, shadowLights);
-            shadowKey = shadowMod.shadowVariantKey(shadowLights);
+            shadowKey = shadowMod.shadowVariantKey(shadowLights) + (shadowReceiverKey?.(shadowLights) ?? "");
         }
     };
     /** Whether a light path the current selection needs has not been loaded yet. */
@@ -392,6 +414,7 @@ export async function buildPbrRenderables(scene: SceneContext, meshes: Mesh[], e
         const receiveShadows = !shadowOutput && mesh.receiveShadows && hasSomeShadows;
         const meshFeatures = _computeMeshFeatures(mesh, receiveShadows) | ((mesh as Mesh & { _primitiveFeatures?: number })._primitiveFeatures ?? 0);
         const features = renderFeatures.features | (!(features2 & (PBR2_NO_COLOR_OUTPUT | PBR2_ESM_SHADOW_OUTPUT)) ? (meshFeatures >>> 16) & PBR_HAS_ALPHA_BLEND : 0);
+        const taskExtension = _pbrTaskExtensionResolver?.(s, features, features2);
         const lightMode: PbrLightMode = lightCount === 0 ? 0 : lightCount === 1 && !receiveShadows ? 1 : 2;
         const singleLightType = lightMode === 1 ? getPackedSingleLightType(s.lights, lr - 1) : "";
         // The lazy glTF primitive feature's bits (topology index, uint32-strip flag, load-time mirror
@@ -410,7 +433,20 @@ export async function buildPbrRenderables(scene: SceneContext, meshes: Mesh[], e
         const uv2Mask = (mat as { _uv2Mask?: number })._uv2Mask ?? 0;
         const pluginIndex = mat._pi ?? 0;
 
-        const composed = composePbr(features, features2, meshFeatures, sceneFeatures, lightMode, singleLightType, esmShadowDepthCode, vbLayout, vbKey, uv2Mask, pluginIndex);
+        const composed = composePbr(
+            features,
+            features2,
+            meshFeatures,
+            sceneFeatures,
+            lightMode,
+            singleLightType,
+            esmShadowDepthCode,
+            vbLayout,
+            vbKey,
+            uv2Mask,
+            pluginIndex,
+            taskExtension
+        );
         // Non-triangle topology rides on the composed variant (see ComposedShader._prim). The
         // composition key folds in meshFeatures, whose topology bits this mirrors, so this is only
         // ever written with the same value for a given variant.
@@ -422,7 +458,7 @@ export async function buildPbrRenderables(scene: SceneContext, meshes: Mesh[], e
             meshFeatures,
             sceneFeatures,
             composed,
-            `${lightMode}:${singleLightType}${vbKey}:${uv2Mask}:${toneMapping?.id ?? 0}:${pluginIndex}:${receiveShadows ? shadowKey : ""}`,
+            `${lightMode}:${singleLightType}${vbKey}:${uv2Mask}:${toneMapping?.id ?? 0}:${pluginIndex}:${receiveShadows ? shadowKey : ""}${taskExtension ? ":" + taskExtension.id : ""}`,
             mat.stencil ?? null
         );
 
@@ -449,21 +485,22 @@ export async function buildPbrRenderables(scene: SceneContext, meshes: Mesh[], e
         if (pbrBindingDecorator) {
             pbrBindingDecorator._prepare(mat._preparedPlugins, s);
         }
-        const materialBindGroupStatic = needsTaskRefraction
-            ? null
-            : createPbrMeshBindGroup(
-                  engine,
-                  bindings,
-                  composed,
-                  meshUBO,
-                  materialUBO,
-                  mat,
-                  envTextures ?? null,
-                  mesh,
-                  undefined,
-                  _pbrBindingIdentity?.(s._lighting?._bindingId),
-                  disposers
-              );
+        const materialBindGroupStatic =
+            needsTaskRefraction || taskExtension
+                ? null
+                : createPbrMeshBindGroup(
+                      engine,
+                      bindings,
+                      composed,
+                      meshUBO,
+                      materialUBO,
+                      mat,
+                      envTextures ?? null,
+                      mesh,
+                      undefined,
+                      _pbrBindingIdentity?.(s._lighting?._bindingId),
+                      disposers
+                  );
 
         const shadowBindGroup = receiveShadows && bindings._shadowBGL ? shadowBindings!(bindings._shadowBGL) : null;
 
@@ -600,29 +637,32 @@ export async function buildPbrRenderables(scene: SceneContext, meshes: Mesh[], e
                     pbrBindingDecorator._prepare(mat._preparedPlugins, s);
                 }
                 const pipeline = getOrCreatePbrPipeline(eng as EngineContext, sig, bindings, mat);
-                const materialBindGroup = needsTaskRefraction
-                    ? createPbrMeshBindGroup(
-                          engine,
-                          bindings,
-                          composed,
-                          meshUBO,
-                          materialUBO,
-                          mat,
-                          envTextures ?? null,
-                          mesh,
-                          sig._transmissionTexture,
-                          _pbrBindingIdentity?.(s._lighting?._bindingId),
-                          disposers
-                      )
-                    : materialBindGroupStatic!;
+                const makeGroup = (): GPUBindGroup =>
+                    createPbrMeshBindGroup(
+                        engine,
+                        bindings,
+                        composed,
+                        meshUBO,
+                        materialUBO,
+                        mat,
+                        envTextures ?? null,
+                        mesh,
+                        sig._transmissionTexture,
+                        _pbrBindingIdentity?.(s._lighting?._bindingId),
+                        disposers,
+                        taskExtension
+                    );
+                const materialBindGroup = !taskExtension && needsTaskRefraction ? makeGroup() : materialBindGroupStatic;
                 // Opaque-only GPU culling (opt-in): tryBind returns a per-binding lifecycle or undefined.
                 const cb = _cull?.tryBind(r, s, mesh, engine, hasTIColor, isTransparent || needsTaskRefraction, update, sig);
+                const drawGroup: PbrBindingDraw["_drawResource"] = (pass, group) => drawWith(pass, group as GPUBindGroup, cb);
+                const taskDraw = taskExtension?._bindDraw(sig, makeGroup, drawGroup, () => pbrBindingDecorator?._prepare(mat._preparedPlugins, s));
                 const binding: DrawBinding = {
                     renderable: r,
                     pipeline,
                     ...(cb ? { _updateBatches: [cb._updateBatch] } : {}),
                     update: cb ? cb.update : update,
-                    draw: (pass) => drawWith(pass, materialBindGroup, cb),
+                    draw: taskDraw?._makeResource() ?? ((pass) => drawGroup(pass, materialBindGroup!)),
                 };
                 if (!pbrBindingDecorator) {
                     return binding;
@@ -634,21 +674,8 @@ export async function buildPbrRenderables(scene: SceneContext, meshes: Mesh[], e
                     composed._fragmentKey,
                     features,
                     features2,
-                    () =>
-                        createPbrMeshBindGroup(
-                            engine,
-                            bindings,
-                            composed,
-                            meshUBO,
-                            materialUBO,
-                            mat,
-                            envTextures ?? null,
-                            mesh,
-                            sig._transmissionTexture,
-                            _pbrBindingIdentity?.(s._lighting?._bindingId),
-                            disposers
-                        ),
-                    (pass, group) => drawWith(pass, group, cb),
+                    taskDraw?._makeResource ?? makeGroup,
+                    taskDraw?._drawResource ?? drawGroup,
                     disposers,
                     s
                 );
@@ -690,7 +717,7 @@ export interface _PbrGeometryContext {
     /** @internal */
     readonly _envTextures: EnvironmentTextures | null;
     /** @internal */
-    readonly _shadowLights: readonly { readonly lightIndex: number; readonly shadowType: "esm" | "pcf" | "csm"; readonly gen: ShadowGenerator }[];
+    readonly _shadowLights: readonly (PbrShadowLightSlot & { readonly gen: ShadowGenerator })[];
     /** @internal */
     readonly _syncThinInstanceBuffers: SyncThinInstanceBuffers | null;
     /** @internal */

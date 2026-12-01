@@ -1,4 +1,4 @@
-export type ViewVolumeDepthMapping = { readonly kind: "linear" } | { readonly kind: "log" } | { readonly kind: "power"; readonly exponent: number };
+export type ViewVolumeDepthMapping = { readonly kind: "linear" } | { readonly kind: "log"; readonly offset?: number } | { readonly kind: "power"; readonly exponent: number };
 
 export interface ViewVolumeGridOptions {
     readonly targetWidth: number;
@@ -59,6 +59,11 @@ export function viewDepthToVolumeSlice(grid: ViewVolumeGrid, viewDepth: number):
         case "linear":
             return normalized * grid.depth;
         case "log":
+            if (grid.depthMapping.offset) {
+                const offset = grid.depthMapping.offset;
+                const base = grid.nearDepth + offset;
+                return (Math.log1p((clamp(viewDepth, grid.nearDepth, grid.farDepth) - grid.nearDepth) / base) / Math.log1p((grid.farDepth - grid.nearDepth) / base)) * grid.depth;
+            }
             return (Math.log(clamp(viewDepth, grid.nearDepth, grid.farDepth) / grid.nearDepth) / Math.log(grid.farDepth / grid.nearDepth)) * grid.depth;
         case "power":
             return Math.pow(normalized, 1 / grid.depthMapping.exponent) * grid.depth;
@@ -71,6 +76,17 @@ export function volumeSliceToViewDepth(grid: ViewVolumeGrid, sliceCoordinate: nu
         case "linear":
             return grid.nearDepth + (grid.farDepth - grid.nearDepth) * normalized;
         case "log":
+            if (grid.depthMapping.offset) {
+                const offset = grid.depthMapping.offset;
+                if (normalized === 0) {
+                    return grid.nearDepth;
+                }
+                if (normalized === 1) {
+                    return grid.farDepth;
+                }
+                const base = grid.nearDepth + offset;
+                return grid.nearDepth + base * Math.expm1(Math.log1p((grid.farDepth - grid.nearDepth) / base) * normalized);
+            }
             return grid.nearDepth * Math.pow(grid.farDepth / grid.nearDepth, normalized);
         case "power":
             return grid.nearDepth + (grid.farDepth - grid.nearDepth) * Math.pow(normalized, grid.depthMapping.exponent);
@@ -112,6 +128,12 @@ export function validateViewVolumeDepthMapping(mapping: ViewVolumeDepthMapping):
         case "linear":
             return { kind: "linear" };
         case "log":
+            if (mapping.offset !== undefined) {
+                if (!Number.isFinite(mapping.offset) || mapping.offset < 0) {
+                    throw new RangeError("ViewVolumeGrid: depthMapping.offset must be finite and nonnegative.");
+                }
+                return { kind: "log", offset: mapping.offset };
+            }
             return { kind: "log" };
         case "power":
             return { kind: "power", exponent: positiveFinite(mapping.exponent, "depthMapping.exponent") };

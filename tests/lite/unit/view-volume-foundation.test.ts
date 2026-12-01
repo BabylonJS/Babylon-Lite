@@ -19,7 +19,7 @@ import {
 import { opticalTransferWgsl } from "../../../packages/babylon-lite/src/render/volume/optical-transfer-wgsl";
 import { createVolumeTexture3D, disposeVolumeTexture3D } from "../../../packages/babylon-lite/src/render/volume/volume-texture";
 
-const mappings: readonly ViewVolumeDepthMapping[] = [{ kind: "linear" }, { kind: "log" }, { kind: "power", exponent: 2 }];
+const mappings: readonly ViewVolumeDepthMapping[] = [{ kind: "linear" }, { kind: "log" }, { kind: "log", offset: 999 }, { kind: "power", exponent: 2 }];
 
 describe("view-volume grid", () => {
     it("uses ceiling division for screen tiles", () => {
@@ -56,6 +56,22 @@ describe("view-volume grid", () => {
         const linear = getViewVolumeSliceBounds(createGrid({ kind: "linear" }), 0);
         const power = getViewVolumeSliceBounds(createGrid({ kind: "power", exponent: 2 }), 0);
         expect(power.thickness).toBeLessThan(linear.thickness);
+    });
+
+    it("matches a generalized logarithmic curve without cancellation near the linear limit", () => {
+        const mapping = { kind: "log", offset: 999 } as const;
+        const grid = createViewVolumeGrid({ ...gridOptions(), nearDepth: 1, farDepth: 13, depthSlices: 128, depthMapping: mapping });
+        for (const slice of [0, 0.5, 16, 64, 127.5, 128]) {
+            const expected = 1 + Math.expm1((Math.log1p(0.001 * 12) * slice) / 128) / 0.001;
+            expect(volumeSliceToViewDepth(grid, slice)).toBeCloseTo(expected, 11);
+            expect(viewDepthToVolumeSlice(grid, volumeSliceToViewDepth(grid, slice))).toBeCloseTo(slice, 10);
+        }
+        const narrow = createViewVolumeGrid({ ...gridOptions(), nearDepth: 1e-6, farDepth: 1.5e-6, depthMapping: mapping });
+        expect(volumeSliceToViewDepth(narrow, narrow.depth / 2)).toBeCloseTo(1.25e-6, 14);
+        expect(viewDepthToVolumeSlice(narrow, 1.25e-6)).toBeCloseTo(narrow.depth / 2, 6);
+        expect(buildViewVolumeDepthWgsl(mapping)).toContain("viewVolumeExpm1");
+        expect(() => createGrid({ kind: "log", offset: -1 })).toThrow("depthMapping.offset");
+        expect(() => createGrid({ kind: "log", offset: Infinity })).toThrow("depthMapping.offset");
     });
 
     it("emits specialized WGSL without a runtime mapping branch", () => {

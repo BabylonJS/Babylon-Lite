@@ -10,6 +10,7 @@ import * as tangentNormalWgsl from "../../../../packages/babylon-lite/src/materi
 import { StandardToneMapping, type ToneMapping } from "../../../../packages/babylon-lite/src/material/pbr/tone-mapping.js";
 import type { SceneContext } from "../../../../packages/babylon-lite/src/scene/scene-core.js";
 import { SCENE_UBO_BYTES } from "../../../../packages/babylon-lite/src/shader/scene-uniforms-size.js";
+import { composeShader } from "../../../../packages/babylon-lite/src/shader/shader-composer.js";
 import * as fog from "../../../../packages/babylon-lite/src/material/pbr/pbr-fog-wgsl.js";
 
 const features: MeshLoDShaderFeatures = {
@@ -40,13 +41,13 @@ it("preserves the ordinary PBR image-processing WGSL byte-for-byte after extract
     for (const toneMapping of [undefined, StandardToneMapping, customToneMapping]) {
         const call = toneMapping?.callWGSL ?? PBR_EXPOSURE_WGSL;
         for (const normal of [{}, { _tangentNormal: tangentNormalWgsl }, { _cotangentNormal: cotangentNormalWgsl }]) {
-            const shader = createPbrTemplate({
+            const template = createPbrTemplate({
                 ...normal,
                 _hasTonemap: !!toneMapping,
                 _toneMappingHelpers: toneMapping?.helpersWGSL,
                 _toneMappingCall: toneMapping?.callWGSL,
-            })._fragmentTemplate;
-            expect(shader).toContain(`${call}\n${originalPbrDisplayOutput}\n/*BC*/`);
+            });
+            expect(composeShader(template, [])._fragmentWGSL).toContain(`${call}\n${originalPbrDisplayOutput}\n`);
         }
     }
 });

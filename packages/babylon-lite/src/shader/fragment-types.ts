@@ -68,7 +68,8 @@ export type BindingKind =
           /** @internal */
           readonly _kind: "texture";
           /** @internal */
-          readonly _textureType: "texture_2d<f32>" | "texture_2d_array<f32>" | "texture_cube<f32>" | "texture_depth_2d" | "texture_depth_2d_array" | "texture_2d<u32>";
+          readonly _textureType:
+              "texture_2d<f32>" | "texture_2d_array<f32>" | "texture_cube<f32>" | "texture_depth_2d" | "texture_depth_2d_array" | "texture_2d<u32>" | "texture_3d<f32>";
           /** @internal */
           readonly _sampleType?: "float" | "unfilterable-float" | "depth" | "sint" | "uint";
       }
@@ -115,7 +116,7 @@ export interface BindingDecl {
  * Additional slots without a legacy HOOK_ equivalent:
  *   AT → alpha-test discard (before shading)
  *   AC → alpha-cutoff clip
- *   IP_BEGIN / IP_END → bracket the PBR image-processing operations only
+ *   IP_BEGIN / IP_END → bracket analytic fog and image processing, not linear compositing
  *   BC → override color/alpha before the alpha-blend block (e.g. shadow-only)
  *   BA → luminance-over-alpha accumulation inside the alpha-blend block
  *   FA → final-alpha override, emitted just before the alpha-blend return so a

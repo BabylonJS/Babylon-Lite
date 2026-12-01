@@ -6,10 +6,10 @@
 
 Provide the shared, tree-shakable infrastructure required by camera-aligned volumetric effects without coupling their physical models or render passes.
 
-The first consumers are:
+The foundation supports two independent designs:
 
-- Wronski/Frostbite-style volumetric fog, which stores continuous participating-media properties, injected lighting, integrated in-scattering, and transmittance in a stable frustum-aligned grid.
-- Adaptive Voxel-Based Order-Independent Transparency (AVBOIT), which captures discrete transparent-surface optical-depth events into atomic buffers and adaptively remaps virtual depth slices into a bounded physical grid.
+- [Volumetric fog](56-volumetric-fog.md) stores continuous participating-media properties, injected lighting and integrated optical transfer in a stable frustum-aligned grid.
+- The AVBOIT design captures discrete transparent-surface optical-depth events into atomic buffers and adaptively remaps virtual depth slices into a bounded physical grid.
 
 The features share:
 
@@ -32,12 +32,12 @@ Fog needs stable world-space slice thickness for temporal reprojection and physi
 
 ## Public API Surface
 
-The foundation has no package-root public API in its first phase. Feature modules import it internally. No raw WebGPU handle is exposed through `@babylonjs/lite`.
+The foundation has no package-root public API. Feature modules import it internally. No raw WebGPU handle is exposed through `@babylonjs/lite`.
 
 ### View-volume grid
 
 ```ts
-export type ViewVolumeDepthMapping = { readonly kind: "linear" } | { readonly kind: "log" } | { readonly kind: "power"; readonly exponent: number };
+export type ViewVolumeDepthMapping = { readonly kind: "linear" } | { readonly kind: "log"; readonly offset?: number } | { readonly kind: "power"; readonly exponent: number };
 
 export interface ViewVolumeGridOptions {
     readonly targetWidth: number;
@@ -111,7 +111,7 @@ fn viewVolumeSliceThickness(
 ```
 
 The mapping is specialized when the shader string is composed. There is no runtime mapping-mode branch in froxel hot paths.
-Both grid creation and WGSL composition use `validateViewVolumeDepthMapping`: reject unknown kinds and nonpositive/nonfinite power exponents, and copy the selected state instead of retaining the caller's object. Fog freezes its installed copy because all three pipelines must keep the same mapping.
+Both grid creation and WGSL composition use `validateViewVolumeDepthMapping`: reject unknown kinds, nonpositive/nonfinite power exponents and negative/nonfinite logarithmic offsets, and copy the selected state instead of retaining the caller's object. Fog freezes its installed copy because all pipelines must keep the same mapping. A logarithmic offset shifts both endpoints and the sampled depth before taking their ratio; omission preserves the existing mapping. The inverse subtracts the same offset after exponentiation. These helpers map a scalar depth coordinate: a consumer may interpret that coordinate as axial view depth or ray distance, but must use the same interpretation in every pass.
 
 ### Optical transfer
 
@@ -195,6 +195,8 @@ z = near * pow(far / near, clamp(slice / sliceCount, 0, 1))
 
 This is equivalent to Babylon Lite's clustered-light Z convention while exposing the inverse mapping and physical slice thickness needed by volumetrics.
 
+With a nonnegative `offset`, replace each depth by `depth + offset` in the ratio and subtract the offset after decoding. CPU evaluation uses `log1p` and `expm1`; shifted WGSL uses small-argument polynomial limits so a nearly linear curve or a very narrow range is not destroyed by cancellation. Clamped CPU endpoints remain exactly the supplied near/far values. An omitted or zero offset selects the unshifted shader.
+
 #### Power
 
 The exponent describes the slice-boundary curve:
@@ -207,7 +209,7 @@ slice = u * sliceCount
 
 An exponent greater than one allocates thinner slices near the camera. The exponent must be finite and greater than zero.
 
-AVBOIT's adaptive mapping is not part of this first module. Its feature module will wrap a fixed base mapping with a GPU-generated warp LUT while retaining the same forward/inverse contract.
+Adaptive mapping is outside this module. The AVBOIT design wraps a fixed base mapping with a GPU-generated warp LUT under the same forward/inverse contract.
 
 ### Optical transfer
 
@@ -241,7 +243,14 @@ L = S * (1 - T) / sigmaT
 
 For a fixed distance, the zero-extinction limit is `L = S * d`. The CPU implementation uses `-expm1(-sigmaT * d)` to preserve small positive optical depths. The WGSL implementation uses a cubic series for optical depths below `0.05` and evaluates the exponential form otherwise. Neither selects the zero-extinction limit from `sigmaT` alone: a low extinction coefficient over a long distance can still cause significant attenuation.
 
-`getViewVolumeSliceBounds` and `viewVolumeSliceThickness` measure **axial** depth. A perspective fog integrator must convert each slice's axial thickness `deltaZ` to traveled ray length `d = deltaZ / abs(normalizedViewRay.z)`, where `normalizedViewRay` is the view-space direction through the froxel's XY center (positive Z in front of the camera). For an orthographic camera, use the forward view ray, giving `d = deltaZ`.
+`getViewVolumeSliceBounds` and `viewVolumeSliceThickness` work in the grid's
+chosen depth coordinate. The math does not decide whether that coordinate is
+axial depth or radial distance. For axial perspective fog, convert slice
+thickness `deltaZ` to traveled ray length `d = deltaZ / abs(normalizedViewRay.z)`,
+where `normalizedViewRay` is the view-space direction through the froxel's XY
+center (positive Z in front of the camera). In radial mode, the difference
+between radial boundaries is already the traveled length. Orthographic rays are
+parallel with `normalizedViewRay.z = 1`, so both coordinates give the same length.
 
 The homogeneous-medium formula must not be applied to AVBOIT surface events.
 
@@ -258,7 +267,15 @@ The helper validates dimensions against `device.limits.maxTextureDimension3D`. A
 
 No cache or GPU object is allocated at module initialization.
 
-### Future render-phase coordinator
+### Render-phase ownership
+
+Fog installs one task-owned `afterOpaque` callback and uses the shared
+split-pass helpers in `render-task-phase-pass.ts`. Transmission calls the
+same hook rather than wrapping the fog executor. The task rejects a second
+after-opaque owner. Applications using [split linear scene tasks](59-linear-scene-tasks.md)
+can insert separate frame-graph tasks between the exposed phases without
+claiming a second callback. The foundation adds no feature branch to ordinary
+render tasks.
 
 Volumetric fog and AVBOIT both need work between opaque rendering and ordinary transparency. They must not install nested one-off `RenderTask.execute` wrappers.
 
@@ -277,19 +294,25 @@ fallbackTransparency
 overlay
 ```
 
-Transmission, fog, and AVBOIT will register feature-owned phase callbacks through one task-owned coordinator. The coordinator remains absent from ordinary render tasks, preserving the existing hot path and bundle output for scenes that import none of the features.
-
-The first fog increment installs one task-owned `afterOpaque` callback and shared split-pass helpers (`render-task-phase-pass.ts`). Transmission calls the same hook rather than wrapping the fog executor. A multi-consumer phase registry remains future work; V1 rejects a second after-opaque owner. The foundation itself introduces no runtime feature branch into `render-task-base.ts`.
+A common multi-consumer registry for AVBOIT and the other features is not
+implemented by the foundation.
 
 ### Linear HDR ownership
 
-Fog, AVBOIT, and transmission require one shared linear `rgba16float` scene color before image processing. The shared implementation lives in `frame-graph/linear-scene-color.ts`, extracted when fog became the second consumer.
+Fog and transmission coordinate ownership of a linear `rgba16float` scene
+color target before image processing; AVBOIT has the same requirement. Fog
+uses `frame-graph/linear-scene-color.ts` and coordinates with transmission
+through `frame-graph/transmission-linear-scene.ts`. Both use
+`installLinearRenderTaskExecution` for inverse clear color and the temporary
+linear sentinel. Transmission-only scenes do not need the fog retargeter
+or opaque-phase tracking.
 
 Requirements:
 
 - idempotent acquisition by multiple features;
 - one offscreen HDR target;
-- one trailing image-processing task;
+- one trailing image-processing task writing to the owning scene's surface;
+  fog adopts the existing graph position when it replaces a transmission present;
 - feature release must not destroy a target still requested by another feature;
 - no mutation of the surface swapchain target descriptor;
 - MSAA ownership and resolve behavior remain explicit.
@@ -298,20 +321,22 @@ Requirements:
 
 The foundation creates no render or compute pipeline.
 
-Future consumers specialize the shared WGSL and create their own pipelines:
+Consumers specialize the shared WGSL and own their pipelines:
 
-- fog media injection: compute, floating-point storage texture output;
-- fog lighting injection: compute, clustered lights and shadow sampling;
-- fog integration: one invocation per XY column, loop over Z;
-- AVBOIT capture: raster fragment atomics into storage buffers;
-- AVBOIT integration: compute, sparse surface optical-depth scan;
-- AVBOIT shading: full-resolution material-owned MRT pipelines.
+- fog: fused media and lighting injection into a floating-point storage texture,
+  optional temporal resolve, column integration (one invocation per XY column
+  looping over Z), and a fullscreen composite;
+- AVBOIT design: capture by raster fragment atomics into storage buffers,
+  sparse surface optical-depth integration, and full-resolution
+  material-owned MRT shading.
 
 ## Shader Logic
 
 ### Fog column scan
 
-Reconstruct `normalizedViewRay` for the current XY column once from the active camera projection before scanning Z. For perspective cameras, reuse its reciprocal axial component in every slice; for orthographic cameras, the view ray is camera-forward and `invRayZ = 1`.
+In the axial profile, reconstruct `normalizedViewRay` for the current XY column
+once before scanning Z. Perspective reuses its reciprocal axial component;
+orthographic projection uses the camera-forward ray (`invRayZ = 1`).
 
 ```wgsl
 let invRayZ = 1.0 / abs(normalizedViewRay.z);
@@ -325,7 +350,11 @@ for (var z = 0u; z < grid.depth; z++) {
 }
 ```
 
-Fog may use RGB transmittance in a later extension. The first implementation stores scalar extinction/transmittance in alpha.
+The [radial profile](56-volumetric-fog.md#ray-distance-sampling-opt-in) scans
+traveled distances directly. It stores an encoded radiance/optical-depth prefix
+at the slice center and advances the running prefix to the boundary. Both
+profiles use scalar extinction. Axial output stores transmittance in alpha;
+radial output stores optical depth and decodes after reconstruction.
 
 ### AVBOIT column scan
 
@@ -432,7 +461,7 @@ The pure grid and optical-math modules have no engine, scene, camera, material, 
 
 ### Feature integration
 
-Added with the first consumer:
+Fog integration requirements:
 
 - volumetric fog samples the same CPU/WGSL depth boundaries;
 - an off-axis homogeneous fog column at 60 degrees from the view axis uses twice the axial slice thickness and therefore has `exp(-2 * sigmaT * deltaZ)` transmittance;

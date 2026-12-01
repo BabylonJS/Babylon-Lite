@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { _cameraChangeKey, type Camera } from "../../../packages/babylon-lite/src/camera/camera";
 import { createFreeCamera } from "../../../packages/babylon-lite/src/camera/free-camera";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
-import { applyLightFoOffset, lightFoVersion, wrapRenderableForFO } from "../../../packages/babylon-lite/src/large-world/floating-origin";
+import { applyLightFoOffset, wrapRenderableForFO } from "../../../packages/babylon-lite/src/large-world/floating-origin";
 import { createDirectionalLight } from "../../../packages/babylon-lite/src/light/directional-light";
 import { createPointLight } from "../../../packages/babylon-lite/src/light/point-light";
 import { refreshSceneLightsUBO } from "../../../packages/babylon-lite/src/render/lights-ubo";
@@ -47,7 +47,6 @@ describe("camera replacement after the first frame", () => {
         const writeBuffer = vi.fn();
         const engine = {
             _device: { createBuffer: vi.fn(() => ({ destroy: vi.fn() })), queue: { writeBuffer } },
-            _lightFoVersion: lightFoVersion,
             _applyLightFoOffset: applyLightFoOffset,
         } as unknown as EngineContext;
         const light = createPointLight([10, 20, 30]);
@@ -55,13 +54,13 @@ describe("camera replacement after the first frame", () => {
 
         refreshSceneLightsUBO(engine, scene);
         refreshSceneLightsUBO(engine, scene);
-        const data = scene._lightGpuState!._scratch;
-        expect(data[4]).toBeCloseTo(10 - a.worldMatrix[12]!);
+        expect(scene._lightGpuState!._scratch[4]).toBeCloseTo(10 - a.worldMatrix[12]!);
         writeBuffer.mockClear();
 
         scene.camera = b;
         refreshSceneLightsUBO(engine, scene);
         expect(writeBuffer).toHaveBeenCalledTimes(1);
+        const data = scene._lightGpuState!._scratch;
         expect(data[4]).toBeCloseTo(10 - b.worldMatrix[12]!);
         expect(data[5]).toBeCloseTo(20 - b.worldMatrix[13]!);
         expect(data[6]).toBeCloseTo(30 - b.worldMatrix[14]!);

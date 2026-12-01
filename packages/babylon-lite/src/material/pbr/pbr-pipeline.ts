@@ -231,6 +231,13 @@ export function getOrCreatePbrPipeline(engine: EngineContext, sig: RenderTargetS
 
 // ─── Per-Mesh Bind Group ────────────────────────────────────────────
 
+let taskBindingWriter: ((extension: PbrExt | undefined, context: _PbrBindCtx, entries: GPUBindGroupEntry[], binding: number) => void) | null = null;
+
+/** @internal Install task-owned binding work only from its enabler. */
+export function _installPbrTaskBindingWriter(write: NonNullable<typeof taskBindingWriter>): void {
+    taskBindingWriter = write;
+}
+
 export function createPbrMeshBindGroup(
     engine: EngineContext,
     bindings: _PbrShaderBindings,
@@ -242,7 +249,8 @@ export function createPbrMeshBindGroup(
     meshCtx: _PbrBindCtx["_mesh"],
     refractionTexture?: Texture2D | null,
     lightingId?: number,
-    disposers?: (() => void)[]
+    disposers?: (() => void)[],
+    taskExtension?: PbrExt
 ): GPUBindGroup {
     const device = engine._device;
     const features = bindings._features;
@@ -314,6 +322,7 @@ export function createPbrMeshBindGroup(
         seenExts.push(ext);
         b = ext.bind(ctx, entries, b);
     }
+    taskBindingWriter?.(taskExtension, ctx, entries, b);
 
     return device.createBindGroup({ layout: bindings._meshBGL, entries });
 }
