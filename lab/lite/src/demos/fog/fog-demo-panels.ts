@@ -54,7 +54,7 @@ ${hint("", "fogResolutionValue")}`;
 const header = (current: FogDemoSceneId, status: string, credit: string): string => `<header>
 <strong>Babylon Lite — volumetric fog</strong>
 <label title="Each scene showcases different fog features; changing it reloads the page.">Demo <select id="demoScene">${FOG_DEMO_SCENES.map(
-    (scene) => `<option value="${scene.id}"${scene.id === current ? " selected" : ""}${scene.id === "church" ? " disabled" : ""}>${scene.label}</option>`
+    (scene) => `<option value="${scene.id}"${scene.id === current ? " selected" : ""}>${scene.label}</option>`
 ).join("")}</select></label>
 <span class="note">${credit}</span>
 <span id="fpsCounter" title="Displayed frames per second (requestAnimationFrame) and the longest frame interval over the last second.">FPS: -</span>
