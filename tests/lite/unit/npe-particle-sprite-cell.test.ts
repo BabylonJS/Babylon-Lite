@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, type MockInstance } from "vitest";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene";
 import { buildNodeParticleSet } from "../../../packages/babylon-lite/src/particle/node/npe-build";
@@ -46,6 +46,32 @@ const cellSource = (id: number): GraphBlock => ({ customType: "BABYLON.ParticleI
 // The creation-time size reads the cell, so a stale reused slot would leak into the new particle's size.
 const createSizedByCell: GraphBlock = { customType: "BABYLON.CreateParticleBlock", id: 1, inputs: [connect("lifeTime", 10), connect("size", 11)] };
 const sizedByCellInputs = [floatInput(10, 0.75), cellSource(11), cellValue];
+const createLived: GraphBlock = { customType: "BABYLON.CreateParticleBlock", id: 1, inputs: [connect("lifeTime", 10)] };
+
+const spriteUpdate = (id: number, particleSource: number): GraphBlock => ({ customType: "BABYLON.BasicSpriteUpdateBlock", id, inputs: [particle(particleSource)] });
+const sheet = (id: number, particleSource: number, start: number, randomStartCell: boolean): GraphBlock => ({
+    ...setupSheet(id, particleSource),
+    start,
+    end: start + 3,
+    loop: false,
+    randomStartCell,
+});
+
+/**
+ * Runs a one-slot system at two births per second and half-second steps, recording [age, cell, random draws] after each frame.
+ * With a 0.75 lifetime, frame 3 kills the particle on its clamped last update and respawns into the same slot.
+ */
+function recordSpriteFrames(system: ParticleSystem, random: MockInstance, count: number): number[][] {
+    const buffer = system.buffer;
+    system.emitRate = 2;
+    system.updateSpeed = 0.5;
+    const cellIndex = column(buffer, "sprite.cellIndex", Int32Array);
+    startParticleSystem(system);
+    return Array.from({ length: count }, () => {
+        animateParticleSystem(system, 1);
+        return [buffer.age[0]!, cellIndex[0]!, random.mock.calls.length];
+    });
+}
 
 describe("NPE sprite-cell values", () => {
     it.each([
@@ -95,27 +121,70 @@ describe("NPE sprite-cell values", () => {
     ])("resets $name start cells at spawn when createLifeTime is replaced", async ({ randomStartCell, frames }) => {
         const random = vi.spyOn(Math, "random").mockReturnValueOnce(0.2).mockReturnValueOnce(0);
         try {
-            const sheet = { ...setupSheet(3, 1), loop: false, randomStartCell };
-            const system = await build([create, sheet, { customType: "BABYLON.BasicSpriteUpdateBlock", id: 4, inputs: [particle(3)] }], 4, [], 1);
-            const buffer = system.buffer;
+            const system = await build([create, sheet(3, 1, 2, randomStartCell), spriteUpdate(4, 3)], 4, [], 1);
             // A caller-owned lifetime slot that knows nothing about the birth reset.
             system.createLifeTime = (i) => {
-                buffer.lifeTime[i] = 0.75;
+                system.buffer.lifeTime[i] = 0.75;
             };
-            system.emitRate = 2;
-            system.updateSpeed = 0.5;
-            const cellIndex = column(buffer, "sprite.cellIndex", Int32Array);
-            startParticleSystem(system);
-
-            // Each frame records [age, cell, random draws]. Frame 3 respawns into the slot whose particle died on the non-looping end cell, 6.
-            const observed = frames.map(() => {
-                animateParticleSystem(system, 1);
-                return [buffer.age[0], cellIndex[0], random.mock.calls.length];
-            });
-            expect(observed).toEqual(frames);
+            // Frame 3 respawns into the slot whose particle died on the non-looping end cell, 6.
+            expect(recordSpriteFrames(system, random, frames.length)).toEqual(frames);
         } finally {
             random.mockRestore();
         }
+    });
+
+    // Babylon.js keeps one sheet configuration on the system, so the last SetupSpriteSheetBlock drives birth and update wherever it sits.
+    it.each([
+        {
+            name: "a fixed sheet replacing a random one",
+            blocks: [sheet(3, 1, 2, true), spriteUpdate(4, 3), sheet(5, 4, 10, false)],
+            frames: [
+                [0, 10, 0],
+                [0.5, 12, 0],
+                [0, 10, 0],
+                [0.5, 12, 0],
+            ],
+        },
+        {
+            name: "a random sheet replacing a fixed one",
+            blocks: [sheet(3, 1, 2, false), spriteUpdate(4, 3), sheet(5, 4, 10, true)],
+            frames: [
+                [0, 10, 0],
+                [0.5, 13, 1],
+                [0, 10, 1],
+                [0.5, 12, 2],
+            ],
+        },
+        {
+            name: "a sheet built after the update",
+            blocks: [spriteUpdate(3, 1), sheet(4, 3, 2, false)],
+            frames: [
+                [0, 2, 0],
+                [0.5, 4, 0],
+                [0, 2, 0],
+                [0.5, 4, 0],
+            ],
+        },
+    ])("animates cells with $name on fresh and recycled slots", async ({ blocks, frames }) => {
+        const random = vi.spyOn(Math, "random").mockReturnValueOnce(0.2).mockReturnValueOnce(0);
+        try {
+            const system = await build([floatInput(10, 0.75), createLived, ...blocks], blocks.at(-1)!.id as number, [], 1);
+            expect(recordSpriteFrames(system, random, frames.length)).toEqual(frames);
+        } finally {
+            random.mockRestore();
+        }
+    });
+
+    it("writes cell 0 without a sprite sheet like Babylon.js", async () => {
+        const system = await build([create, cellValue, updateCellIndex(3, 1), spriteUpdate(4, 3)], 4);
+        const cellIndex = column(system.buffer, "sprite.cellIndex", Int32Array);
+
+        const i = spawnParticle(system.buffer);
+        for (const step of system.updateSteps) {
+            step(i);
+        }
+        // UpdateSpriteCellIndex writes 3, then Babylon.js cell math without a sheet is NaN, which truncates to 0.
+        expect([system._spriteSheet, cellIndex[i]]).toEqual([undefined, 0]);
     });
 
     it("keeps one cell reset per system however many readers", () => {
