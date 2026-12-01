@@ -248,7 +248,9 @@ result[${samples.length * 2 + 1}]=fogDecodeOpticalTransfer(fogEncodeOpticalTrans
         }
         const transmittance = Math.exp(-encoded[3]!);
         expect(decoded[3]).toBeCloseTo(transmittance, 6);
-        expect(decoded[2]).toBeCloseTo((3 * (1 - transmittance)) / encoded[3]!, 6);
+        // GPUs round float32 exp() and division differently (software adapters included): allow a few ulps of the value.
+        const averageRadiance = (3 * (1 - transmittance)) / encoded[3]!;
+        expect(Math.abs(decoded[2]! - averageRadiance)).toBeLessThanOrEqual(4 * 2 ** -23 * Math.max(1, averageRadiance));
     }
     expect(values.slice(samples.length * 8, samples.length * 8 + 4)).toEqual([1, 2, 3, 1]);
     const small = values.slice(samples.length * 8 + 4);
