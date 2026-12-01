@@ -32,6 +32,7 @@ import { createPostProcessTask, type PostProcessTask, type PostProcessTaskSettin
 import type { RenderTask } from "../frame-graph/render-task.js";
 import type { Task } from "../frame-graph/task.js";
 import type { SceneContext } from "../scene/scene-core.js";
+import type { Vec2 } from "../math/types.js";
 import { wgsl } from "../shader/wgsl.js";
 import { _installGeometryProjection } from "../frame-graph/geometry-projection.js";
 import { _applyTaaGeometryProjection } from "./taa-geometry.js";
@@ -86,6 +87,30 @@ interface TaaTaskInternal extends TaaPostProcessTask {
     /** Camera seen last frame; replacing it is a camera move even when the versions match. */
     _lastCam?: Camera | null;
     _factor: number;
+}
+
+/**
+ * Write the TAA source camera's subpixel offset in NDC (X right, Y up) into `out`.
+ * Call from a custom pass rendering the same view. Use `"before"` before the
+ * TAA task executes in the current frame and `"after"` once it has executed.
+ * The offset is zero if TAA execution is disabled or its source is not sized.
+ * Does not advance the jitter sequence or modify the camera.
+ * @param taa - The TAA task for the view.
+ * @param out - Caller-owned destination for the offset.
+ * @param phase - Execution order relative to the TAA task in this frame (default `"before"`).
+ */
+export function getTaaJitterToRef(taa: TaaPostProcessTask, out: Vec2, phase: "before" | "after" = "before"): void {
+    const { _width: width, _height: height } = taa.sourceTexture;
+    if (taa.executionEnabled === false || width <= 0 || height <= 0) {
+        out.x = out.y = 0;
+        return;
+    }
+
+    const samples = taa._halton;
+    const next = taa._haltonIndex;
+    const index = phase === "after" ? (next + samples.length - 2) % samples.length : next;
+    out.x = samples[index]! / (width / 2);
+    out.y = samples[index + 1]! / (height / 2);
 }
 
 const TAA_HISTORY_TEXTURE_WGSL = wgsl`@group(0) @binding(2) var taaHistory:texture_2d<f32>;`;

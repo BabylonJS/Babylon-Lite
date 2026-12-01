@@ -184,7 +184,7 @@ export { createGlowPostProcessTask } from "./post-process/glow.js";
 export type { GlowPostProcessTask, GlowPostProcessTaskConfig, GlowColor, GlowEmissiveColorSelector, GlowEmissiveTextureSelector } from "./post-process/glow.js";
 export { createDepthOfFieldPostProcessTask, DepthOfFieldBlurLevel } from "./post-process/depth-of-field.js";
 export type { DepthOfFieldPostProcessTask, DepthOfFieldPostProcessTaskConfig } from "./post-process/depth-of-field.js";
-export { createTaaPostProcessTask } from "./post-process/taa.js";
+export { createTaaPostProcessTask, getTaaJitterToRef } from "./post-process/taa.js";
 export type { TaaPostProcessTask, TaaPostProcessTaskConfig } from "./post-process/taa.js";
 export { createSmaaPostProcessTask } from "./post-process/smaa.js";
 export type { SmaaPostProcessTask, SmaaPostProcessTaskConfig } from "./post-process/smaa.js";

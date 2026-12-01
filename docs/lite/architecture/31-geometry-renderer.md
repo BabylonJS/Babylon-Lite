@@ -304,6 +304,21 @@ projection aspect. Geometry passes before and after the TAA task use the same
 sample. Other views keep their ordinary projection. Two active TAA tasks for
 the same view cannot share geometry passes with different sample sequences.
 
+Custom passes that use the same view can read its offset without accessing the
+Halton sequence:
+
+```typescript
+function getTaaJitterToRef(taa: TaaPostProcessTask, out: Vec2, phase?: "before" | "after"): void;
+```
+
+In the custom pass's execute callback, call `getTaaJitterToRef(taa, jitter)`
+before the TAA task executes, or `getTaaJitterToRef(taa, jitter, "after")` if
+it has already executed in the same frame. The function writes the sample in
+NDC (X right, Y up), normalized by the TAA source dimensions, into the
+caller-owned `jitter` vector. The offset is zero when TAA execution is
+disabled or its source has no allocated size. The accessor does not advance
+the sequence, change the camera, or allocate.
+
 The offset is applied to the packed view-projection, after floating-origin
 adjustment and before upload. Screen-space geometry and saved velocity
 projections therefore describe the rasterized view; the camera and view-space
