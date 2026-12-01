@@ -33,6 +33,7 @@ import {
     startStaticServer,
     measurementBrowserArgs,
     measurePage,
+    readyTimeoutForScene,
     LITE_BUNDLE_TARGET,
     NAME_POLYFILL,
     litePackageResolverPlugin,
@@ -342,6 +343,12 @@ function demoRequiresReady(slug: string): boolean {
     return slug === "racer" || slug === "ocean" || slug === "playroom" || slug === "navcat" || slug === "volumetric-fog";
 }
 
+/** @internal Measure a demo's runtime-fetched JS, with its readiness requirement and budget (`demo-<slug>`). */
+export function measureDemoPage(browser: unknown, port: number, slug: string): ReturnType<typeof measurePage> {
+    const page = `demo-${slug}`;
+    return measurePage(browser, port, page, `lite/${page}.html`, "/bundle/demos/", demoRequiresReady(slug), readyTimeoutForScene(page));
+}
+
 export async function buildDemo(slug: string, options: { debug?: boolean } = {}): Promise<void> {
     const demoOutDir = resolve(demosDir, slug);
     rmSync(demoOutDir, { recursive: true, force: true });
@@ -467,7 +474,7 @@ export async function buildSingleDemo(slug: string, options: { measure?: boolean
         try {
             const browser = await chromium.launch({ channel: "chrome", headless: true, args: measurementBrowserArgs() });
             try {
-                const { rawKB, gzipKB } = await measurePage(browser, port, `demo-${slug}`, `lite/demo-${slug}.html`, "/bundle/demos/", demoRequiresReady(slug));
+                const { rawKB, gzipKB } = await measureDemoPage(browser, port, slug);
                 const manifest: Record<string, DemoManifestEntry> = existsSync(DEMOS_MANIFEST_FILE)
                     ? (JSON.parse(readFileSync(DEMOS_MANIFEST_FILE, "utf-8")) as Record<string, DemoManifestEntry>)
                     : {};
@@ -530,7 +537,7 @@ export async function buildDemoBundles(): Promise<void> {
         const browser = await chromium.launch({ channel: "chrome", headless: true, args: measurementBrowserArgs() });
         try {
             for (const demo of demos) {
-                const { rawKB, gzipKB } = await measurePage(browser, port, `demo-${demo.slug}`, `lite/demo-${demo.slug}.html`, "/bundle/demos/", demoRequiresReady(demo.slug));
+                const { rawKB, gzipKB } = await measureDemoPage(browser, port, demo.slug);
                 manifest[demo.slug] = { rawKB, gzipKB };
                 writeFileSync(DEMOS_MANIFEST_FILE, JSON.stringify(manifest, null, 2));
                 console.log(`  measured ${demo.slug}: ${rawKB} KB raw, ${gzipKB} KB gzip`);
