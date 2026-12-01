@@ -1930,7 +1930,7 @@ describe("GeometryRendererTask", () => {
         // pairs its new state with the old context — an instanced draw without the instance-matrix buffer.
         const { scene, internal, meshes } = await setupGeoTask(1);
         const { createPbrMaterial } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-material");
-        const { _computePbrMaterialFeatures } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-material-features");
+        const { _computePbrMaterialFeatures } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-flags");
         const material = createPbrMaterial() as unknown as { _buildGroup: never; _renderFeatures?: unknown };
         material._renderFeatures = _computePbrMaterialFeatures(material as never);
         const built = { ...(meshes[0] as unknown as Record<string, unknown>), material } as unknown as LateMesh;
@@ -1986,7 +1986,7 @@ describe("GeometryRendererTask", () => {
         const setup = await setupGeoTask(1, false, withForward ? "stub" : "none");
         const { scene, internal, meshes } = setup;
         const { createPbrMaterial } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-material");
-        const { _computePbrMaterialFeatures } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-material-features");
+        const { _computePbrMaterialFeatures } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-flags");
         const { createDirectionalLight } = await import("../../../packages/babylon-lite/src/light/directional-light");
         const material = createPbrMaterial() as unknown as { _buildGroup: never; _renderFeatures?: unknown };
         material._renderFeatures = _computePbrMaterialFeatures(material as never);

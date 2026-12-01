@@ -11,7 +11,7 @@ import { createPbrTemplateExt } from "../../../packages/babylon-lite/src/materia
 import * as tangentNormal from "../../../packages/babylon-lite/src/material/pbr/fragments/pbr-normal-tangent-wgsl.js";
 import * as cotangentNormal from "../../../packages/babylon-lite/src/material/pbr/fragments/pbr-normal-cotangent-wgsl.js";
 import * as specGloss from "../../../packages/babylon-lite/src/material/pbr/fragments/pbr-spec-gloss-wgsl.js";
-import { _computePbrMaterialFeatures } from "../../../packages/babylon-lite/src/material/pbr/pbr-material-features.js";
+import { _computePbrMaterialFeatures } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
 import { PBR2_ESM_SHADOW_OUTPUT, PBR2_NO_COLOR_OUTPUT, PBR_HAS_ENV } from "../../../packages/babylon-lite/src/material/pbr/pbr-flag-bits.js";
 import { _registerPbrExt } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
 import { pbrExt as iblExt } from "../../../packages/babylon-lite/src/material/pbr/fragments/ibl-fragment.js";
@@ -22,7 +22,7 @@ import { setPbrClearCoat } from "../../../packages/babylon-lite/src/material/pbr
 import { setPbrSheen } from "../../../packages/babylon-lite/src/material/pbr/set-sheen.js";
 import { enableMaterialUvTransform } from "../../../packages/babylon-lite/src/material/enable-material-uv-transform.js";
 import { createStandardMaterial } from "../../../packages/babylon-lite/src/material/standard/create-standard-material.js";
-import { _computeStandardMaterialFeatures } from "../../../packages/babylon-lite/src/material/standard/standard-material-features.js";
+import { _computeStandardMaterialFeatures } from "../../../packages/babylon-lite/src/material/standard/standard-flags.js";
 import { composeStandardShader } from "../../../packages/babylon-lite/src/material/standard/standard-pipeline.js";
 import { _getStdExtsSorted, ESM_SHADOW_OUTPUT, NO_COLOR_OUTPUT } from "../../../packages/babylon-lite/src/material/standard/standard-flags.js";
 import { setStandardParallaxOcclusion } from "../../../packages/babylon-lite/src/material/standard/set-std-parallax-occlusion.js";

@@ -51,6 +51,11 @@ function rebuildMaterialRenderables(scene: SceneContext, materialOrView: Materia
     }
 
     const targets = scene.meshes.filter((mesh) => matchesMaterial(mesh.material, source, materialOrView, rebuildViews));
+    if (!targets[0]) {
+        // No mesh rebuilds it, so nothing else advances its generation: a standalone shadow caster (a
+        // `setShadowCasterMaterial` override) must still invalidate the views built from the features just dropped.
+        source._csmGen = (source._csmGen ?? 0) + 1;
+    }
     const pbr = targets.filter((mesh) => mesh.material!._buildGroup._materialFamily === "pbr");
     // A PBR mesh rebuilds its whole group, unless every PBR mesh of the material can be rebuilt on its own with a variant
     // its group already composed: then they are rebuilt like material assignments, without rebuilding the other PBR

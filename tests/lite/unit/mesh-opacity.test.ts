@@ -606,7 +606,7 @@ describe("native mesh-opacity public contract", () => {
         const target = mesh(material);
         opacity.setMeshOpacity(target, 0.5);
         const { _computeMeshFeatures } = await import("../../../packages/babylon-lite/src/material/mesh-features");
-        const { _computePbrMaterialFeatures } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-material-features");
+        const { _computePbrMaterialFeatures } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-flags");
         const { _getPbrExtsSorted, PBR_HAS_ALPHA_BLEND, PBR2_NO_COLOR_OUTPUT, PBR2_ESM_SHADOW_OUTPUT } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-flags");
         if (policy === "MASK") {
             const { setPbrAlphaCutoff } = await import("../../../packages/babylon-lite/src/material/pbr/set-alpha-cutoff");

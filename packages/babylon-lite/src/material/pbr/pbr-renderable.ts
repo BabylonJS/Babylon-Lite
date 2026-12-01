@@ -33,12 +33,12 @@ import {
     PBR_HAS_TONEMAP,
     PBR_HAS_FOG,
     PBR2_ESM_SHADOW_OUTPUT,
+    _computePbrMaterialFeatures,
 } from "./pbr-flags.js";
 import type { PbrExt, _PbrTaskExtension } from "./pbr-flags.js";
 import type { PbrBindingDraw } from "./pbr-binding-decorator.js";
 import { createPbrComposer, _pbrLazyWgslNeeds, PBR_LAZY_COTANGENT_NORMAL, PBR_LAZY_SPEC_GLOSS, PBR_LAZY_TANGENT_NORMAL } from "./pbr-compose.js";
 import { StandardToneMapping, type ToneMapping } from "./tone-mapping.js";
-import { _computePbrMaterialFeatures } from "./pbr-material-features.js";
 import type { ShadowGenerator } from "../../shadow/shadow-generator.js";
 import type { MaterialShadowBindings } from "../../shadow/material-shadow-bindings.js";
 import type { ThinInstanceData } from "../../mesh/thin-instance.js";
@@ -85,16 +85,17 @@ interface LoadedLightPaths {
 }
 type LazyCapsWidening = ((mesh: Mesh) => unknown) & { _c: number; _p: LoadedLightPaths };
 
+/** The feature bits `rebuildSingle` hands to `composePbr`; read without populating the cache, since extensions this build
+ *  registers later may still contribute `detect` bits. */
+const peekFeatures = (mat: PbrMaterialProps): MaterialRenderFeatures => (mat._renderFeatures as MaterialRenderFeatures | undefined) ?? _computePbrMaterialFeatures(mat);
+
 /** @internal Lazy caps a mesh's current material needs (exported for the composition-parity test). */
 export function _lazyPbrCaps(mesh: Mesh): number {
     const mat = mesh.material as PbrMaterialProps | null;
     if (!mat) {
         return 0;
     }
-    // The feature bits `rebuildSingle` hands to `composePbr`; read without populating the cache, since
-    // extensions this build registers later may still contribute `detect` bits.
-    const features = ((mat._renderFeatures as MaterialRenderFeatures | undefined) ?? _computePbrMaterialFeatures(mat)).features;
-    return (mat._gammaAlbedo ? LAZY_CAP_GAMMA : 0) | _pbrLazyWgslNeeds(features, _meshTangentFeature(mesh));
+    return (mat._gammaAlbedo ? LAZY_CAP_GAMMA : 0) | _pbrLazyWgslNeeds(peekFeatures(mat).features, _meshTangentFeature(mesh));
 }
 
 function _neededLightPath(scene: SceneContext, mesh: Mesh, hasShadows: boolean): SingleLightType | true | null {
@@ -102,7 +103,7 @@ function _neededLightPath(scene: SceneContext, mesh: Mesh, hasShadows: boolean):
     if (!mat) {
         return null;
     }
-    const features2 = (((mat._renderFeatures as MaterialRenderFeatures | undefined) ?? _computePbrMaterialFeatures(mat)).features2 ?? 0) as number;
+    const features2 = (peekFeatures(mat).features2 ?? 0) as number;
     const lr = writeMeshLightSelection(mesh, scene.lights);
     const lightCount = lr > 0 ? 1 : -lr;
     if (!lightCount) {
@@ -298,7 +299,8 @@ export async function buildPbrRenderables(scene: SceneContext, meshes: Mesh[], e
     // so hook-contributed exts keep their historical registration order. Each hook
     // re-gates on `meshes` itself, so the shared chunk carries no feature predicate.
     for (const hook of _getPbrSceneHooks()) {
-        await hook(scene as SceneContext, engine, meshes);
+        // A hook returning true needs the shared `pbr-template-ext` (see the gate below).
+        hasAnyUv2 ||= (await hook(scene as SceneContext, engine, meshes)) as boolean;
     }
     await _drainPbrExts([
         [hasSomeSkeletons, () => import("./fragments/skeleton-fragment.js")],

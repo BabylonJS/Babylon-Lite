@@ -250,6 +250,18 @@ setShadowTaskCasterMeshes(spotLight.shadowGenerator, [mesh]);
 await registerSceneWithShadowSupport(scene);
 ```
 
+For transparent casters (`sg.transparencyShadow = true; sg.enableSoftTransparentShadow = true`), opt each caster material in with the setter of its family. This works with PCF, CSM and ESM; the material's own rendering is unchanged:
+
+```typescript
+// ❌ Babylon.js
+sg.transparencyShadow = true;
+sg.enableSoftTransparentShadow = true;
+
+// ✅ Babylon Lite (call before the scene is first built)
+setPbrSoftTransparentShadow(pbrMaterial); // or setStandardSoftTransparentShadow(standardMaterial)
+setNodeSoftTransparentShadow(nodeMaterial);
+```
+
 ### 7. Thin Instances Use Raw Arrays
 
 No `Matrix` class needed. Pass raw `Float32Array` with 16 floats per instance.
