@@ -9,8 +9,6 @@ import { createScene371CubeDensitySource } from "../../../lab/lite/src/shared/sc
 
 const { PNG } = pngjs;
 const TEST_PAGE = "/lite/scene371.html";
-// Most tests render tens of frames of the full Scene 371 page, which is slow on software WebGPU (SwiftShader in CI).
-test.describe.configure({ timeout: 180_000 });
 /** Compares rendered pixels only: the fog page's control overlays differ from the baseline page's. */
 const CANVAS_ONLY = { style: "body > :not(canvas) { visibility: hidden !important; }" } as const;
 /** Pixel regions below were calibrated on the reference (native Unity) view and the 80-slice grid; explicit
@@ -153,7 +151,9 @@ async function captureBaseline(page: Page): Promise<Buffer> {
     }
 }
 
-test.describe("volumetric fog integration", () => {
+// These tests render tens of frames of the full Scene 371 page: too slow for software WebGPU, so the SwiftShader
+// plumbing CI step excludes the @hardware-gpu tag and they run on a hardware GPU.
+test.describe("volumetric fog integration", { tag: "@hardware-gpu" }, () => {
     for (const msaa of [1, 4]) {
         test(`renders, toggles and resizes at ${msaa}x MSAA`, async ({ page }) => {
             const errors: string[] = [];

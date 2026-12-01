@@ -99,20 +99,16 @@ const JITTER_CASES = [
 ] as const;
 
 for (const { sampling, method, budget } of JITTER_CASES) {
-    test(`${method} red-cube shadow fog remains stable across every ${sampling} jitter phase`, async ({ page }) => {
-        // The full Scene 371 page and its 128 shadowed frames are slow on software WebGPU (SwiftShader in CI).
-        test.setTimeout(180_000);
+    // 128 shadowed frames of the full Scene 371 page: too slow for software WebGPU (see @hardware-gpu in volumetric-fog.spec.ts).
+    test(`${method} red-cube shadow fog remains stable across every ${sampling} jitter phase`, { tag: "@hardware-gpu" }, async ({ page }) => {
         await page.setViewportSize({ width: 1280, height: 720 });
         await installFrameControl(page);
         await page.goto(`/lite/scene371.html?seekTime=0&shadowProbe=1&shadow=${method}&sampling=${sampling}&volumeSize=standard`);
         await expect
-            .poll(
-                async () => {
-                    await page.evaluate(() => window._fogTestFrames.step(1));
-                    return page.locator("canvas").getAttribute("data-ready");
-                },
-                { timeout: 60_000 }
-            )
+            .poll(async () => {
+                await page.evaluate(() => window._fogTestFrames.step(1));
+                return page.locator("canvas").getAttribute("data-ready");
+            })
             .toBe("true");
         expect(await page.locator("canvas").getAttribute("data-error")).toBeNull();
         await page.evaluate(() => window._fogTestFrames.step(128));
