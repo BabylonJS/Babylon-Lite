@@ -58,7 +58,7 @@ vi.mock("babylon-lite", async (importOriginal) => ({
     createDepthPyramidTask: vi.fn(() => lite.depth),
     createScreenSpaceReflectionTask: vi.fn((config: { environment: unknown }) => Object.assign(lite.reflections, { environment: config.environment })),
     createScreenSpaceReflectionCompositeTask: vi.fn(() => lite.composite),
-    createImageProcessingTask: vi.fn(() => lite.image),
+    createCoverageAwareImageProcessingTask: vi.fn(() => lite.image),
     disposePrefilteredCubeTexture: lite.disposePrefilteredCubeTexture,
     loadCubeTexture: lite.loadCubeTexture,
     prefilterCubeTexture: lite.prefilterCubeTexture,
@@ -361,22 +361,18 @@ describe("SSRRenderingPipeline", () => {
         expect(lite.original.executionEnabled).toBe(false);
     });
 
-    it("keeps SSR active and preserves display-space nonblack clears", async () => {
+    it("keeps SSR active and delegates uncovered pixels to the display-space clear", async () => {
         const { scene, startup, flush } = fakeScene();
         const pipeline = new SSRRenderingPipeline("ssr", scene);
         await startup[0]!();
 
         expect(lite.original.executionEnabled).toBe(false);
-        scene._lite.clearColor = { r: 0.3, g: 0.4, b: 0.5, a: 1 };
-        scene._lite.imageProcessing = { exposure: 0.8, contrast: 1.2, toneMappingEnabled: true };
+        scene._lite.clearColor = { r: 0, g: 0, b: 0, a: 1 };
+        scene._lite.imageProcessing = { exposure: 1, contrast: 0.5, toneMappingEnabled: false };
         flush();
         expect(lite.original.executionEnabled).toBe(false);
-        const geometryConfig = vi.mocked((await import("babylon-lite")).createGeometryRendererTask).mock.calls[0]![0];
-        const clear = geometryConfig.targetTextureClearColor! as GPUColorDict;
-        expect(clear.r).not.toBe(scene._lite.clearColor.r);
-        expect(clear.g).not.toBe(scene._lite.clearColor.g);
-        expect(clear.b).not.toBe(scene._lite.clearColor.b);
-        expect(clear.a).toBe(1);
+        const imageConfig = vi.mocked((await import("babylon-lite")).createCoverageAwareImageProcessingTask).mock.calls[0]![0];
+        expect(imageConfig).toMatchObject({ source: lite.composite.outputTexture, coverageDepth: lite.geometry.geometryDepthTexture });
         expect(pipeline.isReady()).toBe(true);
     });
 

@@ -4,8 +4,8 @@ import {
     createDepthPyramid,
     createDepthPyramidTask,
     createEnvironmentSpecularTextureDescription,
+    createCoverageAwareImageProcessingTask,
     createGeometryRendererTask,
-    createImageProcessingTask,
     createScreenSpaceReflectionCompositeTask,
     createScreenSpaceReflectionTask,
     createSurfaceRenderTargetTexture,
@@ -17,7 +17,6 @@ import {
     loadCubeTexture,
     prefilterCubeTexture,
     removeTask,
-    updateLinearClearColor,
 } from "babylon-lite";
 import type {
     CubeTexture as LiteCubeTexture,
@@ -60,7 +59,6 @@ export class SSRRenderingPipeline {
     private _colorTarget: RenderTargetTextureResult | null = null;
     private _ownedEnvironment: LiteCubeTexture | null = null;
     private _environmentRevision = 0;
-    private readonly _clearColor = { r: 0, g: 0, b: 0, a: 1 };
     private readonly _disposeBeforeRenderFlush: () => void;
     private _disposed = false;
     private _initialized = false;
@@ -580,7 +578,6 @@ export class SSRRenderingPipeline {
         try {
             colorTarget = createSurfaceRenderTargetTexture(engine, { lbl: `${this._name}-color`, format: "rgba16float", samples: 1, size: engine });
             const color = colorTarget.rt;
-            updateLinearClearColor(this._clearColor, scene.clearColor, scene.imageProcessing);
             const geometry = createGeometryRendererTask(
                 {
                     name: `${this._name}-geometry`,
@@ -588,7 +585,7 @@ export class SSRRenderingPipeline {
                     samples: 1,
                     textureDescriptions: [{ type: GeometryTextureType.VIEW_NORMAL }, { type: GeometryTextureType.REFLECTIVITY }, createEnvironmentSpecularTextureDescription()],
                     targetTexture: color,
-                    targetTextureClearColor: this._clearColor,
+                    targetTextureClearColor: { r: 0, g: 0, b: 0, a: 0 },
                 },
                 engine,
                 scene
@@ -636,7 +633,11 @@ export class SSRRenderingPipeline {
                 engine,
                 scene
             );
-            const image = createImageProcessingTask({ name: `${this._name}-image-processing`, source: composite.outputTexture }, engine, scene);
+            const image = createCoverageAwareImageProcessingTask(
+                { name: `${this._name}-image-processing`, source: composite.outputTexture, coverageDepth: geometry.geometryDepthTexture },
+                engine,
+                scene
+            );
             pendingTasks.push(reflections, composite, image);
             for (const task of pendingTasks) {
                 task.executionEnabled = false;
@@ -693,7 +694,6 @@ export class SSRRenderingPipeline {
         if (!this._initialized || !this._originalTask) {
             return;
         }
-        updateLinearClearColor(this._clearColor, this._scene._lite.clearColor, this._scene._lite.imageProcessing);
         const camera = this.cameras[0];
         const active = this._isEnabled && this.cameras.length === 1 && camera === this._scene.activeCamera && this._scene.fogMode === 0;
         if (this._scene.fogMode !== 0) {
