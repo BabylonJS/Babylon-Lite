@@ -120,6 +120,7 @@ export type { DepthPyramid, DepthPyramidOptions, DepthPyramidReduce, DepthPyrami
 export { createDepthPyramid, createDepthPyramidTask } from "./frame-graph/depth-pyramid.js";
 export { createImageProcessingTask } from "./frame-graph/image-processing-task.js";
 export type { ImageProcessingSource, ImageProcessingTaskConfig } from "./frame-graph/image-processing-task.js";
+export { updateLinearClearColor } from "./frame-graph/image-processing-clear-color.js";
 export type { PostProcessTask, PostProcessTaskSettings, PostProcessAlphaMode, PostProcessSamplingMode } from "./frame-graph/post-process-task.js";
 export { createCustomPostProcessTask } from "./post-process/custom.js";
 export type { CustomPostProcessTaskConfig } from "./post-process/custom.js";

@@ -17,6 +17,7 @@ import {
     loadCubeTexture,
     prefilterCubeTexture,
     removeTask,
+    updateLinearClearColor,
 } from "babylon-lite";
 import type {
     CubeTexture as LiteCubeTexture,
@@ -108,7 +109,13 @@ export class SSRRenderingPipeline {
         const attached = cameras ?? scene.cameras;
         this._attachCameras(attached);
         this._disposeBeforeRenderFlush = scene._registerBeforeRenderFlush(() => this._syncExecution());
-        manager.addPipeline(this);
+        try {
+            manager.addPipeline(this);
+        } catch (error) {
+            this._disposeBeforeRenderFlush();
+            manager.removePipeline(this._name, this);
+            throw error;
+        }
         if (this._disposed) {
             return;
         }
@@ -573,7 +580,7 @@ export class SSRRenderingPipeline {
         try {
             colorTarget = createSurfaceRenderTargetTexture(engine, { lbl: `${this._name}-color`, format: "rgba16float", samples: 1, size: engine });
             const color = colorTarget.rt;
-            Object.assign(this._clearColor, scene.clearColor);
+            updateLinearClearColor(this._clearColor, scene.clearColor, scene.imageProcessing);
             const geometry = createGeometryRendererTask(
                 {
                     name: `${this._name}-geometry`,
@@ -686,15 +693,11 @@ export class SSRRenderingPipeline {
         if (!this._initialized || !this._originalTask) {
             return;
         }
-        Object.assign(this._clearColor, this._scene._lite.clearColor);
+        updateLinearClearColor(this._clearColor, this._scene._lite.clearColor, this._scene._lite.imageProcessing);
         const camera = this.cameras[0];
-        const backgroundUnsupported = this._hasUnsupportedBackground();
-        const active = this._isEnabled && this.cameras.length === 1 && camera === this._scene.activeCamera && this._scene.fogMode === 0 && !backgroundUnsupported;
+        const active = this._isEnabled && this.cameras.length === 1 && camera === this._scene.activeCamera && this._scene.fogMode === 0;
         if (this._scene.fogMode !== 0) {
             this._warnUnsupported("fog", this._scene.fogMode);
-        }
-        if (backgroundUnsupported) {
-            this._warnUnsupported("background", this._scene._lite.clearColor);
         }
         this._originalTask.executionEnabled = !active;
         for (const task of this._tasks) {
@@ -774,11 +777,6 @@ export class SSRRenderingPipeline {
         reflections.edgeFade = this._attenuateScreenBorders ? 0.05 : 0;
         reflections.minReflectance = this._reflectivityThreshold;
         composite.strength = this._strength;
-    }
-    private _hasUnsupportedBackground(): boolean {
-        const clear = this._scene._lite.clearColor;
-        const image = this._scene._lite.imageProcessing as { contrast?: number } | undefined;
-        return clear.r !== 0 || clear.g !== 0 || clear.b !== 0 || (image?.contrast ?? 1) < 1;
     }
     private _warnUnsupported(setting: string, value: unknown): void {
         if (this._warned.has(setting)) {

@@ -42,7 +42,14 @@ export class PostProcessRenderPipelineManager {
     public addPipeline(renderPipeline: PostProcessRenderPipeline): void {
         this.removePipeline(renderPipeline._name);
         this._renderPipelines.set(renderPipeline._name, renderPipeline);
-        this._onNewPipelineAddedObservable.notifyObservers(renderPipeline);
+        try {
+            this._onNewPipelineAddedObservable.notifyObservers(renderPipeline);
+        } catch (error) {
+            if (this._renderPipelines.get(renderPipeline._name) === renderPipeline) {
+                this._renderPipelines.delete(renderPipeline._name);
+            }
+            throw error;
+        }
     }
 
     /** @internal Return the registered pipeline without changing registry ownership. */

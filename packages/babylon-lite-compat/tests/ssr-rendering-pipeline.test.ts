@@ -76,11 +76,15 @@ function fakeScene(started = false): {
     engine: { _startupComplete: boolean; _resumeAfterSceneMutation: () => Promise<void> };
     flush: () => void;
     addPipeline: ReturnType<typeof vi.fn>;
+    disposeBeforeRender: ReturnType<typeof vi.fn>;
 } {
     const camera = {} as Camera;
     const startup: Array<() => Promise<void>> = [];
     let beforeRender: (() => void) | undefined;
     const addPipeline = vi.fn();
+    const disposeBeforeRender = vi.fn(() => {
+        beforeRender = undefined;
+    });
     const engine = {
         _headless: false,
         _startupComplete: started,
@@ -95,13 +99,16 @@ function fakeScene(started = false): {
         cameras: [camera],
         fogMode: 0,
         environmentTexture: null,
-        _lite: { defaultRenderTask: lite.original, clearColor: { r: 0, g: 0, b: 0, a: 1 }, imageProcessing: { contrast: 1 }, _envTextures: undefined },
+        _lite: {
+            defaultRenderTask: lite.original,
+            clearColor: { r: 0.2, g: 0.2, b: 0.3, a: 1 },
+            imageProcessing: { exposure: 1, contrast: 1, toneMappingEnabled: false },
+            _envTextures: undefined,
+        },
         getEngine: () => engine,
         _registerBeforeRenderFlush: vi.fn((callback: () => void) => {
             beforeRender = callback;
-            return () => {
-                beforeRender = undefined;
-            };
+            return disposeBeforeRender;
         }),
         _hasLoadedEnvironment: vi.fn(() => false),
         _loadPendingEnvironment: vi.fn(async () => {}),
@@ -111,7 +118,7 @@ function fakeScene(started = false): {
             removePipeline: vi.fn(),
         },
     } as unknown as Scene;
-    return { scene, startup, engine, flush: () => beforeRender?.(), addPipeline };
+    return { scene, startup, engine, flush: () => beforeRender?.(), addPipeline, disposeBeforeRender };
 }
 
 describe("SSRRenderingPipeline", () => {
@@ -192,6 +199,20 @@ describe("SSRRenderingPipeline", () => {
         expect(manager.supportedPipelines).toEqual([]);
         expect(startup).toHaveLength(0);
         expect(() => new SSRRenderingPipeline("ssr", scene)).not.toThrow();
+    });
+
+    it("rolls back registry ownership and the frame subscription when publication throws", () => {
+        const { scene, startup, disposeBeforeRender } = fakeScene();
+        const manager = new PostProcessRenderPipelineManager();
+        Object.defineProperty(scene, "postProcessRenderPipelineManager", { value: manager });
+        manager.onNewPipelineAddedObservable.add(() => {
+            throw new Error("observer failed");
+        });
+
+        expect(() => new SSRRenderingPipeline("ssr", scene)).toThrow("observer failed");
+        expect(manager.supportedPipelines).toEqual([]);
+        expect(startup).toHaveLength(0);
+        expect(disposeBeforeRender).toHaveBeenCalledOnce();
     });
 
     it("builds the native task chain and restores a live default task on disposal", async () => {
@@ -340,19 +361,23 @@ describe("SSRRenderingPipeline", () => {
         expect(lite.original.executionEnabled).toBe(false);
     });
 
-    it("keeps ordinary rendering for backgrounds the native SSR present would transform", async () => {
+    it("keeps SSR active and preserves display-space nonblack clears", async () => {
         const { scene, startup, flush } = fakeScene();
         const pipeline = new SSRRenderingPipeline("ssr", scene);
         await startup[0]!();
 
-        scene._lite.clearColor = { r: 0.2, g: 0.3, b: 0.4, a: 1 };
-        flush();
-        expect(lite.original.executionEnabled).toBe(true);
-
-        scene._lite.clearColor = { r: 0, g: 0, b: 0, a: 1 };
-        pipeline.isEnabled = false;
-        pipeline.isEnabled = true;
         expect(lite.original.executionEnabled).toBe(false);
+        scene._lite.clearColor = { r: 0.3, g: 0.4, b: 0.5, a: 1 };
+        scene._lite.imageProcessing = { exposure: 0.8, contrast: 1.2, toneMappingEnabled: true };
+        flush();
+        expect(lite.original.executionEnabled).toBe(false);
+        const geometryConfig = vi.mocked((await import("babylon-lite")).createGeometryRendererTask).mock.calls[0]![0];
+        const clear = geometryConfig.targetTextureClearColor! as GPUColorDict;
+        expect(clear.r).not.toBe(scene._lite.clearColor.r);
+        expect(clear.g).not.toBe(scene._lite.clearColor.g);
+        expect(clear.b).not.toBe(scene._lite.clearColor.b);
+        expect(clear.a).toBe(1);
+        expect(pipeline.isReady()).toBe(true);
     });
 
     it("rejects unsupported per-effect toggles and duplicate registry ownership", () => {
