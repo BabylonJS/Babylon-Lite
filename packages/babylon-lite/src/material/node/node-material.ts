@@ -152,14 +152,15 @@ export async function parseNodeMaterialFromSnippet(engine: EngineContext, snippe
     // to nme_computeShadowFactors(...) during emission. When no shadow
     // generators are supplied, state.shadowLights stays empty and zero shadow
     // WGSL / zero shadow bindings are emitted (tree-shakable).
-    const shadowLightsPre: { lightIndex: number; shadowType: "esm" | "pcf" }[] = [];
+    const shadowLightsPre: NodeBuildState["shadowLights"] = [];
     if (options.shadowGenerators && options.shadowGenerators.length > 0) {
         const defaultIdx = options.shadowGenerators.map((_, i) => i);
         const indices = options.shadowLightIndices ?? defaultIdx;
         for (let i = 0; i < options.shadowGenerators.length; i++) {
             // v1: CSM is a Standard-material-only receiver. Node materials never have a CSM light in any
-            // current scene, so the cast is safe and keeps this block byte-identical to baseline.
-            shadowLightsPre.push({ lightIndex: indices[i]!, shadowType: options.shadowGenerators[i]!._shadowType as "esm" | "pcf" });
+            // current scene, so the cast is safe. The generator rides along for opt-in receiver overrides.
+            const gen = options.shadowGenerators[i]!;
+            shadowLightsPre.push({ lightIndex: indices[i]!, shadowType: gen._shadowType as "esm" | "pcf", gen });
         }
     }
 

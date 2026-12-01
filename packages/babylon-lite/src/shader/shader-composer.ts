@@ -16,6 +16,13 @@ const VERTEX_SECTIONS = ["/*SU*/", "/*MU*/", "/*VI*/", "/*VO*/", "/*VD*/", "/*VP
 const FRAGMENT_SECTIONS = ["/*SU*/", "/*MU*/", "/*FI*/", "/*HF*/", "/*FB*/"] as const;
 const MATERIAL_BINDING_GROUPS = ["mesh", "shadow"] as const;
 
+let textureViewDimension: ((textureType: string) => GPUTextureViewDimension | undefined) | null = null;
+
+/** @internal Extend texture-kind layout only from the feature that introduces it. */
+export function _installShaderTextureViewDimension(resolve: NonNullable<typeof textureViewDimension>): void {
+    textureViewDimension = resolve;
+}
+
 function replaceSections(template: string, markers: readonly string[], sections: readonly string[]): string {
     for (let index = 0; index < markers.length; index++) {
         template = template.replace(markers[index]!, sections[index]!);
@@ -214,7 +221,9 @@ export function composeShader(template: ShaderTemplate, fragments: readonly Shad
                 const defaultSampleType = bindingType._textureType === "texture_depth_2d" ? "depth" : bindingType._textureType === "texture_2d<u32>" ? "uint" : "float";
                 entry.texture = {
                     sampleType: bindingType._sampleType ?? defaultSampleType,
-                    viewDimension: bindingType._textureType.includes("array") ? "2d-array" : bindingType._textureType.includes("cube") ? "cube" : "2d",
+                    viewDimension:
+                        textureViewDimension?.(bindingType._textureType) ??
+                        (bindingType._textureType.includes("array") ? "2d-array" : bindingType._textureType.includes("cube") ? "cube" : "2d"),
                 };
                 declarationType = bindingType._textureType;
                 break;

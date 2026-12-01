@@ -32,7 +32,7 @@ import {
     PBR2_ESM_SHADOW_OUTPUT,
     PBR2_NO_COLOR_OUTPUT,
 } from "./pbr-flag-bits.js";
-import { _getPbrExts, type _PbrFragCtx } from "./pbr-flags.js";
+import { _getPbrExts, type _PbrFragCtx, type PbrExt } from "./pbr-flags.js";
 import type { AnisoTemplateHooks } from "./fragments/anisotropy-fragment.js";
 import type { GammaTemplateHooks } from "./fragments/gamma-fragment.js";
 import type { SkyboxTemplateHooks } from "./fragments/skybox-fragment.js";
@@ -69,7 +69,7 @@ interface PbrComposerDeps {
     readonly _cotangentNormal?: PbrCotangentNormalWgsl;
     readonly _specGloss?: PbrSpecGlossWgsl;
     readonly _createPbrShadowFragment: ((slots: PbrShadowLightSlot[]) => ShaderFragment) | null;
-    readonly _shadowLights: readonly { readonly lightIndex: number; readonly shadowType: import("./fragments/pbr-shadow-fragment.js").PbrShadowLightSlot["shadowType"] }[];
+    readonly _shadowLights: readonly PbrShadowLightSlot[];
     readonly _createThinInstanceFragment: ((hasColor: boolean) => ShaderFragment) | null;
 }
 
@@ -89,6 +89,18 @@ export function _pbrLazyWgslNeeds(features: number, meshFeatures: number): numbe
 
 export type PbrLightMode = 0 | 1 | 2;
 
+interface PbrTaskComposition {
+    key(extension?: PbrExt): string;
+    append(extension: PbrExt | undefined, context: _PbrFragCtx, fragments: ShaderFragment[]): void;
+}
+
+let taskComposition: PbrTaskComposition | null = null;
+
+/** @internal Install task-specific composition only from its enabler. */
+export function _installPbrTaskComposition(hooks: PbrTaskComposition): void {
+    taskComposition = hooks;
+}
+
 /** @internal The key a composer caches a variant under: also how `_pbrRebuildsComposed` asks whether one was composed. */
 export function _pbrComposeKey(
     features: number,
@@ -99,9 +111,10 @@ export function _pbrComposeKey(
     singleLightType: string,
     vbKey: string,
     uv2Mask: number,
-    pluginIndex: number
+    pluginIndex: number,
+    taskExtension?: PbrExt
 ): string {
-    return `${features}:${features2}:${meshFeatures}:${sceneFeatures}:${lightMode}:${singleLightType}${vbKey}:${uv2Mask}:${pluginIndex}`;
+    return `${features}:${features2}:${meshFeatures}:${sceneFeatures}:${lightMode}:${singleLightType}${vbKey}:${uv2Mask}:${pluginIndex}${taskComposition?.key(taskExtension) ?? ""}`;
 }
 
 type PbrComposeFn = ((
@@ -115,7 +128,8 @@ type PbrComposeFn = ((
     _vbStrides?: MeshVbLayout,
     _vbKey?: string,
     _uv2Mask?: number,
-    _pi?: number
+    _pi?: number,
+    _taskExtension?: PbrExt
 ) => ComposedShader) & {
     /** @internal The variants composed so far, by `_pbrComposeKey`. */
     readonly _c: ReadonlyMap<string, ComposedShader>;
@@ -161,9 +175,10 @@ export function createPbrComposer(deps: PbrComposerDeps): PbrComposeFn {
         vbStrides?: MeshVbLayout,
         vbKey = "",
         uv2Mask = 0,
-        pluginIndex = 0
+        pluginIndex = 0,
+        taskExtension?: PbrExt
     ): ComposedShader {
-        const ckey = _pbrComposeKey(features, features2, meshFeatures, sceneFeatures, lightMode, singleLightType, vbKey, uv2Mask, pluginIndex);
+        const ckey = _pbrComposeKey(features, features2, meshFeatures, sceneFeatures, lightMode, singleLightType, vbKey, uv2Mask, pluginIndex, taskExtension);
         const cached = cache.get(ckey);
         if (cached) {
             return cached;
@@ -275,12 +290,13 @@ export function createPbrComposer(deps: PbrComposerDeps): PbrComposeFn {
             }
         }
         if (hasShadow && _createPbrShadowFragment) {
-            const slots = _shadowLights.map((sl) => ({ lightIndex: sl.lightIndex, shadowType: sl.shadowType }));
-            frags.push(_createPbrShadowFragment(slots));
+            // The slots keep their generator so an opt-in receiver override can resolve its algorithm.
+            frags.push(_createPbrShadowFragment([..._shadowLights]));
         }
         if (hasTI && _createThinInstanceFragment) {
             frags.push(_createThinInstanceFragment(hasMesh(MSH_HAS_INSTANCE_COLOR)));
         }
+        taskComposition?.append(taskExtension, fragCtx, frags);
 
         const composed = frags.reduce((shader, fragment) => fragment._pc?.(shader) ?? shader, composeShader(template, frags, vbStrides));
         cache.set(ckey, composed);

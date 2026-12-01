@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Babylon Lite - Scene 371 - Volumetric Fog (Bundle)</title>
+        <style>
+            html,
+            body {
+                margin: 0;
+                width: 100%;
+                height: 100%;
+                background: #101522;
+            }
+            canvas {
+                display: block;
+                width: 100%;
+                height: 100%;
+                touch-action: none;
+                cursor: grab;
+            }
+            canvas:active {
+                cursor: grabbing;
+            }
+            .controls {
+                position: absolute;
+                top: 12px;
+                left: 12px;
+                display: flex;
+                flex-wrap: wrap;
+                gap: 8px;
+                max-width: calc(100vw - 24px);
+            }
+            .hint {
+                padding: 4px 6px;
+                color: #f2f2f2;
+                background: #111b;
+                font: 13px system-ui;
+                pointer-events: none;
+            }
+            .option-control {
+                display: flex;
+                align-items: center;
+                gap: 5px;
+                padding: 3px 6px;
+                color: #f2f2f2;
+                background: #111b;
+                font: 13px system-ui;
+                white-space: nowrap;
+            }
+            .option-control select {
+                font: inherit;
+            }
+            #volumeExamples:not([hidden]) {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 8px;
+                width: 100%;
+            }
+            #historyWeight {
+                width: 6em;
+                font: inherit;
+            }
+        </style>
+    </head>
+    <body>
+        <canvas id="renderCanvas"></canvas>
+        <div class="controls">
+            <button type="button" id="fogToggle">Fog: On</button>
+            <button type="button" id="fogShadowToggle" aria-pressed="true">Volumetric shadows: On</button>
+            <button type="button" id="shapeToggle">Pause animation</button>
+            <button type="button" id="temporalToggle" aria-pressed="true">Temporal reprojection: On</button>
+            <label class="option-control" id="historyControl" title="History fraction from 0 to 0.99; exactly 1 disables reprojection and jitter.">
+                History weight
+                <input type="number" id="historyWeight" min="0" max="1" step="any" value="0.98" aria-label="Fog history weight" aria-describedby="historyWeightHelp" />
+                <span id="historyWeightHelp">1 = Off</span>
+            </label>
+            <output class="hint" id="historyWeightError" role="alert" hidden></output>
+            <button type="button" id="cameraReset">Reset view</button>
+            <label class="option-control" title="Continue orbit, pan and zoom after release; uncheck to stop all remaining motion immediately">
+                <input type="checkbox" id="cameraInertia" checked />
+                Camera inertia
+            </label>
+            <button type="button" id="deviceLoss" hidden>Simulate device loss</button>
+            <label class="option-control" id="fogVolumeControl" title="Spatial density model for the fog">
+                Fog volume
+                <select id="fogVolume" aria-label="Fog volume shape">
+                    <option value="cloud">Cloud bank</option>
+                    <option value="cube">Uniform cube</option>
+                    <option value="volumes">Independent volumes</option>
+                </select>
+            </label>
+            <div id="volumeExamples" hidden>
+                <span class="hint">Orange: oriented box | Cyan: sphere | Green: ellipsoid | Pink: custom SDF torus</span>
+                <label class="option-control"><input type="checkbox" id="globalVolumeToggle" />Global height layer</label>
+                <label class="option-control" title="A soft blue box in front of the camera follows orbit, pan and zoom">
+                    <input type="checkbox" id="cameraVolumeToggle" />Camera-local haze
+                </label>
+            </div>
+            <label class="option-control" id="volumeControl" title="Fog texture resolution. XY tiles coarsen at large viewport sizes to stay within the fog texture budget.">
+                3D texture
+                <select id="volumeSize" aria-label="Fog 3D texture size">
+                    <option value="low">Low (16px, 64 Z)</option>
+                    <option value="standard">Standard (8px, 80 Z)</option>
+                    <option value="depth">Depth detail (8px, 160 Z)</option>
+                    <option value="depth320">Depth inspection (8px+, 320 Z)</option>
+                    <option value="fine">XY detail (4px, 80 Z)</option>
+                </select>
+                <output id="volumeDims" for="volumeSize"></output>
+            </label>
+            <label class="option-control" id="samplingControl" title="Radial (ray-distance) slices by default; axial keeps the original planar slices">
+                Fog sampling
+                <select id="fogSampling" aria-label="Fog sampling profile">
+                    <option value="radial">Radial (default)</option>
+                    <option value="axial">Axial (original)</option>
+                </select>
+            </label>
+            <label class="option-control" title="Directional shadow-map filtering for surfaces and volumetric light shafts">
+                Shadows
+                <select id="shadowMode" aria-label="Directional shadow filtering method">
+                    <option value="esm">ESM</option>
+                    <option value="pcf">PCF</option>
+                    <option value="csm">CSM</option>
+                </select>
+            </label>
+            <span class="hint">Drag: orbit · Right-drag: pan · Wheel: zoom</span>
+            <output class="hint" id="updateStatus" role="status"></output>
+            <output class="hint" id="sceneError" role="alert" hidden></output>
+        </div>
+        <script type="module" src="/lite/bundle/scene371.js"></script>
+    </body>
+</html>

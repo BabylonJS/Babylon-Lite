@@ -10,6 +10,7 @@ import type { GeometryTextureType } from "../../frame-graph/geometry-types.js";
 import type { EngineContext } from "../../engine/engine.js";
 import type { Mesh } from "../../mesh/mesh.js";
 import type { LightBase } from "../../light/types.js";
+import type { ShadowGenerator } from "../../shadow/shadow-generator.js";
 
 // ─── Graph (parser output) ───────────────────────────────────────────
 
@@ -190,7 +191,7 @@ export interface NodeBuildState {
      *  a `nme_computeShadowFactors` helper that LightBlock calls before the
      *  lighting loop. Zero entries = no bindings, no WGSL — invisible to scenes
      *  without shadows. */
-    shadowLights: { lightIndex: number; shadowType: "esm" | "pcf" }[];
+    shadowLights: { lightIndex: number; shadowType: "esm" | "pcf"; gen?: ShadowGenerator }[];
     /** Set by ReflectionBlock or any block that needs scene env textures
      *  (specular cube + BRDF LUT + SH irradiance). The pipeline allocates
      *  4 group-1 bindings (env_iblTexture/sampler + env_brdfLUT/sampler) and

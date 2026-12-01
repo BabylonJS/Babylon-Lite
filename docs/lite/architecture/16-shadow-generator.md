@@ -28,6 +28,80 @@ Both generators return the same `ShadowGenerator` interface, so the downstream r
 
 ## Public API Surface
 
+### Opt-in PCF receiver-plane depth correction
+
+```typescript
+export function enablePcfReceiverPlaneBias(generator: ShadowGenerator): void;
+```
+
+Install on a PCF generator before scene registration. Default PCF, ESM and CSM
+behavior remain unchanged. Reject a different technique or a generator whose
+shadow task has already been prepared. Repeated installation of this same
+receiver variant is idempotent.
+
+A wide PCF filter must not compare all neighboring shadow texels against the
+centre fragment's depth on a sloped receiver. That creates repeated false
+self-shadow bands; a larger constant caster bias only masks them by moving
+the whole shadow. The optional receiver evaluates the local receiver plane
+at every existing PCF sample without changing geometry, maps or filter size.
+
+Compute `dpdx`/`dpdy` of `(shadowUv.x, shadowUv.y, lightNdcDepth)` before any
+shadow-frustum early return. Solve the 2x2 UV derivative system for the depth
+gradient in shadow-UV coordinates; a singular system uses zero gradient.
+Evaluate the plane at each optimized tap and find the minimum plane depth
+at that bilinear lookup's actual four neighboring texel centres. Subtract
+`1e-6` for float32 roundoff. Precompute the three U and V contributions independently,
+then combine one of each at every tap. Do not apply a blanket whole-texel
+depth offset: using the actual fractional texel positions avoids excessive
+edge bias and contact-shadow detachment. Keep the existing nine comparisons,
+tent weights, darkness and map bindings.
+
+Bound the shadow-reducing part of this local plane extrapolation. A grazing
+receiver can have an arbitrarily large depth gradient even when its UV
+Jacobian passes the determinant epsilon; an unrestricted comparison reference
+then passes through genuine nearer occluders and creates light leaks. Use
+the five-texel tent's radius of two as the normalized-depth bias budget:
+
+```wgsl
+let depthRef=clipSpace.z-1e-6;
+let minimumReceiverDepth=clamp(depthRef-2.0*invMapSz,0.0,1.0);
+// At each existing tap:
+let reference=clamp(receiverBase+receiverU[column]+receiverV[row],minimumReceiverDepth,1.0);
+```
+
+This is a receiver-bias clamp, not a larger constant caster bias, a world-space
+distance or a depth-format quantization step. The budget decreases with map
+resolution. Moderate slopes retain the full plane correction; extreme grazing
+slopes conservatively retain occlusion rather than forcing every self comparison
+to pass. Positive depth adjustments remain unchanged because they do not erase
+occluders. Compute the lower bound once per fragment and keep the same nine
+hardware comparisons, without additional textures, passes or receiver uniforms.
+
+The enabler owns the corrected algorithm and its complete WGSL, projection
+included, because the derivatives must precede the shadow-frustum early return;
+the shared PCF helper and projection stay unchanged. On first use it installs
+module-local nullable seams: the shared fallback builder and the Node emitter
+resolve a slot's algorithm from its generator's `@internal` `_receiverAlgorithm`,
+and Standard and PBR append a variant-key suffix so corrected and ordinary
+pipelines never share their per-device caches (PBR geometry views cache per view
+and need no key). Bundles that never call the enabler tree-shake the installers,
+so the seams fold away without adding receiver-correction code. Slots carry
+their generator (`gen`) for this lookup; the `ShadowAlgorithm` type must not leak
+into public light-layout declarations. The default helper emits no gradient code.
+Volumetric PCF sampling remains its own unchanged single comparison.
+
+Verify an actual sloped planar depth map at subtexel positions: the plane is
+fully lit with correction while a genuine closer occluder remains shadowed.
+Also check singular gradients, shadow-frustum edges, grazing and curved receivers
+behind a genuinely nearer blocker, default-variant/cache isolation and the
+actual Sponza cloth at the same camera. Reproduce the reported Arcade column
+view as well as the original cloth view: the bright shaft streak must disappear
+without reintroducing cloth bands. In the actual column view, compare physical-HDR
+pixels with correction off, bounded correction on and an unbounded negative control;
+the last must reproduce the original leak in the same measured region. Do not remove the
+normal map, disable shadow receiving or increase constant bias to disguise
+the artifact.
+
 ### Runtime enablement (`shadow-enabled.ts`)
 
 ```typescript
@@ -968,7 +1042,7 @@ Returns: casters.length  (depth draws only — no blur passes)
 9. **PCF default config** — Verify: `mapSize=512, bias=0.00005, darkness=0, normalBias=0, near=1, far=10000 or light.range, forceRefreshEveryFrame=false`.
 10. **PCF spot light matrix** — Verify perspective projection uses `light.angle` as FOV, 1:1 aspect, correct near/far.
 11. **PCF shadowsInfo packing** — `[darkness, mapSize, 1/mapSize, 0]`.
-12. **Caster dirty tracking** — After mutating a mesh's worldMatrixVersion, `ShadowTask` detects the task-owned caster input versions and re-executes the material-view render task.
+12. **Caster dirty tracking** — After mutating a mesh's worldMatrixVersion, `ShadowTask` detects the task-owned caster input versions and re-executes the material-view render task. `setMeshVisible`/`setSubtreeVisible` bump the node's `_visVersion` when its flag changes, which the caster version sum includes, so hiding or re-showing a caster redraws a cached map; a bare `mesh.visible` write does not.
     12b. **Forced refresh** — With `forceRefreshEveryFrame=true`, `ShadowTask` re-executes the PCF material-view render task even if light and caster world matrix versions are unchanged, covering morph targets and other GPU-driven deformations.
 13. **writeShadowUboFields** — Output Float32Array(24) matches expected layout: [lightMatrix×16, depthValues.x, depthValues.y, 0, 0, shadowsInfo×4].
 14. **Receiver output stability** — Empty, ESM-only, PCF-only, mixed, and non-contiguous Standard/PBR slot lists reproduce byte-exact fragment objects, including binding order and PBR `AD` → `AS` remapping.

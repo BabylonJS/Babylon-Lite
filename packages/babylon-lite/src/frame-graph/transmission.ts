@@ -1,6 +1,5 @@
 import { TU, SS } from "../engine/gpu-flags.js";
 import type { EngineContext } from "../engine/engine.js";
-import { _vis } from "../engine/engine.js";
 import { createRenderTarget } from "../engine/render-target.js";
 import { getBilinearSampler } from "../resource/samplers.js";
 import { getTrilinearAnisotropicSampler } from "../resource/trilinear-anisotropic-sampler.js";
@@ -9,9 +8,12 @@ import { recordMipmaps } from "../texture/generate-mipmaps.js";
 import { biasedMipLevelCount } from "../texture/mip-count.js";
 import type { DrawBinding } from "../render/renderable.js";
 import type { RenderTask } from "./render-task.js";
-import { drawList, type RenderTaskBase } from "./render-task-base.js";
+import { drawList, drawTaskOpaque, setTaskPassState, type RenderTaskBase } from "./render-task-base.js";
+import { beginTaskPass } from "./render-task-phase-pass.js";
+import { TRANSMISSION_PRESENT, transmissionLinearScene } from "./transmission-linear-scene.js";
 import type { SceneContext } from "../scene/scene-core.js";
 import { createImageProcessingTask } from "./image-processing-task.js";
+import { installLinearRenderTaskExecution } from "./linear-render-task-execute.js";
 import { wgsl } from "../shader/wgsl.js";
 import type { TransmissionDepthGrab } from "./transmission-depth-grab.js";
 
@@ -103,10 +105,15 @@ function enableSceneTransmissionTasks(scene: SceneContext, engine: EngineContext
                 lastRenderTask = renderTask;
             }
         }
-        if (lastRenderTask && !scene._frameGraph._tasks.some((task) => task.name === "transmission-image-processing")) {
-            scene._frameGraph._tasks.push(
-                createImageProcessingTask({ name: "transmission-image-processing", source: () => scene._outputTexture ?? lastRenderTask!._config.rt }, engine, scene)
-            );
+        if (lastRenderTask) {
+            const owner = lastRenderTask;
+            const tasks = scene._frameGraph._tasks;
+            const linearScene = transmissionLinearScene?.(owner);
+            if (linearScene) {
+                linearScene._present(owner, engine, TRANSMISSION_PRESENT);
+            } else if (!tasks.some((task) => task.name === TRANSMISSION_PRESENT)) {
+                tasks.push(createImageProcessingTask({ name: TRANSMISSION_PRESENT, source: () => scene._outputTexture ?? owner._config.rt }, engine, scene));
+            }
         }
     } finally {
         scene._outputPipelineChange?.(true);
@@ -183,15 +190,19 @@ function enableTransmission(task: RenderTaskBase, engine: EngineContext, options
             return (task._targetSignature as { _transmissionDepthTexture?: Texture2D | null })._transmissionDepthTexture ?? null;
         },
     };
-    if (task._executeWithTransmission) {
+    const linearScene = transmissionLinearScene?.(task);
+    if (linearScene ? linearScene._installed(task) : task._executeWithTransmission) {
         return grab;
     }
     if (linear) {
-        retargetRenderTaskToLinearOffscreen(task);
+        if (linearScene) {
+            linearScene._retarget(task, engine);
+        } else {
+            retargetRenderTaskToLinearOffscreen(task);
+        }
     }
     let state: RenderTaskTransmissionState | null = null;
     const record = task.record.bind(task);
-    const execute = task.execute?.bind(task);
     const dispose = task.dispose?.bind(task);
     task.record = () => {
         disposeRenderTaskTransmission(state);
@@ -207,9 +218,6 @@ function enableTransmission(task: RenderTaskBase, engine: EngineContext, options
         configureTransmissionSource(state, task, engine);
         state._depth?.sync();
     };
-    if (linear && execute) {
-        task.execute = () => executeRenderTaskLinear(task.scene, execute);
-    }
     task.dispose = () => {
         disposeRenderTaskTransmission(state);
         state = null;
@@ -262,61 +270,7 @@ function retargetRenderTaskToLinearOffscreen(task: RenderTaskBase): void {
     sig._sampleCount = sampleCount;
     task._ob.length = 0;
     task._lastVersion = -1;
-}
-
-function executeRenderTaskLinear(scene: SceneContext, execute: () => number): number {
-    const imageProcessing = scene.imageProcessing as { exposure: number; contrast: number; toneMappingEnabled: boolean | number };
-    const toneMappingEnabled = imageProcessing.toneMappingEnabled;
-    const clearColor = scene.clearColor;
-    const linearClearColor = inverseImageProcessedColor(clearColor, imageProcessing.exposure, imageProcessing.contrast, toneMappingEnabled === true);
-    imageProcessing.toneMappingEnabled = -1;
-    scene.clearColor = linearClearColor;
-    try {
-        return execute();
-    } finally {
-        scene.clearColor = clearColor;
-        imageProcessing.toneMappingEnabled = toneMappingEnabled;
-    }
-}
-
-function inverseImageProcessedColor(color: GPUColorDict, exposure: number, contrast: number, toneMapping: boolean): GPUColorDict {
-    return {
-        r: inverseImageProcessedChannel(color.r, exposure, contrast, toneMapping),
-        g: inverseImageProcessedChannel(color.g, exposure, contrast, toneMapping),
-        b: inverseImageProcessedChannel(color.b, exposure, contrast, toneMapping),
-        a: color.a,
-    };
-}
-
-function inverseImageProcessedChannel(value: number, exposure: number, contrast: number, toneMapping: boolean): number {
-    let c = clamp01(value);
-    if (contrast < 1) {
-        c = contrast > 0 ? clamp01((c - 0.5 * (1 - contrast)) / contrast) : 0.5;
-    } else if (contrast > 1) {
-        const mixAmount = contrast - 1;
-        let lo = 0;
-        let hi = 1;
-        for (let i = 0; i < 16; i++) {
-            const mid = (lo + hi) * 0.5;
-            const high = mid * mid * (3 - 2 * mid);
-            const out = mid + (high - mid) * mixAmount;
-            if (out < c) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        c = (lo + hi) * 0.5;
-    }
-    c = c ** 2.2;
-    if (toneMapping) {
-        c = -Math.log2(Math.max(1 - c, 1e-6)) / 1.5905790328979492;
-    }
-    return exposure > 0 ? c / exposure : c;
-}
-
-function clamp01(v: number): number {
-    return Math.min(Math.max(v, 0), 1);
+    installLinearRenderTaskExecution(task);
 }
 
 function createRenderTaskTransmission(task: RenderTaskBase, engine: EngineContext): RenderTaskTransmissionState {
@@ -375,7 +329,16 @@ export function executePassWithTransmission(task: RenderTaskBase, engine: Engine
     // (complete) resolve in `rst`. No-op when single-sample (resolveView stays null) — existing scenes unchanged.
     const resolveView = sampleCount > 1 ? (task._config.rst?._colorView ?? null) : null;
     let pass = beginTaskPass(task, resolveView, sampleCount, false);
-    let draws = drawBaseTask(task, pass);
+    let draws = drawTaskOpaque(task, pass);
+    const linearScene = transmissionLinearScene?.(task);
+    if (linearScene) {
+        const [next, phaseDraws] = linearScene._afterOpaque(task, pass, resolveView, sampleCount);
+        draws += phaseDraws;
+        if (!next) {
+            return draws;
+        }
+        pass = next;
+    }
     let lastPipeline: GPURenderPipeline | null = null;
     let overlay: DrawBinding[] | null = null;
     for (let i = 0; i < transparent.length; i++) {
@@ -391,7 +354,7 @@ export function executePassWithTransmission(task: RenderTaskBase, engine: Engine
             pass.end();
             updateTransmissionTexture(state, task, engine);
             pass = beginTaskPass(task, resolveView, sampleCount, true);
-            setPassState(task, pass);
+            setTaskPassState(task, pass);
             lastPipeline = null;
         }
         const mesh = binding.renderable.mesh;
@@ -514,74 +477,6 @@ function blitToTransmission(state: RenderTaskTransmissionState, engine: EngineCo
 
 function canUpdateTransmission(state: RenderTaskTransmissionState): boolean {
     return state._copyCount === 0 || state._copies < state._copyCount;
-}
-
-function beginTaskPass(task: RenderTaskBase, resolveTarget: GPUTextureView | null, sampleCount: number, load: boolean): GPURenderPassEncoder {
-    const att = task._colorAttachment;
-    const config = task._config;
-    const depthLoadOp = load || (config.depth ? config.depth._eager : config.depthClear === false) ? "load" : "clear";
-    if (load) {
-        att.loadOp = "load";
-    }
-    const depthAttachment = task._renderPassDescriptor.depthStencilAttachment;
-    if (depthAttachment) {
-        depthAttachment.depthLoadOp = depthLoadOp;
-        if (depthAttachment.stencilLoadOp) {
-            depthAttachment.stencilLoadOp = depthLoadOp;
-        }
-    }
-    if (sampleCount > 1) {
-        att.resolveTarget = resolveTarget ?? undefined;
-    } else {
-        att.resolveTarget = undefined;
-    }
-    return task.engine._currentEncoder.beginRenderPass(task._renderPassDescriptor);
-}
-
-function setPassState(task: RenderTaskBase, pass: GPURenderPassEncoder): void {
-    const cfg = task._config;
-    const rt = cfg.rt;
-    const scene = task.scene;
-    const camera = cfg.cam ?? scene.camera;
-    const v = camera?.viewport;
-    if (v) {
-        const rw = rt._width;
-        const rh = rt._height;
-        const x = Math.floor(v.x * rw);
-        const y = Math.floor((1 - v.y - v.height) * rh);
-        const w = Math.ceil((v.x + v.width) * rw) - x;
-        const h = Math.ceil((1 - v.y) * rh) - y;
-        pass.setViewport(x, y, w, h, 0, 1);
-        pass.setScissorRect(x, y, w, h);
-    }
-    pass.setBindGroup(0, task._sceneBG!);
-}
-
-function drawBaseTask(task: RenderTaskBase, pass: GPURenderPassEncoder): number {
-    const eng = task.engine;
-    const rt = task._config.rt;
-    const opaqueBindings = task._opaqueBindings;
-    const opaqueBundles = task._ob;
-
-    setPassState(task, pass);
-
-    if (task._lastVis !== _vis || opaqueBundles.length === 0) {
-        const desc = rt._descriptor;
-        const be = eng._device.createRenderBundleEncoder({
-            colorFormats: desc.format ? [desc.format] : [],
-            depthStencilFormat: task._targetSignature._depthStencilFormat,
-            sampleCount: desc.samples ?? 1,
-        });
-        be.setBindGroup(0, task._sceneBG!);
-        drawList(be, opaqueBindings, eng);
-        opaqueBundles[0] = be.finish();
-        task._lastVis = _vis;
-    }
-    let draws = opaqueBindings.length;
-    pass.executeBundles(opaqueBundles);
-    pass.setBindGroup(0, task._sceneBG!);
-    draws += drawList(pass, task._directBindings, eng);
-    return draws;
 }
 
 function normalizeCopyCount(cfg: RenderTask["_config"]["transmission"]): number {

@@ -339,7 +339,7 @@ function writeDemoIndex(demos: DemoConfigEntry[], manifest: Record<string, DemoM
 }
 
 function demoRequiresReady(slug: string): boolean {
-    return slug === "racer" || slug === "ocean" || slug === "playroom" || slug === "navcat";
+    return slug === "racer" || slug === "ocean" || slug === "playroom" || slug === "navcat" || slug === "volumetric-fog";
 }
 
 export async function buildDemo(slug: string, options: { debug?: boolean } = {}): Promise<void> {

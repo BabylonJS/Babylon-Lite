@@ -37,7 +37,13 @@ interface ImageProcessingTask extends Task {
  * @returns The task to add to the frame graph.
  */
 export function createImageProcessingTask(config: ImageProcessingTaskConfig, engine: EngineContext, scene: SceneContext): Task {
+    return createImageProcessingPresent(config, engine, scene, engine.scRT, engine.format);
+}
+
+/** @internal Shared fullscreen present. The caller owns validation and retirement for non-default destinations. */
+export function createImageProcessingPresent(config: ImageProcessingTaskConfig, engine: EngineContext, scene: SceneContext, target: RenderTarget, format: GPUTextureFormat): Task {
     let state: ImageProcessingState | null = null;
+    const data = new F32(4);
     const task: ImageProcessingTask = {
         name: config.name ?? "image-processing",
         engine,
@@ -45,20 +51,23 @@ export function createImageProcessingTask(config: ImageProcessingTaskConfig, eng
         _passes: [],
         _source: config.source,
         record(): void {
-            disposeImageProcessingState(state);
-            state = createImageProcessingState(engine, task._source);
+            const next = createImageProcessingState(engine, task._source, format);
+            state?.params.destroy();
+            state = next;
         },
         execute(): number {
             if (!state) {
                 return 0;
             }
             const img = scene.imageProcessing as { exposure: number; contrast: number; toneMappingEnabled: boolean | number };
-            const data = new F32([img.exposure, img.contrast, img.toneMappingEnabled === true ? 1 : 0, 0]);
+            data[0] = img.exposure;
+            data[1] = img.contrast;
+            data[2] = img.toneMappingEnabled === true ? 1 : 0;
             engine._device.queue.writeBuffer(state.params, 0, data);
             const pass = engine._currentEncoder.beginRenderPass({
                 colorAttachments: [
                     {
-                        view: engine.scRT._colorView!,
+                        view: target._colorView!,
                         loadOp: "clear",
                         storeOp: "store",
                         clearValue: scene.clearColor,
@@ -72,7 +81,7 @@ export function createImageProcessingTask(config: ImageProcessingTaskConfig, eng
             return 1;
         },
         dispose(): void {
-            disposeImageProcessingState(state);
+            state?.params.destroy();
             state = null;
             this._passes.length = 0;
         },
@@ -80,7 +89,7 @@ export function createImageProcessingTask(config: ImageProcessingTaskConfig, eng
     return task;
 }
 
-function createImageProcessingState(engine: EngineContext, source: ImageProcessingSource): ImageProcessingState {
+function createImageProcessingState(engine: EngineContext, source: ImageProcessingSource, format: GPUTextureFormat): ImageProcessingState {
     const texture = resolveImageProcessingTexture(source);
     if (!texture) {
         throw new Error("Image processing source has no color texture");
@@ -88,7 +97,7 @@ function createImageProcessingState(engine: EngineContext, source: ImageProcessi
     const device = engine._device;
     const sampleCount = (texture as { sampleCount?: number }).sampleCount ?? 1;
     const multisampled = sampleCount > 1;
-    const params = device.createBuffer({ size: 16, usage: BU.UNIFORM | BU.COPY_DST });
+    const view = texture.createView();
     const bgl = device.createBindGroupLayout({
         entries: [
             { binding: 0, visibility: SS.FRAGMENT, buffer: { type: "uniform" } },
@@ -112,17 +121,23 @@ return vec4f(max(c,vec3f(0)),r.a);}`;
     const pipeline = device.createRenderPipeline({
         layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
         vertex: { module: shader, entryPoint: "vs" },
-        fragment: { module: shader, entryPoint: "fs", targets: [{ format: engine.format }] },
+        fragment: { module: shader, entryPoint: "fs", targets: [{ format }] },
         primitive: { topology: "triangle-list" },
     });
-    const bindGroup = device.createBindGroup({
-        layout: bgl,
-        entries: [
-            { binding: 0, resource: { buffer: params } },
-            { binding: 1, resource: texture.createView() },
-        ],
-    });
-    return { pipeline, bindGroup, params };
+    const params = device.createBuffer({ size: 16, usage: BU.UNIFORM | BU.COPY_DST });
+    try {
+        const bindGroup = device.createBindGroup({
+            layout: bgl,
+            entries: [
+                { binding: 0, resource: { buffer: params } },
+                { binding: 1, resource: view },
+            ],
+        });
+        return { pipeline, bindGroup, params };
+    } catch (error) {
+        params.destroy();
+        throw error;
+    }
 }
 
 function resolveImageProcessingTexture(source: ImageProcessingSource): GPUTexture | null {
@@ -134,8 +149,4 @@ function resolveImageProcessingTexture(source: ImageProcessingSource): GPUTextur
         return resolved._colorTexture;
     }
     return resolved.texture;
-}
-
-function disposeImageProcessingState(state: ImageProcessingState | null | undefined): void {
-    state?.params.destroy();
 }
