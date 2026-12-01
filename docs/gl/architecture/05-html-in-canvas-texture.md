@@ -113,19 +113,26 @@ dispose functions take the texture alone; it carries its engine.
 ### Usage: sprite overlays from one atlas
 
 ```ts
-// `renderer` is a `createSpriteRenderer(engine, { …, epsilon: 0 })` drawing the overlays.
+// `renderer` is a `createSpriteRenderer(engine, { …, epsilon: 0 })`; `sprites[i]` draws `overlays[i]`.
 let atlas: GLHtmlInCanvasTexture | null = null;
+let regions: GLHtmlInCanvasRegion[] = [];
 
-/** Host the overlays in one atlas; on failure hand them back to the page. */
+/** Host the overlays in a new atlas and point every sprite at its new region. */
 async function useSpriteOverlays(): Promise<void> {
-    atlas = createHtmlInCanvasAtlas(engine, 1024, 1024);
-    overlays.forEach((el, i) => setHtmlInCanvasAtlasElement(atlas!, el, (i % 4) * 256, Math.floor(i / 4) * 256));
+    const current = createHtmlInCanvasAtlas(engine, 1024, 1024);
+    atlas = current;
+    regions = overlays.map((el, i) => setHtmlInCanvasAtlasElement(current, el, (i % 4) * 256, Math.floor(i / 4) * 256));
     try {
-        await whenHtmlInCanvasTextureReady(atlas);
-        setSpriteRendererTexture(renderer, atlas); // sprites copy each region's uOffset / vOffset / uSize / vSize
+        await whenHtmlInCanvasTextureReady(current);
     } catch {
-        useDomOverlays();
+        useDomOverlays(); // unsupported or never paintable: hand the elements back to the page
+        return;
     }
+    if (atlas !== current) {
+        return; // replaced or disposed while waiting
+    }
+    setSpriteRendererTexture(renderer, current);
+    regions.forEach((r, i) => Object.assign(sprites[i]!, { uOffset: r.uOffset, vOffset: r.vOffset, uSize: r.uSize, vSize: r.vSize }));
 }
 
 /** Disposing returns every element to its original DOM position, so the page renders it again. */
@@ -133,20 +140,26 @@ function useDomOverlays(): void {
     if (atlas) {
         disposeHtmlInCanvasTexture(atlas);
         atlas = null;
+        regions = [];
     }
 }
 
 onContextLost(engine, useDomOverlays);
 onContextRestored(engine, () => void useSpriteOverlays());
 await useSpriteOverlays();
+
+// Each frame: position the sprites, then
+sprites.forEach((sprite, i) => (sprite.isVisible = regions[i]?.isReady === true));
 ```
 
-Each frame, position the sprites and set `isVisible = region.isReady`. While
-an atlas is alive its live elements stay hosted (inert, not drawn by the page)
-even during a context loss; the atlas restores its pixels automatically on
-`webglcontextrestored`. Keeping it alive suits fallbacks that use separate DOM;
-to show the hosted elements themselves while the context is lost, dispose the
-atlas on loss and create it again on restore, as above.
+The sprites always read the current atlas's regions: each new atlas returns new
+region objects (with new UVs), so the example keeps the latest list and copies
+its UVs when it swaps the renderer texture. While an atlas is alive its live
+elements stay hosted (inert, not drawn by the page) even during a context loss;
+the atlas restores its pixels automatically on `webglcontextrestored`. Keeping
+it alive suits fallbacks that use separate DOM; to show the hosted elements
+themselves while the context is lost, dispose the atlas on loss and create it
+again on restore, as above.
 
 ## Internal Architecture
 
@@ -254,7 +267,6 @@ placement (`requestUpload` reports snapshot uploads to its caller).
 
 ```
 onPaint(ev):
-  tex disposed (engine disposed under it) → release regions ("disposed"), detach listener; return
   engine lost → return                       // never uploads while lost
   for each hosted region:
      touched = autoUpdate && (no changedElements || some changed c: c === el || el.contains(c))
@@ -281,7 +293,13 @@ Chrome fires `paint` even for a `visibility:hidden` / `display:none` canvas
 `setHtmlInCanvasAtlasElement` and `requestHtmlInCanvasTextureUpdate` schedule
 with `replay = false`, which first clears the failure, retry count and any
 `captureOnce` snapshot — even while the context is lost — so the live element
-is captured again; the restore handler uses `replay = true`.
+is captured again; the restore handler uses `replay = true`. Both batch paths
+(`requestHtmlInCanvasTextureUpdate` and restore) go through `requestUploads`,
+which catches a per-region scheduling failure — such as an element another
+canvas took meanwhile — and rejects only that region with `"upload-failed"`
+(`cause` = the hosting error); the other regions continue and mipmaps are
+regenerated once for the successful uploads. A placement
+(`setHtmlInCanvasAtlasElement`) still throws that error to the caller.
 
 ## State Machine / Lifecycle
 
@@ -306,10 +324,7 @@ creation, removed on dispose):
 1. Lost: every region `isReady = false`, attempts reset; on a host-owned
    engine every region rejects `"context-lost"` (it is never restored). A
    readiness call made while lost — even from an earlier-registered
-   `onContextLost` callback — returns a pending promise. No `paint` runs while
-   lost, so the texture checks once per animation frame whether its engine was
-   disposed meanwhile and then releases everything (DOM restored, waiters
-   rejected `"disposed"`); the check stops on restore or disposal.
+   `onContextLost` callback — returns a pending promise.
 2. Restored: the engine replays `_upload` (new handle, storage, sampling
    state). The module then re-requests every non-failed region with
    `replay = true`: snapshots (ElementImage sources, `captureOnce` captures)
@@ -325,14 +340,14 @@ snapshot; `requestHtmlInCanvasTextureUpdate` re-hosts and re-captures, also
 when requested during a loss. If `captureElementImage` is missing or throws,
 the element stays hosted and tracked as without `captureOnce`.
 
-Disposal: `disposeHtmlInCanvasTexture` rejects pending readiness
-(`"disposed"`), releases every region (DOM restored, snapshots closed),
-detaches the listeners and calls `disposeTexture`. It is not gated on
-`_disposed`, so it still restores the DOM after `disposeGLEngine` disposed the
-texture. If the engine is disposed under a pending upload, the next `paint`
-(or, during a loss, the next animation frame) performs the same release. With
-no pending upload, hosted elements stay hosted after `disposeGLEngine` until
-`disposeHtmlInCanvasTexture` runs. Use it instead of `disposeTexture`.
+Disposal: the texture's `_disposed` field is an accessor. `disposeTexture` and
+`disposeGLEngine` (in any state, including during a context loss) mark a
+registered texture disposed by writing it, and the setter synchronously rejects
+pending readiness (`"disposed"`), releases every region (DOM restored, snapshots
+closed) and detaches the listeners. Engine teardown therefore restores the DOM
+without any paint or animation frame, and without HTML-in-Canvas code in
+`context.ts`. `disposeHtmlInCanvasTexture` performs the same release explicitly
+and then calls `disposeTexture`; use it to dispose the texture itself.
 
 ## Orientation and alpha
 
@@ -413,13 +428,13 @@ Babylon Lite's WebGPU `html-texture.ts` (see table above) and Babylon's
   exact DOM restoration, cross-canvas rejection without leaked opt-ins,
   first-paint sizing and cached state, retry-then-success with
   `autoUpdate: false`, retry exhaustion then manual retry, `not-rendered`,
-  disposal, engine disposal under a pending upload, `unsupported`, loss/restore
+  disposal, synchronous engine disposal (pending and ready, no paint), `unsupported`, loss/restore
   re-upload with a fresh pending promise, host-owned `context-lost`,
   `captureOnce` snapshot replay and re-capture, atlas offsets/UVs and
   change-filtered re-upload, bounds, source rects + mipmaps, ElementImage
   sources; sibling order for every hosting and release order, rejecting a
   canvas-containing source without DOM changes, engine disposal during a loss
-  (no paint), re-capture requested during a loss, `captureOnce` without a
+  (no paint or frame), a mixed atlas whose region cannot be re-hosted on restore, re-capture requested during a loss, `captureOnce` without a
   snapshot, size/position validation, terminal failures, removed-source waits,
   shared mipmap state and one mip regeneration per snapshot batch.
 - `tests/gl/integration/html-in-canvas.spec.ts` + `lab/gl/html-in-canvas-test.html`

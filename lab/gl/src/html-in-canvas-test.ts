@@ -39,6 +39,7 @@ const supported = isHtmlInCanvasSupported(engine);
 // Independent of the production detector, so a detector regression fails the tests instead of skipping them.
 const probe =
     typeof (WebGL2RenderingContext.prototype as unknown as Record<string, unknown>).texElementSubImage2D === "function" &&
+    "content" in HTMLCanvasElement.prototype &&
     typeof (HTMLCanvasElement.prototype as unknown as Record<string, unknown>).requestPaint === "function" &&
     typeof (HTMLCanvasElement.prototype as unknown as Record<string, unknown>).getElementImageDefaultSize === "function";
 const renderer = createSpriteRenderer(engine, { capacity: 1, texture: createRawTexture(engine, null, 1, 1), epsilon: 0, blendMode: GLBlendMode.DISABLE });

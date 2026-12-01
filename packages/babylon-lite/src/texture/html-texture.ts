@@ -298,16 +298,18 @@ export function createHtmlTexture(engine: EngineContext, element: HTMLElement, o
                 // failure before the first upload, is retried on a bounded number of
                 // paints whatever `autoUpdate` is, then rejects readiness.
                 const missingRecord = (error as Error | null)?.name === "InvalidStateError";
-                if (missingRecord || tex._readyState === "pending") {
-                    if (++tex._uploadAttempts < MAX_HTML_UPLOAD_ATTEMPTS) {
-                        tex._forceNext = true;
-                        (host as unknown as HtmlInCanvasHost).requestPaint?.();
-                    } else {
-                        tex._uploadAttempts = 0;
-                        failFirstUpload(tex, error);
-                    }
+                if (!missingRecord && tex._readyState !== "pending") {
+                    // A refresh failure after the first upload stays visible to the page.
+                    throw error;
                 }
-                // Other failures stay visible to the page's error handling.
+                if (++tex._uploadAttempts < MAX_HTML_UPLOAD_ATTEMPTS) {
+                    tex._forceNext = true;
+                    (host as unknown as HtmlInCanvasHost).requestPaint?.();
+                    return;
+                }
+                tex._uploadAttempts = 0;
+                failFirstUpload(tex, error);
+                // Report a persistent first-upload failure once, when retries run out.
                 if (!missingRecord) {
                     throw error;
                 }
@@ -329,9 +331,10 @@ export function createHtmlTexture(engine: EngineContext, element: HTMLElement, o
 
 /** Resolve when the texture's first native or SVG upload succeeds. A failed first
  *  native upload (such as a newly hosted element's transient "No cached paint
- *  record") is retried on up to 8 paints, even with `autoUpdate: false`, before
- *  the promise rejects; it also rejects when no upload path exists or the
- *  texture is disposed first. */
+ *  record") is retried quietly on up to 8 paints, even with `autoUpdate: false`,
+ *  before the promise rejects; a persistent non-paint-record error is then also
+ *  thrown once from that last paint. It also rejects when no upload path exists
+ *  or the texture is disposed first. */
 export function whenHtmlTextureReady(tex: HtmlTexture2D): Promise<void> {
     return tex._ready;
 }

@@ -38,8 +38,9 @@ async function open(page: Page): Promise<void> {
         const { supported, probe } = (window as unknown as { hic: Hic }).hic;
         return { supported, probe };
     });
+    // Compared before skipping, so a detector false positive fails instead of being skipped.
+    expect(supported, "isHtmlInCanvasSupported disagrees with the browser capability probe").toBe(probe);
     test.skip(!probe, "HTML-in-Canvas (texElementSubImage2D) is unavailable in this browser");
-    expect(supported, "isHtmlInCanvasSupported disagrees with the browser capability probe").toBe(true);
 }
 
 function hic<T>(page: Page, fn: (api: Hic, arg: unknown) => T | Promise<T>, arg?: unknown): Promise<T> {

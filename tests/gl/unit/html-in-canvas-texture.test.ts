@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createGLEngine, createHostOwnedGLEngine, disposeGLEngine } from "../../../packages/babylon-lite-gl/src/context";
 import {
     createHtmlInCanvasAtlas,
@@ -18,21 +18,6 @@ import { createMockCanvas, createMockGL, fireLost, fireRestored, type MockCanvas
 // A mocked WICG HTML-in-Canvas surface: a tiny DOM (parent/child order,
 // attributes, `inert`, `checkVisibility`), canvas paint events and the
 // `texElementSubImage2D` upload, whose paint-record availability tests control.
-
-// Frame callbacks are queued and run explicitly by `runFrames`.
-let frames: (() => void)[] = [];
-beforeEach(() => {
-    frames = [];
-    (globalThis as Record<string, unknown>).requestAnimationFrame = (cb: () => void) => frames.push(cb);
-});
-afterEach(() => {
-    delete (globalThis as Record<string, unknown>).requestAnimationFrame;
-});
-function runFrames(): void {
-    const pending = frames;
-    frames = [];
-    pending.forEach((cb) => cb());
-}
 
 class FakeNode {
     nodeType = 1;
@@ -392,15 +377,30 @@ describe("lite-gl: HTML-in-Canvas readiness", () => {
         expect(h.canvas.__listeners.some((l) => l.type === "paint")).toBe(false);
     });
 
-    it("settles and unhosts when the engine is disposed under a pending upload", async () => {
-        const h = setup();
-        const el = element();
-        const tex = createHtmlInCanvasTexture(h.engine, el);
-        const ready = whenHtmlInCanvasTextureReady(tex);
-        disposeGLEngine(h.engine);
-        h.paint();
-        expect((await rejection(ready)).code).toBe("disposed");
-        expect((el as unknown as FakeNode).parentNode).toBeNull();
+    it("settles and unhosts synchronously when the engine is disposed, with no paint", async () => {
+        for (const pending of [true, false]) {
+            const h = setup();
+            const parent = new FakeNode("parent");
+            const el = element("el", parent);
+            const tex = createHtmlInCanvasTexture(h.engine, el);
+            if (!pending) {
+                h.paint();
+                await whenHtmlInCanvasTextureReady(tex);
+            }
+            const ready = whenHtmlInCanvasTextureReady(tex);
+            disposeGLEngine(h.engine);
+            expect(parent.children).toEqual([el]);
+            expect(el.inert).toBe(false);
+            expect(el.hasAttribute("drawable")).toBe(false);
+            expect(h.canvas.getAttribute("content")).toBeNull();
+            expect(h.canvas.__listeners.some((l) => l.type === "paint")).toBe(false);
+            if (pending) {
+                expect((await rejection(ready)).code).toBe("disposed");
+            } else {
+                await ready;
+            }
+            expect((await rejection(whenHtmlInCanvasTextureReady(tex))).code).toBe("disposed");
+        }
     });
 
     it("rejects as unsupported without touching the DOM", async () => {
@@ -424,23 +424,37 @@ describe("lite-gl: HTML-in-Canvas context loss", () => {
         await whenHtmlInCanvasTextureReady(tex);
         fireLost(h.canvas);
         const ready = whenHtmlInCanvasTextureReady(tex);
-        runFrames();
         disposeGLEngine(h.engine);
-        runFrames();
-        expect((await rejection(ready)).code).toBe("disposed");
         expect(parent.children).toEqual([el]);
         expect(el.inert).toBe(false);
         expect(h.canvas.getAttribute("content")).toBeNull();
-        expect(frames).toEqual([]);
+        expect((await rejection(ready)).code).toBe("disposed");
     });
 
-    it("stops watching for disposal once the context is restored", () => {
+    it("isolates a region that cannot be re-hosted during restore", async () => {
         const h = setup();
-        createHtmlInCanvasTexture(h.engine, element());
+        const other = setup();
+        const parent = new FakeNode("parent");
+        const el = element("el", parent);
+        const image: GLElementImage = { close: () => undefined };
+        const atlas = createHtmlInCanvasAtlas(h.engine, 64, 64, { captureOnce: true, mipMaps: true });
+        setHtmlInCanvasAtlasElement(atlas, el, 0, 0);
+        h.paint();
+        setHtmlInCanvasAtlasElement(atlas, image, 32, 0);
+        await whenHtmlInCanvasTextureReady(atlas);
+
         fireLost(h.canvas);
-        fireRestored(h.canvas);
-        runFrames();
-        expect(frames).toEqual([]);
+        requestHtmlInCanvasTextureUpdate(atlas, el); // drops the snapshot: el must be re-hosted on restore
+        createHtmlInCanvasTexture(other.engine, el); // another canvas takes el meanwhile
+        h.mock.clear();
+        expect(() => fireRestored(h.canvas)).not.toThrow();
+
+        const failure = await rejection(whenHtmlInCanvasTextureReady(atlas, el));
+        expect(failure.code).toBe("upload-failed");
+        expect(String((failure.cause as Error).message)).toMatch(/another canvas/);
+        await whenHtmlInCanvasTextureReady(atlas, image);
+        expect(h.uploads().map((args) => args[4])).toEqual([image]);
+        expect(h.mock.count("generateMipmap")).toBe(1);
     });
 
     it("re-captures a captureOnce element requested during a loss instead of replaying its old snapshot", async () => {

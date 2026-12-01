@@ -295,7 +295,7 @@ describe("createHtmlTexture (native path)", () => {
             settled = true;
         });
 
-        expect(() => host.dispatchPaint()).toThrow(failure);
+        host.dispatchPaint();
         await Promise.resolve();
         expect(settled).toBe(false);
 
@@ -360,7 +360,7 @@ describe("createHtmlTexture (native path)", () => {
         expect(host.paintRequests).toBe(8);
     });
 
-    it("rejects readiness after repeated non-retryable first-upload failures, still surfacing each error", async () => {
+    it("rejects readiness after repeated first-upload failures and reports the error once", async () => {
         const host = makeHost({ withRequestPaint: false });
         host.requestPaint = (): void => {
             host.paintRequests++;
@@ -373,9 +373,10 @@ describe("createHtmlTexture (native path)", () => {
         };
         const tex = createHtmlTexture(engine, makeElement(), { invertY: false, autoUpdate: false });
         const ready = whenHtmlTextureReady(tex);
-        for (let i = 0; i < 8; i++) {
-            expect(() => host.dispatchPaint([])).toThrow(failure);
+        for (let i = 0; i < 7; i++) {
+            host.dispatchPaint([]);
         }
+        expect(() => host.dispatchPaint([])).toThrow(failure);
         await expect(ready).rejects.toBe(failure);
         expect(host.paintRequests).toBe(8);
     });

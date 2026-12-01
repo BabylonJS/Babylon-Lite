@@ -39,7 +39,7 @@ export type GLHtmlInCanvasErrorCode =
     | "retry-exhausted"
     /** The element's resolved size does not fit at its atlas position. */
     | "out-of-bounds"
-    /** The browser rejected the upload for another reason; see `cause`. */
+    /** The browser rejected the upload, or the element could no longer be hosted; see `cause`. */
     | "upload-failed"
     /** The texture was disposed, or the region removed, before it became ready. */
     | "disposed"
@@ -376,16 +376,13 @@ export function removeHtmlInCanvasAtlasElement(atlas: GLHtmlInCanvasTexture, sou
  * @param source - Restrict the update to this element or snapshot.
  */
 export function requestHtmlInCanvasTextureUpdate(tex: GLHtmlInCanvasTexture, source?: HTMLElement | GLElementImage): void {
-    if (tex._disposed) {
-        return;
+    if (!tex._disposed) {
+        requestUploads(
+            tex,
+            tex._regions.filter((region) => source === undefined || region.source === source),
+            false
+        );
     }
-    let uploaded = false;
-    for (const region of tex._regions) {
-        if (source === undefined || region.source === source) {
-            uploaded = requestUpload(tex, region, false) || uploaded;
-        }
-    }
-    finishUploads(tex, uploaded);
 }
 
 /**
@@ -422,8 +419,8 @@ export function whenHtmlInCanvasTextureReady(tex: GLHtmlInCanvasTexture, source?
  * @param tex - The texture or atlas.
  */
 export function disposeHtmlInCanvasTexture(tex: GLHtmlInCanvasTexture): void {
-    // Not gated on `_disposed`: `disposeGLEngine` marks textures disposed but
-    // leaves the DOM hosting and listeners to this function.
+    // Marking the texture disposed releases its DOM state (see `_disposed`);
+    // release explicitly too so a shared reference cannot keep it hosted.
     releaseTexture(tex);
     disposeTexture(tex);
 }
@@ -444,6 +441,7 @@ function createTexture(engine: GLEngineContext, width: number, height: number, o
     const canvas = engine.canvas as HTMLCanvasElement & HicCanvas;
     const supported = isHtmlInCanvasSupported(engine);
     const regions: GLHtmlInCanvasRegion[] = [];
+    let disposed = false;
 
     const tex: GLHtmlInCanvasTexture = {
         handle,
@@ -454,7 +452,19 @@ function createTexture(engine: GLEngineContext, width: number, height: number, o
         regions,
         _regions: regions,
         _engine: engine,
-        _disposed: false,
+        // `disposeTexture` and `disposeGLEngine` (also during a context loss)
+        // mark textures disposed by writing this flag; releasing the hosted
+        // elements and pending readiness here makes engine teardown restore the
+        // DOM synchronously without any HTML-in-Canvas code in the engine.
+        get _disposed(): boolean {
+            return disposed;
+        },
+        set _disposed(value: boolean) {
+            disposed = value;
+            if (value) {
+                releaseTexture(tex);
+            }
+        },
         _refCount: 1,
         _wasReady: false,
         _invertY: o.invertY ?? false,
@@ -476,11 +486,6 @@ function createTexture(engine: GLEngineContext, width: number, height: number, o
             setBoundTextureParams(target.gl, minFilter, magFilter, wrapS, wrapT);
         },
         _onPaint: (ev) => {
-            if (tex._disposed) {
-                // The engine was disposed under a pending upload: settle and unhost.
-                releaseTexture(tex);
-                return;
-            }
             if (engine._isLost) {
                 return;
             }
@@ -516,25 +521,13 @@ function createTexture(engine: GLEngineContext, width: number, height: number, o
                     fail(region, "context-lost");
                 }
             }
-            // No paint runs while the context is lost, so watch for the engine
-            // being disposed meanwhile and release the DOM and waiters then.
-            const watch = (): void => {
-                if (tex._disposed) {
-                    releaseTexture(tex);
-                } else if (engine._isLost) {
-                    requestAnimationFrame(watch);
-                }
-            };
-            requestAnimationFrame(watch);
         },
         _onRestored: () => {
-            let uploaded = false;
-            for (const region of regions) {
-                if (region._error === null) {
-                    uploaded = requestUpload(tex, region, true) || uploaded;
-                }
-            }
-            finishUploads(tex, uploaded);
+            requestUploads(
+                tex,
+                regions.filter((region) => region._error === null),
+                true
+            );
         },
     };
     tex._upload(engine);
@@ -543,6 +536,21 @@ function createTexture(engine: GLEngineContext, width: number, height: number, o
     onContextLost(engine, tex._onLost);
     onContextRestored(engine, tex._onRestored);
     return tex;
+}
+
+/** Schedule several regions, isolating failures: a region whose element can no
+ *  longer be hosted (for example another canvas took it) rejects on its own
+ *  while the others continue. Mipmaps are regenerated once for the batch. */
+function requestUploads(tex: GLHtmlInCanvasTexture, list: GLHtmlInCanvasRegion[], replay: boolean): void {
+    let uploaded = false;
+    for (const region of list) {
+        try {
+            uploaded = requestUpload(tex, region, replay) || uploaded;
+        } catch (error) {
+            fail(region, "upload-failed", error);
+        }
+    }
+    finishUploads(tex, uploaded);
 }
 
 function findRegion(tex: GLHtmlInCanvasTexture, source: HTMLElement | GLElementImage): GLHtmlInCanvasRegion | undefined {
