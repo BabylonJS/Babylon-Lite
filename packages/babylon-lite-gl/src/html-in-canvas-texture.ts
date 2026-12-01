@@ -1,0 +1,752 @@
+/**
+ * HTML-in-Canvas element textures — live DOM elements rasterised by the browser
+ * straight into a WebGL2 texture through the WICG
+ * {@link https://github.com/WICG/html-in-canvas | HTML-in-Canvas}
+ * `texElementSubImage2D` upload (Chrome / Edge 157+).
+ *
+ * A texture holds one or more regions. {@link createHtmlInCanvasTexture} sizes
+ * a texture to one element; {@link createHtmlInCanvasAtlas} packs many elements
+ * into fixed-size storage, each uploaded into its own sub-rectangle so a change
+ * to one element re-uploads only that region. Every region exposes the
+ * `uOffset` / `vOffset` / `uSize` / `vSize` manual UV rect consumed by
+ * `createSpriteRenderer`.
+ *
+ * Opt-in only: the package is `sideEffects: false` and nothing outside this
+ * module references it, so an application that does not import these functions
+ * ships none of this code. See `docs/gl/architecture/05-html-in-canvas-texture.md`.
+ */
+import { offContextLost, offContextRestored, onContextLost, onContextRestored, type GLEngineContext } from "./context.js";
+import { bindTextureForUpload, disposeTexture, setBoundTextureParams, setUnpackState, type GLTexture, type GLTextureOptions } from "./texture.js";
+
+/**
+ * A snapshot of a drawable element returned by the WICG
+ * `HTMLCanvasElement.captureElementImage(element)`. It can be transferred to a
+ * worker and uploaded into a texture of an `OffscreenCanvas` engine. The
+ * caller owns it and closes it once no texture region uses it.
+ */
+export interface GLElementImage {
+    /** Releases the snapshot. */
+    close(): void;
+}
+
+/** Reason a region's readiness promise rejected. */
+export type GLHtmlInCanvasErrorCode =
+    /** The engine, canvas or source does not support HTML-in-Canvas uploads. */
+    | "unsupported"
+    /** The canvas or the element is not rendered (`display:none`, `visibility:hidden`). */
+    | "not-rendered"
+    /** The browser kept reporting no paint record for the element. */
+    | "retry-exhausted"
+    /** The element's resolved size does not fit at its atlas position. */
+    | "out-of-bounds"
+    /** The browser rejected the upload for another reason; see `cause`. */
+    | "upload-failed"
+    /** The texture was disposed, or the region removed, before it became ready. */
+    | "disposed"
+    /** The context of a host-owned engine was lost; it is never restored. */
+    | "context-lost";
+
+/** The error a readiness promise rejects with. `name` is `"GLHtmlInCanvasError"`. */
+export interface GLHtmlInCanvasError extends Error {
+    /** Why the region cannot become ready. */
+    readonly code: GLHtmlInCanvasErrorCode;
+}
+
+/** A source rectangle relative to the element's border box, in CSS pixels.
+ *  Negative `x` / `y` with a larger `width` / `height` adds outsets, e.g. to
+ *  include `box-shadow` ink that is otherwise clipped to the border box. */
+export interface GLHtmlInCanvasSourceRect {
+    /** Left edge, in CSS pixels from the border box's left edge. */
+    x: number;
+    /** Top edge, in CSS pixels from the border box's top edge. */
+    y: number;
+    /** Width, in CSS pixels. */
+    width: number;
+    /** Height, in CSS pixels. */
+    height: number;
+}
+
+/** Per-region options for {@link setHtmlInCanvasAtlasElement} (and the single
+ *  region of {@link createHtmlInCanvasTexture}). */
+export interface GLHtmlInCanvasRegionOptions {
+    /** Region width in texels. Set together with `height`; by default both come
+     *  from the element's default size in canvas grid pixels at its first paint
+     *  (`getElementImageDefaultSize`, scaled to `sourceRect` when set). The
+     *  element is scaled to fill the region. */
+    width?: number;
+    /** Region height in texels. See {@link GLHtmlInCanvasRegionOptions.width}. */
+    height?: number;
+    /** Capture only this part of the element (or add outsets). Default: the border box. */
+    sourceRect?: GLHtmlInCanvasSourceRect;
+}
+
+/** Options for {@link createHtmlInCanvasAtlas}. */
+export interface GLHtmlInCanvasAtlasOptions extends Pick<GLTextureOptions, "invertY" | "premultiplyAlpha" | "minFilter" | "magFilter" | "wrapS" | "wrapT"> {
+    /** Re-upload a region on every `paint` event whose `changedElements` touch
+     *  its element. Default true. Unready regions always retry. */
+    autoUpdate?: boolean;
+    /** Allocate a full mip chain and regenerate it after uploads. The default
+     *  `minFilter` then becomes `LINEAR_MIPMAP_LINEAR`. Default false. */
+    mipMaps?: boolean;
+    /** After a region's first successful upload, keep an `ElementImage`
+     *  snapshot, restore the element to its original DOM position and stop
+     *  tracking it. The application may then hide or detach the element without
+     *  losing pixels; a context restore replays the snapshot, and
+     *  {@link requestHtmlInCanvasTextureUpdate} re-hosts and re-captures it.
+     *  Default false. */
+    captureOnce?: boolean;
+}
+
+/** Options for {@link createHtmlInCanvasTexture}. */
+export interface GLHtmlInCanvasTextureOptions extends GLHtmlInCanvasAtlasOptions, GLHtmlInCanvasRegionOptions {}
+
+/**
+ * One element (or `ElementImage`) uploaded into a sub-rectangle of a
+ * {@link GLHtmlInCanvasTexture}. Plain data maintained by this module; read it,
+ * do not write it. The UV fields match `GLSprite`'s manual UV rect, so a
+ * sprite drawing the region copies them as they are.
+ */
+export interface GLHtmlInCanvasRegion {
+    /** The hosted element or uploaded snapshot. */
+    readonly source: HTMLElement | GLElementImage;
+    /** Left texel of the region (the `xoffset` of the upload). */
+    x: number;
+    /** First texel row of the region (the `yoffset` of the upload). */
+    y: number;
+    /** Region width in texels; 0 until the default size is resolved. */
+    width: number;
+    /** Region height in texels; 0 until the default size is resolved. */
+    height: number;
+    /** `x / texture width` — `GLSprite.uOffset`. */
+    uOffset: number;
+    /** `y / texture height` — `GLSprite.vOffset`. */
+    vOffset: number;
+    /** Region width in texels — `GLSprite.uSize`. */
+    uSize: number;
+    /** Region height in texels — `GLSprite.vSize`. */
+    vSize: number;
+    /** True while the region holds valid pixels: after its first upload, until
+     *  the context is lost or it is moved, and again after the restore re-upload. */
+    isReady: boolean;
+    /** @internal Owning texture. */
+    _tex: GLHtmlInCanvasTexture;
+    /** @internal Optional capture rectangle. */
+    _rect: GLHtmlInCanvasSourceRect | undefined;
+    /** @internal Upload on the next paint regardless of `changedElements`. */
+    _force: boolean;
+    /** @internal Consecutive paints without a paint record. */
+    _attempts: number;
+    /** @internal True while the element is hosted under the engine canvas. */
+    _hosted: boolean;
+    /** @internal `captureOnce` snapshot owned (and closed) by this region. */
+    _image: GLElementImage | null;
+    /** @internal Terminal failure until the next request. */
+    _error: GLHtmlInCanvasError | null;
+    /** @internal Pending readiness waiter. */
+    _wait: { promise: Promise<void>; resolve: () => void; reject: (e: GLHtmlInCanvasError) => void } | null;
+}
+
+/** A WebGL2 texture filled from HTML-in-Canvas uploads. `isReady` reports that
+ *  storage exists (sampling reads transparent black until a region uploads);
+ *  per-element content readiness is `region.isReady` or
+ *  {@link whenHtmlInCanvasTextureReady}. Release with
+ *  {@link disposeHtmlInCanvasTexture}, not `disposeTexture`. */
+export interface GLHtmlInCanvasTexture extends GLTexture {
+    /** The uploaded regions, in insertion order. */
+    readonly regions: readonly GLHtmlInCanvasRegion[];
+    /** @internal Mutable alias of {@link GLHtmlInCanvasTexture.regions}. */
+    _regions: GLHtmlInCanvasRegion[];
+    /** @internal DOM host, or null on an `OffscreenCanvas` / unsupported engine. */
+    _host: (HTMLCanvasElement & HicCanvas) | null;
+    /** @internal Texture size follows its single region (`createHtmlInCanvasTexture`). */
+    _single: boolean;
+    /** @internal */
+    _autoUpdate: boolean;
+    /** @internal */
+    _captureOnce: boolean;
+    /** @internal */
+    _mipMaps: boolean;
+    /** @internal Attached `paint`, lost and restored listeners. */
+    _onPaint: (ev: Event) => void;
+    /** @internal */
+    _onLost: () => void;
+    /** @internal */
+    _onRestored: () => void;
+}
+
+/** WICG canvas surface, declared structurally (absent from the DOM lib). @internal */
+interface HicCanvas {
+    content?: string;
+    requestPaint?(): void;
+    captureElementImage?(element: Element): GLElementImage;
+    getElementImageDefaultSize?(source: Element | GLElementImage): { width: number; height: number };
+}
+
+/** `paint` event payload. @internal */
+interface HicPaintEvent extends Event {
+    readonly changedElements?: readonly Element[];
+}
+
+/** WICG WebGL upload. @internal */
+type HicUpload = (target: GLenum, level: GLint, x: GLint, y: GLint, source: Element | GLElementImage, config: object) => void;
+
+/** Paint attempts without a paint record before a region rejects with `"retry-exhausted"`. */
+const MAX_UPLOAD_ATTEMPTS = 8;
+
+/** Element hosting state shared by every region built from the element. @internal */
+interface HostedElement {
+    count: number;
+    host: HTMLCanvasElement;
+    parent: Node | null;
+    next: Node | null;
+    inert: boolean;
+    drawable: boolean;
+}
+
+let hostRefs: WeakMap<HTMLCanvasElement, { count: number; content: string | null }> | null = null;
+let elementRefs: WeakMap<HTMLElement, HostedElement> | null = null;
+
+/**
+ * True when the engine can upload HTML-in-Canvas content: the WebGL2 context
+ * exposes `texElementSubImage2D` and the canvas `getElementImageDefaultSize`,
+ * and — for live elements — the canvas is an `HTMLCanvasElement` with
+ * `content` / `requestPaint`. An `OffscreenCanvas` engine reports true only
+ * when it can upload transferred {@link GLElementImage} snapshots; it never
+ * accepts live elements.
+ *
+ * @param engine - The engine.
+ * @returns Whether HTML-in-Canvas uploads are available.
+ */
+export function isHtmlInCanvasSupported(engine: GLEngineContext): boolean {
+    const canvas = engine.canvas as HicCanvas & object;
+    return (
+        typeof (engine.gl as unknown as { texElementSubImage2D?: HicUpload }).texElementSubImage2D === "function" &&
+        typeof canvas.getElementImageDefaultSize === "function" &&
+        // A DOM canvas must also drive paint events; an OffscreenCanvas has no `style`.
+        (!("style" in canvas) || ("content" in canvas && typeof canvas.requestPaint === "function"))
+    );
+}
+
+/**
+ * Create a texture holding one element (or `ElementImage`), sized to
+ * `options.width` × `options.height` or — by default — to the element's default
+ * size in canvas grid pixels, resolved at its first paint (the texture has no
+ * storage and `isReady` is false until then). The element is hosted under the
+ * engine canvas (`content="drawable"` on the canvas, `drawable` and `inert` on
+ * the element; restored on dispose) and uploaded inside `paint` events.
+ *
+ * Never throws for an unsupported browser: the readiness promise rejects with
+ * code `"unsupported"` instead, so the application can keep its DOM path.
+ *
+ * @param engine - The engine; its canvas hosts the element.
+ * @param source - A live element, or a snapshot from `captureElementImage`.
+ * @param options - See {@link GLHtmlInCanvasTextureOptions}.
+ * @returns The texture; its single region is `regions[0]`.
+ */
+export function createHtmlInCanvasTexture(engine: GLEngineContext, source: HTMLElement | GLElementImage, options?: GLHtmlInCanvasTextureOptions): GLHtmlInCanvasTexture {
+    const o = options ?? {};
+    const tex = createTexture(engine, o.width && o.height ? o.width : 0, o.width && o.height ? o.height : 0, o);
+    tex._single = true;
+    setHtmlInCanvasAtlasElement(tex, source, 0, 0, o);
+    return tex;
+}
+
+/**
+ * Create an empty `width` × `height` RGBA8 atlas. Add elements with
+ * {@link setHtmlInCanvasAtlasElement}; each uploads into its own region.
+ *
+ * @param engine - The engine; its canvas hosts the elements.
+ * @param width - Atlas width in texels.
+ * @param height - Atlas height in texels.
+ * @param options - See {@link GLHtmlInCanvasAtlasOptions}.
+ * @returns The atlas texture.
+ */
+export function createHtmlInCanvasAtlas(engine: GLEngineContext, width: number, height: number, options?: GLHtmlInCanvasAtlasOptions): GLHtmlInCanvasTexture {
+    return createTexture(engine, width, height, options ?? {});
+}
+
+/**
+ * Place `source` in the atlas with its top-left texel at (`x`, `y`) and upload
+ * it: live elements on the next `paint` event, snapshots immediately. Calling
+ * it again for the same source moves or resizes its region (the region is
+ * unready until re-uploaded). Removed or moved regions leave their old pixels.
+ *
+ * @param atlas - An atlas from {@link createHtmlInCanvasAtlas}.
+ * @param source - A live element, or a snapshot from `captureElementImage`.
+ * @param x - Left texel.
+ * @param y - First texel row.
+ * @param options - Explicit size and source rectangle.
+ * @returns The region (also listed in `atlas.regions`).
+ * @throws RangeError when an explicit size does not fit at (`x`, `y`).
+ */
+export function setHtmlInCanvasAtlasElement(
+    atlas: GLHtmlInCanvasTexture,
+    source: HTMLElement | GLElementImage,
+    x: number,
+    y: number,
+    options?: GLHtmlInCanvasRegionOptions
+): GLHtmlInCanvasRegion {
+    if (atlas._disposed) {
+        throw new Error("lite-gl: the HTML-in-Canvas texture is disposed");
+    }
+    const o = options ?? {};
+    let region = findRegion(atlas, source);
+    if (region === undefined) {
+        region = {
+            source,
+            x,
+            y,
+            width: 0,
+            height: 0,
+            uOffset: 0,
+            vOffset: 0,
+            uSize: 0,
+            vSize: 0,
+            isReady: false,
+            _tex: atlas,
+            _rect: undefined,
+            _force: false,
+            _attempts: 0,
+            _hosted: false,
+            _image: null,
+            _error: null,
+            _wait: null,
+        };
+        atlas._regions.push(region);
+    }
+    const sized = !!(o.width && o.height);
+    if (sized && !atlas._single && (x < 0 || y < 0 || x + o.width! > atlas.width || y + o.height! > atlas.height)) {
+        throw new RangeError("lite-gl: HTML-in-Canvas region does not fit in the atlas");
+    }
+    region.x = x;
+    region.y = y;
+    region.width = sized ? o.width! : 0;
+    region.height = sized ? o.height! : 0;
+    region._rect = o.sourceRect;
+    region.isReady = false;
+    if (sized) {
+        placeRegion(atlas, region);
+    }
+    requestUpload(atlas, region, false);
+    return region;
+}
+
+/**
+ * Remove `source` from the atlas, restoring the element's DOM state once no
+ * other region hosts it. A pending readiness promise rejects with `"disposed"`.
+ * The region's pixels are left in place. No-op when `source` is not in the atlas.
+ *
+ * @param atlas - The atlas.
+ * @param source - The element or snapshot to remove.
+ */
+export function removeHtmlInCanvasAtlasElement(atlas: GLHtmlInCanvasTexture, source: HTMLElement | GLElementImage): void {
+    const region = findRegion(atlas, source);
+    if (region !== undefined) {
+        releaseRegion(region);
+        atlas._regions.splice(atlas._regions.indexOf(region), 1);
+    }
+}
+
+/**
+ * Force a re-upload of every region (or only `source`'s) on the next `paint`
+ * event via `canvas.requestPaint()`, even when `autoUpdate` is false. Clears a
+ * previous failure, so it also retries a rejected region; `captureOnce`
+ * regions are re-hosted and re-captured. Snapshot sources re-upload immediately.
+ *
+ * @param tex - The texture or atlas.
+ * @param source - Restrict the update to this element or snapshot.
+ */
+export function requestHtmlInCanvasTextureUpdate(tex: GLHtmlInCanvasTexture, source?: HTMLElement | GLElementImage): void {
+    if (tex._disposed) {
+        return;
+    }
+    for (const region of tex._regions) {
+        if (source === undefined || region.source === source) {
+            region._error = null;
+            region._attempts = 0;
+            requestUpload(tex, region, false);
+        }
+    }
+}
+
+/**
+ * Resolve once every current region (or only `source`'s) holds valid pixels.
+ * Always settles:
+ * - resolves after the first successful upload, retrying the transient
+ *   "No cached paint record" failure of a newly inserted element for up to
+ *   8 paints, whatever `autoUpdate` is;
+ * - after a context loss a fresh call returns a pending promise that resolves
+ *   once the restore re-upload completes;
+ * - rejects with a {@link GLHtmlInCanvasError} when the API is unavailable,
+ *   the canvas or element is not rendered, retries are exhausted, the region
+ *   does not fit, the texture is disposed first, or a host-owned engine loses
+ *   its context.
+ *
+ * @param tex - The texture or atlas.
+ * @param source - Wait for this element or snapshot only.
+ * @returns A promise that settles as described.
+ */
+export function whenHtmlInCanvasTextureReady(tex: GLHtmlInCanvasTexture, source?: HTMLElement | GLElementImage): Promise<void> {
+    const regions = source === undefined ? tex._regions : tex._regions.filter((region) => region.source === source);
+    if (tex._disposed || regions.length === 0) {
+        return tex._disposed ? Promise.reject(htmlInCanvasError("disposed")) : Promise.resolve();
+    }
+    return Promise.all(regions.map(regionReady)).then(() => undefined);
+}
+
+/**
+ * Remove the `paint` listener, release every region (restoring each element's
+ * DOM position, `inert` state and `drawable` attribute, and the canvas
+ * `content` attribute once unused), reject pending readiness with
+ * `"disposed"` and delete the GL texture. Repeated calls are no-ops.
+ *
+ * @param tex - The texture or atlas.
+ */
+export function disposeHtmlInCanvasTexture(tex: GLHtmlInCanvasTexture): void {
+    // Not gated on `_disposed`: `disposeGLEngine` marks textures disposed but
+    // leaves the DOM hosting and listeners to this function.
+    releaseTexture(tex);
+    disposeTexture(tex);
+}
+
+/* ─────────────────────────────  internals  ───────────────────────────── */
+
+function createTexture(engine: GLEngineContext, width: number, height: number, o: GLHtmlInCanvasAtlasOptions): GLHtmlInCanvasTexture {
+    const gl = engine.gl;
+    const handle = gl.createTexture();
+    if (handle === null) {
+        throw new Error("lite-gl: gl.createTexture returned null");
+    }
+    const mipMaps = o.mipMaps ?? false;
+    const minFilter = o.minFilter ?? (mipMaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+    const magFilter = o.magFilter ?? gl.LINEAR;
+    const wrapS = o.wrapS ?? gl.CLAMP_TO_EDGE;
+    const wrapT = o.wrapT ?? gl.CLAMP_TO_EDGE;
+    const canvas = engine.canvas as HTMLCanvasElement & HicCanvas;
+    const supported = isHtmlInCanvasSupported(engine);
+    const regions: GLHtmlInCanvasRegion[] = [];
+
+    const tex: GLHtmlInCanvasTexture = {
+        handle,
+        target: gl.TEXTURE_2D,
+        width,
+        height,
+        isReady: false,
+        regions,
+        _regions: regions,
+        _engine: engine,
+        _disposed: false,
+        _refCount: 1,
+        _wasReady: false,
+        _invertY: o.invertY ?? false,
+        _premultiplyAlpha: o.premultiplyAlpha ?? false,
+        _host: supported && "requestPaint" in canvas ? canvas : null,
+        _single: false,
+        _autoUpdate: o.autoUpdate ?? true,
+        _captureOnce: o.captureOnce ?? false,
+        _mipMaps: mipMaps,
+        // Context-restore replay: immutable storage on the fresh handle, plus
+        // the creation sampling state. Pixels come back through `_onRestored`.
+        _upload: (target) => {
+            bindTextureForUpload(target, tex.handle);
+            if (tex.width > 0) {
+                const g = target.gl;
+                g.texStorage2D(g.TEXTURE_2D, mipMaps ? Math.floor(Math.log2(Math.max(tex.width, tex.height))) + 1 : 1, g.RGBA8, tex.width, tex.height);
+                tex.isReady = true;
+            }
+            setBoundTextureParams(target.gl, minFilter, magFilter, wrapS, wrapT);
+        },
+        _onPaint: (ev) => {
+            if (tex._disposed) {
+                // The engine was disposed under a pending upload: settle and unhost.
+                releaseTexture(tex);
+                return;
+            }
+            if (engine._isLost) {
+                return;
+            }
+            const changed = (ev as HicPaintEvent).changedElements;
+            let uploaded = false;
+            let pending = false;
+            for (const region of regions) {
+                const element = region.source as HTMLElement;
+                if (!region._hosted) {
+                    continue;
+                }
+                const touched = tex._autoUpdate && (!changed || changed.some((c) => c === element || element.contains(c)));
+                if (!touched && (region._error !== null || (region.isReady && !region._force))) {
+                    continue;
+                }
+                region._force = false;
+                if (upload(tex, region)) {
+                    uploaded = true;
+                } else if (region._error === null) {
+                    region._force = pending = true;
+                }
+            }
+            finishUploads(tex, uploaded);
+            if (pending) {
+                canvas.requestPaint!();
+            }
+        },
+        _onLost: () => {
+            for (const region of regions) {
+                region.isReady = false;
+                region._attempts = 0;
+                if (engine._noRestore) {
+                    fail(region, "context-lost");
+                }
+            }
+        },
+        _onRestored: () => {
+            for (const region of regions) {
+                if (region._error === null) {
+                    requestUpload(tex, region, true);
+                }
+            }
+        },
+    };
+    tex._upload(engine);
+    engine._textures.add(tex);
+    tex._host?.addEventListener("paint", tex._onPaint);
+    onContextLost(engine, tex._onLost);
+    onContextRestored(engine, tex._onRestored);
+    return tex;
+}
+
+function findRegion(tex: GLHtmlInCanvasTexture, source: HTMLElement | GLElementImage): GLHtmlInCanvasRegion | undefined {
+    return tex._regions.find((region) => region.source === source);
+}
+
+function isElement(source: HTMLElement | GLElementImage): source is HTMLElement {
+    return (source as Node).nodeType === 1;
+}
+
+/** Schedule `region`'s upload: snapshots now, live elements on the next paint.
+ *  `replay` re-uploads a retained `captureOnce` snapshot instead of re-capturing. */
+function requestUpload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion, replay: boolean): void {
+    const engine = tex._engine;
+    if (engine._isLost || engine._disposed) {
+        // `_onRestored` re-requests every region.
+        return;
+    }
+    const image = region._image;
+    if ((replay && image !== null) || !isElement(region.source)) {
+        // Snapshots upload outside paint events.
+        if (!isHtmlInCanvasSupported(engine)) {
+            fail(region, "unsupported");
+            return;
+        }
+        if (upload(tex, region)) {
+            finishUploads(tex, true);
+            return;
+        }
+        if (image === null) {
+            return;
+        }
+    }
+    // Re-capture the live element; a stale snapshot is dropped.
+    image?.close();
+    region._image = null;
+    const host = tex._host;
+    if (host === null) {
+        fail(region, "unsupported");
+        return;
+    }
+    if (!region._hosted) {
+        hostElement(host, region.source as HTMLElement);
+        region._hosted = true;
+    }
+    region._force = true;
+    host.requestPaint!();
+}
+
+/** Upload one region, resolving its default size first. Returns true on success. */
+function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boolean {
+    const engine = tex._engine;
+    const gl = engine.gl;
+    const canvas = engine.canvas as HicCanvas;
+    const source = region._image ?? region.source;
+    const rect = region._rect;
+    try {
+        if (region.width === 0) {
+            const size = canvas.getElementImageDefaultSize!(source);
+            const element = region.source as HTMLElement;
+            const scale = rect && isElement(element) ? size.width / (element.offsetWidth || size.width) : 1;
+            region.width = Math.max(1, Math.ceil(rect ? rect.width * scale : size.width));
+            region.height = Math.max(1, Math.ceil(rect ? rect.height * scale : size.height));
+            if (tex._single && tex.width === 0) {
+                tex.width = region.width;
+                tex.height = region.height;
+                tex._upload(engine);
+            } else if (region.x < 0 || region.y < 0 || region.x + region.width > tex.width || region.y + region.height > tex.height) {
+                fail(region, "out-of-bounds");
+                return false;
+            }
+            placeRegion(tex, region);
+        }
+        setUnpackState(engine, tex._invertY!, tex._premultiplyAlpha!);
+        bindTextureForUpload(engine, tex.handle);
+        (gl as unknown as { texElementSubImage2D: HicUpload }).texElementSubImage2D(
+            gl.TEXTURE_2D,
+            0,
+            region.x,
+            region.y,
+            source,
+            rect ? { sx: rect.x, sy: rect.y, swidth: rect.width, sheight: rect.height, width: region.width, height: region.height } : { width: region.width, height: region.height }
+        );
+    } catch (error) {
+        if (source === region._image) {
+            // A failed snapshot replay falls back to a live re-capture (see `requestUpload`).
+        } else if (!isElement(source) || (error as Error).name !== "InvalidStateError") {
+            fail(region, "upload-failed", error);
+        } else if (!isRendered(tex._host!, region.source as HTMLElement)) {
+            fail(region, "not-rendered");
+        } else if (++region._attempts >= MAX_UPLOAD_ATTEMPTS) {
+            fail(region, "retry-exhausted");
+        }
+        return false;
+    }
+    region._attempts = 0;
+    region._error = null;
+    region.isReady = true;
+    if (tex._captureOnce && region._hosted) {
+        // Keep the pixels recoverable, then hand the element back to the page.
+        region._image?.close();
+        region._image = engine._noRestore ? null : tex._host!.captureElementImage!(region.source as HTMLElement);
+        unhostElement(tex._host!, region.source as HTMLElement);
+        region._hosted = false;
+    }
+    region._wait?.resolve();
+    region._wait = null;
+    return true;
+}
+
+function finishUploads(tex: GLHtmlInCanvasTexture, uploaded: boolean): void {
+    if (uploaded && tex._mipMaps) {
+        bindTextureForUpload(tex._engine, tex.handle);
+        tex._engine.gl.generateMipmap(tex._engine.gl.TEXTURE_2D);
+    }
+}
+
+function placeRegion(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): void {
+    region.uOffset = region.x / tex.width;
+    region.vOffset = region.y / tex.height;
+    region.uSize = region.width;
+    region.vSize = region.height;
+}
+
+function isRendered(host: HTMLCanvasElement, element: HTMLElement): boolean {
+    const options = { visibilityProperty: true };
+    return host.checkVisibility(options) && element.checkVisibility(options);
+}
+
+function htmlInCanvasError(code: GLHtmlInCanvasErrorCode, cause?: unknown): GLHtmlInCanvasError {
+    const error = new Error(`lite-gl: HTML-in-Canvas upload ${code}`, { cause }) as Error & { code: GLHtmlInCanvasErrorCode };
+    error.name = "GLHtmlInCanvasError";
+    error.code = code;
+    return error;
+}
+
+function fail(region: GLHtmlInCanvasRegion, code: GLHtmlInCanvasErrorCode, cause?: unknown): void {
+    region._error = htmlInCanvasError(code, cause);
+    region._wait?.reject(region._error);
+    region._wait = null;
+}
+
+function regionReady(region: GLHtmlInCanvasRegion): Promise<void> {
+    const engine = region._tex._engine;
+    if (engine._isLost && engine._noRestore) {
+        return Promise.reject(region._error ?? htmlInCanvasError("context-lost"));
+    }
+    if (region.isReady && !engine._isLost) {
+        return Promise.resolve();
+    }
+    if (region._error !== null) {
+        return Promise.reject(region._error);
+    }
+    if (region._wait === null) {
+        let resolve!: () => void;
+        let reject!: (e: GLHtmlInCanvasError) => void;
+        const promise = new Promise<void>((res, rej) => {
+            resolve = res;
+            reject = rej;
+        });
+        region._wait = { promise, resolve, reject };
+    }
+    return region._wait.promise;
+}
+
+function releaseTexture(tex: GLHtmlInCanvasTexture): void {
+    for (const region of tex._regions) {
+        releaseRegion(region);
+    }
+    tex._regions.length = 0;
+    tex._host?.removeEventListener("paint", tex._onPaint);
+    offContextLost(tex._engine, tex._onLost);
+    offContextRestored(tex._engine, tex._onRestored);
+}
+
+function releaseRegion(region: GLHtmlInCanvasRegion): void {
+    const tex = region._tex;
+    fail(region, "disposed");
+    if (region._hosted) {
+        unhostElement(tex._host!, region.source as HTMLElement);
+        region._hosted = false;
+    }
+    region._image?.close();
+    region._image = null;
+}
+
+function hostElement(host: HTMLCanvasElement & HicCanvas, element: HTMLElement): void {
+    const elements = (elementRefs ??= new WeakMap());
+    let ref = elements.get(element);
+    if (ref !== undefined && ref.host !== host) {
+        throw new Error("lite-gl: the element is already hosted by another canvas");
+    }
+    const hosts = (hostRefs ??= new WeakMap());
+    let hostRef = hosts.get(host);
+    if (hostRef === undefined) {
+        // The reflected `content` reads "fallback" when absent; keep the raw attribute.
+        hostRef = { count: 0, content: host.getAttribute("content") };
+        hosts.set(host, hostRef);
+        host.content = "drawable";
+    }
+    hostRef.count++;
+
+    if (ref === undefined) {
+        ref = { count: 0, host, parent: element.parentNode, next: element.nextSibling, inert: element.inert, drawable: element.hasAttribute("drawable") };
+        elements.set(element, ref);
+        element.setAttribute("drawable", "");
+        element.inert = true;
+        host.appendChild(element);
+    }
+    ref.count++;
+}
+
+function unhostElement(host: HTMLCanvasElement, element: HTMLElement): void {
+    const ref = elementRefs?.get(element);
+    if (ref !== undefined && --ref.count === 0) {
+        elementRefs!.delete(element);
+        if (element.parentNode === host) {
+            if (ref.parent !== null) {
+                ref.parent.insertBefore(element, ref.next);
+            } else {
+                host.removeChild(element);
+            }
+        }
+        element.inert = ref.inert;
+        if (!ref.drawable) {
+            element.removeAttribute("drawable");
+        }
+    }
+    const hostRef = hostRefs?.get(host);
+    if (hostRef !== undefined && --hostRef.count === 0) {
+        hostRefs!.delete(host);
+        if (hostRef.content === null) {
+            host.removeAttribute("content");
+        } else {
+            host.setAttribute("content", hostRef.content);
+        }
+    }
+}

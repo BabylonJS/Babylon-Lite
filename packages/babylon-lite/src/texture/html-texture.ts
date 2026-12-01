@@ -141,6 +141,8 @@ export interface HtmlTexture2D extends DynamicTexture2D {
     _useSvgFallback: boolean;
     /** @internal One-shot: force the next paint to upload regardless of the change filter. */
     _forceNext: boolean;
+    /** @internal Consecutive paints whose upload found no paint record for the element. */
+    _uploadAttempts: number;
     /** @internal True while this texture has hosted its element under the canvas. */
     _hosted: boolean;
     /** @internal Set once {@link disposeHtmlTexture} has run. */
@@ -172,7 +174,8 @@ export interface HtmlTexture2DOptions extends DynamicTexture2DOptions {
     /** Present the sampled result upright under Lite's Y-up convention. Baked into
      *  the texture pixels (a GPU V-flip on the native path, an upload `flipY` on the
      *  SVG fallback), so it is correct in any material slot. Set `false` to keep the
-     *  element's native top-row-first orientation. Default true. */
+     *  element's native top-row-first orientation — required when the texture feeds
+     *  a `Sprite2D` atlas, whose cell rects use a top-left origin. Default true. */
     invertY?: boolean;
     /** Fall back to an SVG `<foreignObject>` static snapshot when the native
      *  HTML-in-Canvas API is unavailable. Default true. */
@@ -242,6 +245,7 @@ export function createHtmlTexture(engine: EngineContext, element: HTMLElement, o
     tex._autoUpdate = options.autoUpdate ?? true;
     tex._useSvgFallback = options.useSvgFallback ?? true;
     tex._forceNext = false;
+    tex._uploadAttempts = 0;
     tex._hosted = false;
     tex._disposed = false;
     tex._flipSrc = null;
@@ -285,7 +289,24 @@ export function createHtmlTexture(engine: EngineContext, element: HTMLElement, o
                     return;
                 }
             }
-            updateHtmlTexture(engine, tex);
+            try {
+                updateHtmlTexture(engine, tex);
+                tex._uploadAttempts = 0;
+            } catch (error) {
+                if ((error as Error | null)?.name !== "InvalidStateError") {
+                    throw error;
+                }
+                // A newly hosted element has no paint record until a later rendering
+                // update ("No cached paint record for element"). Retry on a bounded
+                // number of paints whatever `autoUpdate` is, then reject readiness.
+                if (++tex._uploadAttempts < MAX_HTML_UPLOAD_ATTEMPTS) {
+                    tex._forceNext = true;
+                    (host as unknown as HtmlInCanvasHost).requestPaint?.();
+                } else {
+                    tex._uploadAttempts = 0;
+                    failFirstUpload(tex, error);
+                }
+            }
         };
         tex._paint = onPaint;
         host.addEventListener("paint", onPaint);
@@ -301,7 +322,10 @@ export function createHtmlTexture(engine: EngineContext, element: HTMLElement, o
     return tex;
 }
 
-/** Resolve when the texture's first native or SVG upload succeeds. */
+/** Resolve when the texture's first native or SVG upload succeeds. A newly hosted
+ *  element's transient "No cached paint record" failure is retried on up to 8
+ *  paints (even with `autoUpdate: false`) before the promise rejects; it also
+ *  rejects when no upload path exists or the texture is disposed first. */
 export function whenHtmlTextureReady(tex: HtmlTexture2D): Promise<void> {
     return tex._ready;
 }
@@ -395,6 +419,9 @@ export function disposeHtmlTexture(tex: HtmlTexture2D): void {
 
     releaseTexture(tex);
 }
+
+/** Paints without a paint record before a pending first upload rejects. */
+const MAX_HTML_UPLOAD_ATTEMPTS = 8;
 
 let htmlInCanvasHostRefs: WeakMap<HtmlInCanvasHost, HtmlInCanvasHostRef> | null = null;
 let htmlTextureElementRefs: WeakMap<HTMLElement, HtmlTextureElementRef> | null = null;

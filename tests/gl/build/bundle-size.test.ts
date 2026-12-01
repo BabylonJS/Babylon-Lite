@@ -167,6 +167,37 @@ describe("babylon-lite-gl bundle size ceilings", () => {
         expect(source).not.toMatch(/fetch\(|createImageBitmap\(|_dynSource|samplingMode/);
     });
 
+    it("keeps opt-in HTML-in-Canvas textures out of bundles that do not import them", async () => {
+        const bundle = async (exports: string) =>
+            (
+                await build({
+                    stdin: { contents: `export { ${exports} } from "babylon-lite-gl";`, resolveDir: repoRoot, sourcefile: "html-in-canvas-entry.ts" },
+                    bundle: true,
+                    minify: true,
+                    treeShaking: true,
+                    format: "esm",
+                    target: "esnext",
+                    platform: "browser",
+                    legalComments: "none",
+                    alias: liteGlAlias,
+                    write: false,
+                })
+            ).outputFiles[0]!;
+        const htmlInCanvas = /texElementSubImage2D|requestPaint|captureElementImage|getElementImageDefaultSize|GLHtmlInCanvasError/;
+        for (const exports of [
+            "createHtmlElementTexture, updateHtmlElementTexture",
+            "createGLEngine, createRawTexture, createSpriteRenderer, renderSprites, disposeTexture, onContextLost, onContextRestored",
+        ]) {
+            expect((await bundle(exports)).text, exports).not.toMatch(htmlInCanvas);
+        }
+        const all = await bundle(
+            "isHtmlInCanvasSupported, createHtmlInCanvasTexture, createHtmlInCanvasAtlas, setHtmlInCanvasAtlasElement, removeHtmlInCanvasAtlasElement, requestHtmlInCanvasTextureUpdate, whenHtmlInCanvasTextureReady, disposeHtmlInCanvasTexture"
+        );
+        expect(all.text).toContain("texElementSubImage2D");
+        // Measured with this esbuild configuration, including the engine helpers it imports.
+        expect(all.contents.byteLength, "HTML-in-Canvas textures grew beyond their budget").toBeLessThanOrEqual(7913);
+    });
+
     for (const scene of scenes) {
         it(`scene${scene.id} (${scene.slug}) ≤ ${scene.maxRawKB} KB raw`, async () => {
             const { rawKB, gzipKB } = await measureSceneBundle(scene.id);
