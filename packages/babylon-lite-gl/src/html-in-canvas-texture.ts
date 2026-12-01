@@ -371,6 +371,8 @@ export function removeHtmlInCanvasAtlasElement(atlas: GLHtmlInCanvasTexture, sou
  * event via `canvas.requestPaint()`, even when `autoUpdate` is false. Clears a
  * previous failure, so it also retries a rejected region; `captureOnce`
  * regions are re-hosted and re-captured. Snapshot sources re-upload immediately.
+ * {@link whenHtmlInCanvasTextureReady} does not wait for this refresh; to know
+ * when new pixels landed, watch the next `paint` (or `autoUpdate`) cycle.
  *
  * @param tex - The texture or atlas.
  * @param source - Restrict the update to this element or snapshot.
@@ -387,7 +389,10 @@ export function requestHtmlInCanvasTextureUpdate(tex: GLHtmlInCanvasTexture, sou
 
 /**
  * Resolve once every current region (or only `source`'s) holds valid pixels.
- * Always settles:
+ * This reports usable texels, not completion of a requested refresh: after
+ * {@link requestHtmlInCanvasTextureUpdate}, a ready region resolves at once
+ * with its previous pixels, and a later failure of that refresh only rejects
+ * readiness calls made after it. Always settles:
  * - resolves after the first successful upload, retrying the transient
  *   "No cached paint record" failure of a newly inserted element for up to
  *   8 paints, whatever `autoUpdate` is;
@@ -665,12 +670,21 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
         // Keep the pixels recoverable, then hand the element back to the page.
         // Without a snapshot (no `captureElementImage`, or it throws) the element
         // stays hosted and tracked, so it can still be re-captured.
+        let captured = true;
         try {
             region._image = engine._noRestore ? null : tex._host!.captureElementImage!(region.source as HTMLElement);
-            unhostElement(tex._host!, region.source as HTMLElement);
-            region._hosted = false;
         } catch {
-            region._image = null;
+            captured = false;
+        }
+        if (captured) {
+            // Ownership ends before the DOM is touched: `unhostElement` releases the
+            // shared references even when restoring the element throws.
+            region._hosted = false;
+            try {
+                unhostElement(tex._host!, region.source as HTMLElement);
+            } catch (error) {
+                console.error("lite-gl: failed to restore an HTML-in-Canvas element", error);
+            }
         }
     }
     region._wait?.resolve();

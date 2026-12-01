@@ -404,6 +404,35 @@ describe("lite-gl: HTML-in-Canvas readiness", () => {
         expect(deleted).toEqual([failing.handle, other.handle]);
     });
 
+    it("releases a captureOnce element's references once when restoring it throws during paint", async () => {
+        const h = setup();
+        const bad = element("bad");
+        const good = element("good");
+        const once = createHtmlInCanvasTexture(h.engine, bad, { captureOnce: true });
+        const live = createHtmlInCanvasTexture(h.engine, good);
+        (bad as unknown as FakeNode).removeAttribute = () => {
+            throw new Error("attribute callback failed");
+        };
+        const report = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            h.paint();
+            expect(report).toHaveBeenCalledTimes(1);
+        } finally {
+            report.mockRestore();
+        }
+        await whenHtmlInCanvasTextureReady(once);
+        await whenHtmlInCanvasTextureReady(live);
+
+        disposeHtmlInCanvasTexture(once);
+        expect(h.canvas.getAttribute("content")).toBe("drawable");
+        h.mock.clear();
+        requestHtmlInCanvasTextureUpdate(live);
+        h.paint();
+        expect(h.uploads().map((args) => args[4])).toEqual([good]);
+        disposeHtmlInCanvasTexture(live);
+        expect(h.canvas.getAttribute("content")).toBeNull();
+    });
+
     it("rejects readiness when a ready captureOnce region cannot be re-captured", async () => {
         const h = setup();
         const other = setup();

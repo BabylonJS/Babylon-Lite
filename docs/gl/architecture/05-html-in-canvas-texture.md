@@ -252,8 +252,9 @@ upload(tex, region):
   gl.texElementSubImage2D(TEXTURE_2D, 0, region.x, region.y, source,
       { [sx, sy, swidth, sheight from sourceRect,] width: region.width, height: region.height })
   on success: attempts = 0, error = null, isReady = true,
-              captureOnce → keep captureElementImage(element), unhost
-                            (capture unavailable or throwing → stay hosted and tracked);
+              captureOnce → keep captureElementImage(element), then mark unhosted and unhost
+                            (capture unavailable or throwing → stay hosted and tracked;
+                             restore throwing → references already released, error logged);
               resolve waiter
   on InvalidStateError for a live element:
       canvas or element fails checkVisibility({ visibilityProperty: true }) → reject "not-rendered"
@@ -316,6 +317,12 @@ Region readiness (`whenHtmlInCanvasTextureReady` per region):
 | `_error` set                  | reject with it                           |
 | `isReady` and engine not lost | resolve                                  |
 | otherwise                     | pending until the next upload or failure |
+
+Readiness reports usable texels, not completion of a requested refresh. After
+`requestHtmlInCanvasTextureUpdate`, a ready region resolves at once with its
+previous pixels; a later failure of that refresh only rejects readiness calls
+made after it. To swap content atomically, place the new element in a new
+region or atlas and wait for that instead.
 
 A failed refresh of a ready region (for example a `captureOnce` re-capture whose
 element another canvas now hosts) keeps `isReady` and the previous pixels, but
