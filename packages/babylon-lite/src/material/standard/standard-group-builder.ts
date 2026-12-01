@@ -50,6 +50,15 @@ export function _preloadStdMeshExt(load: () => Promise<unknown>, key: string): P
  *  keeps the module free of top-level side effects so a scene that uses no standard
  *  material tree-shakes the builder (and its renderable graph) away. */
 let _standardGroupBuilder: MeshGroupBuilder | null = null;
+
+/** Linear-output scene shader, null unless `enableLinearStandardMaterials` installs it, so ordinary bundles fold it away. */
+let linearSceneShader: ((scene: SceneContext, context: StandardSceneShaderContext | null) => StandardSceneShaderContext | undefined) | null = null;
+
+/** @internal Install the linear-output scene shader; called only by `enableLinearStandardMaterials`. */
+export function _installStdLinearSceneShader(resolve: NonNullable<typeof linearSceneShader>): void {
+    linearSceneShader = resolve;
+}
+
 export function getStandardGroupBuilder(): MeshGroupBuilder {
     if (_standardGroupBuilder) {
         return _standardGroupBuilder;
@@ -125,8 +134,9 @@ export function getStandardGroupBuilder(): MeshGroupBuilder {
         }
 
         const renderableMod = await import("./standard-renderable.js");
-        const sceneShader: StandardSceneShaderContext | null =
-            sceneHooks?.context(scene, fogFragment) ?? (scene.fog ? { _features: STD_SCENE_FOG, _fragments: [fogFragment!] } : null);
+        let sceneShader: StandardSceneShaderContext | null =
+            sceneHooks?.context(scene, fogFragment) ?? (fogFragment ? { _features: STD_SCENE_FOG, _fragments: [fogFragment] } : null);
+        sceneShader = linearSceneShader?.(scene, sceneShader) ?? sceneShader;
         const result = renderableMod.buildStandardMeshRenderables(scene, meshes, { tiSync, tiUpdate, tiFragment, shadow, morphFragment, cull, sceneShader });
         // Wire the per-mesh rebuild closure used by material swap + per-pass override.
         builder._rebuildSingle = result.rebuildSingle;

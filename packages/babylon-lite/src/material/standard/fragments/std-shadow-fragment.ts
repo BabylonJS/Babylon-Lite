@@ -25,6 +25,14 @@ export interface StandardShadowContext {
     readonly _bindings: MaterialShadowBindings;
 }
 
+/** Variant-key suffix for per-slot receiver overrides, null unless an opt-in enabler installs it (folds away otherwise). */
+let receiverKey: ((slots: readonly (ShadowLightSlot & { gen: ShadowGenerator })[]) => string) | null = null;
+
+/** @internal Install the receiver-override key suffix; called only by opt-in receiver enablers. */
+export function _installStdShadowReceiverKey(key: (slots: readonly (ShadowLightSlot & { gen: ShadowGenerator })[]) => string): void {
+    receiverKey = key;
+}
+
 /** @internal Capture and asynchronously prepare the scene's immutable shadow slots once. */
 export async function createStandardShadowContext(engine: EngineContext, lights: readonly { shadowGenerator?: ShadowGenerator }[]): Promise<StandardShadowContext> {
     const slots: (ShadowLightSlot & { gen: ShadowGenerator })[] = [];
@@ -45,7 +53,7 @@ export async function createStandardShadowContext(engine: EngineContext, lights:
     }
     let fragment: ShaderFragment | undefined;
     return {
-        _key: shadowVariantKey(slots),
+        _key: receiverKey ? shadowVariantKey(slots) + receiverKey(slots) : shadowVariantKey(slots),
         _fragment: () => (fragment ??= createFallback ? createFallback("std-shadow", slots) : createStdShadowFragment(slots)),
         _bindings: createMaterialShadowBindings(engine, slots),
     };

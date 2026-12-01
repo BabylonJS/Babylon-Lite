@@ -206,12 +206,12 @@ export function createSharedShadowUBO(
     return { ubo, data };
 }
 
-/** Sum caster transform versions plus non-transform geometry/count mutations. */
+/** Sum caster transform versions plus non-transform geometry/count and visibility mutations. */
 export function casterVersionSum(casterMeshes: readonly Mesh[]): number {
     let sum = 0;
     for (const mesh of casterMeshes) {
-        // Bitwise coercion maps the absent optional version to zero without another branch.
-        sum += mesh.worldMatrixVersion + ~~(mesh.thinInstances?._version as number);
+        // Bitwise coercion maps the absent optional versions to zero without another branch.
+        sum += mesh.worldMatrixVersion + ~~(mesh.thinInstances?._version as number) + ~~(mesh._visVersion as number);
     }
     return sum;
 }

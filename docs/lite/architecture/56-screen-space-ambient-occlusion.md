@@ -1460,5 +1460,5 @@ separately and are not dependencies of the public build or CI.
 - `lab/lite/src/demos/ambient-occlusion.ts`, `lab/lite/demo-ambient-occlusion.html`: lit procedural demonstration.
 - `lab/lite/src/lite/scene348.ts`, `lab/lite/src/bjs/scene348.ts`: final Kitchen comparison against Babylon.js SSAO2.
 - `lab/lite/src/shared/kitchen-asset.ts`: common Assets-hosted model URL.
-- `tests/lite/unit/ssao-treeshake.test.ts`: root-entry opt-in proof.
+- `tests/lite/build/ssao-treeshake.test.ts`: root-entry opt-in proof.
 - `packages/babylon-lite/third-party-notices/*`: verified upstream licenses included by the existing package notice generator.

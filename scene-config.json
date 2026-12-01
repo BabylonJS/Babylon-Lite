@@ -3178,6 +3178,42 @@
         "skipPerf": true
     },
     {
+        "id": 350,
+        "slug": "scene350-sponza-volumetric-lights",
+        "name": "Scene 350 — Sponza Volumetric Lights",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/b4128cd1a7a035117110537ade284aa5d81ff4ab/textures/lite/scene350.jpg",
+        "maxRawKB": 244,
+        "description": "Sponza's first-floor arcade opens onto a hazy courtyard, with four ordinary light types, sun and spot shadows, an animated floor bank and 14 clustered floor lights. The scene uses a verified hosted compressed model and upstream HDR.",
+        "tags": ["pbr", "gltf", "fog", "shadows", "clustered-lights"],
+        "skipParity": true,
+        "skipParityReason": "Lite-native volumetric fog has no equivalent Babylon.js pixel oracle; focused WebGPU integration and scattering tests cover the scene instead.",
+        "skipPerf": true
+    },
+    {
+        "id": 351,
+        "slug": "scene351-volumetric-fog-atmosphere",
+        "name": "Scene 351 — Volumetric Fog Atmosphere",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/b4128cd1a7a035117110537ade284aa5d81ff4ab/textures/lite/scene351.jpg",
+        "maxRawKB": 173.4,
+        "description": "Height fog through a sunlit colonnade: pergola light shafts, a noisy density-source bank whose fog self-shadowing darkens fog and ground, a warm-to-cool per-point colour field, an emission field of glowing orbs, environment ambient from the hosted .env, and an analytic far field fogging distant monoliths and the sky beyond the 60 m volume.",
+        "tags": ["pbr", "fog", "shadows"],
+        "skipParity": true,
+        "skipParityReason": "Lite-native volumetric fog has no equivalent Babylon.js pixel oracle; focused WebGPU integration tests cover each fog feature instead.",
+        "skipPerf": true
+    },
+    {
+        "id": 352,
+        "slug": "scene352-fog-volumes",
+        "name": "Scene 352 — Fog Volumes",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/b4128cd1a7a035117110537ade284aa5d81ff4ab/textures/lite/scene352.jpg",
+        "maxRawKB": 187.5,
+        "description": "Local fog volumes in a sunlit courtyard: a global ground haze, a box cloud shaped by a tiling 64³ noise mask with distance fade, a multiply tunnel carved through it and a tinted additive ellipsoid, with fog self-shadowing and Standard-material props fogged in linear light next to PBR geometry.",
+        "tags": ["pbr", "standard", "fog", "shadows"],
+        "skipParity": true,
+        "skipParityReason": "Lite-native volumetric fog has no equivalent Babylon.js pixel oracle; focused WebGPU integration tests cover fog volumes and Standard materials instead.",
+        "skipPerf": true
+    },
+    {
         "id": 353,
         "slug": "scene353-rh-bent-normals",
         "name": "Scene 353 — Bent Normals (right-handed)",
@@ -3347,6 +3383,41 @@
         "description": "A cloud-textured Standard sphere and Node cube per row cast dithered transparent shadows on one ground plane through setStandardSoftTransparentShadow and setNodeSoftTransparentShadow: spotlight PCF at the back, directional blurred ESM at the front. Compared against Babylon.js enableSoftTransparentShadow, with a ShadowDepthWrapper on the node material.",
         "note": "The ESM depth scale is reduced to 1 in both engines so the exponential depth term does not saturate the filtered coverage.",
         "tags": ["std", "nme", "shadow", "pcf", "esm", "procedural"],
+        "skipPerf": true
+    },
+    {
+        "id": 369,
+        "slug": "scene369-ssr-hillvalley",
+        "name": "Scene 369 — Screen-Space Reflections (Hill Valley)",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/7f559549ff480cc140197086980602c3b8395fc3/textures/lite/scene369.jpg",
+        "maxMad": 2.2,
+        "maxRawKB": 125.3,
+        "description": "Hill Valley with Playground #PIZ1GK#1116's camera and mirror screen-space reflections: the geometry renderer's depth pyramid drives the Hi-Z reflection task, misses fall back to the GGX-prefiltered sky cube, and a custom post-process adds the reflection weighted by Schlick's Fresnel. The Babylon.js reference runs SSRRenderingPipeline with the same mirror settings, Fresnel and an additive combine.",
+        "tags": ["frame-graph", "geometry-renderer", "post-process", "ssr", "std", "babylon"],
+        "skipPerf": true
+    },
+    {
+        "id": 370,
+        "slug": "scene370-rh-ssr-hillvalley",
+        "name": "Scene 370 — Screen-Space Reflections (Hill Valley, right-handed)",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/7f559549ff480cc140197086980602c3b8395fc3/textures/lite/scene370.jpg",
+        "maxMad": 2.2,
+        "maxRawKB": 125.6,
+        "description": "Right-handed twin of scene 369: the same Lite code built with the babylon-lite-rh resolve condition, against Babylon.js with useRightHandedSystem = true. Protects the reflection task's right-handed seams: VIEW_NORMAL conversion and the sky cube's orientation.",
+        "tags": ["frame-graph", "geometry-renderer", "post-process", "ssr", "std", "babylon", "right-handed"],
+        "rightHanded": true,
+        "skipPerf": true
+    },
+    {
+        "id": 371,
+        "slug": "scene371-volumetric-fog",
+        "name": "Scene 371 — Volumetric Fog",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/0cc5e551571f5856fac30a5be1e2d5e850cb8e68/textures/lite/scene371.jpg",
+        "maxRawKB": 154.7,
+        "description": "WebGPU cloud and cube references plus an independent-volume showcase: oriented box, sphere, ellipsoid and custom SDF torus, with optional global and camera-local media. Switch shapes, sampling, shadows, reprojection and viewport-budgeted resolution, including a 320-slice inspection preset. PCF fits its map to the shadow casters.",
+        "tags": ["pbr", "fog", "shadows"],
+        "skipParity": true,
+        "skipParityReason": "Lite-native Wronski-style volume fog has no equivalent Babylon.js pixel oracle; dedicated WebGPU plumbing tests cover shader math and the visible result.",
         "skipPerf": true
     }
 ]

@@ -100,11 +100,10 @@ export default defineConfig(({ mode }) => {
             sourcemap: true,
             minify: mode === "prod" ? "esbuild" : false,
             rollupOptions: {
-                // Babylon Lite (and the Recast packages it uses) are runtime peers — keep
-                // them external so the compat layer rides on the consumer's single Babylon
-                // Lite instance instead of inlining a second copy. `vite` is only a
-                // build-time type for the plugin entry.
-                external: (id) => /^babylon-lite(\/|$)/.test(id) || /^@recast-navigation\/(core|generators|wasm)(\/|$)/.test(id) || id === "vite",
+                // Keep the consumer's single Babylon Lite instance external. Recast is
+                // owned by Lite; the compat navigation wrapper never imports its SDK.
+                // `vite` is only a build-time type for the plugin entry.
+                external: (id) => /^babylon-lite(\/|$)/.test(id) || id === "vite",
                 output: {
                     // In this monorepo the workspace package is named `babylon-lite`, but it
                     // publishes to npm as `@babylonjs/lite`. Rewrite the external import

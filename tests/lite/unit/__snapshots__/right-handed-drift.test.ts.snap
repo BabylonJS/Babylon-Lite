@@ -429,6 +429,19 @@ exports[`right-handed drift guard > post-process/screen-space-raymarch-wgsl.ts: 
 }
 `;
 
+exports[`right-handed drift guard > post-process/screen-space-reflection-composite.ts: right-handed branches still differ from their left-handed twins only by the reviewed port 1`] = `
+{
+  "normal ?:": "" normal.xyz «» → «* vec3f ( 1 , 1 , - 1 )» "",
+}
+`;
+
+exports[`right-handed drift guard > post-process/screen-space-reflection-wgsl.ts: right-handed branches still differ from their left-handed twins only by the reviewed port 1`] = `
+{
+  "cubeZ ?:": "" «-» → «» r.x * … * s «+» → «-» r.z *",
+  "normal ?:": "0 ) «» → «* vec4f ( 1 , 1 , - 1 , 1 )» "",
+}
+`;
+
 exports[`right-handed drift guard > post-process/ssao.ts: right-handed branches still differ from their left-handed twins only by the reviewed port 1`] = `
 {
   "createSsaoTask use": "«» → «if ( _rightHanded ) { throw new Error ( " SSAO currently supports only left - handed builds. " ) ; }»",
@@ -486,6 +499,12 @@ exports[`right-handed drift guard > sprite/billboard-custom-shader.ts: right-han
 exports[`right-handed drift guard > sprite/billboard-pipeline.ts: right-handed branches still differ from their left-handed twins only by the reviewed port 1`] = `
 {
   "makeBillboardWgsl if-rh": "return «code» → «code.replace ( / mix \\ ( in \\ .a , \\ s * in \\ .b , \\ s * q \\ ) / , " mix ( in.a , in.b , vec2f ( 1.0 - q.x , q.y ) ) " )» ;",
+}
+`;
+
+exports[`right-handed drift guard > volumetric-fog/volumetric-fog.ts: right-handed branches still differ from their left-handed twins only by the reviewed port 1`] = `
+{
+  "packFogCameraWorld if-rh": "«» → «data [ 8 ] = - data [ 8 ] ! ; data [ 9 ] = - data [ 9 ] ! ; data [ 10 ] = - data [ 10 ] ! ;»",
 }
 `;
 

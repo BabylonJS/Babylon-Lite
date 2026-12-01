@@ -296,17 +296,17 @@ Gallery thumbnails are presentation assets for the lab/pages cards — **not** p
 - ESLint config: `eslint.config.mjs` (flat config). Prettier config: `.prettierrc`.
 - Prettier settings: 4-space tabs, 180 print width, trailing commas (es5), auto line endings.
 - **Key ESLint rules enforced:**
-    - `prettier/prettier: error` — formatting is enforced via ESLint/Prettier integration.
+    - Formatting is checked separately by `pnpm format:check:code` and the CI Prettier step; `eslint-config-prettier` disables conflicting lint rules.
     - `@typescript-eslint/no-floating-promises: error` — all promises must be awaited, caught, or explicitly voided.
     - `@typescript-eslint/consistent-type-imports: error` — use `import type` for type-only imports.
     - `@typescript-eslint/await-thenable: error` — don't await non-Promise values.
     - `no-console: error` — only `console.warn`, `console.error`, `console.time`, `console.timeEnd`, `console.trace` allowed.
     - `curly: error` — always use braces for control flow.
 - **Commands:**
-    - `pnpm run lint` — runs ESLint + `tsc --noEmit` (full check).
-    - `pnpm run lint:fix` — auto-fix ESLint/Prettier issues.
-    - `pnpm run format` — run Prettier on all source files.
-    - `pnpm run format:check` — verify Prettier formatting without changing files.
+    - `pnpm run lint` — runs Prettier's code check, ESLint, and `tsc --noEmit` (full check).
+    - `pnpm run lint:fix` — run Prettier's code formatter, then auto-fix ESLint issues.
+    - `pnpm run format:code` / `pnpm run format:check:code` — format/check maintained code, including GL and compat tests and playground source, while excluding generated/vendor output.
+    - `pnpm run format` / `pnpm run format:check` — retain the broader source/config/documentation formatting commands for explicit use.
 - **After every code change, run `pnpm run lint:fix` to auto-format, then verify with `pnpm run lint`.**
 
 ### 7. Bundle Size Analysis (analyze-bundle)

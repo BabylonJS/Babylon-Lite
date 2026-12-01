@@ -170,6 +170,7 @@ export function installRuntimeBuilds(scene: SceneContext): RuntimeSceneBuildHook
             }
             await Promise.all(pending);
         },
+        inFlight: () => (state.tail ? [...state.active, state.tail] : [...state.active]),
         _e: (clear = true) => {
             if (state.error) {
                 const error = state.error;

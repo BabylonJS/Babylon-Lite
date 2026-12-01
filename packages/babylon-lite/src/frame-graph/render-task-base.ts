@@ -171,10 +171,25 @@ export interface RenderTask extends Task {
     _suData: Float32Array;
     /** @internal */
     _sceneUboCacheKey: unknown[];
-    /** Optional transmission-enabled execute path: copies the scene texture for refraction and draws transmissive
-     *  renderables. Present only when the task was configured with `transmission`. Returns the number of draw calls issued. */
+    /** Optional split-pass execution installed by transmission or an after-opaque feature. */
     /** @internal */
     _executeWithTransmission?(sampleCount: number): number;
+    /** @internal One opt-in callback between opaque and transparent draws. */
+    _afterOpaque?: { enabled(): boolean; validate?(): void; execute(engine: EngineContext, sampleCount: number): number };
+    /** @internal Producer task for the out-of-line `_afterOpaque` phase, when split. */
+    _afterOpaqueTask?: Task;
+    /** @internal Shared linear scene-color target is installed on this task. */
+    _linearSceneColor?: true;
+    /** @internal Last linear sentinel the Standard linear output's cached scene UBO was written for. */
+    _stdLinearMode?: number;
+    /** @internal Frame encoder in which this linear task last completed the opaque pass. */
+    _linearOpaqueEncoder?: GPUCommandEncoder;
+    /** @internal Opt-in compatibility check for a fog-owned linear HDR target. */
+    _assertLinearReady?: () => void;
+    /** @internal Fog installation permanently wraps this task's record/dispose methods. */
+    _volumetricFogInstalled?: true;
+    /** @internal Owned present task and the render target / surface it connects. */
+    _linearPresent?: { _task: Task; _source: RenderTarget; _target: RenderTarget };
     /** @internal Installed per task by the lazy depth-grab preload. */
     _createTransmissionDepthGrab?: typeof createTransmissionDepthGrab;
     /** @internal */
@@ -567,27 +582,28 @@ function executePass(task: RenderTaskBase, eng: EngineContext, targetSignature: 
         return task._executeWithTransmission(targetSignature._sampleCount);
     }
     const pass = eng._currentEncoder.beginRenderPass(task._renderPassDescriptor);
-    const draws = executePassBody(task, pass);
+    const draws = drawTaskOpaque(task, pass) + drawList(pass, task._transparentBindings, eng, true);
     pass.end();
     return draws;
 }
 
-/** Body of the registered `RenderPass`. Receives the live render-pass encoder
- *  and issues all draws (viewport/scissor, group(0) bind, opaque bundle replay,
- *  then direct-draws non-transparent direct + transparent). Returns the draw count. */
-function executePassBody(task: RenderTaskBase, pass: GPURenderPassEncoder): number {
-    const eng = task.engine as EngineContext;
+/** @internal Restore viewport and scene bindings at the start of a pass or after a split. */
+export function setTaskPassState(task: RenderTaskBase, pass: GPURenderPassEncoder): void {
     const cfg = task._config;
     const rt = cfg.rt;
-    const scene = task.scene as SceneContext;
+    _applyCameraViewport(pass, cfg.cam ?? task.scene.camera, rt._width, rt._height);
+    pass.setBindGroup(0, task._sceneBG!);
+}
+
+/** @internal Replay opaque bundles and direct bindings without drawing transparencies. */
+export function drawTaskOpaque(task: RenderTaskBase, pass: GPURenderPassEncoder): number {
+    const eng = task.engine;
+    const rt = task._config.rt;
     const opaqueBindings = task._opaqueBindings;
     const opaqueBundles = task._ob;
     const sceneBG = task._sceneBG!;
 
-    const camera = cfg.cam ?? scene.camera;
-    _applyCameraViewport(pass, camera, rt._width, rt._height);
-    // Scene bind group (group 0) is task-owned and identical for every draw in this pass.
-    pass.setBindGroup(0, sceneBG);
+    setTaskPassState(task, pass);
 
     // Binding publication clears the bundle. Visibility/resource changes invalidate it without
     // overwriting the source version that automatic binding synchronization still needs.
@@ -608,13 +624,10 @@ function executePassBody(task: RenderTaskBase, pass: GPURenderPassEncoder): numb
         opaqueBundles[0] = be.finish();
         task._lastVis = _vis;
     }
-    let draws = opaqueBindings.length;
     pass.executeBundles(opaqueBundles);
     // executeBundles invalidates pass bind-group state — rebind group 0 before further draws.
     pass.setBindGroup(0, sceneBG);
-    draws += drawList(pass, task._directBindings, eng);
-    draws += drawList(pass, task._transparentBindings, eng, true);
-    return draws;
+    return opaqueBindings.length + drawList(pass, task._directBindings, eng);
 }
 
 function refreshTaskSceneBindGroup(task: RenderTaskBase, eng: EngineContext, invalidateBundles = true): void {

@@ -1717,6 +1717,12 @@ const READY_TIMEOUT_MS_DEFAULT = 50_000;
  * entire recovery path from this scene's recorded size — so that work cannot be moved
  * outside the measured window.
  *
+ * scene350 (Sponza volumetric lights) signals `ready` right after its first validated
+ * frame, but that frame is the heaviest of the gallery: the full Sponza PBR set with
+ * sun and spot shadow maps, 14 clustered floor lights scattered into a froxel volume,
+ * animated density volumes and the fog composite. Under SwiftShader its registration
+ * and first frame took more than 120s in the PR plumbing job, so it gets a larger budget.
+ *
  * Recording a size only once the scene renders is intentional (the render
  * pipeline's lazy chunks load on first render), so the right fix is a larger
  * budget for these scenes rather than measuring a truncated bundle. We grant the
@@ -1726,6 +1732,7 @@ const READY_TIMEOUT_MS_DEFAULT = 50_000;
 const READY_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
     scene129: 150_000,
     scene164: 150_000,
+    scene350: 300_000,
 };
 
 /** @internal Shared with focused tests of the measurement readiness budgets. */

@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-vi.mock("dotenv", () => ({ config: vi.fn() }));
 vi.mock("../../../config/browserstack-cdp", () => ({
+    loadBrowserStackEnv: vi.fn(),
     buildBrowserStackEndpoint: () => "wss://example.invalid/webgpu-tests",
 }));
 
@@ -24,15 +24,32 @@ async function loadConfig() {
 }
 
 describe("nonvisual WebGPU integration CI", () => {
-    it("selects point-splatting, POM, SSAO and texture-readback GPU specs without enabling media capture", async () => {
+    it("selects the nonvisual GPU specs and the hardware-GPU fog plumbing specs without enabling media capture", async () => {
         const config = await loadConfig();
-        expect(config.testDir).toBe("../tests/lite/integration");
-        expect(config.testMatch).toEqual([
-            "gaussian-point-reprojection.spec.ts",
-            "gaussian-point-sampling.spec.ts",
-            "parallax-occlusion.spec.ts",
-            "ssao-depth-validity.spec.ts",
-            "texture-pixel-readback.spec.ts",
+        expect(config.testDir).toBeUndefined();
+        expect(config.projects).toEqual([
+            {
+                name: "integration",
+                testDir: "../tests/lite/integration",
+                testMatch: [
+                    "gaussian-point-reprojection.spec.ts",
+                    "gaussian-point-sampling.spec.ts",
+                    "parallax-occlusion.spec.ts",
+                    "ssao-depth-validity.spec.ts",
+                    "texture-pixel-readback.spec.ts",
+                ],
+            },
+            {
+                name: "fog-scenes",
+                testDir: "../tests/lite/plumbing",
+                testMatch: ["scene350-sponza-fog.spec.ts", "scene351-352-fog-features.spec.ts", "scene371-*.spec.ts"],
+            },
+            {
+                name: "hardware-gpu",
+                testDir: "../tests/lite/plumbing",
+                testMatch: ["volumetric-fog.spec.ts", "volumetric-fog-temporal.spec.ts"],
+                grep: /@hardware-gpu/,
+            },
         ]);
         expect(config.workers).toBe(1);
         expect(config.forbidOnly).toBe(true);
@@ -101,5 +118,17 @@ describe("nonvisual WebGPU integration CI", () => {
         expect(job!.slice(publish)).toContain("publishRunAttachments: false");
         const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
         expect(pkg.scripts["test:integration-cloud"]).toBe("playwright test --config config/playwright.integration-cloud.config.ts");
+    });
+
+    it("runs on a hardware GPU exactly the fog plumbing tests the SwiftShader step leaves out", async () => {
+        const config = await loadConfig();
+        const pipeline = readFileSync(resolve(__dirname, "../../../azure-pipelines.yml"), "utf8");
+        const swiftShader = pipeline.match(/npx playwright test --grep-invert @hardware-gpu[^\n]*\n((?:\s+tests\/lite\/plumbing\/\S+[ \\\r]*\n)+)/);
+        expect(swiftShader, "the SwiftShader plumbing step must exclude @hardware-gpu tests").not.toBeNull();
+        const swiftShaderSpecs = swiftShader![1]!.match(/[\w-]+\.spec\.ts/g)!;
+        const project = (name: string) => config.projects!.find((p) => p.name === name)!;
+        expect(swiftShaderSpecs).toEqual(expect.arrayContaining(project("hardware-gpu").testMatch as string[]));
+        expect(swiftShaderSpecs.filter((spec) => /^scene(350|351|352|371)/.test(spec))).toEqual([]);
+        expect(project("fog-scenes").grep).toBeUndefined();
     });
 });

@@ -55,6 +55,8 @@ export const HAS_SKELETON_8 = 1 << 27;
 
 /** Scene contributes Standard fog WGSL. Kept separate from material/mesh bits. */
 export const STD_SCENE_FOG = 1 << 0;
+// Scene bits 1 and 2 belong to solid and textured rect-area lights.
+export const STD_SCENE_LINEAR = 1 << 3;
 /** @internal Nullable scalar shader-source transport, installed by scene-lighting enablers only. */
 export let _stdSceneLightingSource: ((source: string | undefined) => string | undefined) | null = null;
 /** @internal No scene or branch-gating shader context crosses this seam. */

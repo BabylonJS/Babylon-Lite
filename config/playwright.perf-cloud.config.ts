@@ -2,17 +2,22 @@
  * Playwright Config — Perf Tests via BrowserStack
  *
  * Runs current-vs-baseline performance regression tests on a BrowserStack macOS Chrome
- * instance with real GPU. Uses browserstack-node-sdk for connection & tunneling.
+ * instance with real GPU. Shares the direct connection and Local tunnel with parity.
  * Current/baseline bundle preparation owns model hydration; server startup must
  * not download unrelated scene fixtures.
  *
- * Run:  npx browserstack-node-sdk playwright test --config playwright.perf-cloud.config.ts tests/lite/perf/perf-regression.spec.ts
+ * Run: pnpm test:perf-cloud
  */
-import { config as loadEnv } from "dotenv";
 import { defineConfig } from "@playwright/test";
+import { buildBrowserStackEndpoint, loadBrowserStackEnv } from "./browserstack-cdp";
 
-loadEnv({ path: "../.env.local" });
-loadEnv({ path: "../.env" }); // also load .env if present
+loadBrowserStackEnv();
+
+const useBrowserStack = !!(process.env.BROWSERSTACK_USERNAME && process.env.BROWSERSTACK_ACCESS_KEY);
+const browserArgs = ["--force-color-profile=srgb", "--enable-precise-memory-info", "--enable-unsafe-webgpu"];
+if (process.env.CI && !useBrowserStack) {
+    throw new Error("Cloud performance tests require BROWSERSTACK_USERNAME and BROWSERSTACK_ACCESS_KEY.");
+}
 
 export default defineConfig({
     testDir: "../tests/lite/perf",
@@ -22,16 +27,21 @@ export default defineConfig({
     fullyParallel: false,
     outputDir: "../test-results/perf-artifacts",
     reporter: [["html", { outputFolder: "../test-results/perf-report", open: "never" }], ["junit", { outputFile: "../test-results/perf-junit.xml" }], ["list"]],
+    globalSetup: useBrowserStack ? "./browserstack-local-tunnel.ts" : undefined,
     use: {
-        channel: "chrome",
         headless: true,
         viewport: { width: 1280, height: 720 },
         // Explicitly disable all tracing, including retry tracing, because
         // BrowserStack connection metadata can contain credentials.
         trace: "off",
-        launchOptions: {
-            args: ["--force-color-profile=srgb", "--enable-precise-memory-info", "--enable-unsafe-webgpu"],
-        },
+        screenshot: "off",
+        video: "off",
+        ...(useBrowserStack
+            ? { connectOptions: { wsEndpoint: buildBrowserStackEndpoint("Babylon-Lite Perf", browserArgs) } }
+            : {
+                  channel: "chrome",
+                  launchOptions: { args: browserArgs },
+              }),
     },
     webServer: {
         command: "pnpm --filter @babylon-lite/lab exec vite",

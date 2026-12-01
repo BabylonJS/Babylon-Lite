@@ -40,11 +40,15 @@ function makeTimer(
         currentEncoder: null,
         patchedEncoderMethods: null,
         activeTaskTiming: null,
+        activeScopeTiming: null,
         nextQueryIndex: 0,
         nextTaskIndex: 0,
+        nextScopeIndex: 0,
+        scopeQueryCount: 0,
         frameIndex: 0,
         lastPublishedFrameIndex: 0,
         droppedTaskCount: 0,
+        droppedScopeCount: 0,
         inFlight: options.inFlight ?? 0,
         skipFrame: false,
         disposed: false,
@@ -251,7 +255,7 @@ describe("render-task GPU timing public state", () => {
 });
 
 describe("GPU task timing installer", () => {
-    it("publishes overlapping task durations with an envelope total and restores on disable", async () => {
+    it.each([false, true])("publishes an envelope for overlapping tasks and restores on disable (scopes: %s)", async (scopes) => {
         const log: string[] = [];
         const engine = makeEngineWithFeatures(["timestamp-query"]);
         const passDescriptors: Array<{ kind: "render" | "compute"; descriptor: GPURenderPassDescriptor | GPUComputePassDescriptor | undefined }> = [];
@@ -271,11 +275,30 @@ describe("GPU task timing installer", () => {
         const originalExecute = fg.execute;
         const disabledTask = makeTask(engine, "disabled-pass", 7, log, false);
         disabledTask.executionEnabled = false;
-        fg._tasks.push(makeTask(engine, "task-execute", 2, log, true, ["compute"]), disabledTask, makeTask(engine, "pass-execute", 3, log, false, ["render", "compute"]));
+        const primary = makeTask(engine, "task-execute", 2, log, true, ["compute"]);
+        const last = makeTask(engine, "pass-execute", 3, log, false, ["render", "compute"]);
+        if (scopes) {
+            const executePrimary = primary.execute!;
+            primary.execute = () => {
+                engine._gpuTaskTimerScope?.("volumetric-fog-volume", true);
+                const draws = executePrimary();
+                engine._gpuTaskTimerScope?.("volumetric-fog-volume", false);
+                return draws;
+            };
+            const lastPass = last._passes[1]!;
+            const executeLast = lastPass._execute;
+            lastPass._execute = () => {
+                engine._gpuTaskTimerScope?.("volumetric-fog-composite", true);
+                const draws = executeLast();
+                engine._gpuTaskTimerScope?.("volumetric-fog-composite", false);
+                return draws;
+            };
+        }
+        fg._tasks.push(primary, disabledTask, last);
         const surface = { _renderingContexts: [{ frameGraph: fg }] };
         Object.assign(engine, { surfaces: [surface], _surfaces: [surface] });
 
-        const timestamps = new BigUint64Array([0n, 4_000_000n, 2_000_000n, 3_000_000n, 4_500_000n]);
+        const timestamps = new BigUint64Array([0n, 4_000_000n, 2_000_000n, 3_000_000n, 4_500_000n, 0n, 4_000_000n]);
         let resolvedQueryCount = 0;
         const readback = {
             mapAsync: () => Promise.resolve(),
@@ -296,6 +319,7 @@ describe("GPU task timing installer", () => {
                 queue: { submit: () => undefined },
             } as unknown as GPUDevice,
             readbackPool: [readback],
+            taskCapacity: 3,
         });
         const snapshots: unknown[] = [];
         let previousResolveCalls = 0;
@@ -325,9 +349,9 @@ describe("GPU task timing installer", () => {
         expect(passDescriptors.map(({ kind, descriptor }) => ({ kind, timestampWrites: descriptor?.timestampWrites }))).toEqual([
             { kind: "compute", timestampWrites: { querySet: timer.querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } },
             { kind: "render", timestampWrites: { querySet: timer.querySet, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } },
-            { kind: "compute", timestampWrites: { querySet: timer.querySet, endOfPassWriteIndex: 4 } },
+            { kind: "compute", timestampWrites: { querySet: timer.querySet, endOfPassWriteIndex: 4, ...(scopes ? { beginningOfPassWriteIndex: 6 } : {}) } },
         ]);
-        expect(resolvedQueryCount).toBe(5);
+        expect(resolvedQueryCount).toBe(scopes ? 7 : 5);
         expect(snapshots).toEqual([
             {
                 status: "available",
@@ -338,6 +362,14 @@ describe("GPU task timing installer", () => {
                     { index: 0, name: "task-execute", durationMs: 4 },
                     { index: 1, name: "pass-execute", durationMs: 2.5 },
                 ],
+                ...(scopes
+                    ? {
+                          scopes: [
+                              { index: 0, name: "volumetric-fog-volume", durationMs: 4 },
+                              { index: 1, name: "volumetric-fog-composite", durationMs: 0.5 },
+                          ],
+                      }
+                    : {}),
                 totalDurationMs: 4.5,
                 droppedTaskCount: 0,
                 error: undefined,
@@ -349,6 +381,7 @@ describe("GPU task timing installer", () => {
         expect(engine._currentEncoder).toBe(rawEncoder);
         expect(engine._gpuTimerResolve).toBe(previousResolve);
         expect(engine._gpuTaskTimerResolve).toBeUndefined();
+        expect(engine._gpuTaskTimerScope).toBeUndefined();
     });
 
     it("preserves frame-bound post-submit work registered before the first timed task", () => {
@@ -505,7 +538,7 @@ describe("GPU task timing installer", () => {
         restore();
     });
 
-    it("publishes a dropped multi-pass task when no unique end slot remains", async () => {
+    it("publishes a dropped multi-pass task and omits its scopes when no unique end slot remains", async () => {
         const engine = makeEngineWithFeatures(["timestamp-query"]);
         const descriptors: GPUComputePassDescriptor[] = [];
         engine._currentEncoder = {
@@ -516,7 +549,17 @@ describe("GPU task timing installer", () => {
             },
         } as unknown as GPUCommandEncoder;
         const fg = createFrameGraph(engine);
-        fg._tasks.push(makeTask(engine, "too-many-passes", 1, [], true, ["compute", "compute"]));
+        const task = makeTask(engine, "too-many-passes", 1, [], true, ["none"]);
+        task.execute = () => {
+            engine._gpuTaskTimerScope?.("first-pass", true);
+            engine._currentEncoder.beginComputePass().end();
+            engine._gpuTaskTimerScope?.("first-pass", false);
+            engine._gpuTaskTimerScope?.("last-pass", true);
+            engine._currentEncoder.beginComputePass().end();
+            engine._gpuTaskTimerScope?.("last-pass", false);
+            return 1;
+        };
+        fg._tasks.push(task);
         const surface = { _renderingContexts: [{ frameGraph: fg }] };
         Object.assign(engine, { surfaces: [surface], _surfaces: [surface] });
         const timer = makeTimer({ taskCapacity: 1 });
@@ -540,11 +583,43 @@ describe("GPU task timing installer", () => {
                 enabled: true,
                 frameIndex: 1,
                 tasks: [],
+                scopes: [],
                 totalDurationMs: 0,
                 droppedTaskCount: 1,
+                droppedScopeCount: 2,
                 error: undefined,
             },
         ]);
+        restore();
+    });
+
+    it("drops excess interior scopes without dropping their enclosing task", () => {
+        const engine = makeEngineWithFeatures(["timestamp-query"]);
+        engine._currentEncoder = {
+            beginRenderPass: () => ({ end: () => undefined }) as unknown as GPURenderPassEncoder,
+            beginComputePass: () => ({ end: () => undefined }) as unknown as GPUComputePassEncoder,
+        } as unknown as GPUCommandEncoder;
+        const fg = createFrameGraph(engine);
+        const task = makeTask(engine, "five-passes", 1, [], true);
+        task.execute = () => {
+            engine._currentEncoder.beginComputePass().end();
+            for (const name of ["first", "second", "third", "dropped"]) {
+                engine._gpuTaskTimerScope?.(name, true);
+                engine._currentEncoder.beginComputePass().end();
+                engine._gpuTaskTimerScope?.(name, false);
+            }
+            return 1;
+        };
+        fg._tasks.push(task);
+        const surface = { _renderingContexts: [{ frameGraph: fg }] };
+        Object.assign(engine, { surfaces: [surface], _surfaces: [surface] });
+        const timer = makeTimer({ taskCapacity: 3 });
+        const restore = installGpuTaskTimer(timer, engine, () => undefined);
+
+        expect(fg.execute()).toBe(1);
+        expect(timer.records.map(({ name }) => name)).toEqual(["first", "second", "third", "five-passes"]);
+        expect(timer.droppedScopeCount).toBe(1);
+        expect(timer.droppedTaskCount).toBe(0);
         restore();
     });
 
