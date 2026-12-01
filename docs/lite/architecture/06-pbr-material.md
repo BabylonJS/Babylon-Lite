@@ -6,7 +6,7 @@
 ## Purpose
 
 PBR operation boundaries are explicit: `pbr-material.ts` owns user-facing types and material
-creation, `pbr-group-builder.ts` owns lazy scene-group construction, `pbr-material-features.ts`
+creation, `pbr-group-builder.ts` owns lazy scene-group construction, `pbr-flags.ts` (`_computePbrMaterialFeatures`)
 computes native and registered-extension feature bits, and `collect-pbr-bound-textures.ts`
 enumerates native and extension textures. The material module preserves compatibility re-exports,
 but production callers import the specific operation so texture/feature consumers do not retain
@@ -892,7 +892,6 @@ BRDF evaluation (GGX NDF + Smith-GGX geometry + Schlick Fresnel) for the primary
 | ------------------------------------------------------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/material/pbr/pbr-material.ts`                     | ~360 lines | Material interfaces, `createPbrMaterial()`, and compatibility re-exports                                                                  |
 | `src/material/pbr/pbr-group-builder.ts`                | ~20 lines  | Lazy singleton group construction                                                                                                         |
-| `src/material/pbr/pbr-material-features.ts`            | ~50 lines  | Native and extension material feature detection                                                                                           |
 | `src/material/pbr/collect-pbr-bound-textures.ts`       | ~20 lines  | Native and extension texture enumeration                                                                                                  |
 | `src/material/pbr/pbr-flags.ts`                        | ~43 lines  | Feature flag bit constants + PBR extension registry helpers                                                                               |
 | `src/material/pbr/pbr-template.ts`                     | ~465 lines | `PbrTemplateConfig` + `createPbrTemplate()` — builds `ShaderTemplate` with BRDF helpers, slot markers, base UBO/bindings                  |

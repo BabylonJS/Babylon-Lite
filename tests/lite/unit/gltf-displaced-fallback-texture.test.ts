@@ -11,7 +11,7 @@ import { resetVariant, selectVariant } from "../../../packages/babylon-lite/src/
 import { collectPbrBoundTextures } from "../../../packages/babylon-lite/src/material/pbr/collect-pbr-bound-textures.js";
 import { writeUnlitUBO } from "../../../packages/babylon-lite/src/material/pbr/fragments/unlit-fragment.js";
 import type { PbrMaterialProps } from "../../../packages/babylon-lite/src/material/pbr/pbr-material.js";
-import { _computePbrMaterialFeatures } from "../../../packages/babylon-lite/src/material/pbr/pbr-material-features.js";
+import { _computePbrMaterialFeatures } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
 import { PBR2_HAS_BASE_COLOR_FACTOR } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
 import { _writeMaterialData } from "../../../packages/babylon-lite/src/material/pbr/pbr-renderable.js";
 import { computeUboLayout } from "../../../packages/babylon-lite/src/shader/ubo-layout.js";

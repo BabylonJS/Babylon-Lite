@@ -12,7 +12,7 @@ import { _installPbrFallbackResolver } from "./pbr-pipeline.js";
 import { getPbrGroupBuilder } from "./pbr-group-builder.js";
 
 export { getPbrGroupBuilder } from "./pbr-group-builder.js";
-export { _computePbrMaterialFeatures } from "./pbr-material-features.js";
+export { _computePbrMaterialFeatures } from "./pbr-flags.js";
 export { collectPbrBoundTextures } from "./collect-pbr-bound-textures.js";
 
 /** User-facing properties for a physically based (metallic-roughness) material.

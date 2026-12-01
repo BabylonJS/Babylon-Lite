@@ -17,7 +17,7 @@ import { retireGpuResources } from "../../engine/gpu-resource-retirement.js";
 import type { StdExt } from "../standard/standard-flags.js";
 import { _installStdMaterialVariantKey } from "../standard/standard-flags.js";
 import type { StandardMaterialProps } from "../standard/standard-material.js";
-import { _computeStandardMaterialFeatures } from "../standard/standard-material-features.js";
+import { _computeStandardMaterialFeatures } from "../standard/standard-flags.js";
 import { getStandardGroupBuilder } from "../standard/standard-group-builder.js";
 import { getMaterialSource } from "../material-view.js";
 import type { SceneContext } from "../../scene/scene.js";

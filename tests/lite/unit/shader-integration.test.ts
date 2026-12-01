@@ -38,7 +38,7 @@ import { GeometryTextureType } from "../../../packages/babylon-lite/src/frame-gr
 import { createStandardMaterial } from "../../../packages/babylon-lite/src/material/standard/create-standard-material";
 import { setStandardBumpTexture } from "../../../packages/babylon-lite/src/material/standard/set-std-bump";
 import { setStandardSpecularTexture } from "../../../packages/babylon-lite/src/material/standard/set-std-specular";
-import { _computeStandardMaterialFeatures } from "../../../packages/babylon-lite/src/material/standard/standard-material-features";
+import { _computeStandardMaterialFeatures } from "../../../packages/babylon-lite/src/material/standard/standard-flags";
 import { _getStdExtsSorted } from "../../../packages/babylon-lite/src/material/standard/standard-flags";
 import { enableStandardSkeleton, enableStandardUvOffset } from "../../../packages/babylon-lite/src/material/standard/enable-standard-mesh-features";
 import { preloadStandardGeometryFeatures } from "../../../packages/babylon-lite/src/material/standard/geometry-view";

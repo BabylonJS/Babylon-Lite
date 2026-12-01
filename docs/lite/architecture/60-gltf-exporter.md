@@ -689,7 +689,7 @@ Natively built materials leave most optional fields unset, and the renderer then
 
 | Field                                                                                       | Runtime default                    | Source                       |
 | ------------------------------------------------------------------------------------------- | ---------------------------------- | ---------------------------- |
-| `occlusionStrength`                                                                         | 1                                  | `pbr-material-features.ts`   |
+| `occlusionStrength`                                                                         | 1                                  | `pbr-flags.ts`               |
 | `_clearCoat.intensity` / `.roughness` / `.bumpTextureScale` / `.indexOfRefraction`          | 1 / 0 / 1 / 1.5                    | `clearcoat-fragment.ts`      |
 | `_clearCoat.useF0Remap`                                                                     | on (only `=== false` turns it off) | `clearcoat-fragment.ts`      |
 | `_sheen.color` / `.intensity` / `.roughness`                                                | `[1,1,1]` / 1 / 0                  | `sheen-fragment.ts`          |

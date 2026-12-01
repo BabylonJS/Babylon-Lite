@@ -146,7 +146,8 @@ export function _getPbrExtsSorted(): readonly PbrExt[] {
     return _pbrExtsSorted;
 }
 
-export * from "./pbr-scene-hooks.js";
+export { _registerPbrSceneHook, _getPbrSceneHooks } from "./pbr-scene-hooks.js";
+export type { PbrSceneHook } from "./pbr-scene-hooks.js";
 
 /** @internal Compute PBR material-only feature bits. Mesh/pass bits are added per renderable.
  *  Lives with the flags (already shared by the renderable and the lazy shadow-view factories) so the

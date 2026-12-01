@@ -125,4 +125,4 @@ export interface StandardSceneShaderContext {
 export { collectStdBoundTextures } from "./collect-std-bound-textures.js";
 export { createStandardMaterial } from "./create-standard-material.js";
 export { getStandardGroupBuilder } from "./standard-group-builder.js";
-export { _computeStandardMaterialFeatures } from "./standard-material-features.js";
+export { _computeStandardMaterialFeatures } from "./standard-flags.js";
