@@ -234,3 +234,7 @@ For pure logic (shader composition, math) that doesn't need a browser:
 - Prefix intentionally unused variables with `_` (e.g., `_light`, `_cam`)
 - Use `import type` for type-only imports
 - Never raise bundle-size ceilings or MAD thresholds without explicit approval
+
+## Updating Recast Navigation
+
+Keep `@recast-navigation/core`, `@recast-navigation/generators`, and `@recast-navigation/wasm` on the same version in the engine and lab manifests. When updating them, also copy the installed `@recast-navigation/wasm/dist/recast-navigation.wasm.wasm` binary to `lab/public/recast-navigation.wasm`. Navigation scenes load that checked-in binary through `locateFile`; an older binary can fail at runtime even when typechecks and mocked unit tests pass.
