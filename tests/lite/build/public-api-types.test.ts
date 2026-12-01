@@ -35,6 +35,76 @@ beforeAll(() => {
 }, 300_000);
 
 describe("build/index.d.ts", () => {
+    it("exposes reusable volumetric fog through the root without GPU handles or attached methods", () => {
+        const probePath = resolve(BUILD_DIR, "volumetric-fog.probe.ts");
+        try {
+            writeFileSync(
+                probePath,
+                `import {
+    enableVolumetricFog, disposeVolumetricFog, createFogVolume, enableVolumetricFogVolumes,
+    type EngineContext, type SceneContext, type VolumetricFogDepthMapping, type VolumetricFogDensitySource,
+} from "./index.js";
+declare const engine: EngineContext;
+declare const scene: SceneContext;
+const depthMapping: VolumetricFogDepthMapping = { kind: "log" };
+const source: VolumetricFogDensitySource = {
+    shader: "fn fogDensityAt(p:vec3f)->f32{return fogBaseDensity(p);}",
+};
+const fog = enableVolumetricFog(scene, engine, { density: 0.01, depthMapping, densitySource: source });
+fog.maxDistance = 500;
+fog.enabled = false;
+fog.tileSize satisfies number;
+fog.depthSlices satisfies number;
+// @ts-expect-error Shader mapping is fixed at installation.
+fog.depthMapping = { kind: "linear" };
+// @ts-expect-error GPU resources are not public.
+fog._gpu;
+// @ts-expect-error State has no attached behavior.
+fog.dispose();
+disposeVolumetricFog(fog);
+const volume = createFogVolume({ shape: "ellipsoid", size: [4, 3, 4], density: 0.2, space: "camera" });
+volume.position.set(0, 0, 4);
+volume.enabled = false;
+declare const volumeScene: SceneContext;
+const volumeFog = enableVolumetricFog(volumeScene, engine, { density: 0, maxDensity: 1 });
+enableVolumetricFogVolumes(volumeFog, [volume]);
+// @ts-expect-error GPU integration resources remain internal.
+volumeFog._task;
+// @ts-expect-error Coordinate spaces are explicit.
+volume.space = "view";
+`
+            );
+            const result = spawnSync(
+                NODE,
+                [
+                    TSC_JS,
+                    "--ignoreConfig",
+                    "--noEmit",
+                    "--strict",
+                    "--target",
+                    "es2022",
+                    "--module",
+                    "esnext",
+                    "--moduleResolution",
+                    "bundler",
+                    "--lib",
+                    "es2022,dom,dom.iterable",
+                    "--types",
+                    "webxr",
+                    probePath,
+                ],
+                { cwd: PACKAGE_DIR, encoding: "utf-8" }
+            );
+            expect(result.status, `${result.stdout ?? ""}${result.stderr ?? ""}`).toBe(0);
+        } finally {
+            rmSync(probePath, { force: true });
+        }
+    });
+
+    it("keeps the PCF receiver algorithm out of public light layout types", () => {
+        expect(readFileSync(DTS_PATH, "utf8")).not.toMatch(/\balgorithm\??:\s*ShadowAlgorithm/);
+    });
+
     it("exposes typed animation curve snapshots and editing from the root", () => {
         const probePath = resolve(BUILD_DIR, "animation-curve.probe.ts");
         try {

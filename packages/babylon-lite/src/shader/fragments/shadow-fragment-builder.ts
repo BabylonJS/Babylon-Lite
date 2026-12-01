@@ -10,6 +10,14 @@ const STAGE_VERTEX = 0x1;
 /** @internal Synchronous fragment factory returned after async algorithm preparation. */
 export type PreparedShadowFragmentFactory = (id: string, slots: ShadowLightSlot[]) => ShaderFragment;
 
+/** Per-slot receiver override, null unless an opt-in enabler installs it, so default bundles fold the lookup away. */
+let receiverAlgorithm: ((slot: ShadowLightSlot) => ShadowAlgorithm | undefined) | null = null;
+
+/** @internal Install the per-slot receiver override; called only by opt-in receiver enablers. */
+export function _installShadowReceiverAlgorithm(resolve: (slot: ShadowLightSlot) => ShadowAlgorithm | undefined): void {
+    receiverAlgorithm = resolve;
+}
+
 /** @internal Load only the fallback algorithms present in one scene's immutable shadow slots. */
 export async function loadShadowFragmentFactory(shadowLights: readonly ShadowLightSlot[]): Promise<PreparedShadowFragmentFactory> {
     const { esm, pcf } = await loadShadowAlgorithms(shadowLights);
@@ -30,7 +38,7 @@ export function createPreparedShadowFragment(id: string, shadowLights: ShadowLig
         const lightIndex = slot.lightIndex;
         const suffix = `_${lightIndex}`;
         const shadowInfoDeclaration = wgsl`struct shadowInfo${suffix}Uniforms { lightMatrix: mat4x4<f32>, depthValues: vec4<f32>, shadowsInfo: vec4<f32> };`;
-        const algorithm = slot.shadowType === "pcf" ? pcf : esm;
+        const algorithm = receiverAlgorithm?.(slot) ?? (slot.shadowType === "pcf" ? pcf : esm);
         if (!algorithm) {
             throw new Error(`${slot.shadowType.toUpperCase()} shadow receiver was not prepared.`);
         }

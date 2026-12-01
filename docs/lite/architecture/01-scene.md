@@ -403,13 +403,13 @@ Algorithm:
 (`_built`); `unregisterScene` only detaches the scene from its surface's render list, so a
 re-registration re-attaches rather than re-builds. What each category costs:
 
-| Change after the initial build                                    | Takes effect                                                                                                            |
-| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Light position / direction / colour / intensity                   | Immediately — the lights UBO is refreshed from `_lightVersion` every frame                                              |
-| **Removing** or swapping a light                                  | Data: next frame (`_lightListVersion` invalidates the UBO). Baked state: rebuilt automatically on the next registration |
-| Removing a shadow generator                                       | Rebuilt automatically on the next registration                                                                          |
-| **Adding** a light, or attaching a generator to an existing light | Data: next frame (the light count changes). Baked state: only via an explicit `rebuildSceneRenderables(scene)`          |
-| `mesh.material = …`                                               | Next frame, via the material-swap drain                                                                                 |
+| Change after the initial build                                    | Takes effect                                                                                                   |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Light position / direction / colour / intensity                   | Immediately — the lights UBO is re-packed every frame and uploaded when its data changes                       |
+| **Removing** or swapping a light                                  | Data: next frame (the packed light data changes). Baked state: rebuilt automatically on the next registration  |
+| Removing a shadow generator                                       | Rebuilt automatically on the next registration                                                                 |
+| **Adding** a light, or attaching a generator to an existing light | Data: next frame (the light count changes). Baked state: only via an explicit `rebuildSceneRenderables(scene)` |
+| `mesh.material = …`                                               | Next frame, via the material-swap drain                                                                        |
 
 Baked per renderable at build time: the per-mesh light **index** list, the single- vs multi-light
 shader permutation, whether the mesh receives shadows, and the shadow bind group of the generator

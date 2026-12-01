@@ -289,6 +289,23 @@ describe("Standard plugin identity", () => {
 });
 
 describe("PBR plugin identity lifetime", () => {
+    it("allows a surface plugin to update roughness before Fresnel and lighting", async () => {
+        const engine = makeEngine();
+        const scene = createSceneContext(engine, { defaultRenderTask: false });
+        const material = createPbrMaterial({
+            plugins: [{ name: "surface-roughness", getCustomCode: (stage) => (stage === "fragment" ? { CUSTOM_FRAGMENT_UPDATE_DIFFUSE: "roughness=0.37;" } : null) }],
+        });
+        const mesh = makeMesh(material);
+        addToScene(scene, mesh);
+        enableMaterialPlugins(scene);
+        const result = await buildPbrRenderables(scene, [mesh], undefined);
+        const code = shaders(result.renderables[0]!.bind(engine, signature).pipeline).fragment;
+        expect(code).toMatch(/\bvar\s+roughness\s*=/);
+        const update = code.indexOf("roughness=0.37;");
+        expect(update).toBeGreaterThan(code.search(/\bvar\s+roughness\s*=/));
+        expect(update).toBeLessThan(code.indexOf("var alphaG="));
+    });
+
     it.each([false, true])("preserves a live scene across second-scene registration (separate device=%s)", async (separateDevice) => {
         const engineA = makeEngine();
         const engineB = separateDevice ? makeEngine() : engineA;
