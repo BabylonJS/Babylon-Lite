@@ -117,11 +117,11 @@ dispose functions take the texture alone; it carries its engine.
 let atlas: GLHtmlInCanvasTexture | null = null;
 let regions: GLHtmlInCanvasRegion[] = [];
 
-/** Host the overlays in a new atlas and point every sprite at its new region. */
+/** Host the overlays in a new atlas, then publish its texture, regions and UVs together. */
 async function useSpriteOverlays(): Promise<void> {
     const current = createHtmlInCanvasAtlas(engine, 1024, 1024);
-    atlas = current;
-    regions = overlays.map((el, i) => setHtmlInCanvasAtlasElement(current, el, (i % 4) * 256, Math.floor(i / 4) * 256));
+    atlas = current; // so a loss while waiting disposes it
+    const next = overlays.map((el, i) => setHtmlInCanvasAtlasElement(current, el, (i % 4) * 256, Math.floor(i / 4) * 256));
     try {
         await whenHtmlInCanvasTextureReady(current);
     } catch {
@@ -131,6 +131,7 @@ async function useSpriteOverlays(): Promise<void> {
     if (atlas !== current) {
         return; // replaced or disposed while waiting
     }
+    regions = next;
     setSpriteRendererTexture(renderer, current);
     regions.forEach((r, i) => Object.assign(sprites[i]!, { uOffset: r.uOffset, vOffset: r.vOffset, uSize: r.uSize, vSize: r.vSize }));
 }
@@ -152,9 +153,11 @@ await useSpriteOverlays();
 sprites.forEach((sprite, i) => (sprite.isVisible = regions[i]?.isReady === true));
 ```
 
-The sprites always read the current atlas's regions: each new atlas returns new
-region objects (with new UVs), so the example keeps the latest list and copies
-its UVs when it swaps the renderer texture. While an atlas is alive its live
+The sprites always read the published atlas's regions: each new atlas returns
+new region objects (with new UVs), so the example keeps them local until the
+atlas is ready and still current, then publishes the region list, the renderer
+texture and the sprite UVs in one step. Until then the frame loop keeps reading
+the previous (disposed, so not ready) regions and hides the sprites. While an atlas is alive its live
 elements stay hosted (inert, not drawn by the page) even during a context loss;
 the atlas restores its pixels automatically on `webglcontextrestored`. Keeping
 it alive suits fallbacks that use separate DOM; to show the hosted elements
@@ -310,9 +313,13 @@ Region readiness (`whenHtmlInCanvasTextureReady` per region):
 | texture disposed              | reject `"disposed"`                      |
 | `source` not in the texture   | reject `"disposed"`                      |
 | host-owned engine lost        | reject `"context-lost"`                  |
-| `isReady` and engine not lost | resolve                                  |
 | `_error` set                  | reject with it                           |
+| `isReady` and engine not lost | resolve                                  |
 | otherwise                     | pending until the next upload or failure |
+
+A failed refresh of a ready region (for example a `captureOnce` re-capture whose
+element another canvas now hosts) keeps `isReady` and the previous pixels, but
+readiness rejects with that error until the region is placed or requested again.
 
 Without `source`, the texture call waits for every current region
 (`Promise.all`); an empty atlas resolves. Removing a region clears its
@@ -346,8 +353,13 @@ registered texture disposed by writing it, and the setter synchronously rejects
 pending readiness (`"disposed"`), releases every region (DOM restored, snapshots
 closed) and detaches the listeners. Engine teardown therefore restores the DOM
 without any paint or animation frame, and without HTML-in-Canvas code in
-`context.ts`. `disposeHtmlInCanvasTexture` performs the same release explicitly
-and then calls `disposeTexture`; use it to dispose the texture itself.
+`context.ts`. The release never throws: listeners are detached first, each
+region is released on its own, and a failing DOM restore (for example a custom
+element whose attribute callback throws) is reported with `console.error` while
+the remaining regions, the canvas opt-in and — in `disposeGLEngine` — the other
+textures and GPU resources are still released.
+`disposeHtmlInCanvasTexture` performs the same release explicitly and then
+calls `disposeTexture`; use it to dispose the texture itself.
 
 ## Orientation and alpha
 

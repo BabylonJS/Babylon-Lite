@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createGLEngine, createHostOwnedGLEngine, disposeGLEngine } from "../../../packages/babylon-lite-gl/src/context";
 import {
     createHtmlInCanvasAtlas,
@@ -375,6 +375,46 @@ describe("lite-gl: HTML-in-Canvas readiness", () => {
         expect((await rejection(ready)).code).toBe("disposed");
         expect((await rejection(whenHtmlInCanvasTextureReady(tex))).code).toBe("disposed");
         expect(h.canvas.__listeners.some((l) => l.type === "paint")).toBe(false);
+    });
+
+    it("keeps disposing the engine when restoring one element throws", async () => {
+        const h = setup();
+        const parent = new FakeNode("parent");
+        const bad = element("bad", parent);
+        const good = element("good", parent);
+        const failing = createHtmlInCanvasTexture(h.engine, bad);
+        const other = createHtmlInCanvasTexture(h.engine, good);
+        const ready = whenHtmlInCanvasTextureReady(failing);
+        (bad as unknown as FakeNode).removeAttribute = () => {
+            throw new Error("attribute callback failed");
+        };
+        const report = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            expect(() => disposeGLEngine(h.engine)).not.toThrow();
+            expect(report).toHaveBeenCalledTimes(1);
+        } finally {
+            report.mockRestore();
+        }
+        expect((await rejection(ready)).code).toBe("disposed");
+        expect(parent.children).toEqual([bad, good]);
+        expect(good.inert).toBe(false);
+        expect(good.hasAttribute("drawable")).toBe(false);
+        expect(h.canvas.getAttribute("content")).toBeNull();
+        const deleted = h.mock.log.filter((c) => c.name === "deleteTexture").map((c) => c.args[0]);
+        expect(deleted).toEqual([failing.handle, other.handle]);
+    });
+
+    it("rejects readiness when a ready captureOnce region cannot be re-captured", async () => {
+        const h = setup();
+        const other = setup();
+        const el = element();
+        const tex = createHtmlInCanvasTexture(h.engine, el, { captureOnce: true });
+        h.paint();
+        await whenHtmlInCanvasTextureReady(tex);
+        createHtmlInCanvasTexture(other.engine, el);
+        expect(() => requestHtmlInCanvasTextureUpdate(tex)).not.toThrow();
+        expect(tex.regions[0]!.isReady).toBe(true);
+        expect((await rejection(whenHtmlInCanvasTextureReady(tex, el))).code).toBe("upload-failed");
     });
 
     it("settles and unhosts synchronously when the engine is disposed, with no paint", async () => {

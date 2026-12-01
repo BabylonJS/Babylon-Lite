@@ -715,11 +715,12 @@ function regionReady(region: GLHtmlInCanvasRegion): Promise<void> {
     if (engine._isLost && engine._noRestore) {
         return Promise.reject(region._error ?? htmlInCanvasError("context-lost"));
     }
-    if (region.isReady && !engine._isLost) {
-        return Promise.resolve();
-    }
+    // A failed refresh rejects even though the region keeps its previous pixels (`isReady`).
     if (region._error !== null) {
         return Promise.reject(region._error);
+    }
+    if (region.isReady && !engine._isLost) {
+        return Promise.resolve();
     }
     if (region._wait === null) {
         let resolve!: () => void;
@@ -733,26 +734,37 @@ function regionReady(region: GLHtmlInCanvasRegion): Promise<void> {
     return region._wait.promise;
 }
 
+/** Release every region and listener. Never throws: it also runs inside
+ *  `disposeGLEngine`, so a failing DOM restore is reported and the remaining
+ *  regions, textures and GPU resources are still released. */
 function releaseTexture(tex: GLHtmlInCanvasTexture): void {
-    for (const region of tex._regions) {
-        releaseRegion(region);
-    }
-    tex._regions.length = 0;
+    const regions = tex._regions.splice(0);
     tex._host?.removeEventListener("paint", tex._onPaint);
     offContextLost(tex._engine, tex._onLost);
     offContextRestored(tex._engine, tex._onRestored);
+    for (const region of regions) {
+        try {
+            releaseRegion(region);
+        } catch (error) {
+            console.error("lite-gl: failed to restore an HTML-in-Canvas element", error);
+        }
+    }
 }
 
 function releaseRegion(region: GLHtmlInCanvasRegion): void {
     const tex = region._tex;
     fail(region, "disposed");
     region.isReady = false;
-    if (region._hosted) {
-        unhostElement(tex._host!, region.source as HTMLElement);
-        region._hosted = false;
-    }
-    region._image?.close();
+    const image = region._image;
     region._image = null;
+    try {
+        if (region._hosted) {
+            region._hosted = false;
+            unhostElement(tex._host!, region.source as HTMLElement);
+        }
+    } finally {
+        image?.close();
+    }
 }
 
 function hostElement(host: HTMLCanvasElement & HicCanvas, element: HTMLElement): void {
@@ -793,23 +805,31 @@ function hostElement(host: HTMLCanvasElement & HicCanvas, element: HTMLElement):
 }
 
 function unhostElement(host: HTMLCanvasElement, element: HTMLElement): void {
-    const ref = elementRefs?.get(element);
-    if (ref !== undefined && --ref.count === 0) {
-        elementRefs!.delete(element);
-        const marker = ref.marker;
-        if (element.parentNode === host) {
-            if (marker?.parentNode) {
-                marker.parentNode.replaceChild(element, marker);
-            } else {
-                host.removeChild(element);
+    try {
+        const ref = elementRefs?.get(element);
+        if (ref !== undefined && --ref.count === 0) {
+            elementRefs!.delete(element);
+            const marker = ref.marker;
+            if (element.parentNode === host) {
+                if (marker?.parentNode) {
+                    marker.parentNode.replaceChild(element, marker);
+                } else {
+                    host.removeChild(element);
+                }
+            }
+            marker?.remove();
+            element.inert = ref.inert;
+            if (!ref.drawable) {
+                element.removeAttribute("drawable");
             }
         }
-        marker?.remove();
-        element.inert = ref.inert;
-        if (!ref.drawable) {
-            element.removeAttribute("drawable");
-        }
+    } finally {
+        // The canvas opt-in is released even when restoring the element threw.
+        releaseHost(host);
     }
+}
+
+function releaseHost(host: HTMLCanvasElement): void {
     const hostRef = hostRefs?.get(host);
     if (hostRef !== undefined && --hostRef.count === 0) {
         hostRefs!.delete(host);
