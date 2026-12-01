@@ -242,11 +242,13 @@ stages:
           # Nonvisual WebGPU integration runs independently so a unit/parity
           # failure cannot prevent the point-splatting GPU checks from running.
           # Reuses the parity CDP browser + Local tunnel, but needs no bundles.
+          # Also runs the hardware-GPU volumetric fog plumbing specs that the
+          # SwiftShader plumbing step excludes (@hardware-gpu, fog gallery scenes).
           # ──────────────────────────────────────────────────────────────
           - job: WebGPUIntegration
             displayName: "WebGPU Integration (Cloud Browser)"
             condition: and(succeeded(), ne(variables['Build.SourceBranch'], 'refs/heads/master'))
-            timeoutInMinutes: 30
+            timeoutInMinutes: 60
             pool:
                 vmImage: "ubuntu-latest"
             variables:
@@ -267,7 +269,7 @@ stages:
                   displayName: "Install dependencies"
 
                 - script: bash scripts/browserstack-wait.sh pnpm test:integration-cloud
-                  displayName: "Run nonvisual WebGPU integration tests"
+                  displayName: "Run nonvisual WebGPU integration and hardware-GPU fog tests"
                   env:
                       CI: "true"
                       LAB_TEST_PORT: "5179"

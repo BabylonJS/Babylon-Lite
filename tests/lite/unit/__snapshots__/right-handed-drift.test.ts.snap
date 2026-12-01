@@ -502,6 +502,12 @@ exports[`right-handed drift guard > sprite/billboard-pipeline.ts: right-handed b
 }
 `;
 
+exports[`right-handed drift guard > volumetric-fog/volumetric-fog.ts: right-handed branches still differ from their left-handed twins only by the reviewed port 1`] = `
+{
+  "packFogCameraWorld if-rh": "«» → «data [ 8 ] = - data [ 8 ] ! ; data [ 9 ] = - data [ 9 ] ! ; data [ 10 ] = - data [ 10 ] ! ;»",
+}
+`;
+
 exports[`right-handed drift guard > xr/xr-controller-models.ts: right-handed branches still differ from their left-handed twins only by the reviewed port 1`] = `
 {
   "updateXrControllerModels if-lh": "unit.active.rotationQuaternion.set ( «-» → «rot.x , rot.y ,» rot.z , … , rot.w «, rot.x , - rot.y» → «» ) ;",

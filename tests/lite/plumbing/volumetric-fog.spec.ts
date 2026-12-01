@@ -152,7 +152,7 @@ async function captureBaseline(page: Page): Promise<Buffer> {
 }
 
 // These tests render tens of frames of the full Scene 371 page: too slow for software WebGPU, so the SwiftShader
-// plumbing CI step excludes the @hardware-gpu tag and they run on a hardware GPU.
+// plumbing CI step excludes the @hardware-gpu tag; the cloud-browser integration job runs them on a hardware GPU.
 test.describe("volumetric fog integration", { tag: "@hardware-gpu" }, () => {
     for (const msaa of [1, 4]) {
         test(`renders, toggles and resizes at ${msaa}x MSAA`, async ({ page }) => {

@@ -6,6 +6,7 @@ import type { DirectionalLight } from "../light/directional-light.js";
 import { isPbrMaterial, isStandardMaterial } from "../material/material-guards.js";
 import { writeWorldLightDirection } from "../light/light-base.js";
 import { packMat4IntoF32 } from "../math/pack-mat4-into-f32.js";
+import { _rightHanded } from "#coordinate-system";
 import type { OpticalRgb } from "../render/volume/optical-transfer.js";
 import {
     createViewVolumeGrid,
@@ -1180,6 +1181,18 @@ function createFogCompositePipeline(
     });
 }
 
+/** @internal Pack the fog's view-to-world matrix: fog shaders work in Lite's left-handed view space (+Z forward). A
+ *  right-handed camera's view matrix mirrors Z (`V = Sz·V_RH`, see `getViewMatrix`), so its view-to-world matrix is
+ *  `world·Sz`: negate the Z axis column. Folds away in left-handed bundles. */
+export function packFogCameraWorld(data: Float32Array, camera: Camera): void {
+    packMat4IntoF32(data, camera.worldMatrix);
+    if (_rightHanded !== null) {
+        data[8] = -data[8]!;
+        data[9] = -data[9]!;
+        data[10] = -data[10]!;
+    }
+}
+
 /** Pack this frame's parameters, retaining the previous sample phase. Return true for a changed volume input;
  *  the analytic suffix is checked separately. Changed density-source uniforms upload here. */
 function writeFogParams(fog: VolumetricFog, state: FogGpuState, camera: Camera, transferMode: FogTransferMode): boolean {
@@ -1187,7 +1200,7 @@ function writeFogParams(fog: VolumetricFog, state: FogGpuState, camera: Camera, 
     const grid = state.grid;
     const aspect = getEffectiveAspectRatio(camera, grid.targetWidth, grid.targetHeight);
     const projection = getProjectionMatrix(camera, aspect);
-    packMat4IntoF32(data, camera.worldMatrix);
+    packFogCameraWorld(data, camera);
     data[16] = grid.width;
     data[17] = grid.height;
     data[18] = grid.depth;
