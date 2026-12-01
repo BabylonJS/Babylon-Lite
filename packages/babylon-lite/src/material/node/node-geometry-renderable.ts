@@ -29,7 +29,7 @@ import type { MeshGroupBuilder, MeshRebuildResources, Renderable } from "../../r
 import { packMat4IntoF32 } from "../../math/pack-mat4-into-f32.js";
 import type { SceneContext } from "../../scene/scene-core.js";
 import type { Material } from "../material.js";
-import { GeometryTextureType, _geometryOutputExtension, _geometryColorTarget } from "../../frame-graph/geometry-types.js";
+import { GeometryTextureType, _geometryOutputExtension, _geometryOutputWriters, _geometryColorTargets } from "../../frame-graph/geometry-types.js";
 import type { NodeExpr, NodeBuildState, NodeGraph, NodeMeshFeatureWriter } from "./node-types.js";
 import { emitGraph } from "./node-emitter.js";
 import { findBlockByClassName } from "./node-parser.js";
@@ -175,12 +175,10 @@ function ensureGeometryResources(view: NodeGeometryMaterialView): NodeGeometryVi
 
     const inputs = state._geometryInputs ?? new Map<GeometryTextureType, NodeExpr>();
     const attachments = view._geometryAttachments;
-    const extension = _geometryOutputExtension && attachments.includes(_geometryOutputExtension.type) ? _geometryOutputExtension : null;
-    extension?.validateNode(source);
     const gpRef = { needsGp: false };
-    const structLines = attachments.map((type, i) => (type === extension?.type ? extension.field(i) : wgsl`@location(${i}) f${i}: vec4<f32>,`));
+    const structLines = attachments.map((type, i) => _geometryOutputWriters[type]?.field(i) ?? wgsl`@location(${i}) f${i}: vec4<f32>,`);
     const struct = wgsl`struct FragmentOutput {\n${structLines.join("\n")}\n};`;
-    const writeLines = attachments.map((type, i) => (type === extension?.type ? extension.nodeWrite(i) : wgsl`out.f${i} = ${geomWrite(type, inputs, gpRef)};`));
+    const writeLines = attachments.map((type, i) => _geometryOutputWriters[type]?.nodeWrite(i) ?? wgsl`out.f${i} = ${geomWrite(type, inputs, gpRef)};`);
     // Pre-indent the full return body here (one level + trailing newline) so the
     // node pipeline just splices the string — no geometry WGSL assembly in the
     // always-loaded compileNodePipeline.
@@ -216,7 +214,8 @@ function ensureGeometryCompile(view: NodeGeometryMaterialView, res: NodeGeometry
         throw new Error("node-geometry: render target has no color attachments");
     }
     const cullMode: GPUCullMode = source._graph.backFaceCulling ? (view._reverseCulling ? "front" : "back") : "none";
-    // Geometry attachments store data, so transparent Node materials use opacity/replacement blending even when their forward color pass is additive.
+    // Transparent Node materials write no depth and no geometry output; their real color uses opacity blending even when
+    // their forward color pass is additive.
     const alphaMode = source._needsAlphaBlending ? 2 : 0;
     const blend = _nodeAlphaModeToBlend(alphaMode);
     // All geometry-specific WGSL object-literals + the MRT pipeline descriptor
@@ -238,7 +237,7 @@ function ensureGeometryCompile(view: NodeGeometryMaterialView, res: NodeGeometry
             label: "node-material-geometry",
             layout: device.createPipelineLayout({ bindGroupLayouts: [a._sceneBGL, a._meshBGL] }),
             vertex: { module: a._shaderModule, entryPoint: "vs_main", buffers: [...a._vertexBuffers] },
-            fragment: { module: a._shaderModule, entryPoint: "fs_main", targets: colorFormats.map((format) => _geometryColorTarget(format, blend, device)) },
+            fragment: { module: a._shaderModule, entryPoint: "fs_main", targets: _geometryColorTargets(colorFormats, view._geometryAttachments.length, blend, device) },
             depthStencil: { format: a._depthFormat, depthCompare: a._depthCompare, depthWriteEnabled: !source._needsAlphaBlending },
             multisample: { count: a._msaaSamples },
             primitive: { topology: "triangle-list", cullMode, frontFace: _rightHanded ? "cw" : "ccw" },

@@ -64,6 +64,7 @@ export {
     registerSceneWithShadowSupport,
     unregisterScene,
 } from "./scene/scene.js";
+export { whenSceneBuildsComplete } from "./scene/scene-builds-complete.js";
 // Opt-in scene overlays: composite a scene onto an explicit base scene on the same surface.
 export { createOverlayScene } from "./scene/overlay-scene.js";
 export type { OverlaySceneOptions } from "./scene/overlay-scene.js";
@@ -115,7 +116,7 @@ export { addPassDependencies } from "./frame-graph/pass.js";
 export type { RenderPass } from "./frame-graph/render-pass.js";
 export type { RenderTask, RenderTaskConfig } from "./frame-graph/render-task.js";
 export { createRenderTask, addMeshToTask, addMeshesToTask, removeMeshFromTask, removeMeshesFromTask } from "./frame-graph/render-task.js";
-export type { DepthPyramid, DepthPyramidOptions, DepthPyramidReduce, DepthPyramidTaskOptions } from "./frame-graph/depth-pyramid.js";
+export type { DepthPyramid, DepthPyramidOptions, DepthPyramidReduce, DepthPyramidRenderTargetTaskOptions, DepthPyramidTaskOptions } from "./frame-graph/depth-pyramid.js";
 export { createDepthPyramid, createDepthPyramidTask } from "./frame-graph/depth-pyramid.js";
 export { createImageProcessingTask } from "./frame-graph/image-processing-task.js";
 export type { ImageProcessingSource, ImageProcessingTaskConfig } from "./frame-graph/image-processing-task.js";
@@ -130,6 +131,8 @@ export { createClearTextureTask } from "./frame-graph/clear-texture-task.js";
 export type { ClearTextureTask, ClearTextureTaskConfig } from "./frame-graph/clear-texture-task.js";
 export { createGenerateMipMapsTask } from "./frame-graph/generate-mipmaps-task.js";
 export type { GenerateMipMapsTask, GenerateMipMapsTaskConfig } from "./frame-graph/generate-mipmaps-task.js";
+export { tentMipmapFilter } from "./texture/tent-mipmaps.js";
+export type { MipmapFilter } from "./texture/tent-mipmaps.js";
 export { createDepthResolveTask } from "./frame-graph/depth-resolve-task.js";
 export type { DepthResolveTaskConfig } from "./frame-graph/depth-resolve-task.js";
 export { createGeometryRendererTask } from "./frame-graph/geometry-renderer-task.js";
@@ -246,6 +249,12 @@ export { enableSsaoMotionPruning } from "./post-process/ssao/ssao-motion-pruning
 export type { SsaoMotionPruningSettings } from "./post-process/ssao/ssao-motion-pruning.js";
 export { enableSsaoHalfResolution } from "./post-process/ssao/ssao-half-resolution.js";
 export type { SsaoHalfResolutionSettings } from "./post-process/ssao/ssao-half-resolution.js";
+export { createScreenSpaceReflectionTask } from "./post-process/screen-space-reflections.js";
+export type { ScreenSpaceReflectionEnvironment, ScreenSpaceReflectionTask, ScreenSpaceReflectionTaskConfig } from "./post-process/screen-space-reflections.js";
+export { enableScreenSpaceReflectionReducedResolution } from "./post-process/screen-space-reflections-reduced-resolution.js";
+export type { ScreenSpaceReflectionReducedResolutionSettings } from "./post-process/screen-space-reflections-reduced-resolution.js";
+export { createScreenSpaceReflectionCompositeTask, createEnvironmentSpecularTextureDescription } from "./post-process/screen-space-reflection-composite.js";
+export type { ScreenSpaceReflectionCompositeTask, ScreenSpaceReflectionCompositeTaskConfig } from "./post-process/screen-space-reflection-composite.js";
 
 // ─── Camera ──────────────────────────────────────────────────────────
 export { createArcRotateCamera } from "./camera/arc-rotate.js";
@@ -834,6 +843,8 @@ export { loadHdrEnvironment } from "./loader-hdr/load-hdr.js";
 export { loadTexture2D, cloneTexture2D } from "./texture/texture-2d.js";
 export { loadCubeTexture } from "./texture/cube-texture.js";
 export type { CubeTexture } from "./texture/cube-texture.js";
+export { disposePrefilteredCubeTexture, prefilterCubeTexture } from "./texture/prefilter-cube-texture.js";
+export type { PrefilterCubeTextureOptions } from "./texture/prefilter-cube-texture.js";
 export { getTextureReadbackInfo, readTexturePixelsRGBA8 } from "./texture/texture-pixel-readback.js";
 export type { TextureReadbackInfo, TextureReadbackOptions, TextureReadbackResult } from "./texture/texture-pixel-readback.js";
 export { loadSkybox } from "./loader-skybox/load-skybox.js";

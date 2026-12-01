@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Babylon Lite - Screen-Space Reflections</title>
+        <link rel="icon" href="data:," />
+        <style>
+            html,
+            body {
+                margin: 0;
+                width: 100%;
+                height: 100%;
+                overflow: hidden;
+                background: #070a10;
+                font-family: system-ui, sans-serif;
+                color: #edf1fa;
+            }
+            canvas {
+                width: 100%;
+                height: 100%;
+                display: block;
+            }
+            .panel {
+                position: fixed;
+                top: 16px;
+                padding: 14px 18px;
+                border: 1px solid #56647a;
+                border-radius: 12px;
+                background: #121a27eb;
+            }
+            .controls {
+                left: 16px;
+                width: 340px;
+                max-width: calc(100vw - 70px);
+                max-height: calc(100vh - 90px);
+                overflow: auto;
+            }
+            .gpu-timings {
+                right: 16px;
+                width: 235px;
+                pointer-events: none;
+            }
+            h1 {
+                margin: 0 0 8px;
+                font-size: 17px;
+            }
+            h2 {
+                margin: 0 0 10px;
+                font-size: 14px;
+            }
+            .hint {
+                margin: 4px 0 10px;
+                font-size: 11px;
+                line-height: 1.4;
+                color: #b6c4da;
+            }
+            .row {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                margin: 8px 0;
+                flex-wrap: wrap;
+            }
+            label {
+                font-size: 13px;
+            }
+            .slider {
+                display: grid;
+                grid-template-columns: 118px 1fr 52px;
+                align-items: center;
+                gap: 8px;
+            }
+            .slider[hidden] {
+                display: none;
+            }
+            output {
+                text-align: right;
+                font-variant-numeric: tabular-nums;
+            }
+            select {
+                background: #26354c;
+                color: inherit;
+                padding: 5px;
+                border: 1px solid #8191a8;
+                border-radius: 5px;
+            }
+            input {
+                vertical-align: middle;
+            }
+            pre {
+                margin: 0;
+                white-space: pre-wrap;
+                font-size: 12px;
+                font-variant-numeric: tabular-nums;
+            }
+            #status {
+                position: fixed;
+                bottom: 16px;
+                left: 16px;
+                right: 16px;
+                font-size: 13px;
+                text-shadow: 0 1px 4px #000;
+            }
+            @media (max-width: 760px) {
+                .gpu-timings {
+                    top: auto;
+                    bottom: 56px;
+                }
+            }
+        </style>
+    </head>
+    <body>
+        <canvas id="renderCanvas"></canvas>
+        <section class="panel controls" aria-label="Screen-space reflection controls">
+            <h1>Screen-space reflections</h1>
+            <p class="hint">
+                Diagnostic view of the Hi-Z reflection tracer. This scene composites FGD-weighted reflections in linear space here (the chess scene uses the engine's PBR
+                composite); there is no temporal denoising. Ground truth renders every non-floor mesh from the camera mirrored through the floor plane, which is exact for a planar
+                mirror.
+            </p>
+            <div class="row">
+                <label
+                    >Scene
+                    <select id="scene">
+                        <option value="showcase" selected>Showcase (lit)</option>
+                        <option value="chess">Chess (glTF PBR + IBL)</option>
+                        <option value="hillvalley">Hill Valley</option>
+                    </select></label
+                >
+                <label
+                    >Camera
+                    <select id="camera">
+                        <option value="free" selected>Free</option>
+                    </select></label
+                >
+                <label
+                    title="Half / Quarter: rays and the roughness filter run at half or quarter resolution, then upsample to the full frame (enableScreenSpaceReflectionReducedResolution). Quarter suits rough reflections; mirrors lose detail."
+                    >Resolution
+                    <select id="resolution">
+                        <option value="full">Full</option>
+                        <option value="half" selected>Half</option>
+                        <option value="quarter">Quarter</option>
+                    </select></label
+                >
+            </div>
+            <div class="row">
+                <label
+                    >View
+                    <select id="view">
+                        <option value="0" selected>SSR composite</option>
+                        <option value="4">Ground-truth composite</option>
+                        <option value="7">Error classification</option>
+                        <option value="8">Absolute error ×4</option>
+                        <option value="1">Reflection buffer</option>
+                        <option value="5">Ground-truth mirror buffer</option>
+                        <option value="2">Hit confidence</option>
+                        <option value="6">Reflective mask</option>
+                        <option value="3">Scene without SSR</option>
+                    </select></label
+                >
+            </div>
+            <p id="legend" class="hint legend" hidden>
+                <span style="color: #1ad940">■ correct</span> <span style="color: #2659ff">■ missing hit</span> <span style="color: #ff4014">■ wrong radiance</span>
+                <span style="color: #ff1ae6">■ false hit</span> <span style="color: #8a8a8a">■ both black</span> — tolerance 10% of ground-truth luminance.
+            </p>
+            <div class="row">
+                <label><input id="enabled" type="checkbox" checked /> SSR enabled</label>
+                <label><input id="moving" type="checkbox" checked /> Moving sphere</label>
+                <label><input id="orbit" type="checkbox" /> Auto orbit</label>
+                <label title="Babylon.js FxaaPostProcess port, applied to the final frames (composites, scene without SSR)"><input id="fxaa" type="checkbox" /> FXAA</label>
+                <label title="±1 LSB dither of the final frames before 8-bit quantization, which otherwise bands smooth rough reflections"
+                    ><input id="dither" type="checkbox" /> Dither</label
+                >
+                <label><input id="gpuTiming" type="checkbox" checked /> GPU timings</label>
+            </div>
+            <label id="cameraYawRow" class="slider" title="Yaw offset from the Playground camera, in degrees" hidden
+                >Camera yaw <input id="cameraYaw" type="range" min="-45" max="45" step="0.05" value="0" /><output id="cameraYawValue">0</output></label
+            >
+            <label class="slider">Max steps <input id="maxSteps" type="range" min="8" max="512" step="8" value="144" /><output id="maxStepsValue">144</output></label>
+            <label class="slider">Max distance <input id="maxDistance" type="range" min="2" max="60" step="1" value="40" /><output id="maxDistanceValue">40</output></label>
+            <label class="slider">Thickness <input id="thickness" type="range" min="0.02" max="1" step="0.01" value="0.15" /><output id="thicknessValue">0.15</output></label>
+            <label class="slider">Edge fade <input id="edgeFade" type="range" min="0" max="0.25" step="0.01" value="0.05" /><output id="edgeFadeValue">0.05</output></label>
+            <label class="slider"
+                >Floor roughness <input id="floorRoughness" type="range" min="0" max="0.6" step="0.005" value="0.365" /><output id="floorRoughnessValue">0.365</output></label
+            >
+            <label class="slider">Max roughness <input id="maxRoughness" type="range" min="0" max="1" step="0.01" value="0.6" /><output id="maxRoughnessValue">0.6</output></label>
+            <label class="slider" title="minReflectance: pixels whose Schlick reflectance at their view angle stays below it are not traced (performance)"
+                >Min reflectance <input id="minReflectance" type="range" min="0" max="0.2" step="0.01" value="0" /><output id="minReflectanceValue">0</output></label
+            >
+            <label class="slider">Roughness blur <input id="roughnessBlur" type="range" min="0" max="2" step="0.05" value="1" /><output id="roughnessBlurValue">1</output></label>
+            <label class="slider">Composite strength <input id="strength" type="range" min="0" max="1.5" step="0.05" value="1" /><output id="strengthValue">1</output></label>
+            <p class="hint">
+                Rough surfaces read the mirror hit pre-filtered by their GGX cone (roughness blur 1; 0 keeps mirrors). Confidence fades between two thirds of max roughness and max
+                roughness. Ground truth is a mirror render: exact at floor roughness 0 only.
+            </p>
+        </section>
+        <section class="panel gpu-timings" aria-label="GPU task timings">
+            <h2>GPU timings</h2>
+            <pre id="gpuTimingValues">Waiting for GPU timestamp readback...</pre>
+        </section>
+        <div id="status" role="status">Building the scene...</div>
+        <script type="module" src="/lite/bundle/demos/screen-space-reflections.js"></script>
+    </body>
+</html>

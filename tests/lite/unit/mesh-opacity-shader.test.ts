@@ -410,7 +410,8 @@ describe("mesh-opacity shader, binding and route contracts", () => {
                 expect(code.indexOf("mix(scene.vFogColor.rgb,color.rgb,fog)")).toBeGreaterThan(multiply);
             }
             expect(pipeline(binding).depthStencil!.depthWriteEnabled).toBe(false);
-            expect([...pipeline(binding).fragment!.targets][0]!.blend).toBeDefined();
+            // The forward pass blends its color; the geometry pass writes no geometry output for a faded mesh.
+            expect([...pipeline(binding).fragment!.targets][0]).toMatchObject(binding === main ? { blend: expect.any(Object) } : { writeMask: 0 });
         }
         const color = compact(fragment(main));
         expect(color.indexOf("color.a*input.vInstanceColor.a")).toBeGreaterThan(color.indexOf("color.a*meshOpacity.value"));
@@ -471,7 +472,7 @@ describe("mesh-opacity shader, binding and route contracts", () => {
             const multiply = code.indexOf(binding === main ? "finalAlpha=finalAlpha*meshOpacity.value;" : "alpha=select(alpha,1.0,meshOpacity.policy>0.5)*meshOpacity.value;");
             expect(multiply).toBeGreaterThan(code.indexOf("discard;"));
             expect(pipeline(binding).depthStencil!.depthWriteEnabled).toBe(false);
-            expect([...pipeline(binding).fragment!.targets][0]!.blend).toBeDefined();
+            expect([...pipeline(binding).fragment!.targets][0]).toMatchObject(binding === main ? { blend: expect.any(Object) } : { writeMask: 0 });
         }
         const color = compact(fragment(main));
         const multiply = color.indexOf("finalAlpha=finalAlpha*meshOpacity.value;");

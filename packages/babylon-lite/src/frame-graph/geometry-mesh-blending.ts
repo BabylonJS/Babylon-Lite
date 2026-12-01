@@ -6,16 +6,12 @@ import type { Mesh } from "../mesh/mesh.js";
 import { resolveMeshBlendingTag } from "../mesh/mesh-blending-tag.js";
 import type { ShaderFragment } from "../shader/fragment-types.js";
 import { wgsl } from "../shader/wgsl.js";
-import { GEOMETRY_TEXTURE_DESCRIPTIONS, GeometryTextureType, _installGeometryOutputExtension, _geometryColorTarget, type GeometryOutputExtension } from "./geometry-types.js";
+import { GEOMETRY_TEXTURE_DESCRIPTIONS, GeometryTextureType, _installGeometryOutputExtension, type GeometryOutputExtension } from "./geometry-types.js";
 
 let _extension: GeometryOutputExtension | null = null;
 
 function value(mesh: Mesh): number {
     return resolveMeshBlendingTag(mesh);
-}
-
-function colorTarget(format: GPUTextureFormat, blend: GPUBlendState | undefined, device: GPUDevice): GPUColorTargetState {
-    return format === "r8uint" ? { format } : _geometryColorTarget(format, blend, device);
 }
 
 function isZeroColor(value: GPUColor): boolean {
@@ -97,14 +93,6 @@ export function _installMeshBlendingGeometrySupport() {
             wgsl`out.meshBlendTag${index} = ${(features & PBR_HAS_ALPHA_TEST) !== 0 ? "mesh.lc >> 8u" : "select(0u, mesh.lc >> 8u, alpha * material.materialAlpha > 0.4)"};`,
         nodeWrite: (index) => wgsl`out.meshBlendTag${index} = u32(meshU.receivesShadow.x);`,
         value,
-        colorTarget,
-        validateNode(material) {
-            if (material._needsAlphaBlending) {
-                throw new Error(
-                    "GeometryRendererTask: transparent Node materials cannot write MESH_BLEND_TAG because their graph alpha is unavailable to the geometry terminal. Exclude transparent meshes or omit the tag attachment."
-                );
-            }
-        },
     } satisfies GeometryOutputExtension;
     _extension = extension;
     _installGeometryOutputExtension(extension);

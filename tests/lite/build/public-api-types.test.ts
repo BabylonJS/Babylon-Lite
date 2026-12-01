@@ -824,6 +824,7 @@ void [exactSignature, sceneTasks, standaloneTasks];
     createTextureRenderTarget, disposeRenderTarget,
     type ClearTextureTask, type ClearTextureTaskConfig,
     type GenerateMipMapsTask, type GenerateMipMapsTaskConfig,
+    tentMipmapFilter, type MipmapFilter,
     type EngineContext, type RenderTarget, type Texture2D,
 } from "./index.js";
 declare const engine: EngineContext;
@@ -844,6 +845,10 @@ const mipConfig: GenerateMipMapsTaskConfig<RenderTarget> = { targetTexture: targ
 const mips: GenerateMipMapsTask<RenderTarget> = createGenerateMipMapsTask(mipConfig, engine);
 const mipOutput: RenderTarget = mips.outputTexture;
 const sampledOutput: Texture2D = createGenerateMipMapsTask({ targetTexture: texture }, engine).outputTexture;
+const binomial: MipmapFilter = tentMipmapFilter;
+mips.filter = createGenerateMipMapsTask({ targetTexture: target, filter: binomial }, engine).filter;
+// @ts-expect-error A mip filter's preparation is internal.
+binomial._prepare;
 clear.executionEnabled = false;
 // @ts-expect-error Outputs are read-only aliases.
 clear.outputTexture = target;

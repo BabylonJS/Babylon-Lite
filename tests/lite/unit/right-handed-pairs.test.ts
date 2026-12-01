@@ -848,6 +848,30 @@ describe("right-handed feature pairs: screen-space post-processes", () => {
         expect(rh).toBe(lh.replace("cross(pH,pV)", "cross(pV,pH)"));
     });
 
+    it("SSR converts Babylon.js-handed VIEW_NORMAL inputs back to Lite's internal view space and turns the environment like the PBR IBL", async () => {
+        const [lh, rh] = await bothBuilds(async () => {
+            const { screenSpaceReflectionFilterWGSL, screenSpaceReflectionWGSL } = await import(`${SRC}post-process/screen-space-reflection-wgsl`);
+            const { screenSpaceReflectionUpsampleWGSL } = await import(`${SRC}post-process/screen-space-reflections-reduced-resolution`);
+            return `${screenSpaceReflectionWGSL() as string}\n${screenSpaceReflectionFilterWGSL() as string}\n${screenSpaceReflectionUpsampleWGSL() as string}`;
+        });
+        const load = "return textureLoad(ssrNormals,coord,0);";
+        const cube = "let direction=vec3f(r.x*c+r.z*s,r.y,-r.x*s+r.z*c);";
+        expect(lh.split(load).length - 1).toBe(3);
+        expect(lh.split(cube).length - 1).toBe(3);
+        expect(rh).toBe(lh.replaceAll(load, "return textureLoad(ssrNormals,coord,0)*vec4f(1,1,-1,1);").replaceAll(cube, "let direction=vec3f(r.x*c+r.z*s,r.y,r.x*s-r.z*c);"));
+    });
+
+    it("SSR's PBR composite converts the Babylon.js-handed VIEW_NORMAL input like the tracer", async () => {
+        const [lh, rh] = await bothBuilds(async () => {
+            const { screenSpaceReflectionCompositeWGSL } = await import(`${SRC}post-process/screen-space-reflection-composite`);
+            return screenSpaceReflectionCompositeWGSL() as string;
+        });
+        const load = "let n=normalize(normal.xyz);";
+        expect(lh).toContain("let normal=textureLoad(compositeNormals,c,0);");
+        expect(lh).toContain(load);
+        expect(rh).toBe(lh.replace(load, "let n=normalize(normal.xyz*vec3f(1,1,-1));"));
+    });
+
     it("mesh-blending world-position debug reconstructs the world point from real View and Screen depths", async () => {
         const point = [1.5, 2.5, 2];
         const [lh, rh] = await bothBuilds(async (rightHanded) => {

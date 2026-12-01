@@ -3364,6 +3364,29 @@
         "skipPerf": true
     },
     {
+        "id": 369,
+        "slug": "scene369-ssr-hillvalley",
+        "name": "Scene 369 — Screen-Space Reflections (Hill Valley)",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/7f559549ff480cc140197086980602c3b8395fc3/textures/lite/scene369.jpg",
+        "maxMad": 2.2,
+        "maxRawKB": 125.3,
+        "description": "Hill Valley with Playground #PIZ1GK#1116's camera and mirror screen-space reflections: the geometry renderer's depth pyramid drives the Hi-Z reflection task, misses fall back to the GGX-prefiltered sky cube, and a custom post-process adds the reflection weighted by Schlick's Fresnel. The Babylon.js reference runs SSRRenderingPipeline with the same mirror settings, Fresnel and an additive combine.",
+        "tags": ["frame-graph", "geometry-renderer", "post-process", "ssr", "std", "babylon"],
+        "skipPerf": true
+    },
+    {
+        "id": 370,
+        "slug": "scene370-rh-ssr-hillvalley",
+        "name": "Scene 370 — Screen-Space Reflections (Hill Valley, right-handed)",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/7f559549ff480cc140197086980602c3b8395fc3/textures/lite/scene370.jpg",
+        "maxMad": 2.2,
+        "maxRawKB": 125.6,
+        "description": "Right-handed twin of scene 369: the same Lite code built with the babylon-lite-rh resolve condition, against Babylon.js with useRightHandedSystem = true. Protects the reflection task's right-handed seams: VIEW_NORMAL conversion and the sky cube's orientation.",
+        "tags": ["frame-graph", "geometry-renderer", "post-process", "ssr", "std", "babylon", "right-handed"],
+        "rightHanded": true,
+        "skipPerf": true
+    },
+    {
         "id": 371,
         "slug": "scene371-volumetric-fog",
         "name": "Scene 371 — Volumetric Fog",

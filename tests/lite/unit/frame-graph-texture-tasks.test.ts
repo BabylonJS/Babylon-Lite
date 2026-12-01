@@ -10,6 +10,7 @@ import { createFrameGraph } from "../../../packages/babylon-lite/src/frame-graph
 import { createFrameGraphContext, disposeFrameGraphContext, registerFrameGraphContext } from "../../../packages/babylon-lite/src/frame-graph/frame-graph-context";
 import { addTask } from "../../../packages/babylon-lite/src/frame-graph/frame-graph-actions";
 import { createGenerateMipMapsTask } from "../../../packages/babylon-lite/src/frame-graph/generate-mipmaps-task";
+import { tentMipmapFilter } from "../../../packages/babylon-lite/src/texture/tent-mipmaps";
 import { createPostProcessTask } from "../../../packages/babylon-lite/src/frame-graph/post-process-task";
 import { createCustomPostProcessTask } from "../../../packages/babylon-lite/src/post-process/custom";
 import type { Task } from "../../../packages/babylon-lite/src/frame-graph/task";
@@ -745,6 +746,22 @@ describe("GenerateMipMapsTask", () => {
         expect(graph.execute()).toBe(0);
         graph.dispose();
         expect(tex.texture.destroy).not.toHaveBeenCalled();
+    });
+
+    it("downsamples with the binomial [1 3 3 1] kernel through tentMipmapFilter, and the 2x2 box by default", () => {
+        const shaderCode = (filter?: typeof tentMipmapFilter): string[] => {
+            const { engine, device } = mockGpu();
+            expect(graphFor(createGenerateMipMapsTask({ targetTexture: texture(engine), filter }, engine)).execute()).toBe(5);
+            expect(device.createRenderPipeline).toHaveBeenCalledOnce();
+            return vi.mocked(device.createShaderModule).mock.calls.map((call) => String((call as unknown as [GPUShaderModuleDescriptor])[0].code));
+        };
+        // Four bilinear taps 0.75 source texels from the destination centre: weights 1/8, 3/8, 3/8, 1/8 per axis.
+        const tent = shaderCode(tentMipmapFilter);
+        expect(tent).toHaveLength(1);
+        expect(tent[0]).toContain("let d=.75/vec2f(textureDimensions(t));");
+        const box = shaderCode();
+        expect(box).toHaveLength(1);
+        expect(box[0]).toContain("return textureSample(t,s,v.u);");
     });
 
     it.each([2, 6])("regenerates all %i array/cube layers independently", (layers) => {
