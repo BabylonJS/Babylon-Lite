@@ -610,3 +610,29 @@ describe("API report interface-substitution classifier", () => {
         expect(breakingApiLines(apiDiff(removedReal, addedReal), report)).toEqual([]);
     });
 });
+
+describe("API report optional config member classifier", () => {
+    const configReport = (name: string, member: string): string => apiReport("// @public", `export interface ${name} {`, "    bias?: number;", `    ${member}`, "}");
+    const removed = 'composition?: "none" | "additive" | "color-bleed";';
+    const added = 'composition?: "none" | "additive" | "color-bleed" | "accumulate";';
+
+    it("treats an optional config member gaining union members as additive", () => {
+        expect(breakingApiLines(apiDiff(removed, added), configReport("ScreenSpaceGlobalIlluminationPostProcessTaskConfig", added))).toEqual([]);
+        expect(breakingApiLines(apiDiff("mode?: string;", "mode?: string | number;"), configReport("FogOptions", "mode?: string | number;"))).toEqual([]);
+    });
+
+    it("flags the same widening outside input configuration interfaces", () => {
+        expect(breakingApiLines(apiDiff(removed, added), configReport("ScreenSpaceGlobalIlluminationPostProcessTask", added))).toEqual([removed]);
+        const both = apiReport("export interface FooConfig {", `    ${added}`, "}", "export interface FooTask {", `    ${added}`, "}");
+        expect(breakingApiLines(apiDiff(removed, added), both)).toEqual([removed]);
+    });
+
+    it("flags required members, dropped union members and a missing report", () => {
+        const requiredRemoved = 'composition: "none" | "additive";';
+        const requiredAdded = 'composition: "none" | "additive" | "accumulate";';
+        expect(breakingApiLines(apiDiff(requiredRemoved, requiredAdded), configReport("FooConfig", requiredAdded))).toEqual([requiredRemoved]);
+        const narrowed = 'composition?: "none" | "accumulate" | "other";';
+        expect(breakingApiLines(apiDiff(removed, narrowed), configReport("FooConfig", narrowed))).toEqual([removed]);
+        expect(breakingApiLines(apiDiff(removed, added))).toEqual([removed]);
+    });
+});

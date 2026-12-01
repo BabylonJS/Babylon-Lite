@@ -540,6 +540,53 @@ function isNonBreakingUnionWidening(removedLine: string, addedLine: string): boo
     return removedMembers.every((member) => addedMembers.has(member));
 }
 
+const OPTIONAL_MEMBER_PATTERN = /^([A-Za-z_$][\w$]*)\?: (.+);$/;
+const INPUT_INTERFACE_NAME = /(?:Config|Options)$/;
+
+/** Names of the interfaces whose body contains `memberLine` (normalized), in a full `.api.md` report. */
+function enclosingInterfaceNames(report: string, memberLine: string): string[] {
+    const names: string[] = [];
+    let current: string | undefined;
+    for (const line of report.split(/\r?\n/)) {
+        const header = INTERFACE_HEADER_PATTERN.exec(line.trim());
+        if (header) {
+            current = header[1];
+            continue;
+        }
+        if (line.startsWith("}")) {
+            current = undefined;
+            continue;
+        }
+        if (normalizeApiLine(line) === memberLine) {
+            names.push(current ?? "");
+        }
+    }
+    return names;
+}
+
+/**
+ * Treat an OPTIONAL member of an input configuration interface (named `…Config` or `…Options`) whose type only GAINS
+ * union members as non-breaking — e.g. `composition?: "none" | "additive";` → `composition?: "none" | "additive" | "accumulate";`
+ * in `ScreenSpaceGlobalIlluminationPostProcessTaskConfig`. Callers build these objects and pass them in, so every value they
+ * passed before is still accepted, as for {@link isNonBreakingParameterWidening}. Every occurrence of the member line in the
+ * current report must lie in such an interface; members of other interfaces (e.g. returned task objects, whose widened
+ * properties can surprise exhaustive reads) and changes without the full report stay breaking.
+ */
+function isNonBreakingOptionalConfigMemberWidening(removedLine: string, addedLine: string, currentReport: string): boolean {
+    const removed = OPTIONAL_MEMBER_PATTERN.exec(removedLine.replace(API_EXTRACTOR_UNDOCUMENTED_SUFFIX, ""));
+    const added = OPTIONAL_MEMBER_PATTERN.exec(addedLine.replace(API_EXTRACTOR_UNDOCUMENTED_SUFFIX, ""));
+    if (!removed || !added || removed[1] !== added[1]) {
+        return false;
+    }
+    const removedMembers = splitUnionMembers(removed[2]!);
+    const addedMembers = new Set(splitUnionMembers(added[2]!));
+    if (addedMembers.size <= removedMembers.length || !removedMembers.every((member) => addedMembers.has(member))) {
+        return false;
+    }
+    const interfaces = enclosingInterfaceNames(currentReport, addedLine);
+    return interfaces.length > 0 && interfaces.every((name) => INPUT_INTERFACE_NAME.test(name));
+}
+
 /** Split a single parameter declaration into its optional flag, runtime position, and type.
  *  Ordinary parameter names are not part of the call contract, but TypeScript's special `this`
  *  parameter is not a runtime argument and must remain distinct. Returns `undefined` for rest
@@ -893,7 +940,10 @@ export function breakingApiLines(diff: string, currentReport = ""): string[] {
         hunk.removedLines.filter(
             (removedLine) =>
                 !hunk.addedLines.some(
-                    (addedLine) => isNonBreakingUndocumentedCommentLayoutChange(removedLine, addedLine) || isNonBreakingReadonlyMemberRelaxation(removedLine, addedLine)
+                    (addedLine) =>
+                        isNonBreakingUndocumentedCommentLayoutChange(removedLine, addedLine) ||
+                        isNonBreakingReadonlyMemberRelaxation(removedLine, addedLine) ||
+                        isNonBreakingOptionalConfigMemberWidening(removedLine, addedLine, currentReport)
                 ) &&
                 !isNonBreakingMultilineOptionalParameterExpansion(removedLine, hunk.addedLines) &&
                 !addedLines.some(

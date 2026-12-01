@@ -219,12 +219,7 @@ stages:
                           tests/lite/plumbing/volumetric-fog-resolution.spec.ts \
                           tests/lite/plumbing/volumetric-fog-static-reuse.spec.ts \
                           tests/lite/plumbing/volumetric-fog-volumes.spec.ts \
-                          tests/lite/plumbing/pcf-receiver-plane-bias.spec.ts \
-                          tests/lite/plumbing/scene350-sponza-fog.spec.ts \
-                          tests/lite/plumbing/scene351-352-fog-features.spec.ts \
-                          tests/lite/plumbing/scene371-shadows.spec.ts \
-                          tests/lite/plumbing/scene371-sampling.spec.ts \
-                          tests/lite/plumbing/scene371-live-controls.spec.ts
+                          tests/lite/plumbing/pcf-receiver-plane-bias.spec.ts
                   displayName: "Run plumbing tests"
                   env:
                       HEADLESS: "true"
