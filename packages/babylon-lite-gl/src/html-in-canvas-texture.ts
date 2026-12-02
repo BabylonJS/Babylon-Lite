@@ -358,7 +358,11 @@ export function setHtmlInCanvasAtlasElement(
         const index = atlas._regions.indexOf(region);
         if (added && index !== -1) {
             atlas._regions.splice(index, 1);
+            // Hosting already released its own references; just retire the region.
+            region._released = true;
         }
+        // Waiters created by a DOM callback during the attempt must still settle.
+        fail(region, "upload-failed", error);
         throw error;
     }
     return region;
@@ -862,12 +866,21 @@ function hostElement(host: HTMLCanvasElement & HicCanvas, element: HTMLElement):
     }
     hostRef.count++;
     if (attach) {
+        // Each write can run a callback that releases this hosting record (it then
+        // restores the element itself); stop touching the element once it has no owner.
+        const owned = (): boolean => elements.get(element) === ref;
         try {
             element.setAttribute("drawable", "");
-            element.inert = true;
-            host.appendChild(element);
+            if (owned()) {
+                element.inert = true;
+            }
+            if (owned()) {
+                host.appendChild(element);
+            }
         } catch (error) {
-            unhostElement(host, element);
+            if (owned()) {
+                unhostElement(host, element);
+            }
             throw error;
         }
     }

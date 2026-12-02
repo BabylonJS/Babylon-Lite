@@ -367,7 +367,11 @@ attachment runs custom-element callbacks. So a callback that removes the region
 or disposes its texture during attachment releases that reference itself, and
 a refresh requested during attachment reuses it instead of taking a second one.
 Batch updates (`requestHtmlInCanvasTextureUpdate`, restore) skip regions that an
-earlier entry's callback removed.
+earlier entry's callback removed. Hosting checks after each attribute write that its record still
+has an owner; if a callback released it (and so already restored the element),
+the element is not made inert or moved. If a new placement's hosting throws, the
+region is retired and any readiness waiter created meanwhile rejects with
+`"upload-failed"` (`cause` = the error), while the placement still throws.
 
 `captureOnce`: after the first successful upload the region keeps an
 `ElementImage` (closed on re-capture, removal and disposal; not kept on

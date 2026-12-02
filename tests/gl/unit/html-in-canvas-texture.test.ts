@@ -30,6 +30,8 @@ class FakeNode {
     ownerDocument = { createComment: () => Object.assign(new FakeNode("#comment"), { nodeType: 8 }) };
     /** Stand-in for a custom element's `connectedCallback`. */
     connected?: (parent: FakeNode) => void;
+    /** Stand-in for a custom element's `attributeChangedCallback`. */
+    attributeChanged?: (name: string) => void;
     constructor(readonly name: string) {}
     get nextSibling(): FakeNode | null {
         const siblings = this.parentNode?.children ?? [];
@@ -80,6 +82,7 @@ class FakeNode {
     }
     setAttribute(name: string, value: string): void {
         this.attributes.set(name, value);
+        this.attributeChanged?.(name);
     }
     hasAttribute(name: string): boolean {
         return this.attributes.has(name);
@@ -537,6 +540,53 @@ describe("lite-gl: HTML-in-Canvas readiness", () => {
         requestHtmlInCanvasTextureUpdate(atlas);
         expect(h.uploads().map((args) => args[4])).toEqual([replacement]);
         await whenHtmlInCanvasTextureReady(atlas, replacement);
+    });
+
+    it("stops attaching when an attribute callback removes the region", async () => {
+        const h = setup();
+        const parent = new FakeNode("parent");
+        const el = element("el", parent);
+        const atlas = createHtmlInCanvasAtlas(h.engine, 32, 32);
+        (el as unknown as FakeNode).attributeChanged = (name) => {
+            if (name === "drawable") {
+                (el as unknown as FakeNode).attributeChanged = undefined;
+                removeHtmlInCanvasAtlasElement(atlas, el);
+            }
+        };
+        setHtmlInCanvasAtlasElement(atlas, el, 0, 0);
+        expect(atlas.regions).toEqual([]);
+        expect(parent.children).toEqual([el]);
+        expect(el.inert).toBe(false);
+        expect(el.hasAttribute("drawable")).toBe(false);
+        expect(h.canvas.getAttribute("content")).toBeNull();
+        disposeHtmlInCanvasTexture(atlas);
+        expect(parent.children).toEqual([el]);
+    });
+
+    it("rejects a waiter created during an attachment that then fails", async () => {
+        const h = setup();
+        const parent = new FakeNode("parent");
+        const el = element("el", parent);
+        const atlas = createHtmlInCanvasAtlas(h.engine, 32, 32);
+        let waiter: Promise<void> | undefined;
+        const failure = new Error("attach failed");
+        (el as unknown as FakeNode).attributeChanged = (name) => {
+            if (name === "drawable") {
+                (el as unknown as FakeNode).attributeChanged = undefined;
+                waiter = whenHtmlInCanvasTextureReady(atlas, el);
+                h.canvas.appendChild = () => {
+                    throw failure;
+                };
+            }
+        };
+        expect(() => setHtmlInCanvasAtlasElement(atlas, el, 0, 0)).toThrow(failure);
+        const rejected = await rejection(waiter!);
+        expect(rejected.code).toBe("upload-failed");
+        expect(rejected.cause).toBe(failure);
+        expect(atlas.regions).toEqual([]);
+        expect(parent.children).toEqual([el]);
+        expect(el.hasAttribute("drawable")).toBe(false);
+        expect(h.canvas.getAttribute("content")).toBeNull();
     });
 
     it("gives a fresh region to an element placed back into the same atlas during its removal", async () => {
