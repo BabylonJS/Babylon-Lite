@@ -509,6 +509,8 @@ await startEngine(engine);
 
 Babylon Lite supports animating material properties at runtime (e.g. changing colors, alpha, anisotropy intensity per frame). Two approaches are available:
 
+For Standard material fades, set the initial `alpha` below `1` before registering the scene so Lite builds a transparent pipeline. Changing `alpha` after registration updates the uniform but does not enable blending on an opaque pipeline.
+
 ### Manual (default — zero overhead)
 
 Mutate the property, then call `markMaterialUboDirty()`:
@@ -534,6 +536,7 @@ import { createStandardMaterial, enableMaterialTracking, onBeforeRender, type Sc
 
 async function createAnimatedMaterial(scene: SceneContext) {
     const mat = createStandardMaterial();
+    mat.alpha = 0.5;
     await enableMaterialTracking(mat);
 
     // Now mutations auto-mark the material UBO dirty — no manual call needed.

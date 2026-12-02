@@ -7,6 +7,7 @@ const SKIP_MARKER = /^\s*<!-- docs-check:skip(?:\s+.*?)?\s+-->\s*$/;
 
 export function checkLiteDocs(root: string, declarationPath: string): { snippets: number; diagnostics: string; featureMismatches: string[] } {
     const docsDir = resolve(root, "docs/lite");
+    const declarationFile = declarationPath.replaceAll("\\", "/");
     const sources = new Map<string, { docPath: string; code: string }>();
     for (const name of readdirSync(docsDir).filter((entry) => entry.endsWith(".md"))) {
         const docPath = resolve(docsDir, name);
@@ -31,7 +32,8 @@ export function checkLiteDocs(root: string, declarationPath: string): { snippets
                 continue;
             }
             // Resolve third-party dependencies as the lab does; keep each block its own module.
-            const virtualPath = resolve(root, "lab", `${name}-${start}.${language === "tsx" ? "tsx" : "ts"}`);
+            // TypeScript passes forward-slash paths to getSourceFile, including on Windows.
+            const virtualPath = resolve(root, "lab", `${name}-${start}.${language === "tsx" ? "tsx" : "ts"}`).replaceAll("\\", "/");
             sources.set(virtualPath, { docPath, code: "\n".repeat(start) + lines.slice(start, i).join("\n") });
         }
     }
@@ -47,16 +49,16 @@ export function checkLiteDocs(root: string, declarationPath: string): { snippets
         target: ts.ScriptTarget.ES2022,
         jsx: ts.JsxEmit.ReactJSX,
         types: ["node", "@webgpu/types", "webxr"],
-        paths: { "@babylonjs/lite": [declarationPath] },
+        paths: { "@babylonjs/lite": [declarationFile] },
     };
     const host = ts.createCompilerHost(options);
-    host.getCurrentDirectory = () => root;
+    host.getCurrentDirectory = () => root.replaceAll("\\", "/");
     const getSourceFile = host.getSourceFile;
     host.getSourceFile = (fileName, ...args) => {
         const source = sources.get(fileName);
         return source ? ts.createSourceFile(fileName, source.code, args[0]) : getSourceFile(fileName, ...args);
     };
-    const program = ts.createProgram([declarationPath, ...sources.keys()], options, host);
+    const program = ts.createProgram([declarationFile, ...sources.keys()], options, host);
     const diagnostics = ts
         .getPreEmitDiagnostics(program)
         .map((diagnostic) => {
@@ -71,7 +73,7 @@ export function checkLiteDocs(root: string, declarationPath: string): { snippets
         .join("\n");
 
     const checker = program.getTypeChecker();
-    const declaration = program.getSourceFile(declarationPath);
+    const declaration = program.getSourceFile(declarationFile);
     const module = declaration && checker.getSymbolAtLocation(declaration);
     if (!module) {
         throw new Error(`Could not read the public exports from ${declarationPath}`);
