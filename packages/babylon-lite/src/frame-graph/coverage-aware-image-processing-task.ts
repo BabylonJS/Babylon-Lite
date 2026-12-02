@@ -6,7 +6,7 @@ import type { SceneContext } from "../scene/scene-core.js";
 import { wgsl } from "../shader/wgsl.js";
 import type { Task } from "./task.js";
 
-/** Configuration for an image-processing present that preserves the scene clear outside rendered color coverage. */
+/** Configuration for an image-processing present that preserves the scene clear through rendered color coverage. */
 export interface CoverageAwareImageProcessingTaskConfig {
     name?: string;
     /** Single-sample color input whose alpha is zero only where no color draw contributed. */
@@ -49,8 +49,8 @@ function validateInputs(name: string, source: RenderTarget, coverageDepth: Rende
 }
 
 /**
- * Create an image-processing present that returns the display-space scene clear wherever reverse depth and source alpha remain clear.
- * This lets linear offscreen chains process opaque and color-only blended pixels without transforming the untouched background.
+ * Create an image-processing present that returns the display-space scene clear wherever reverse depth and source alpha remain clear,
+ * and composites color-only blended pixels over that clear after image processing.
  */
 export function createCoverageAwareImageProcessingTask(config: CoverageAwareImageProcessingTaskConfig, engine: EngineContext, scene: SceneContext): Task {
     let state: CoverageAwareImageProcessingState | null = null;
@@ -86,7 +86,7 @@ c=clamp(pow(max(c,vec3f(0)),vec3f(1/2.2)),vec3f(0),vec3f(1));
 let h=c*c*(3.0-2.0*c);
 if(p.c<1.0){c=mix(vec3f(0.5),c,p.c);}else{c=mix(c,h,p.c-1.0);}
 return vec4f(max(c,vec3f(0)),r.a);}
-@fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{let c=textureLoad(s,vec2i(q.xy),0);let z=textureLoad(d,vec2i(q.xy),0);if(z<=0.0&&c.a<=0.0){return p.clr;}return ip(c);}`,
+@fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{let c=textureLoad(s,vec2i(q.xy),0);let z=textureLoad(d,vec2i(q.xy),0);let a=select(clamp(c.a,0.0,1.0),1.0,z>0.0);if(a<=0.0){return p.clr;}let v=ip(c);return vec4f(mix(p.clr.rgb,v.rgb,a),a+p.clr.a*(1.0-a));}`,
             });
             const pipeline = device.createRenderPipeline({
                 layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
