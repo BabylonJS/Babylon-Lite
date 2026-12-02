@@ -28,6 +28,8 @@ class FakeNode {
     offsetWidth = 10;
     attributes = new Map<string, string>();
     ownerDocument = { createComment: () => Object.assign(new FakeNode("#comment"), { nodeType: 8 }) };
+    /** Stand-in for a custom element's `connectedCallback`. */
+    connected?: (parent: FakeNode) => void;
     constructor(readonly name: string) {}
     get nextSibling(): FakeNode | null {
         const siblings = this.parentNode?.children ?? [];
@@ -51,6 +53,7 @@ class FakeNode {
         const index = ref === null ? this.children.length : this.children.indexOf(ref);
         this.children.splice(index, 0, child);
         child.parentNode = this;
+        child.connected?.(this);
         return child;
     }
     replaceChild(child: FakeNode, old: FakeNode): void {
@@ -430,6 +433,32 @@ describe("lite-gl: HTML-in-Canvas readiness", () => {
         h.paint();
         expect(h.uploads().map((args) => args[4])).toEqual([good]);
         disposeHtmlInCanvasTexture(live);
+        expect(h.canvas.getAttribute("content")).toBeNull();
+    });
+
+    it("waits for the hand-back to finish before re-hosting an element that asks for a refresh on reconnection", async () => {
+        const h = setup();
+        const parent = new FakeNode("parent");
+        const el = element("el", parent);
+        const tex = createHtmlInCanvasTexture(h.engine, el, { captureOnce: true });
+        let asked = false;
+        (el as unknown as FakeNode).connected = (to) => {
+            if (to === parent && !asked) {
+                asked = true;
+                requestHtmlInCanvasTextureUpdate(tex);
+            }
+        };
+        h.paint();
+        await whenHtmlInCanvasTextureReady(tex);
+        expect(asked).toBe(true);
+        await Promise.resolve();
+        expect((el as unknown as FakeNode).parentNode).toBe(h.canvas);
+        expect(el.inert).toBe(true);
+
+        disposeHtmlInCanvasTexture(tex);
+        expect(parent.children).toEqual([el]);
+        expect(el.inert).toBe(false);
+        expect(el.hasAttribute("drawable")).toBe(false);
         expect(h.canvas.getAttribute("content")).toBeNull();
     });
 

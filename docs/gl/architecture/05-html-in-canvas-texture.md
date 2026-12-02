@@ -318,7 +318,9 @@ Region readiness (`whenHtmlInCanvasTextureReady` per region):
 | `isReady` and engine not lost | resolve                                  |
 | otherwise                     | pending until the next upload or failure |
 
-Readiness reports usable texels, not completion of a requested refresh. After
+There is no refresh-completion signal: the next paint is only an upload attempt
+and may leave the previous pixels. Readiness reports usable texels, not
+completion of a requested refresh. After
 `requestHtmlInCanvasTextureUpdate`, a ready region resolves at once with its
 previous pixels; a later failure of that refresh only rejects readiness calls
 made after it. To swap content atomically, place the new element in a new
@@ -345,6 +347,12 @@ creation, removed on dispose):
    re-upload immediately; live elements are force-uploaded on the next paint.
    Pending readiness resolves when that upload succeeds. HTML-in-Canvas pixels
    are never retained on the CPU.
+
+Hand-back reentrancy: while an element's DOM state is being restored (its
+placeholder swap can run custom-element callbacks such as `connectedCallback`),
+a re-hosting request for that element (a placement or
+`requestHtmlInCanvasTextureUpdate`) is deferred to a microtask, so the old
+release finishes first and the new hosting records the restored attributes.
 
 `captureOnce`: after the first successful upload the region keeps an
 `ElementImage` (closed on re-capture, removal and disposal; not kept on

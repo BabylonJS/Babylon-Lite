@@ -205,6 +205,8 @@ interface HostedElement {
 
 let hostRefs: WeakMap<HTMLCanvasElement, { count: number; content: string | null }> | null = null;
 let elementRefs: WeakMap<HTMLElement, HostedElement> | null = null;
+/** Elements whose DOM state is being restored right now. */
+let restoring: Set<HTMLElement> | null = null;
 
 /**
  * True when the engine can upload HTML-in-Canvas content: the WebGL2 context
@@ -371,8 +373,11 @@ export function removeHtmlInCanvasAtlasElement(atlas: GLHtmlInCanvasTexture, sou
  * event via `canvas.requestPaint()`, even when `autoUpdate` is false. Clears a
  * previous failure, so it also retries a rejected region; `captureOnce`
  * regions are re-hosted and re-captured. Snapshot sources re-upload immediately.
- * {@link whenHtmlInCanvasTextureReady} does not wait for this refresh; to know
- * when new pixels landed, watch the next `paint` (or `autoUpdate`) cycle.
+ * There is no signal that a requested refresh completed: the next paint is only
+ * an upload attempt and may leave the previous pixels, and
+ * {@link whenHtmlInCanvasTextureReady} does not wait for it. For an atomic swap,
+ * place the new content in a fresh region or atlas and wait for that (see the
+ * HTML-in-Canvas architecture guide).
  *
  * @param tex - The texture or atlas.
  * @param source - Restrict the update to this element or snapshot.
@@ -605,7 +610,18 @@ function requestUpload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion,
         return false;
     }
     if (!region._hosted) {
-        hostElement(host, region.source as HTMLElement);
+        const element = region.source as HTMLElement;
+        if (restoring?.has(element)) {
+            // Requested from a DOM callback (for example `connectedCallback`) while the
+            // element is being handed back: host it again once the hand-back is done.
+            queueMicrotask(() => {
+                if (!tex._disposed && tex._regions.includes(region)) {
+                    requestUploads(tex, [region], false);
+                }
+            });
+            return false;
+        }
+        hostElement(host, element);
         region._hosted = true;
     }
     region._force = true;
@@ -819,6 +835,8 @@ function hostElement(host: HTMLCanvasElement & HicCanvas, element: HTMLElement):
 }
 
 function unhostElement(host: HTMLCanvasElement, element: HTMLElement): void {
+    const active = (restoring ??= new Set());
+    active.add(element);
     try {
         const ref = elementRefs?.get(element);
         if (ref !== undefined && --ref.count === 0) {
@@ -838,6 +856,7 @@ function unhostElement(host: HTMLCanvasElement, element: HTMLElement): void {
             }
         }
     } finally {
+        active.delete(element);
         // The canvas opt-in is released even when restoring the element threw.
         releaseHost(host);
     }
