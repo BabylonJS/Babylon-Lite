@@ -5,6 +5,7 @@ import { parseEnvFile } from "../../../packages/babylon-lite/src/loader-env/env-
 import { rebuildSceneEnvironment } from "../../../packages/babylon-lite/src/loader-env/environment-recovery.js";
 import type { EnvironmentRecoverySource } from "../../../packages/babylon-lite/src/loader-env/environment-recovery.js";
 import { loadEnvironment, type EnvironmentTextures } from "../../../packages/babylon-lite/src/loader-env/load-env.js";
+import * as envHelpers from "../../../packages/babylon-lite/src/loader-env/env-helpers.js";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core.js";
 
 const hdrMocks = vi.hoisted(() => ({
@@ -162,6 +163,50 @@ describe("rebuildSceneEnvironment", () => {
         url: "/assets/studio.env",
         brdfUrl: "/assets/brdf.png",
     };
+
+    it("starts the environment fetch while the default LUT module is still loading", async () => {
+        stubNetwork();
+        let resolveLut!: (url: string) => void;
+        const lutUrl = new Promise<string>((resolve) => {
+            resolveLut = resolve;
+        });
+        const resolveUrl = vi.spyOn(envHelpers, "resolveBrdfUrl").mockReturnValueOnce(lutUrl);
+        const scene = {
+            surface: { engine: makeEngine() },
+            _disposables: [],
+            _deferredBuilders: [],
+            imageProcessing: {},
+        } as unknown as SceneContext;
+        const loading = loadEnvironment(scene, "/studio.env");
+        try {
+            expect(fetch).toHaveBeenCalledWith("/studio.env");
+        } finally {
+            resolveLut("/brdf.png");
+            try {
+                await loading;
+            } finally {
+                resolveUrl.mockRestore();
+            }
+        }
+    });
+
+    it("reports an environment failure without waiting for the LUT module and observes a later LUT rejection", async () => {
+        const envError = new Error("Environment download failed");
+        let rejectLut!: (error: Error) => void;
+        const lutUrl = new Promise<string>((_resolve, reject) => {
+            rejectLut = reject;
+        });
+        const resolveUrl = vi.spyOn(envHelpers, "resolveBrdfUrl").mockReturnValueOnce(lutUrl);
+        vi.stubGlobal("fetch", vi.fn().mockRejectedValue(envError));
+        const scene = { surface: { engine: makeEngine() } } as unknown as SceneContext;
+
+        try {
+            await expect(loadEnvironment(scene, "/studio.env")).rejects.toBe(envError);
+        } finally {
+            rejectLut(new Error("LUT module download failed"));
+            resolveUrl.mockRestore();
+        }
+    });
 
     it.each([undefined, "/custom-brdf.png"])("captures the resolved LUT source and reuses it on recovery (%s)", async (brdfUrl) => {
         stubNetwork();

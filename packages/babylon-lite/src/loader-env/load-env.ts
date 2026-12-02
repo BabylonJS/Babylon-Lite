@@ -52,13 +52,10 @@ export async function loadEnvironment(
     } = {}
 ): Promise<EnvironmentTextures> {
     const engine = scene.surface.engine;
-    const brdfUrl = await resolveBrdfUrl(options.brdfUrl);
 
-    // Fetch .env and BRDF PNG in parallel
     const envPromise = fetch(url).then((r) => r.arrayBuffer());
-    const brdfPromise = loadBrdfImage(brdfUrl);
-
-    const envBuffer = await envPromise;
+    const brdfUrlPromise = resolveBrdfUrl(options.brdfUrl);
+    const [envBuffer, brdfUrl, brdfImage] = await Promise.all([envPromise, brdfUrlPromise, brdfUrlPromise.then(loadBrdfImage)]);
     const { faceBlobs, irradianceSH, width, mipCount } = parseEnvFile(envBuffer);
 
     // Decode all face images in parallel (raw RGBD bytes — no color space conversion)
@@ -70,7 +67,6 @@ export async function loadEnvironment(
         img.close();
     }
 
-    const brdfImage = await brdfPromise;
     const brdfLut = rgbd.decodeBrdfPng(engine, brdfImage);
     brdfImage.close();
 

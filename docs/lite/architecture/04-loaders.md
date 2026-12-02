@@ -187,6 +187,12 @@ copy or a dependency on a remote CDN. The module-granular build keeps the payloa
 behind the dynamic import; the intentionally single-file browser build inlines it.
 No new public export or module-level GPU allocation is required.
 
+The `.env` fetch starts before awaiting LUT URL resolution, so a cold lazy-module
+download does not delay the environment request. The PNG fetch starts as soon as
+its URL resolves. A single `Promise.all` observes the environment response, resolved
+URL, and decoded LUT image, so either download can fail without leaving a sibling
+rejection unobserved.
+
 `loadBrdfImage(url?: string)` resolves that URL, fetches it, and preserves raw RGBD
 channels with `premultiplyAlpha: "none"` and `colorSpaceConversion: "none"`.
 Explicit-URL failures remain errors; they never fall back to the default.
