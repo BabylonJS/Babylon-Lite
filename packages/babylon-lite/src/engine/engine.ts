@@ -296,7 +296,7 @@ interface DeviceLostRecoveryCapture {
         gpuIndices: Uint16Array | Uint32Array,
         indexFormat: GPUIndexFormat
     ): void;
-    e(scene: SceneContext, url: string, brdfUrl: string): void;
+    e(scene: SceneContext, url: string, brdfUrl: string | undefined): void;
     h(scene: SceneContext, url: string, faceSize: number): void;
 }
 

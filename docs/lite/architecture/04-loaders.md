@@ -179,32 +179,38 @@ export async function loadEnvironment(
 ### Shared BRDF default (`env-helpers.ts`)
 
 `.env`, DDS, and procedural-sky environment loaders use the checked-in
-`packages/babylon-lite/assets/brdf-lut.png` when `brdfUrl` is omitted. The shared
-`resolveBrdfUrl(url?: string): Promise<string>` returns an explicit URL unchanged;
-otherwise it dynamically imports the PNG with Vite's `?inline` asset query.
-This emits a self-contained data URL in the package, not a path applications must
-copy or a dependency on a remote CDN. The module-granular build keeps the payload
-behind the dynamic import; the intentionally single-file browser build inlines it.
-No new public export or module-level GPU allocation is required.
+`packages/babylon-lite/assets/brdf-lut.png` when `brdfUrl` is omitted.
+`loadDefaultBrdfBlob(): Promise<Blob>` dynamically imports the PNG with Vite's
+`?inline` asset query and decodes the base64 payload locally into an `image/png` Blob.
+This emits self-contained bytes in the package, not a path applications must copy or
+a dependency on a remote CDN. The default is never passed to `fetch`, so a
+`connect-src 'self'` Content Security Policy cannot block it. The module-granular build
+keeps the payload behind the dynamic import; the intentionally single-file browser
+build inlines it. No module-level GPU allocation is required.
 
-The `.env` fetch starts before awaiting LUT URL resolution, so a cold lazy-module
-download does not delay the environment request. The PNG fetch starts as soon as
-its URL resolves. A single `Promise.all` observes the environment response, resolved
-URL, and decoded LUT image, so either download can fail without leaving a sibling
-rejection unobserved.
+`loadBrdfImage(url?: string)` decodes the bundled Blob when `url` is `undefined`;
+otherwise it fetches the override. Both paths preserve raw RGBD channels with
+`premultiplyAlpha: "none"` and `colorSpaceConversion: "none"`. Explicit-URL failures,
+including an empty string, remain errors; they never fall back to the default.
 
-`loadBrdfImage(url?: string)` resolves that URL, fetches it, and preserves raw RGBD
-channels with `premultiplyAlpha: "none"` and `colorSpaceConversion: "none"`.
-Explicit-URL failures remain errors; they never fall back to the default.
+Each loader prepares its inputs independently and joins them just before GPU upload
+with `joinOwned(a, b, releaseA, releaseB)`. The `.env` branch fetches, parses, and
+decodes its faces; the DDS branch fetches, parses, and computes SH; the LUT branch
+loads its bitmap. `joinOwned` rejects as soon as either branch fails, keeps the other
+branch's rejection observed, and closes bitmaps a successful branch produces after a
+failure. The DDS loader allocates its cube only after both inputs are ready, so a LUT
+failure leaves no partial GPU texture.
+
 Callers retain bitmap ownership and close it after upload. GPU texture acquisition,
 disposal, and device ownership are unchanged; there is no shared GPU cache.
-The `.env` loader captures the resolved URL through the existing optional recovery
-seam, so device recovery uses the same source without knowing default-selection policy.
+The `.env` loader captures the caller's `brdfUrl` (or `undefined`) through the existing
+optional recovery seam, so device recovery repeats the same default or override choice.
 DDS options, like `.env` options, may be omitted. Procedural sky still requires its
 atmospheric parameters but not a BRDF URL. HDR generation is unchanged.
 
 Regression coverage verifies byte-identical default PNG delivery, custom URLs,
-decode options and errors, omitted public options, recovery source capture, emitted
+decode options and errors, fetch-free default decoding, delayed and failed LUT joins,
+omitted public options, recovery source capture, emitted
 package behavior, and exclusion of the payload from unrelated consumer bundles.
 
 ### `procedural-sky-environment.ts`
@@ -665,7 +671,7 @@ uploadCubemapRGBD(device, images, width, mipCount)
   ↓
 GPUTexture (rgba16float cubemap)
   ↓
-resolveBrdfUrl(options.brdfUrl) + fetch + decodeBrdfPng(device, png) → 256×256 rgba16float BRDF LUT (GPU compute)
+loadBrdfImage(options.brdfUrl) (bundled Blob or override fetch) + decodeBrdfPng(device, png) → 256×256 rgba16float BRDF LUT (GPU compute)
   ↓
 polynomialToPreScaledHarmonics(irradianceSH) → pre-scaled SH for shader
   ↓

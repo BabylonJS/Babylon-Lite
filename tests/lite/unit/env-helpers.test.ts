@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { loadBrdfImage, resolveBrdfUrl } from "../../../packages/babylon-lite/src/loader-env/env-helpers";
+import { joinOwned, loadBrdfImage } from "../../../packages/babylon-lite/src/loader-env/env-helpers";
 
 describe("loadBrdfImage", () => {
     afterEach(() => {
@@ -13,8 +13,12 @@ describe("loadBrdfImage", () => {
         const image = { close: vi.fn() } as unknown as ImageBitmap;
         const decode = vi.fn(async (_blob: Blob, _options: ImageBitmapOptions) => image);
         vi.stubGlobal("createImageBitmap", decode);
+        // A `connect-src 'self'` CSP blocks `fetch(data:...)`, so the default must never be fetched.
+        const fetchMock = vi.fn();
+        vi.stubGlobal("fetch", fetchMock);
 
         await expect(loadBrdfImage()).resolves.toBe(image);
+        expect(fetchMock).not.toHaveBeenCalled();
 
         const [blob, options] = decode.mock.calls[0]!;
         expect(blob.type).toBe("image/png");
@@ -23,9 +27,12 @@ describe("loadBrdfImage", () => {
         expect(image.close).not.toHaveBeenCalled();
     });
 
-    it("preserves explicit URLs, including an invalid empty override", async () => {
-        await expect(resolveBrdfUrl("/custom-lut.png")).resolves.toBe("/custom-lut.png");
-        await expect(resolveBrdfUrl("")).resolves.toBe("");
+    it("fetches an explicit empty override instead of substituting the bundled default", async () => {
+        const fetchMock = vi.fn(async () => new Response("not found", { status: 404 }));
+        vi.stubGlobal("fetch", fetchMock);
+
+        await expect(loadBrdfImage("")).rejects.toThrow(/BRDF LUT '' is not an image \(404/);
+        expect(fetchMock).toHaveBeenCalledWith("");
     });
 
     it("reports a clear error when an SPA fallback returns HTML for the BRDF LUT", async () => {
@@ -84,5 +91,23 @@ describe("loadBrdfImage", () => {
 
         await expect(loadBrdfImage("/brdf-lut.png")).rejects.toThrow(/BRDF LUT '\/brdf-lut\.png' is not an image \(404 image\/png/);
         expect(createImageBitmapMock).not.toHaveBeenCalled();
+    });
+});
+
+describe("joinOwned", () => {
+    it("rejects with the first failure and releases a sibling that succeeds later", async () => {
+        const failure = new Error("first");
+        let resolveLater!: (value: string) => void;
+        const later = new Promise<string>((resolve) => {
+            resolveLater = resolve;
+        });
+        const release = vi.fn();
+
+        await expect(joinOwned(Promise.reject(failure), later, vi.fn(), release)).rejects.toBe(failure);
+        expect(release).not.toHaveBeenCalled();
+        resolveLater("bitmap");
+        await later;
+        await Promise.resolve();
+        expect(release).toHaveBeenCalledWith("bitmap");
     });
 });

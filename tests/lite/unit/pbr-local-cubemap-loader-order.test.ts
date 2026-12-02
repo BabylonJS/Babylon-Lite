@@ -47,7 +47,8 @@ vi.mock("../../../packages/babylon-lite/src/scene/scene-ubo-extras.js", () => ({
     registerEnvSceneUniforms: mocks.registerEnvSceneUniforms,
 }));
 
-vi.mock("../../../packages/babylon-lite/src/loader-env/env-helpers.js", () => ({
+vi.mock("../../../packages/babylon-lite/src/loader-env/env-helpers.js", async (importOriginal) => ({
+    joinOwned: (await importOriginal<typeof import("../../../packages/babylon-lite/src/loader-env/env-helpers.js")>()).joinOwned,
     loadBrdfImage: mocks.loadBrdfImage,
     assembleEnvironmentTextures: mocks.assembleEnvironmentTextures,
 }));
@@ -134,6 +135,38 @@ describe("PBR local cubemap loader ordering", () => {
         await loadDdsEnvironment(scene, "/default.dds");
         expect(mocks.loadBrdfImage).toHaveBeenCalledWith(undefined);
         expect(scene._envTextures).toBeDefined();
+    });
+
+    it("rejects a LUT failure while the DDS is pending without unhandled rejections or GPU allocation", async () => {
+        const { loadDdsEnvironment } = await import("../../../packages/babylon-lite/src/loader-env/load-dds-env.js");
+        let resolveDds!: (response: unknown) => void;
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(
+                () =>
+                    new Promise((resolve) => {
+                        resolveDds = resolve;
+                    })
+            ) as unknown as typeof fetch
+        );
+        const lutError = new Error("LUT chunk failed");
+        mocks.loadBrdfImage.mockImplementationOnce(async () => {
+            throw lutError;
+        });
+        const unhandled = vi.fn();
+        process.on("unhandledRejection", unhandled);
+        const descriptors: GPUTextureDescriptor[] = [];
+        const scene = makeScene(makeEngine(descriptors));
+        try {
+            await expect(loadDdsEnvironment(scene, "/pending.dds")).rejects.toBe(lutError);
+            resolveDds({ ok: true, status: 200, arrayBuffer: async () => makeDdsBuffer() });
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(unhandled).not.toHaveBeenCalled();
+            expect(descriptors).toHaveLength(0);
+            expect(scene._envTextures).toBeUndefined();
+        } finally {
+            process.off("unhandledRejection", unhandled);
+        }
     });
 
     it("adds COPY_SRC only to DDS and HDR environments loaded after enablement", async () => {

@@ -164,75 +164,104 @@ describe("rebuildSceneEnvironment", () => {
         brdfUrl: "/assets/brdf.png",
     };
 
-    it("starts the environment fetch while the default LUT module is still loading", async () => {
-        stubNetwork();
-        let resolveLut!: (url: string) => void;
-        const lutUrl = new Promise<string>((resolve) => {
-            resolveLut = resolve;
-        });
-        const resolveUrl = vi.spyOn(envHelpers, "resolveBrdfUrl").mockReturnValueOnce(lutUrl);
-        const scene = {
-            surface: { engine: makeEngine() },
-            _disposables: [],
-            _deferredBuilders: [],
-            imageProcessing: {},
-        } as unknown as SceneContext;
-        const loading = loadEnvironment(scene, "/studio.env");
-        try {
-            expect(fetch).toHaveBeenCalledWith("/studio.env");
-        } finally {
-            resolveLut("/brdf.png");
-            try {
-                await loading;
-            } finally {
-                resolveUrl.mockRestore();
-            }
-        }
-    });
-
-    it("reports an environment failure without waiting for the LUT module and observes a later LUT rejection", async () => {
-        const envError = new Error("Environment download failed");
-        let rejectLut!: (error: Error) => void;
-        const lutUrl = new Promise<string>((_resolve, reject) => {
-            rejectLut = reject;
-        });
-        const resolveUrl = vi.spyOn(envHelpers, "resolveBrdfUrl").mockReturnValueOnce(lutUrl);
-        vi.stubGlobal("fetch", vi.fn().mockRejectedValue(envError));
-        const scene = { surface: { engine: makeEngine() } } as unknown as SceneContext;
-
-        try {
-            await expect(loadEnvironment(scene, "/studio.env")).rejects.toBe(envError);
-        } finally {
-            rejectLut(new Error("LUT module download failed"));
-            resolveUrl.mockRestore();
-        }
-    });
-
-    it.each([undefined, "/custom-brdf.png"])("captures the resolved LUT source and reuses it on recovery (%s)", async (brdfUrl) => {
-        stubNetwork();
-        const engine = makeEngine();
-        const capture = vi.fn((_scene: SceneContext, url: string, resolvedBrdfUrl: string) => {
-            scene._envRecoverySource = { kind: "env", url, brdfUrl: resolvedBrdfUrl };
-        });
-        engine._dlr = { e: capture } as unknown as NonNullable<EngineContext["_dlr"]>;
-        const scene = {
+    function makeLoadScene(engine = makeEngine()): SceneContext {
+        return {
             surface: { engine },
             _disposables: [],
             _deferredBuilders: [],
             imageProcessing: {},
         } as unknown as SceneContext;
+    }
 
-        const textures = await loadEnvironment(scene, "/studio.env", brdfUrl === undefined ? undefined : { brdfUrl });
-        const resolvedBrdfUrl = capture.mock.calls[0]![2];
-        if (brdfUrl === undefined) {
-            expect(resolvedBrdfUrl).toMatch(/^data:image\/png;base64,/);
-        } else {
-            expect(resolvedBrdfUrl).toBe(brdfUrl);
+    function deferLut(): { promise: Promise<ImageBitmap>; resolve: (image: ImageBitmap) => void; reject: (error: Error) => void } {
+        let resolve!: (image: ImageBitmap) => void;
+        let reject!: (error: Error) => void;
+        const promise = new Promise<ImageBitmap>((res, rej) => {
+            resolve = res;
+            reject = rej;
+        });
+        return { promise, resolve, reject };
+    }
+
+    it("parses the environment and decodes its faces while the LUT is still loading", async () => {
+        stubNetwork();
+        const lut = deferLut();
+        const loadLut = vi.spyOn(envHelpers, "loadBrdfImage").mockReturnValueOnce(lut.promise);
+        try {
+            const loading = loadEnvironment(makeLoadScene(), "/studio.env");
+            await vi.waitFor(() => expect(createImageBitmap).toHaveBeenCalledTimes(6));
+            lut.resolve({ close: vi.fn() } as unknown as ImageBitmap);
+            await loading;
+        } finally {
+            loadLut.mockRestore();
         }
-        await rebuildSceneEnvironment(engine, scene);
-        expect(scene._envTextures).toBe(textures);
-        expect(fetch).toHaveBeenNthCalledWith(2, resolvedBrdfUrl);
-        expect(fetch).toHaveBeenNthCalledWith(4, resolvedBrdfUrl);
+    });
+
+    it("reports an environment parse failure while the LUT is pending and closes the LUT when it arrives", async () => {
+        const badEnv = buildEnvFile({ magic: [0, 0, 0, 0, 0, 0, 0, 0] });
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => new Response(badEnv))
+        );
+        const lut = deferLut();
+        const loadLut = vi.spyOn(envHelpers, "loadBrdfImage").mockReturnValueOnce(lut.promise);
+        try {
+            await expect(loadEnvironment(makeLoadScene(), "/studio.env")).rejects.toThrow(/bad magic/);
+            const image = { close: vi.fn() } as unknown as ImageBitmap;
+            lut.resolve(image);
+            await vi.waitFor(() => expect(image.close).toHaveBeenCalledOnce());
+        } finally {
+            loadLut.mockRestore();
+        }
+    });
+
+    it("closes decoded faces when the LUT fails, and observes a LUT rejection after an environment failure", async () => {
+        stubNetwork();
+        const lutError = new Error("LUT module download failed");
+        const loadLut = vi.spyOn(envHelpers, "loadBrdfImage").mockRejectedValueOnce(lutError);
+        try {
+            await expect(loadEnvironment(makeLoadScene(), "/studio.env")).rejects.toBe(lutError);
+            const faces = await Promise.all(vi.mocked(createImageBitmap).mock.results.map((result) => result.value as Promise<ImageBitmap>));
+            expect(faces).toHaveLength(6);
+            await vi.waitFor(() => {
+                for (const face of faces) {
+                    expect(face.close).toHaveBeenCalledOnce();
+                }
+            });
+
+            const envError = new Error("Environment download failed");
+            vi.stubGlobal("fetch", vi.fn().mockRejectedValue(envError));
+            const lut = deferLut();
+            loadLut.mockReturnValueOnce(lut.promise);
+            await expect(loadEnvironment(makeLoadScene(), "/studio.env")).rejects.toBe(envError);
+            lut.reject(new Error("LUT module download failed later"));
+        } finally {
+            loadLut.mockRestore();
+        }
+    });
+
+    it.each([undefined, "/custom-brdf.png"])("captures the LUT override and reuses it on recovery (%s)", async (brdfUrl) => {
+        stubNetwork();
+        const engine = makeEngine();
+        const capture = vi.fn((_scene: SceneContext, url: string, capturedBrdfUrl: string | undefined) => {
+            scene._envRecoverySource = { kind: "env", url, brdfUrl: capturedBrdfUrl };
+        });
+        engine._dlr = { e: capture } as unknown as NonNullable<EngineContext["_dlr"]>;
+        const scene = makeLoadScene(engine);
+        const loadLut = vi.spyOn(envHelpers, "loadBrdfImage");
+        try {
+            const textures = await loadEnvironment(scene, "/studio.env", brdfUrl === undefined ? undefined : { brdfUrl });
+            expect(capture.mock.calls[0]![2]).toBe(brdfUrl);
+            await rebuildSceneEnvironment(engine, scene);
+            expect(scene._envTextures).toBe(textures);
+            expect(loadLut.mock.calls).toEqual([[brdfUrl], [brdfUrl]]);
+            // The bundled default is decoded locally; only an override is fetched.
+            const fetched = vi.mocked(fetch).mock.calls.map(([url]) => url);
+            expect(fetched.filter((url) => url === "/studio.env")).toHaveLength(2);
+            expect(fetched.filter((url) => url !== "/studio.env")).toEqual(brdfUrl === undefined ? [] : [brdfUrl, brdfUrl]);
+        } finally {
+            loadLut.mockRestore();
+        }
     });
 
     it("is a no-op for a scene that never loaded an environment", async () => {

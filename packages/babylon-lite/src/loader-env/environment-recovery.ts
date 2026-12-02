@@ -7,7 +7,7 @@ import { assembleEnvironmentTextures, loadBrdfImage } from "./env-helpers.js";
 import { parseEnvFile } from "./env-parse.js";
 
 /** @internal Loader metadata captured by `_dlr` only while Scene recovery capture is enabled. */
-export type EnvironmentRecoverySource = { kind: "env"; url: string; brdfUrl: string } | { kind: "hdr"; url: string; faceSize: number };
+export type EnvironmentRecoverySource = { kind: "env"; url: string; brdfUrl?: string } | { kind: "hdr"; url: string; faceSize: number };
 
 /** @internal Rebuild scene environment resources while preserving the EnvironmentTextures identity. */
 export async function rebuildSceneEnvironment(engine: EngineContext, scene: SceneContext): Promise<void> {

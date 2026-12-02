@@ -2,6 +2,7 @@ import { spawnSync } from "child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { createRequire } from "module";
 import { resolve } from "path";
+import { pathToFileURL } from "url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { build as buildVite } from "vite";
 
@@ -90,14 +91,18 @@ await loadProceduralSkyEnvironment(scene, {});
         const png = readFileSync(resolve(PACKAGE_DIR, "assets/brdf-lut.png")).toString("base64");
         const dataUrl = `data:image/png;base64,${png}`;
         expect(readFileSync(resolve(BUILD_DIR, "dist/index.js"), "utf8")).toContain(dataUrl);
-        const helperPath = resolve(BUILD_DIR, "lib/loader-env/env-helpers.js");
+        const helperUrl = pathToFileURL(resolve(BUILD_DIR, "lib/loader-env/env-helpers.js")).href;
         const resolved = spawnSync(
             NODE,
-            ["--input-type=module", "-e", `import { resolveBrdfUrl } from ${JSON.stringify(helperPath)}; process.stdout.write(await resolveBrdfUrl());`],
+            [
+                "--input-type=module",
+                "-e",
+                `import { loadDefaultBrdfBlob } from ${JSON.stringify(helperUrl)}; const blob = await loadDefaultBrdfBlob(); process.stdout.write(blob.type + "," + Buffer.from(await blob.arrayBuffer()).toString("base64"));`,
+            ],
             { encoding: "utf8" }
         );
         expect(resolved.status, resolved.stderr).toBe(0);
-        expect(resolved.stdout).toBe(dataUrl);
+        expect(resolved.stdout).toBe(`image/png,${png}`);
 
         const probePath = resolve(BUILD_DIR, "brdf-bundle.probe.js");
         try {
