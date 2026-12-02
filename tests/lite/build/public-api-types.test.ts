@@ -1,5 +1,6 @@
 import { spawnSync } from "child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { createRequire } from "module";
 import { resolve } from "path";
 import { beforeAll, describe, expect, it } from "vitest";
 
@@ -2119,11 +2120,14 @@ void complete;
 
     it("ships both bundled MIT license texts", () => {
         const notice = readFileSync(resolve(BUILD_DIR, "NOTICE.txt"), "utf8");
-        const { dependencies } = JSON.parse(readFileSync(SOURCE_PACKAGE_JSON_PATH, "utf8")) as {
-            dependencies: Record<string, string>;
-        };
-        for (const name of ["navcat", "mathcat"]) {
-            const version = dependencies[name];
+        const navcatPackagePath = realpathSync(resolve(PACKAGE_DIR, "node_modules/navcat/package.json"));
+        const navcatRequire = createRequire(navcatPackagePath);
+        const navcat = JSON.parse(readFileSync(navcatPackagePath, "utf8")) as { version: string };
+        const mathcat = JSON.parse(readFileSync(navcatRequire.resolve("mathcat/package.json"), "utf8")) as { version: string };
+        for (const [name, { version }] of [
+            ["navcat", navcat],
+            ["mathcat", mathcat],
+        ] as const) {
             const start = notice.indexOf(`${name} ${version}`);
             expect(start).toBeGreaterThanOrEqual(0);
             expect(notice.slice(start)).toContain("Copyright © 2025 Isaac Mason");
