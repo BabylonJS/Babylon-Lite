@@ -386,10 +386,11 @@ and before `registerScene()` — when you mirror a Standard-material mesh, a pro
 change a mesh's mirroring after load.
 
 ```typescript
-import { addToScene, createBox, enableMirroredMeshes, registerScene, type EngineContext, type SceneContext } from "@babylonjs/lite";
+import { addToScene, createBox, createStandardMaterial, enableMirroredMeshes, registerScene, type EngineContext, type SceneContext } from "@babylonjs/lite";
 
 async function addMirroredBox(engine: EngineContext, scene: SceneContext) {
     const box = createBox(engine, 2);
+    box.material = createStandardMaterial();
     box.scaling.set(-1, 1, 1); // mirrored — winding is reversed for you
     addToScene(scene, box);
 

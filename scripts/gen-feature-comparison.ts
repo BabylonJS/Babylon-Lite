@@ -70,6 +70,22 @@ function escapeCell(text: string): string {
     return text.replace(/\|/g, "\\|");
 }
 
+function parseLiteExports(attrs: string, feature: string): string[] {
+    const attributes = attrs.matchAll(/(?:^|\s)([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|[^\s"'=<>`]+))?/g);
+    let names: string[] | undefined;
+    for (const [, name, doubleQuoted, singleQuoted] of attributes) {
+        if (name?.toLowerCase() !== "data-lite-exports") {
+            continue;
+        }
+        const value = (doubleQuoted ?? singleQuoted)?.trim();
+        if (names || !value || !/^[\w$]+(?:\s+[\w$]+)*$/.test(value)) {
+            throw new Error(`Invalid data-lite-exports on feature "${feature}": expected one quoted list of export names.`);
+        }
+        names = value.split(/\s+/);
+    }
+    return names ?? [];
+}
+
 export function parseFeatureComparison(html: string): Category[] {
     const tbodyMatch = html.match(/<tbody>([\s\S]*?)<\/tbody>/i);
     if (!tbodyMatch) {
@@ -107,7 +123,7 @@ export function parseFeatureComparison(html: string): Category[] {
             bjs: cells[2] ?? "",
             notes: cells[3] ?? "",
             highlight: /\bfeat-highlight\b/.test(attrs),
-            liteExports: attrs.match(/\bdata-lite-exports="([^"]*)"/)?.[1]?.trim().split(/\s+/).filter(Boolean) ?? [],
+            liteExports: parseLiteExports(attrs, cells[0] ?? ""),
         });
     }
 

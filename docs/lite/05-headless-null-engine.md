@@ -85,7 +85,13 @@ runHeadlessSteps(engine, scene, 180); // 180 steps at the default 1000/60 ms
 
 ## Real physics — Havok, headless
 
-The null engine's primary use case is physics. Havok runs entirely on the CPU in Lite (it's stepped from `onBeforeRender`), so it works on a null engine. This Node.js example reads Havok's WASM from disk instead of fetching it. A 1 kg box falls onto a static ground and comes to rest:
+The null engine's primary use case is physics. Havok runs entirely on the CPU in Lite (it's stepped from `onBeforeRender`), so it works on a null engine. Install the Havok package alongside `@babylonjs/lite` before running this example:
+
+```bash
+npm install @babylonjs/havok
+```
+
+This Node.js example reads Havok's WASM from disk instead of fetching it. A 1 kg box falls onto a static ground and comes to rest:
 
 ```ts
 import {
