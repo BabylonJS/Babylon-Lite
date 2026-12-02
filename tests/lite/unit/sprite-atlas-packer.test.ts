@@ -135,7 +135,7 @@ describe("createSpriteAtlasFromFrames — sub-rect sources", () => {
         if (source?.kind !== "pixels") {
             throw new Error("expected retained pixel source");
         }
-        expect(Array.from(source.data)).toEqual([255, 0, 0, 255, 0, 0, 255, 255]);
+        expect(Array.from(source.data ?? [])).toEqual([255, 0, 0, 255, 0, 0, 255, 255]);
 
         const withoutCapture = makeMockEngine();
         const uncaptured = createSpriteAtlasFromFrames(withoutCapture.engine, [red], { paddingPx: 0 });
@@ -183,6 +183,10 @@ describe("createSpriteAtlasFromFrames — sub-rect sources", () => {
         expect(atlas._packState).toBeDefined();
         expect(atlas._packState!.penX).toBe(0);
         expect(atlas._packState!.penY).toBe(0);
+        // WebGPU zero-initializes the texture, so an empty atlas uploads nothing.
+        expect(probe.createdTextures).toHaveLength(1);
+        expect(probe.writeFullCalls).toHaveLength(0);
+        expect(probe.writeTextureCalls).toHaveLength(0);
     });
 
     it("rejects empty sources without capacityPx", () => {

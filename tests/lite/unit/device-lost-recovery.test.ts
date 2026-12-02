@@ -17,6 +17,7 @@ import type { Texture2D, Texture2DOptions } from "../../../packages/babylon-lite
 import { cloneTexture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
 import { rebuildTexture2D } from "../../../packages/babylon-lite/src/texture/texture-recovery.js";
 import { createTexture2DFromPixels } from "../../../packages/babylon-lite/src/texture/pixels-texture.js";
+import { appendSpriteAtlasFrames, createSpriteAtlasFromFrames } from "../../../packages/babylon-lite/src/sprite/shared/sprite-atlas-packer.js";
 import { updateTextureRegion } from "../../../packages/babylon-lite/src/texture/texture-region.js";
 import { createStorageBuffer, type StorageBuffer } from "../../../packages/babylon-lite/src/resource/storage-buffer.js";
 import { buildGroundRenderable } from "../../../packages/babylon-lite/src/material/pbr/background-ground.js";
@@ -688,6 +689,45 @@ describe("device-lost recovery unreferenced texture rebuild", () => {
             vi.unstubAllGlobals();
             recovery.disable();
             releaseTexture(atlas);
+        }
+    });
+
+    it("keeps an empty atlas page upload- and copy-free until its first append, then restores the appended frame", async () => {
+        // A 2048² empty glyph page used to allocate, upload and mirror 16 MB of zeros at startup.
+        // WebGPU zero-initializes textures, so the page skips all three, and its recovery mirror is
+        // only allocated when a frame is appended.
+        const engine = trackingEngine();
+        const recovery = enableDeviceLostSpriteRecovery(engine);
+        const atlas = createSpriteAtlasFromFrames(engine, [], { capacityPx: [2, 2], paddingPx: 0 });
+        const recover = async (): Promise<GPUDevice> => {
+            const replacement = device();
+            vi.stubGlobal("navigator", { gpu: { requestAdapter: vi.fn(async () => ({ features: new Set<GPUFeatureName>(), requestDevice: vi.fn(async () => replacement) })) } });
+            await runDeviceLostRecovery(engine, engine._deviceLostRecovery!, [{ _kind: "sprite-renderer", _recover: vi.fn() }]);
+            return replacement;
+        };
+
+        try {
+            expect(engine._device.queue.writeTexture).not.toHaveBeenCalled();
+            expect(atlas.texture._recoverySource).toMatchObject({ kind: "pixels", data: null });
+
+            const emptyReplacement = await recover();
+            expect(emptyReplacement.createTexture).toHaveBeenCalledTimes(1);
+            expect(emptyReplacement.queue.writeTexture).not.toHaveBeenCalled();
+
+            appendSpriteAtlasFrames(engine, atlas, [{ pixels: new Uint8Array([9, 9, 9, 9]), width: 1, height: 1 }]);
+            const expected = new Uint8Array(16);
+            expected.set([9, 9, 9, 9]);
+            expect(atlas.texture._recoverySource).toMatchObject({ kind: "pixels", data: expected });
+
+            const lost = atlas.texture.texture;
+            const replacement = await recover();
+            expect(atlas.texture.texture).not.toBe(lost);
+            expect(replacement.queue.writeTexture).toHaveBeenCalledTimes(1);
+            expect(vi.mocked(replacement.queue.writeTexture).mock.calls[0]![1]).toEqual(expected);
+        } finally {
+            vi.unstubAllGlobals();
+            recovery.disable();
+            releaseTexture(atlas.texture);
         }
     });
 
