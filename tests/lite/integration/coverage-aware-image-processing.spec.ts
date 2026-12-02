@@ -29,7 +29,7 @@ test.beforeEach(async ({ page }) => {
     );
 });
 
-test("SSR present matches the disabled clear and composites color-only blended pixels over it", async ({ page }) => {
+test("SSR present preserves depth-covered alpha and composites accumulated source-over coverage once", async ({ page }) => {
     await page.goto(`http://localhost:${process.env.LAB_TEST_PORT ?? 5179}/`);
     await page.addScriptTag({ content: script });
     const pixels = await page.evaluate(async () => {
@@ -39,74 +39,84 @@ test("SSR present matches the disabled clear and composites color-only blended p
             throw new Error("WebGPU adapter unavailable for coverage-aware SSR present validation.");
         }
         const device = await adapter.requestDevice();
-        const width = 3;
-        const color = device.createTexture({
-            size: [width, 1],
-            format: "rgba8unorm",
-            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-        });
-        const depth = device.createTexture({
-            size: [width, 1],
-            format: "depth32float",
-            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-        });
-        const output = device.createTexture({
-            size: [width, 1],
-            format: "rgba8unorm",
-            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
-        });
-        device.queue.writeTexture({ texture: color }, new Uint8Array([0, 0, 0, 0, 64, 10, 3, 128, 3, 10, 64, 255]), { bytesPerRow: width * 4 }, [width, 1]);
-        device.queue.writeTexture({ texture: depth }, new Float32Array([0, 0, 0.5]), { bytesPerRow: width * 4 }, [width, 1]);
-
-        const source = {
-            _descriptor: { format: "rgba8unorm", samples: 1 },
-            _colorTexture: color,
-            _colorView: color.createView(),
-            _width: width,
-            _height: 1,
-        } as unknown as RenderTarget;
-        const coverageDepth = {
-            _descriptor: { dFormat: "depth32float", samples: 1 },
-            _depthTexture: depth,
-            _depthView: depth.createView(),
-            _width: width,
-            _height: 1,
-        } as unknown as RenderTarget;
-        const scRT = {
-            _descriptor: { format: "rgba8unorm", samples: 1 },
-            _colorTexture: output,
-            _colorView: output.createView(),
-            _width: width,
-            _height: 1,
-        } as unknown as RenderTarget;
-        const engine = { _device: device, format: "rgba8unorm", scRT } as unknown as EngineContext;
         const scene = {
             clearColor: { r: 0, g: 0.9, b: 1, a: 1 },
             imageProcessing: { exposure: 1, contrast: 1, toneMappingEnabled: false },
         } as unknown as SceneContext;
-        const task = api.createCoverageAwareImageProcessingTask({ source, coverageDepth }, engine, scene);
-        task.record();
-        const encoder = device.createCommandEncoder();
-        engine._currentEncoder = encoder;
-        task.execute!();
-        const readback = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-        encoder.copyTextureToBuffer({ texture: output }, { buffer: readback, bytesPerRow: 256 }, [width, 1]);
-        device.queue.submit([encoder.finish()]);
-        await readback.mapAsync(GPUMapMode.READ);
-        const result = Array.from(new Uint8Array(readback.getMappedRange()).slice(0, width * 4));
-        readback.unmap();
-        readback.destroy();
-        task.dispose();
-        color.destroy();
-        depth.destroy();
-        output.destroy();
+        const render = async (colorBytes: number[], depthClear: number): Promise<number[]> => {
+            const width = colorBytes.length / 4;
+            const color = device.createTexture({
+                size: [width, 1],
+                format: "rgba8unorm",
+                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+            });
+            const depth = device.createTexture({
+                size: [width, 1],
+                format: "depth32float",
+                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+            });
+            const output = device.createTexture({
+                size: [width, 1],
+                format: "rgba8unorm",
+                usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+            });
+            device.queue.writeTexture({ texture: color }, new Uint8Array(colorBytes), { bytesPerRow: width * 4 }, [width, 1]);
+            const source = {
+                _descriptor: { format: "rgba8unorm", samples: 1 },
+                _colorTexture: color,
+                _colorView: color.createView(),
+                _width: width,
+                _height: 1,
+            } as unknown as RenderTarget;
+            const coverageDepth = {
+                _descriptor: { dFormat: "depth32float", samples: 1 },
+                _depthTexture: depth,
+                _depthView: depth.createView(),
+                _width: width,
+                _height: 1,
+            } as unknown as RenderTarget;
+            const scRT = {
+                _descriptor: { format: "rgba8unorm", samples: 1 },
+                _colorTexture: output,
+                _colorView: output.createView(),
+                _width: width,
+                _height: 1,
+            } as unknown as RenderTarget;
+            const engine = { _device: device, format: "rgba8unorm", scRT } as unknown as EngineContext;
+            const task = api.createCoverageAwareImageProcessingTask({ source, coverageDepth }, engine, scene);
+            task.record();
+            const encoder = device.createCommandEncoder();
+            encoder
+                .beginRenderPass({
+                    colorAttachments: [],
+                    depthStencilAttachment: { view: depth.createView(), depthLoadOp: "clear", depthStoreOp: "store", depthClearValue: depthClear },
+                })
+                .end();
+            engine._currentEncoder = encoder;
+            task.execute!();
+            const readback = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+            encoder.copyTextureToBuffer({ texture: output }, { buffer: readback, bytesPerRow: 256 }, [width, 1]);
+            device.queue.submit([encoder.finish()]);
+            await readback.mapAsync(GPUMapMode.READ);
+            const result = Array.from(new Uint8Array(readback.getMappedRange()).slice(0, width * 4));
+            readback.unmap();
+            readback.destroy();
+            task.dispose();
+            color.destroy();
+            depth.destroy();
+            output.destroy();
+            return result;
+        };
+        // Two identical half-alpha source-over layers accumulate 0.75 opacity and alpha-weighted RGB.
+        const uncovered = await render([0, 0, 0, 0, 96, 15, 5, 192], 0);
+        const depthCovered = await render([3, 10, 64, 153], 0.5);
         device.destroy();
-        return result;
+        return [...uncovered, ...depthCovered];
     });
 
     expect(pixels.slice(0, 4)).toEqual([0, 230, 255, 255]);
-    expect(pixels.slice(4, 8)).toEqual([68, 144, 144, 255]);
-    expect(pixels.slice(8, 12)).toEqual([34, 59, 136, 255]);
+    expect(pixels.slice(4, 8)).toEqual([140, 117, 100, 255]);
+    expect(pixels.slice(8, 12)).toEqual([34, 59, 136, 153]);
 });
 
 test("SSR presentation preserves the background behind an alpha-blended PBR draw", async ({ page }) => {
@@ -138,7 +148,7 @@ test("SSR presentation preserves the background behind an alpha-blended PBR draw
                         samples: 1,
                         targetTexture: color,
                         targetTextureClearColor: { r: 0, g: 0, b: 0, a: 0 },
-                        textureDescriptions: [{ type: lite.GeometryTextureType.VIEW_NORMAL }],
+                        textureDescriptions: [{ type: lite.GeometryTextureType.VIEW_NORMAL }, lite.createEnvironmentSpecularTextureDescription()],
                     },
                     engine,
                     scene
@@ -161,5 +171,5 @@ test("SSR presentation preserves the background behind an alpha-blended PBR draw
     };
     const direct = await center("#direct");
     const coverage = await center("#coverage");
-    expect(Math.max(...coverage.map((value, index) => Math.abs(value - direct[index]!)))).toBeLessThanOrEqual(20);
+    expect(Math.max(...coverage.map((value, index) => Math.abs(value - direct[index]!))), JSON.stringify({ direct, coverage })).toBeLessThanOrEqual(20);
 });

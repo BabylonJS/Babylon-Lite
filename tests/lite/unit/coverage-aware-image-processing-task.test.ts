@@ -51,8 +51,8 @@ describe("createCoverageAwareImageProcessingTask", () => {
         task.record();
         expect(task.execute?.()).toBe(1);
 
-        expect(shader).toContain("let a=select(clamp(c.a,0.0,1.0),1.0,z>0.0);");
-        expect(shader).toContain("let v=ip(c)");
+        expect(shader).toContain("if(z>0.0){return ip(c);}");
+        expect(shader).toContain("let v=ip(vec4f(c.rgb/a,a))");
         expect(shader).toContain("mix(p.clr.rgb,v.rgb,a)");
         expect(uploaded![4]).toBe(0);
         expect(uploaded![5]).toBeCloseTo(0.9);
