@@ -436,6 +436,83 @@ describe("lite-gl: HTML-in-Canvas readiness", () => {
         expect(h.canvas.getAttribute("content")).toBeNull();
     });
 
+    it("releases the reference when a callback removes a deferred placement during attachment", async () => {
+        const h = setup();
+        const parent = new FakeNode("parent");
+        const el = element("el", parent);
+        const first = createHtmlInCanvasAtlas(h.engine, 32, 32);
+        const second = createHtmlInCanvasAtlas(h.engine, 32, 32);
+        setHtmlInCanvasAtlasElement(first, el, 0, 0);
+        let placed = false;
+        let removed = false;
+        (el as unknown as FakeNode).connected = (to) => {
+            if (to === parent && !placed) {
+                placed = true;
+                setHtmlInCanvasAtlasElement(second, el, 0, 0);
+            } else if (to === h.canvas && placed && !removed) {
+                removed = true;
+                removeHtmlInCanvasAtlasElement(second, el);
+            }
+        };
+        removeHtmlInCanvasAtlasElement(first, el);
+        await Promise.resolve();
+        expect(removed).toBe(true);
+        expect(parent.children).toEqual([el]);
+        expect(el.inert).toBe(false);
+        expect(el.hasAttribute("drawable")).toBe(false);
+        expect(h.canvas.getAttribute("content")).toBeNull();
+        disposeHtmlInCanvasTexture(first);
+        disposeHtmlInCanvasTexture(second);
+        expect(parent.children).toEqual([el]);
+    });
+
+    it("gives a fresh region to an element placed back into the same atlas during its removal", async () => {
+        const h = setup();
+        const parent = new FakeNode("parent");
+        const el = element("el", parent);
+        const atlas = createHtmlInCanvasAtlas(h.engine, 32, 32);
+        const old = setHtmlInCanvasAtlasElement(atlas, el, 0, 0);
+        let again: unknown;
+        (el as unknown as FakeNode).connected = (to) => {
+            if (to === parent && again === undefined) {
+                again = setHtmlInCanvasAtlasElement(atlas, el, 0, 0);
+            }
+        };
+        removeHtmlInCanvasAtlasElement(atlas, el);
+        expect(again).not.toBe(old);
+        expect(atlas.regions).toEqual([again]);
+        await Promise.resolve();
+        h.paint();
+        await whenHtmlInCanvasTextureReady(atlas, el);
+        disposeHtmlInCanvasTexture(atlas);
+        expect(parent.children).toEqual([el]);
+        expect(el.inert).toBe(false);
+    });
+
+    it("rejects a deferred placement whose element another canvas took before hosting", async () => {
+        const h = setup();
+        const other = setup();
+        const parent = new FakeNode("parent");
+        const el = element("el", parent);
+        const first = createHtmlInCanvasAtlas(h.engine, 32, 32);
+        const second = createHtmlInCanvasAtlas(h.engine, 32, 32);
+        setHtmlInCanvasAtlasElement(first, el, 0, 0);
+        (el as unknown as FakeNode).connected = (to) => {
+            if (to === parent) {
+                (el as unknown as FakeNode).connected = undefined;
+                expect(() => setHtmlInCanvasAtlasElement(second, el, 0, 0)).not.toThrow();
+            }
+        };
+        removeHtmlInCanvasAtlasElement(first, el);
+        // Another canvas takes the element after the hand-back, before the deferred hosting runs.
+        createHtmlInCanvasTexture(other.engine, el);
+        const failure = await rejection(whenHtmlInCanvasTextureReady(second, el));
+        expect(failure.code).toBe("upload-failed");
+        expect(String((failure.cause as Error).message)).toMatch(/another canvas/);
+        expect(h.canvas.getAttribute("content")).toBeNull();
+        expect((el as unknown as FakeNode).parentNode).toBe(other.canvas);
+    });
+
     it("waits for the hand-back to finish before re-hosting an element that asks for a refresh on reconnection", async () => {
         const h = setup();
         const parent = new FakeNode("parent");

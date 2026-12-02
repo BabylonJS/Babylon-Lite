@@ -303,7 +303,8 @@ which catches a per-region scheduling failure — such as an element another
 canvas took meanwhile — and rejects only that region with `"upload-failed"`
 (`cause` = the hosting error); the other regions continue and mipmaps are
 regenerated once for the successful uploads. A placement
-(`setHtmlInCanvasAtlasElement`) still throws that error to the caller.
+(`setHtmlInCanvasAtlasElement`) still throws that error to the caller, except
+when hosting is deferred during a hand-back (below).
 
 ## State Machine / Lifecycle
 
@@ -353,6 +354,15 @@ placeholder swap can run custom-element callbacks such as `connectedCallback`),
 a re-hosting request for that element (a placement or
 `requestHtmlInCanvasTextureUpdate`) is deferred to a microtask, so the old
 release finishes first and the new hosting records the restored attributes.
+Because the placement has already returned, a hosting conflict found then (for
+example another canvas took the element) rejects that region's readiness with
+`"upload-failed"` instead of throwing, and `createHtmlInCanvasTexture` does not
+dispose its texture: callers that place elements from such callbacks should
+await readiness and remove the region or dispose the texture on that error.
+Removal unlinks the region before running DOM code, so a callback that places
+the element back into the same atlas gets a fresh region. If a callback removes
+a region (or disposes its texture) while its element is being attached, the
+attachment's reference is released at once.
 
 `captureOnce`: after the first successful upload the region keeps an
 `ElementImage` (closed on re-capture, removal and disposal; not kept on

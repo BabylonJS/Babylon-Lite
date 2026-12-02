@@ -144,6 +144,8 @@ export interface GLHtmlInCanvasRegion {
     _image: GLElementImage | null;
     /** @internal Terminal failure until the next request. */
     _error: GLHtmlInCanvasError | null;
+    /** @internal Set once the region is removed or its texture disposed. */
+    _released: boolean;
     /** @internal Pending readiness waiter. */
     _wait: { promise: Promise<void>; resolve: () => void; reject: (e: GLHtmlInCanvasError) => void } | null;
 }
@@ -331,6 +333,7 @@ export function setHtmlInCanvasAtlasElement(
             _hosted: false,
             _image: null,
             _error: null,
+            _released: false,
             _wait: null,
         };
     }
@@ -363,8 +366,10 @@ export function setHtmlInCanvasAtlasElement(
 export function removeHtmlInCanvasAtlasElement(atlas: GLHtmlInCanvasTexture, source: HTMLElement | GLElementImage): void {
     const region = findRegion(atlas, source);
     if (region !== undefined) {
-        releaseRegion(region);
+        // Unlink before DOM code runs: a hand-back callback that places the element
+        // again then creates a fresh region instead of reusing this departing one.
         atlas._regions.splice(atlas._regions.indexOf(region), 1);
+        releaseRegion(region);
     }
 }
 
@@ -615,13 +620,18 @@ function requestUpload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion,
             // Requested from a DOM callback (for example `connectedCallback`) while the
             // element is being handed back: host it again once the hand-back is done.
             queueMicrotask(() => {
-                if (!tex._disposed && tex._regions.includes(region)) {
+                if (!region._released) {
                     requestUploads(tex, [region], false);
                 }
             });
             return false;
         }
         hostElement(host, element);
+        if (region._released) {
+            // A DOM callback during attachment removed the region: drop the reference it no longer owns.
+            unhostElement(host, element);
+            return false;
+        }
         region._hosted = true;
     }
     region._force = true;
@@ -783,6 +793,7 @@ function releaseTexture(tex: GLHtmlInCanvasTexture): void {
 
 function releaseRegion(region: GLHtmlInCanvasRegion): void {
     const tex = region._tex;
+    region._released = true;
     fail(region, "disposed");
     region.isReady = false;
     const image = region._image;
