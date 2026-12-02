@@ -14,6 +14,7 @@ import { retireGpuResources } from "../engine/gpu-resource-retirement.js";
 import { resolveMeshRebuild } from "../material/resolve-mesh-rebuild.js";
 import { _preloadRegisteredShadowCasters } from "../frame-graph/shadow-inputs.js";
 import { _dropTaskMeshes } from "./shadow-task-meshes.js";
+import { resolveShadowCasterMaterial } from "./shadow-caster-terminal.js";
 
 export interface PcfLightMatrix {
     /** @internal */
@@ -278,15 +279,6 @@ export function holdShadowCaster(scene: SceneContext, sg: ShadowGenerator, mater
         return true;
     }
     return terminal === material && !resolveMeshRebuild(scene, terminal._buildGroup);
-}
-
-/** @internal Resolve the terminal material used by the shadow caster view. */
-export function resolveShadowCasterMaterial(material: Material): Material {
-    let terminal = material;
-    while (terminal._shadowCasterMaterial) {
-        terminal = terminal._shadowCasterMaterial;
-    }
-    return terminal;
 }
 
 /** @internal Record the terminal caster identity, generation and render features for invalidation checks. */

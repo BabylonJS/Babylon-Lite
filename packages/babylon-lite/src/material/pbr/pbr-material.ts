@@ -12,7 +12,7 @@ import { _installPbrFallbackResolver } from "./pbr-pipeline.js";
 import { getPbrGroupBuilder } from "./pbr-group-builder.js";
 
 export { getPbrGroupBuilder } from "./pbr-group-builder.js";
-export { _computePbrMaterialFeatures } from "./pbr-material-features.js";
+export { _computePbrMaterialFeatures } from "./pbr-flags.js";
 export { collectPbrBoundTextures } from "./collect-pbr-bound-textures.js";
 
 /** User-facing properties for a physically based (metallic-roughness) material.
@@ -53,6 +53,9 @@ export interface PbrMaterialProps extends Material {
      *  alpha-test extension — assigning this field directly would leave the ext unregistered and
      *  silently render no alpha test (and suppress alpha blending). */
     _alphaCutOff?: number;
+    /** @internal Set via {@link setPbrSoftTransparentShadow}. The material's shadow-map passes dither their coverage by
+     *  opacity. Assigning this field directly would leave the extension unregistered and cast an opaque shadow. */
+    _softTransparentShadow?: boolean;
     /** Scale factor for environment/IBL contribution. Default 1.0. */
     environmentIntensity?: number;
     /** Scale factor for direct light contribution. Default 1.0. */

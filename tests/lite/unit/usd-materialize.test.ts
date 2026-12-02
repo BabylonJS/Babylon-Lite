@@ -12,7 +12,7 @@ import { disposeUsd } from "../../../packages/babylon-lite/src/loader-usd/load-u
 import { materializeUsd } from "../../../packages/babylon-lite/src/loader-usd/usd-materialize";
 import { getContainerMeshes } from "../../../packages/babylon-lite/src/asset-container";
 import { createPbrMaterial, type PbrMaterialProps } from "../../../packages/babylon-lite/src/material/pbr/pbr-material";
-import { _computePbrMaterialFeatures } from "../../../packages/babylon-lite/src/material/pbr/pbr-material-features";
+import { _computePbrMaterialFeatures } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags";
 import { createPbrComposer } from "../../../packages/babylon-lite/src/material/pbr/pbr-compose";
 import { setPbrMetallicReflectance } from "../../../packages/babylon-lite/src/material/pbr/set-metallic-reflectance";
 import type { MaterialPlugin } from "../../../packages/babylon-lite/src/material/plugin/material-plugin";

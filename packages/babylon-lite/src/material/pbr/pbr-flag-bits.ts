@@ -9,7 +9,8 @@ export const PBR_HAS_TONEMAP = 1 << 4;
  *  Material features bit 5 is separately reserved by parallax-occlusion-fragment.ts. */
 export const PBR_HAS_FOG = 1 << 5;
 // PBR_HAS_ENV / PBR_HAS_TONEMAP / PBR_HAS_FOG live only in `sceneFeatures`.
-// Their material `features` bits are extension-local (1<<2 remains free):
+// Their material `features` bits are extension-local:
+//   1<<2  PBR_HAS_SOFT_TRANSPARENT_SHADOW  (soft-transparent-shadow-fragment.ts)
 //   1<<4  PBR_HAS_BENT_NORMAL  (bent-normal-fragment.ts)
 //   1<<5  PBR_HAS_PARALLAX_OCCLUSION  (parallax-occlusion-fragment.ts)
 // Scene bits 1<<6 and 1<<7 are rect-area-light-local (rect-area-light-fragment.ts).

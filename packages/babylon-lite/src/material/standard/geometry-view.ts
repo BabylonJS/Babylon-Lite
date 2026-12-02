@@ -18,6 +18,7 @@ import type { GeometryTextureType } from "../../frame-graph/geometry-types.js";
 import type { Mesh } from "../../mesh/mesh.js";
 import type { Camera } from "../../camera/camera.js";
 import { GEOMETRY_OUTPUT, MATERIAL_ALPHA_BLEND } from "./standard-flags.js";
+export { _computeStandardMaterialFeatures } from "./standard-flags.js";
 import type { StandardMaterialProps } from "./standard-material.js";
 import { getStandardGeometryGroupBuilder } from "./standard-geometry-renderable.js";
 import { preloadGeometryDeformationVelocity } from "../geometry-deformation-hooks.js";

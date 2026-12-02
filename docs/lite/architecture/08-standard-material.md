@@ -586,6 +586,13 @@ All fragments live in `src/material/standard/fragments/` and export factory func
         - RGB mode (`fromRGB=true`): `alpha *= luminance(textureSample(...).rgb) * mat.opacityLevel`
         - Alpha mode: `alpha *= textureSample(...).a * mat.opacityLevel`
 
+### `std-soft-transparent-shadow-fragment.ts` — Soft Transparent Shadow Dither
+
+- **Setter**: `setStandardSoftTransparentShadow(mat)`; see "Soft Transparent Shadows" in `16-shadow-generator.md`
+- **ID**: `"std-soft-transparent-shadow"`, gated on `NO_COLOR_OUTPUT | ESM_SHADOW_OUTPUT` (no free feature bit), so it never reaches the colour pass
+- **Fragment slot**:
+    - `AT` — `discard` when the 8x8 Bayer threshold is not below `alpha` (times `_ds.a` with a diffuse texture)
+
 ### `std-vertex-color-fragment.ts` — Mesh Vertex Colors
 
 - **Factory**: `createStdVertexColorFragment(): ShaderFragment`

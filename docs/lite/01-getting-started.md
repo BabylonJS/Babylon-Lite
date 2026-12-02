@@ -203,6 +203,7 @@ You now have the mental model and a running scene. From here:
 - 📊 **[Feature Comparison](02-feature-comparison.md)** — exactly what Lite covers today, what's partial, and what's missing.
 - 🧱 **[Architecture docs](architecture/00-overview.md)** — deep dives into every subsystem, ordered from most to least commonly needed.
 - 🧪 **[Headless (Null Engine)](05-headless-null-engine.md)** — run a scene without a GPU for server-side physics and deterministic simulation.
+- 🔍 **[Inspector Lite](08-inspector.md)** — inspect and debug a running Lite scene.
 - 🫱 **[Right-Handed Coordinate System](07-right-handed-system.md)** — compile your app right-handed, like Babylon.js's `useRightHandedSystem`.
 - 🌐 **[github.com/BabylonJS/Babylon-Lite](https://github.com/BabylonJS/Babylon-Lite)** — browse the source and the scene gallery.
 

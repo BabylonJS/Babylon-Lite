@@ -48,7 +48,7 @@ import { getSceneBindGroupLayout } from "../../render/scene-helpers.js";
 
 import type { PbrMaterialProps } from "./pbr-material.js";
 import { collectPbrBoundTextures } from "./collect-pbr-bound-textures.js";
-import { _computePbrMaterialFeatures } from "./pbr-material-features.js";
+import { _computePbrMaterialFeatures } from "./pbr-flags.js";
 import { PBR_HAS_ALPHA_BLEND, PBR_HAS_DOUBLE_SIDED, PBR_HAS_NORMAL_MAP, PBR2_HAS_UV2 } from "./pbr-flags.js";
 import { createPbrMeshBindGroup, _pbrBindingIdentity, _createPbrBindingDisposers } from "./pbr-pipeline.js";
 import type { _PbrGeometryContext } from "./pbr-renderable.js";

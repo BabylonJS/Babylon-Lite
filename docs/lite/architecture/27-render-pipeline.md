@@ -236,7 +236,7 @@ Standard material types/feature module must not re-export it: even an unused rec
 otherwise retain shadow-key code in ordinary Standard bundles through shared module exports.
 
 `standard-material.ts` contains types and compatibility re-exports only. Runtime feature detection
-lives in `standard-material-features.ts`, while pipeline-cache key construction is private to
+lives in `standard-flags.ts` (`_computeStandardMaterialFeatures`), while pipeline-cache key construction is private to
 `standard-pipeline.ts`. The renderer, plugin bridge, and geometry loader import their concrete
 operations rather than the material facade, avoiding cycles through material creation and loading.
 

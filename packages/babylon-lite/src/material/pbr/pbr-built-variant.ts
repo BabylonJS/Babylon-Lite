@@ -7,7 +7,7 @@ import type { Mesh } from "../../mesh/mesh.js";
 import type { SceneContext } from "../../scene/scene-core.js";
 import type { MaterialRenderFeatures } from "../material.js";
 import type { PbrMaterialProps } from "./pbr-material.js";
-import { _computePbrMaterialFeatures } from "./pbr-material-features.js";
+import { _computePbrMaterialFeatures } from "./pbr-flags.js";
 import { _pbrMeshRequest } from "./pbr-geometry-renderable.js";
 import { _pbrComposeKey } from "./pbr-compose.js";
 import { PBR2_ESM_SHADOW_OUTPUT, PBR2_NO_COLOR_OUTPUT, PBR_HAS_ALPHA_BLEND } from "./pbr-flags.js";

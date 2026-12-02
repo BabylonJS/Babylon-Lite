@@ -106,10 +106,20 @@ export interface ShadowLightSlotLite {
 
 /** @internal Optional material-specific shader identity, installed by opt-in extensions. */
 export let _stdMaterialVariantKey: ((material: StandardMaterialProps) => string) | null = null;
+let _stdVariantResolvers: Set<(material: StandardMaterialProps) => string> | null = null;
 
-/** @internal Install material-variant cache keying without adding an extension scan to the core. */
+/** @internal Install material-variant cache keying without adding an extension scan to the core.
+ *  Resolvers accumulate (deduplicated by identity) so independent opt-ins compose. */
 export function _installStdMaterialVariantKey(resolve: (material: StandardMaterialProps) => string): void {
-    _stdMaterialVariantKey = resolve;
+    const resolvers = (_stdVariantResolvers ??= new Set());
+    resolvers.add(resolve);
+    _stdMaterialVariantKey = (material) => {
+        let key = "";
+        for (const resolver of resolvers) {
+            key += resolver(material);
+        }
+        return key;
+    };
 }
 
 // Lazy-init: avoids a module-level `new Map()` that defeats tree-shaking for
@@ -140,3 +150,31 @@ export const NEEDS_UV = HAS_DIFFUSE_TEXTURE | HAS_EMISSIVE_TEXTURE | HAS_BUMP_TE
 
 /** Derived: mesh needs UV2 attribute. */
 export const NEEDS_UV2 = LIGHTMAP_USES_UV2 | AMBIENT_USES_UV2 | DIFFUSE_USES_UV2 | SPECULAR_USES_UV2;
+
+/** @internal Compute material-only bits; registered extensions own optional feature detection.
+ *  Lives with the flags (already shared by the renderable and the lazy shadow-view factories) so the
+ *  factories reuse it without the bundler splitting a separate shared chunk. */
+export function _computeStandardMaterialFeatures(material: StandardMaterialProps): number {
+    let features = 0;
+    if (material.diffuseTexture) {
+        features |= HAS_DIFFUSE_TEXTURE;
+        if (material.diffuseCoordIndex === 1) {
+            features |= DIFFUSE_USES_UV2;
+        }
+    }
+    if (!material.backFaceCulling) {
+        features |= DOUBLE_SIDED;
+    }
+    if (material.disableLighting) {
+        features |= DISABLE_LIGHTING;
+    }
+    if (material.alpha < 1) {
+        features |= MATERIAL_ALPHA_BLEND;
+    }
+    for (const extension of _getStdExts().values()) {
+        if (extension._detect) {
+            features |= extension._detect(material);
+        }
+    }
+    return features;
+}

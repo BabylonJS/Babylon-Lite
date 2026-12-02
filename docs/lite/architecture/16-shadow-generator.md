@@ -633,6 +633,55 @@ The final vertical blur target is stored as `ShadowGenerator._depthTexture`; rec
 
 PCF depth rendering uses the regular material renderable path with a pass-specific no-color shadow material view. The active material family (Standard, PBR, or Node) supplies vertex buffers, mesh bind groups, and the pipeline; the view only changes render feature bits to select a variant whose fragment stage writes no color.
 
+**Standalone caster materials.** Standard/PBR no-color and ESM view factories compute and cache the source material's
+render features when `_renderFeatures` is absent, using the same family-specific detector as the regular renderable
+builder. Detection runs before applying the view's pass-specific feature mask. This preserves alpha testing,
+base-color factors, textures, culling and registered extension detection (including PBR plugin preparation) even when
+the source has never been assigned to a mesh. Existing cached features are reused without modification; pass flags
+belong only to the view. Optional features must still be enabled through their normal public enablers before creating
+the view. `setShadowCasterMaterial()` remains family-independent and is honoured by PCF, CSM and ESM alike: each resolves the
+caster's terminal material and snapshots its generation and render features (ESM keeps them as a flat per-caster signature); the ESM task
+is rebuilt (the old one retired behind the frame fence) when an override is re-pointed, cleared or rebuilt, or a caster's
+material is replaced. A terminal whose ESM view factory is not imported yet parks the generator, as for a new caster array.
+`rebuildMaterial()` on a material no scene mesh uses (a standalone override) advances its `_csmGen`, since no mesh rebuild
+does, so the views built from the features it just dropped are rebuilt. A PBR override casts through the visible material's
+group composer, so `setShadowCasterMaterial()` registers a PBR scene hook (`pbr-caster-ext-hook.ts`) that asks the group build
+to load the shared `pbr-template-ext` when an override uses UV transforms or UV2; scenes that never call it pay nothing.
+
+### Soft Transparent Shadows
+
+`setPbrSoftTransparentShadow(material)`, `setStandardSoftTransparentShadow(material)` and
+`setNodeSoftTransparentShadow(material)` are the Lite counterparts of Babylon.js `ShadowGenerator.enableSoftTransparentShadow`,
+one opt-in setter per material family so each bundles only what it uses. None needs a second caster material, so textures,
+uniforms and bind groups are shared with the visible material, and the material's colour pass keeps its normal shader. All three
+append the same dither (`material/soft-transparent-shadow-dither.ts`) to the fragment of the caster views
+(`createXxxNoColorMaterialView` and `createXxxEsmShadowMaterialView`) only:
+
+- **PBR**: `fragments/soft-transparent-shadow-fragment.ts` is a PBR extension. `detect` sets the extension-local material bit
+  `1 << 2` (free in the material bank: `PBR_HAS_ENV` uses it only in `sceneFeatures`); `frag` emits into the `AT` slot only when
+  that bit is set **and** the variant is a caster view (`PBR2_NO_COLOR_OUTPUT` or `PBR2_ESM_SHADOW_OUTPUT`). Coverage is
+  `alpha * material.materialAlpha`, the value the alpha test already reads (base-colour texture and factor alpha times the
+  material alpha).
+- **Standard**: `fragments/std-soft-transparent-shadow-fragment.ts` is a Standard extension gated on the caster-view bits
+  (`NO_COLOR_OUTPUT | ESM_SHADOW_OUTPUT`), since all 32 Standard feature bits are taken. It reads `_softTransparentShadow` from the
+  view's source and emits into the `AT` slot, after the opacity-texture extension. Coverage is the fragment `alpha` (material
+  alpha times any opacity texture), times the diffuse texture alpha (`_ds.a`) when there is one, as in Babylon.js. The setter
+  also installs a `_stdMaterialVariantKey` resolver so opted-in and ordinary
+  casters never share a shader; resolvers accumulate, so material plugins still compose.
+- **Node**: the setter defines an accessor on the material's `_fragmentBody` that returns the body followed by the dither when
+  the receiver (the material view) carries `NODE_NO_COLOR_OUTPUT` or `NODE_ESM_SHADOW_OUTPUT`, and the plain body otherwise.
+  Coverage is the alpha the graph wrote to `_NME_FRAG_OUTPUT_`. The always-loaded Node pipeline needs no hook.
+- The fragment discards when the 8x8 Bayer threshold `bayer(floor(position.xy % 8)) / 64` is not below the coverage. Each coordinate
+  bit pair contributes one base-4 digit of the 2x2 Bayer matrix `(2y + x + 1) % 4`, the finest pair being the most significant
+  digit.
+- Every filter then averages the dithered map over its footprint (PCF 5x5 taps, CSM the same, ESM the kernel blur), turning the pattern
+  into partial shadowing without temporal accumulation. The map stays valid while nothing moves, so the shadow-map caches
+  are unaffected.
+
+For ESM the filtered
+coverage is multiplied by `exp(depthScale * receiverDepthGap)` before it is clamped, so the default `depthScale` of 50
+saturates partial coverage into a full shadow; lower `depthScale` (the lab scene uses `1`) to see it.
+
 **Pipeline state:**
 
 - Primitive/culling/vertex layout: inherited from the Standard/PBR material pipeline
@@ -725,6 +774,12 @@ vDepthMetricSM = (clipPos.z + 0) / 1 + 0.00005
 For WebGPU directional lights, `depthValues = (0, 1)`. For spot PCF receiver sampling, `depthValues = (0, far)`, matching Babylon.js `SpotLight.getDepthMinZ()/getDepthMaxZ()` in WebGPU half-Z mode.
 
 ### ESM Material Shadow View Fragment Output
+
+For a dithered caster with roughly constant depth over the filter footprint, the blurred texel contains
+coverage times the exponential depth encoding; discarded samples contribute zero. The receiver multiplies
+that coverage by the exponential of the caster–receiver depth gap and clamps the result. A large depth
+scale can therefore turn partial coverage into a fully dark shadow. Lab scene 366 uses a depth scale of
+`1` in both engines to show the coverage without changing the engine default.
 
 The caster material's normal fragment logic runs first, including alpha test, `DiscardBlock`, and clip-plane discard. Like the no-color view, the ESM shadow view drops the shading-only normal-map and spec-gloss features and refraction (see [06-pbr-material.md](06-pbr-material.md#material-views-and-rebuild)). The ESM shadow view then replaces the final color output with the fixed ESM encoding:
 
