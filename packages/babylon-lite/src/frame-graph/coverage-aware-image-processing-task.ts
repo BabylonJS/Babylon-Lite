@@ -6,10 +6,12 @@ import type { SceneContext } from "../scene/scene-core.js";
 import { wgsl } from "../shader/wgsl.js";
 import type { Task } from "./task.js";
 
-/** Configuration for an image-processing present that preserves the scene clear outside rendered geometry. */
+/** Configuration for an image-processing present that preserves the scene clear outside rendered color coverage. */
 export interface CoverageAwareImageProcessingTaskConfig {
     name?: string;
+    /** Single-sample color input whose alpha is zero only where no color draw contributed. */
     source: RenderTarget;
+    /** Single-sample depth input matching `source`; depth covers opaque draws while source alpha covers color-only blended draws. */
     coverageDepth: RenderTarget;
 }
 
@@ -19,24 +21,50 @@ interface CoverageAwareImageProcessingState {
     params: GPUBuffer;
 }
 
+function validateInputs(name: string, source: RenderTarget, coverageDepth: RenderTarget, output: RenderTarget): void {
+    if ((source._descriptor.samples ?? 1) !== 1 || (coverageDepth._descriptor.samples ?? 1) !== 1 || (output._descriptor.samples ?? 1) !== 1) {
+        throw new Error(`CoverageAwareImageProcessingTask "${name}": source, coverageDepth, and output must be single-sample.`);
+    }
+    const sourceFormat = source._descriptor.format;
+    if (!sourceFormat || /depth|stencil|uint|sint/.test(sourceFormat)) {
+        throw new Error(`CoverageAwareImageProcessingTask "${name}": source must be a sampleable color target.`);
+    }
+    const depthFormat = coverageDepth._descriptor.dFormat;
+    if (!depthFormat?.startsWith("depth")) {
+        throw new Error(`CoverageAwareImageProcessingTask "${name}": coverageDepth must be a depth target.`);
+    }
+    if (!source._colorTexture || !source._colorView || !coverageDepth._depthTexture || !coverageDepth._depthView || !output._colorView) {
+        throw new Error(`CoverageAwareImageProcessingTask "${name}": source, coverageDepth, and output must be built before record().`);
+    }
+    if (
+        source._width < 1 ||
+        source._height < 1 ||
+        source._width !== coverageDepth._width ||
+        source._height !== coverageDepth._height ||
+        source._width !== output._width ||
+        source._height !== output._height
+    ) {
+        throw new Error(`CoverageAwareImageProcessingTask "${name}": source, coverageDepth, and output must have the same physical dimensions.`);
+    }
+}
+
 /**
- * Create an image-processing present that returns the display-space scene clear wherever reverse depth remains clear.
- * This lets linear offscreen chains process covered pixels without transforming the uncovered background.
+ * Create an image-processing present that returns the display-space scene clear wherever reverse depth and source alpha remain clear.
+ * This lets linear offscreen chains process opaque and color-only blended pixels without transforming the untouched background.
  */
 export function createCoverageAwareImageProcessingTask(config: CoverageAwareImageProcessingTaskConfig, engine: EngineContext, scene: SceneContext): Task {
     let state: CoverageAwareImageProcessingState | null = null;
     const data = new F32(8);
+    const name = config.name ?? "coverage-aware-image-processing";
     const task: Task = {
-        name: config.name ?? "coverage-aware-image-processing",
+        name,
         engine,
         scene,
         _passes: [],
         record(): void {
-            const color = config.source._colorTexture;
-            const depth = config.coverageDepth._depthTexture;
-            if (!color || !depth) {
-                throw new Error("Coverage-aware image processing inputs must be recorded first");
-            }
+            validateInputs(name, config.source, config.coverageDepth, engine.scRT);
+            const color = config.source._colorTexture!;
+            const depth = config.coverageDepth._depthTexture!;
             const device = engine._device;
             state?.params.destroy();
             const layout = device.createBindGroupLayout({
@@ -58,7 +86,7 @@ c=clamp(pow(max(c,vec3f(0)),vec3f(1/2.2)),vec3f(0),vec3f(1));
 let h=c*c*(3.0-2.0*c);
 if(p.c<1.0){c=mix(vec3f(0.5),c,p.c);}else{c=mix(c,h,p.c-1.0);}
 return vec4f(max(c,vec3f(0)),r.a);}
-@fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{let z=textureLoad(d,vec2i(q.xy),0);if(z<=0.0){return p.clr;}return ip(textureLoad(s,vec2i(q.xy),0));}`,
+@fragment fn fs(@builtin(position) q:vec4f)->@location(0) vec4f{let c=textureLoad(s,vec2i(q.xy),0);let z=textureLoad(d,vec2i(q.xy),0);if(z<=0.0&&c.a<=0.0){return p.clr;}return ip(c);}`,
             });
             const pipeline = device.createRenderPipeline({
                 layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
