@@ -47,3 +47,18 @@ in `tests/gl/build/public-api.test.ts` when you add one.
 The family entry (`src/family.ts`) and the native entry must stay free of DOM
 types and WebGL modules, and the family contract must stay types only: no
 runtime kit, namespace facade or wrapper ships from the package.
+
+## Keep per-frame paths allocation-free after transpilation
+
+Per-frame and per-draw code can allocate after a consumer transpiles it, even
+when the TypeScript source has no explicit allocation. For example, a downlevel
+transform can lower default or rest parameters into `arguments` accesses, and
+some JavaScript runtimes materialize an `arguments` object on every such call.
+When you change a hot path, review the downlevel and minified output a consumer
+would ship and, where it matters, allocation behavior on the target runtime.
+
+The native uniform-cache helper `changed()` in `src/native/effect.ts` is
+deliberately fixed-arity, and its callers pass unused components explicitly. Do
+not reintroduce default or rest parameters there unless you show that deployed
+hot paths stay allocation-free. Unit tests cannot detect this regression: the
+lowered code behaves identically and only allocates differently.
