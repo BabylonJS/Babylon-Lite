@@ -713,8 +713,12 @@ describe("device-lost recovery unreferenced texture rebuild", () => {
             const emptyReplacement = await recover();
             expect(emptyReplacement.createTexture).toHaveBeenCalledTimes(1);
             expect(emptyReplacement.queue.writeTexture).not.toHaveBeenCalled();
+            const rebuilt = vi.mocked(emptyReplacement.createTexture).mock.results[0]!.value as GPUTexture;
+            expect(atlas.texture.texture).toBe(rebuilt);
 
             appendSpriteAtlasFrames(engine, atlas, [{ pixels: new Uint8Array([9, 9, 9, 9]), width: 1, height: 1 }]);
+            expect(emptyReplacement.queue.writeTexture).toHaveBeenCalledTimes(1);
+            expect(vi.mocked(emptyReplacement.queue.writeTexture).mock.calls[0]![0].texture).toBe(rebuilt);
             const expected = new Uint8Array(16);
             expected.set([9, 9, 9, 9]);
             expect(atlas.texture._recoverySource).toMatchObject({ kind: "pixels", data: expected });

@@ -47,7 +47,7 @@ export function createTexture2DFromPixels(engine: EngineContext, data: Uint8Arra
         throw new Error(`createTexture2DFromPixels: width/height must be >= 1 (got ${width}x${height})`);
     }
     const expected = width * height * 4;
-    if (data && data.length < expected) {
+    if (data !== null && data.length < expected) {
         throw new Error(`createTexture2DFromPixels: data too short — need ${expected} bytes for ${width}x${height} RGBA, got ${data.length}`);
     }
 
@@ -60,7 +60,7 @@ export function createTexture2DFromPixels(engine: EngineContext, data: Uint8Arra
         usage: TU.TEXTURE_BINDING | TU.COPY_DST,
     });
 
-    if (data) {
+    if (data !== null) {
         device.queue.writeTexture({ texture }, data as Uint8Array<ArrayBuffer>, { bytesPerRow: width * 4, rowsPerImage: height }, { width, height });
     }
 
