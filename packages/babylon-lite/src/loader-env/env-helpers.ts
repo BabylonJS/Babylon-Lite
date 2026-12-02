@@ -3,8 +3,14 @@ import { polynomialToPreScaledHarmonics } from "./load-env.js";
 import type { EngineContext } from "../engine/engine.js";
 import { getBilinearSampler, getTrilinearSampler } from "../resource/samplers.js";
 
+/** Resolve a custom LUT URL or lazily load the bundled, pre-baked RGBD PNG. */
+export async function resolveBrdfUrl(url?: string): Promise<string> {
+    return url ?? (await import("../../assets/brdf-lut.png?inline")).default;
+}
+
 /** Fetch and decode the BRDF lookup texture with URL-specific diagnostics. */
-export async function loadBrdfImage(url: string): Promise<ImageBitmap> {
+export async function loadBrdfImage(sourceUrl?: string): Promise<ImageBitmap> {
+    const url = await resolveBrdfUrl(sourceUrl);
     const response = await fetch(url);
     // A non-OK status is rejected without reading the body, so a 404 placeholder image cannot
     // silently stand in for the LUT and an SPA error page is never buffered just for diagnostics.

@@ -337,8 +337,8 @@ attachFreeControl(camera: FreeCamera, canvas: HTMLCanvasElement, scene?: SceneCo
 
 // Loaders — note: loadGltf and loadBabylon take Engine, not SceneContext
 loadGltf(engine: Engine, source: string | ArrayBuffer | Blob): Promise<AssetContainer>
-loadEnvironment(scene: SceneContext, url: string, options: {
-    brdfUrl: string;
+loadEnvironment(scene: SceneContext, url: string, options?: {
+    brdfUrl?: string;
     groundTextureUrl?: string;
     skipSkybox?: boolean;
     skipGround?: boolean;
@@ -1197,13 +1197,10 @@ Decoded in the fragment shader, not during upload.
 **Cubemap upload**: `rgba8unorm`, full mip chain. All faces via `copyExternalImageToTexture`
 with `premultiplyAlpha: false`, `colorSpaceConversion: 'none'`.
 
-**BRDF LUT generation**: CPU-computed at init (no CDN dependency).
-
-- 256×256 `rgba8unorm` texture
-- Split-sum BRDF integration: Hammersley quasi-random sampling + importance-sampled GGX
-- 64 samples per texel
-- Smith-GGX geometry (IBL variant: `k = a²/2` where `a = roughness²`)
-- Output: `R = scale`, `G = bias` (used as `specular = F0 * scale + bias`)
+**BRDF LUT loading**: `.env` and DDS loaders lazily load a bundled pre-baked RGBD
+PNG and decode it to a 256×256 `rgba16float` texture using GPU compute. Applications
+need not host a separate file or depend on a CDN; optional `brdfUrl` overrides the
+bundled PNG. The HDR loader instead generates its LUT with GPU compute.
 
 **Irradiance SH**: 9 Vec3 coefficients extracted from manifest, stored as Float32Array(27).
 
@@ -1355,7 +1352,7 @@ main.ts (e.g. scene1.ts)
   ├─→ loadGltf(engine, url)          → Fetches glTF/GLB, parses, uploads to GPU
   │     Returns AssetContainer          addToScene(scene, container) registers deferred builders
   │
-  ├─→ loadEnvironment(scene, url)    → Fetches .env, generates BRDF LUT, uploads cubemap
+  ├─→ loadEnvironment(scene, url)    → Fetches .env, decodes bundled BRDF LUT, uploads cubemap
   │     Sets scene._envTextures         Registers deferred builder → buildBackgroundRenderables()
   │
   ├─→ createDefaultCamera(scene)     → Reads mesh bounds → auto-frames

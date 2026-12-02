@@ -191,6 +191,9 @@ and two-finger pinch zoom, and wheel input remains zoom.
 
 `loadEnvironment()` adds its environment data/renderables to the scene internally. `loadGltf()` returns an asset container; pass it to `addToScene()` so transform-node hierarchies, meshes, and animation groups are registered explicitly.
 
+The BRDF lookup PNG is bundled and loaded automatically. The `brdfUrl` values below
+demonstrate optional self-hosted overrides; omit them to use the bundled default.
+
 ```typescript
 // ❌ Babylon.js
 await SceneLoader.ImportMeshAsync("", baseUrl, "model.glb", scene);

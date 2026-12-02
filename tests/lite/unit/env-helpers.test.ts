@@ -1,10 +1,31 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { loadBrdfImage } from "../../../packages/babylon-lite/src/loader-env/env-helpers";
+import { loadBrdfImage, resolveBrdfUrl } from "../../../packages/babylon-lite/src/loader-env/env-helpers";
 
 describe("loadBrdfImage", () => {
     afterEach(() => {
         vi.unstubAllGlobals();
+    });
+
+    it("loads the byte-identical bundled PNG without an application asset URL", async () => {
+        const image = { close: vi.fn() } as unknown as ImageBitmap;
+        const decode = vi.fn(async (_blob: Blob, _options: ImageBitmapOptions) => image);
+        vi.stubGlobal("createImageBitmap", decode);
+
+        await expect(loadBrdfImage()).resolves.toBe(image);
+
+        const [blob, options] = decode.mock.calls[0]!;
+        expect(blob.type).toBe("image/png");
+        expect(Buffer.from(await blob.arrayBuffer())).toEqual(readFileSync(resolve(__dirname, "../../../packages/babylon-lite/assets/brdf-lut.png")));
+        expect(options).toEqual({ premultiplyAlpha: "none", colorSpaceConversion: "none" });
+        expect(image.close).not.toHaveBeenCalled();
+    });
+
+    it("preserves explicit URLs, including an invalid empty override", async () => {
+        await expect(resolveBrdfUrl("/custom-lut.png")).resolves.toBe("/custom-lut.png");
+        await expect(resolveBrdfUrl("")).resolves.toBe("");
     });
 
     it("reports a clear error when an SPA fallback returns HTML for the BRDF LUT", async () => {

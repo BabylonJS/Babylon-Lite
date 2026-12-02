@@ -128,6 +128,14 @@ describe("PBR local cubemap loader ordering", () => {
         vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, arrayBuffer: async () => makeDdsBuffer() })) as unknown as typeof fetch);
     });
 
+    it("allows DDS loading without a BRDF URL or options", async () => {
+        const { loadDdsEnvironment } = await import("../../../packages/babylon-lite/src/loader-env/load-dds-env.js");
+        const scene = makeScene(makeEngine([]));
+        await loadDdsEnvironment(scene, "/default.dds");
+        expect(mocks.loadBrdfImage).toHaveBeenCalledWith(undefined);
+        expect(scene._envTextures).toBeDefined();
+    });
+
     it("adds COPY_SRC only to DDS and HDR environments loaded after enablement", async () => {
         const dds = await import("../../../packages/babylon-lite/src/loader-env/load-dds-env.js");
         const hdr = await import("../../../packages/babylon-lite/src/loader-hdr/load-hdr.js");

@@ -106,10 +106,10 @@ export interface ProceduralSkyEnvironmentOptions {
     readonly mieDirectionalG: number;
 }
 
-/** Initial procedural-sky parameters plus the BRDF lookup texture URL. */
+/** Initial procedural-sky parameters plus an optional BRDF lookup texture override. */
 export interface ProceduralSkyEnvironmentLoadOptions extends ProceduralSkyEnvironmentOptions {
-    /** URL of the BRDF lookup texture used by PBR environment lighting. */
-    readonly brdfUrl: string;
+    /** Override the bundled pre-baked BRDF lookup PNG used by PBR environment lighting. */
+    readonly brdfUrl?: string;
     /** @internal Test hook for deterministic asynchronous chunk scheduling. */
     readonly _yield?: () => Promise<void>;
 }

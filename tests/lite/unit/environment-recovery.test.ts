@@ -4,7 +4,7 @@ import type { EngineContext } from "../../../packages/babylon-lite/src/engine/en
 import { parseEnvFile } from "../../../packages/babylon-lite/src/loader-env/env-parse.js";
 import { rebuildSceneEnvironment } from "../../../packages/babylon-lite/src/loader-env/environment-recovery.js";
 import type { EnvironmentRecoverySource } from "../../../packages/babylon-lite/src/loader-env/environment-recovery.js";
-import type { EnvironmentTextures } from "../../../packages/babylon-lite/src/loader-env/load-env.js";
+import { loadEnvironment, type EnvironmentTextures } from "../../../packages/babylon-lite/src/loader-env/load-env.js";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core.js";
 
 const hdrMocks = vi.hoisted(() => ({
@@ -162,6 +162,33 @@ describe("rebuildSceneEnvironment", () => {
         url: "/assets/studio.env",
         brdfUrl: "/assets/brdf.png",
     };
+
+    it.each([undefined, "/custom-brdf.png"])("captures the resolved LUT source and reuses it on recovery (%s)", async (brdfUrl) => {
+        stubNetwork();
+        const engine = makeEngine();
+        const capture = vi.fn((_scene: SceneContext, url: string, resolvedBrdfUrl: string) => {
+            scene._envRecoverySource = { kind: "env", url, brdfUrl: resolvedBrdfUrl };
+        });
+        engine._dlr = { e: capture } as unknown as NonNullable<EngineContext["_dlr"]>;
+        const scene = {
+            surface: { engine },
+            _disposables: [],
+            _deferredBuilders: [],
+            imageProcessing: {},
+        } as unknown as SceneContext;
+
+        const textures = await loadEnvironment(scene, "/studio.env", brdfUrl === undefined ? undefined : { brdfUrl });
+        const resolvedBrdfUrl = capture.mock.calls[0]![2];
+        if (brdfUrl === undefined) {
+            expect(resolvedBrdfUrl).toMatch(/^data:image\/png;base64,/);
+        } else {
+            expect(resolvedBrdfUrl).toBe(brdfUrl);
+        }
+        await rebuildSceneEnvironment(engine, scene);
+        expect(scene._envTextures).toBe(textures);
+        expect(fetch).toHaveBeenNthCalledWith(2, resolvedBrdfUrl);
+        expect(fetch).toHaveBeenNthCalledWith(4, resolvedBrdfUrl);
+    });
 
     it("is a no-op for a scene that never loaded an environment", async () => {
         const scene = makeScene(undefined);
