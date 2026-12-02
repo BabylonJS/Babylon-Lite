@@ -21,6 +21,7 @@ import type { MaterialView } from "../material.js";
 import type { GeometryTextureType } from "../../frame-graph/geometry-types.js";
 import type { Camera } from "../../camera/camera.js";
 import { PBR_HAS_ALPHA_BLEND, PBR2_ESM_SHADOW_OUTPUT, PBR2_HAS_REFRACTION, PBR2_NO_COLOR_OUTPUT } from "./pbr-flags.js";
+export { _computePbrMaterialFeatures } from "./pbr-flags.js";
 import type { PbrMaterialProps } from "./pbr-material.js";
 import { _pbrMeshRequest, getPbrGeometryGroupBuilder } from "./pbr-geometry-renderable.js";
 import { _ensurePbrGeometryExt } from "./pbr-geometry-output-shader.js";

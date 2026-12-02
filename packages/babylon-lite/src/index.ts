@@ -551,6 +551,8 @@ export { setStandardSpecularTexture } from "./material/standard/set-std-specular
 export { setStandardAmbientTexture } from "./material/standard/set-std-ambient.js";
 export { setStandardLightmapTexture } from "./material/standard/set-std-lightmap.js";
 export { setStandardOpacityTexture } from "./material/standard/set-std-opacity.js";
+export { setStandardSoftTransparentShadow } from "./material/standard/set-std-soft-transparent-shadow.js";
+export { setNodeSoftTransparentShadow } from "./material/node/set-node-soft-transparent-shadow.js";
 export { setStandardReflectionTexture } from "./material/standard/set-std-reflection.js";
 export { setStandardReflectionCubeTexture } from "./material/standard/set-std-cube-reflection.js";
 export {
@@ -580,6 +582,7 @@ export { setPbrAnisotropy } from "./material/pbr/set-anisotropy.js";
 export { setPbrGammaAlbedo } from "./material/pbr/set-gamma-albedo.js";
 export { setPbrSkybox } from "./material/pbr/set-skybox.js";
 export { setPbrAlphaCutoff } from "./material/pbr/set-alpha-cutoff.js";
+export { setPbrSoftTransparentShadow } from "./material/pbr/set-soft-transparent-shadow.js";
 export { setPbrTransmission } from "./material/pbr/set-transmission.js";
 export { setPbrDispersion } from "./material/pbr/set-dispersion.js";
 export { setPbrEmissive } from "./material/pbr/set-emissive.js";

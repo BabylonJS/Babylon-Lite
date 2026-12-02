@@ -19,7 +19,7 @@ import type { StandardMaterialProps } from "../../../packages/babylon-lite/src/m
 import { composeStandardGeometryShader } from "../../../packages/babylon-lite/src/material/standard/standard-geometry-output-shader.js";
 import { composePbrGeometryShader } from "../../../packages/babylon-lite/src/material/pbr/pbr-geometry-output-shader.js";
 import { GeometryTextureType } from "../../../packages/babylon-lite/src/frame-graph/geometry-types.js";
-import { _computePbrMaterialFeatures } from "../../../packages/babylon-lite/src/material/pbr/pbr-material-features.js";
+import { _computePbrMaterialFeatures } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
 import { PBR_HAS_FOG } from "../../../packages/babylon-lite/src/material/pbr/pbr-flag-bits.js";
 import { makeParallaxPbrFixture, makeParallaxStandardFixture, makeParallaxTexture, minifyParallaxTestWgsl } from "./parallax-occlusion-fixtures.js";
 

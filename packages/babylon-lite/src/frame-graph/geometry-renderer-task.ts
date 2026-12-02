@@ -454,25 +454,22 @@ export function createGeometryRendererTask(config: GeometryRendererTaskConfig, e
             if (hasStandard) {
                 loads.push(
                     (async () => {
-                        const [viewMod, matMod] = await Promise.all([
-                            import("../material/standard/geometry-view.js"),
-                            import("../material/standard/standard-material-features.js"),
-                        ]);
+                        const viewMod = await import("../material/standard/geometry-view.js");
                         // Expose the family only once its optional helpers (skeletal velocity, thin instances)
                         // are in too: `resolveSourceMaterial` treats the factory as proof that the whole family
                         // is ready, and a resize / scene mutation can reach it while this is still in flight.
                         await viewMod.preloadStandardGeometryFeatures(meshes, task._needsVelocity);
                         task._createStandardGeometryView = viewMod.createStandardGeometryMaterialView;
-                        task._computeStandardFeatures = matMod._computeStandardMaterialFeatures;
+                        task._computeStandardFeatures = viewMod._computeStandardMaterialFeatures;
                     })()
                 );
             }
             if (hasPbr) {
                 loads.push(
                     (async () => {
-                        const [viewMod, matMod] = await Promise.all([import("../material/pbr/pbr-geometry-view.js"), import("../material/pbr/pbr-material-features.js")]);
+                        const viewMod = await import("../material/pbr/pbr-geometry-view.js");
                         task._createPbrGeometryView = viewMod.createPbrGeometryMaterialView;
-                        task._computePbrFeatures = matMod._computePbrMaterialFeatures;
+                        task._computePbrFeatures = viewMod._computePbrMaterialFeatures;
                         task._isPbrForwardCurrent = viewMod.isPbrForwardBuildCurrent;
                     })()
                 );

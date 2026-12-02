@@ -5,9 +5,20 @@ import type { ShaderFragment } from "../../shader/fragment-types.js";
 import type { PbrBindingDraw } from "./pbr-binding-decorator.js";
 import type { Texture2D } from "../../texture/texture-2d.js";
 import type { EngineContext } from "../../engine/engine.js";
-import type { SceneContext } from "../../scene/scene.js";
 import type { Mesh } from "../../mesh/mesh.js";
 import type { WgslSource } from "../../shader/wgsl.js";
+import type { PbrMaterialProps } from "./pbr-material.js";
+import {
+    PBR2_HAS_BASE_COLOR_FACTOR,
+    PBR2_HAS_UV2,
+    PBR_HAS_ALPHA_BLEND,
+    PBR_HAS_DOUBLE_SIDED,
+    PBR_HAS_EMISSIVE,
+    PBR_HAS_NORMAL_MAP,
+    PBR_HAS_OCCLUSION,
+    PBR_HAS_SPECULAR_AA,
+    PBR_HAS_SPEC_GLOSS,
+} from "./pbr-flag-bits.js";
 import type { RenderTargetSignature } from "../../engine/render-target.js";
 
 export * from "./pbr-flag-bits.js";
@@ -135,28 +146,41 @@ export function _getPbrExtsSorted(): readonly PbrExt[] {
     return _pbrExtsSorted;
 }
 
-// ─── Scene-level PBR setup hooks ────────────────────────────────────
-/** @internal A PBR feature that must mutate the *scene* (not just contribute a
- *  `PbrExt`) before renderables are built — e.g. transmission, which retargets the
- *  render task's colour buffer and appends a frame-graph task.
- *
- *  An opt-in setter runs at material-creation time and has no scene, so it registers
- *  the hook instead of calling it; `buildPbrRenderables` drains the list with the
- *  `scene`/`engine`/`meshes` it already holds. This is the same inversion `PbrExt`
- *  uses for per-material work, and it keeps the feature's trigger predicate and
- *  `import()` specifier out of the renderable's shared chunk.
- *
- *  The registry is per-runtime, so a hook fires for every mesh group once any material
- *  opts in — each hook MUST re-check `meshes` and return early when its feature is
- *  absent. */
-export type PbrSceneHook = (scene: SceneContext, engine: EngineContext, meshes: readonly Mesh[]) => void | Promise<void>;
+export { _registerPbrSceneHook, _getPbrSceneHooks } from "./pbr-scene-hooks.js";
+export type { PbrSceneHook } from "./pbr-scene-hooks.js";
 
-let _pbrSceneHooks: Set<PbrSceneHook> | null = null;
-/** @internal Register a scene-setup hook. Idempotent (keyed by function identity). */
-export function _registerPbrSceneHook(hook: PbrSceneHook): void {
-    (_pbrSceneHooks ??= new Set()).add(hook);
-}
-/** @internal Iterate the registered scene-setup hooks. */
-export function _getPbrSceneHooks(): Iterable<PbrSceneHook> {
-    return _pbrSceneHooks ?? [];
+/** @internal Compute PBR material-only feature bits. Mesh/pass bits are added per renderable.
+ *  Lives with the flags (already shared by the renderable and the lazy shadow-view factories) so the
+ *  factories reuse it without the bundler splitting a separate shared chunk. */
+export function _computePbrMaterialFeatures(mat: PbrMaterialProps): { features: number; features2: number } {
+    let features =
+        (mat.emissiveTexture ? PBR_HAS_EMISSIVE : 0) |
+        (mat.normalTexture ? PBR_HAS_NORMAL_MAP : 0) |
+        (mat.alphaBlend === true || ((mat._alphaCutOff ?? 0) <= 0 && mat.alpha! < 1) ? PBR_HAS_ALPHA_BLEND : 0) |
+        (mat.specGlossTexture ? PBR_HAS_SPEC_GLOSS : 0) |
+        (mat.doubleSided ? PBR_HAS_DOUBLE_SIDED : 0);
+    if ((mat.occlusionStrength ?? 1.0) > 0) {
+        features |= PBR_HAS_OCCLUSION;
+    }
+    if (mat.enableSpecularAA) {
+        features |= PBR_HAS_SPECULAR_AA;
+    }
+
+    let features2 = 0;
+    for (const ext of _getPbrExts().values()) {
+        if (ext.detect) {
+            const d = ext.detect(mat);
+            features |= d.f;
+            features2 |= d.f2;
+        }
+    }
+    // gltf-pbr-builder-ext precomputes every texture channel that requires UV2,
+    // including occlusion in bit 32; any set bit enables the shared UV2 attribute.
+    if ((mat as { _uv2Mask?: number })._uv2Mask) {
+        features2 |= PBR2_HAS_UV2;
+    }
+    if (mat.baseColorFactor) {
+        features2 |= PBR2_HAS_BASE_COLOR_FACTOR;
+    }
+    return { features, features2 };
 }
