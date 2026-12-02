@@ -38,6 +38,7 @@ import {
   createEngine,
   createHemisphericLight,
   createSceneContext,
+  createStandardMaterial,
   registerScene,
   startEngine,
 } from "@babylonjs/lite";
@@ -56,7 +57,9 @@ async function main() {
   scene.camera = camera;
   attachControl(camera, canvas, scene);
   addToScene(scene, createHemisphericLight([0, 1, 0], 1));
-  addToScene(scene, createBox(engine, 1));
+  const box = createBox(engine, 1);
+  box.material = createStandardMaterial();
+  addToScene(scene, box);
 
   await registerScene(scene);
   await startEngine(engine);
