@@ -346,11 +346,20 @@ export function setHtmlInCanvasAtlasElement(
     if (sized) {
         placeRegion(atlas, region);
     }
-    // Register a new region only once scheduling succeeded: hosting throws for an
-    // element it cannot host, and such a region could never upload.
-    finishUploads(atlas, requestUpload(atlas, region, false));
+    // Register a new region before hosting, so a DOM callback that runs during
+    // attachment (for example one that disposes the atlas) sees and releases it.
+    // Hosting throws for an element it cannot host; such a region is rolled back.
     if (added) {
         atlas._regions.push(region);
+    }
+    try {
+        finishUploads(atlas, requestUpload(atlas, region, false));
+    } catch (error) {
+        const index = atlas._regions.indexOf(region);
+        if (added && index !== -1) {
+            atlas._regions.splice(index, 1);
+        }
+        throw error;
     }
     return region;
 }
@@ -559,6 +568,10 @@ function createTexture(engine: GLEngineContext, width: number, height: number, o
 function requestUploads(tex: GLHtmlInCanvasTexture, list: GLHtmlInCanvasRegion[], replay: boolean): void {
     let uploaded = false;
     for (const region of list) {
+        // An earlier entry's DOM callback may have removed this region meanwhile.
+        if (region._released) {
+            continue;
+        }
         try {
             uploaded = requestUpload(tex, region, replay) || uploaded;
         } catch (error) {
@@ -626,13 +639,19 @@ function requestUpload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion,
             });
             return false;
         }
-        hostElement(host, element);
+        // Own the reference before attachment: a DOM callback that runs during it
+        // then reuses this hosting (a nested refresh) or releases it (a removal).
+        region._hosted = true;
+        try {
+            hostElement(host, element);
+        } catch (error) {
+            region._hosted = false;
+            throw error;
+        }
         if (region._released) {
-            // A DOM callback during attachment removed the region: drop the reference it no longer owns.
-            unhostElement(host, element);
+            // A DOM callback during attachment removed the region and already released its reference.
             return false;
         }
-        region._hosted = true;
     }
     region._force = true;
     host.requestPaint!();
@@ -811,6 +830,7 @@ function releaseRegion(region: GLHtmlInCanvasRegion): void {
 function hostElement(host: HTMLCanvasElement & HicCanvas, element: HTMLElement): void {
     const elements = (elementRefs ??= new WeakMap());
     let ref = elements.get(element);
+    const attach = ref === undefined;
     if (ref === undefined) {
         // Reject before changing anything: an element containing the canvas cannot move into it.
         if (element.contains(host)) {
@@ -826,14 +846,12 @@ function hostElement(host: HTMLCanvasElement & HicCanvas, element: HTMLElement):
             drawable: element.hasAttribute("drawable"),
         };
         elements.set(element, ref);
-        element.setAttribute("drawable", "");
-        element.inert = true;
-        host.appendChild(element);
     } else if (ref.host !== host) {
         throw new Error("lite-gl: the element is already hosted by another canvas");
     }
+    // Every reference is taken before the element is touched: attribute and
+    // attachment changes can run custom-element callbacks that host or release it.
     ref.count++;
-
     const hosts = (hostRefs ??= new WeakMap());
     let hostRef = hosts.get(host);
     if (hostRef === undefined) {
@@ -843,6 +861,16 @@ function hostElement(host: HTMLCanvasElement & HicCanvas, element: HTMLElement):
         host.content = "drawable";
     }
     hostRef.count++;
+    if (attach) {
+        try {
+            element.setAttribute("drawable", "");
+            element.inert = true;
+            host.appendChild(element);
+        } catch (error) {
+            unhostElement(host, element);
+            throw error;
+        }
+    }
 }
 
 function unhostElement(host: HTMLCanvasElement, element: HTMLElement): void {

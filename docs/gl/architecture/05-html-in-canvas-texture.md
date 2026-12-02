@@ -360,9 +360,14 @@ example another canvas took the element) rejects that region's readiness with
 dispose its texture: callers that place elements from such callbacks should
 await readiness and remove the region or dispose the texture on that error.
 Removal unlinks the region before running DOM code, so a callback that places
-the element back into the same atlas gets a fresh region. If a callback removes
-a region (or disposes its texture) while its element is being attached, the
-attachment's reference is released at once.
+the element back into the same atlas gets a fresh region. A new region is
+registered before its element is hosted (and rolled back if hosting throws), and
+it is marked hosted with all references taken before any attribute change or
+attachment runs custom-element callbacks. So a callback that removes the region
+or disposes its texture during attachment releases that reference itself, and
+a refresh requested during attachment reuses it instead of taking a second one.
+Batch updates (`requestHtmlInCanvasTextureUpdate`, restore) skip regions that an
+earlier entry's callback removed.
 
 `captureOnce`: after the first successful upload the region keeps an
 `ElementImage` (closed on re-capture, removal and disposal; not kept on
