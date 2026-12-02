@@ -41,11 +41,14 @@ Babylon Lite looks familiar to Babylon.js, but it is built on a few deliberate r
 Cameras, lights, meshes, and materials are **plain state objects** — no methods, no hidden references. You create them with factory functions:
 
 ```typescript
+import { createHemisphericLight } from "@babylonjs/lite";
+
 const light = createHemisphericLight([0, 1, 0], 1.0); // just returns data
 ```
 
 Behavior lives in **standalone functions** that take the object as their first argument:
 
+<!-- docs-check:skip Uses the app's existing scene, light, and camera. -->
 ```typescript
 addToScene(scene, light);
 getViewMatrix(camera);
@@ -57,6 +60,7 @@ This is what makes Lite **tree-shakable**: a function you never call is stripped
 
 A light doesn't know about the scene. A mesh doesn't know about the scene. **Only the scene knows its contents.** You build components as standalone data, then hand them to the scene:
 
+<!-- docs-check:skip Continues with the app's existing scene. -->
 ```typescript
 const light = createHemisphericLight([0, 1, 0], 1.0);
 addToScene(scene, light); // the scene now owns it
@@ -139,6 +143,8 @@ That's a full Lite application. Notice the shape: **create → add → register 
 
 Most real projects start by loading a glTF/GLB model and lighting it with an image-based environment. `loadGltf()` returns an **asset container** — plain data describing the loaded hierarchy. You hand that container to `addToScene()`, exactly like any other component.
 
+`loadEnvironment()`, `loadDdsEnvironment()`, and `loadProceduralSkyEnvironment()` all require `brdfUrl`: an RGBD-encoded BRDF lookup-table PNG. Use [Lite's hosted LUT](https://liteplayground.babylonjs.com/brdf-lut.png), or download that file to your app's public assets and pass its served URL (for example, `/brdf-lut.png`). This is a separate file from the environment map.
+
 ```typescript
 import {
     createEngine,
@@ -153,6 +159,7 @@ import {
     startEngine,
 } from "@babylonjs/lite";
 
+const canvas = document.getElementById("renderCanvas") as HTMLCanvasElement;
 const engine = await createEngine(canvas);
 const scene = createSceneContext(engine);
 
@@ -165,6 +172,7 @@ addToScene(scene, await loadGltf(engine, "https://playground.babylonjs.com/scene
 // Image-based lighting + skybox + ground. loadEnvironment adds its own
 // renderables to the scene internally.
 await loadEnvironment(scene, "https://assets.babylonjs.com/core/environments/environmentSpecular.env", {
+    brdfUrl: "https://liteplayground.babylonjs.com/brdf-lut.png",
     skyboxUrl: "https://assets.babylonjs.com/core/environments/backgroundSkybox.dds",
     skyboxSize: 1000,
 });

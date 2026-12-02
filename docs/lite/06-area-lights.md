@@ -18,6 +18,7 @@ import {
     startEngine,
 } from "@babylonjs/lite";
 
+const canvas = document.getElementById("renderCanvas") as HTMLCanvasElement;
 const engine = await createEngine(canvas);
 const scene = createSceneContext(engine);
 scene.camera = createFreeCamera({ x: 0, y: 2, z: -6 }, { x: 0, y: 1, z: 0 });
@@ -66,6 +67,7 @@ Load a source image, process it, then assign the **processed** `Texture2D` to
 `light.emissionTexture`. This changes the illumination of receiving materials;
 putting a texture on an emissive panel alone does not create a light.
 
+<!-- docs-check:skip Continues with the engine and scene from the first example. -->
 ```typescript
 import { addToScene, createRectAreaLight, enableRectAreaLights, loadTexture2D, processAreaLightTexture, registerScene, startEngine } from "@babylonjs/lite";
 
@@ -118,6 +120,7 @@ not update it automatically.
   Pause a running engine before these changes so it cannot render an intermediate
   combination of light slots and texture bindings:
 
+<!-- docs-check:skip Updates a light in the existing scene. -->
 ```typescript
 import { enableRectAreaLights, rebuildSceneRenderables, startEngine, stopEngine } from "@babylonjs/lite";
 

@@ -42,6 +42,7 @@ interface FeatureRow {
     bjs: string;
     notes: string;
     highlight: boolean;
+    liteExports: string[];
 }
 
 interface Category {
@@ -69,7 +70,7 @@ function escapeCell(text: string): string {
     return text.replace(/\|/g, "\\|");
 }
 
-function parseHtml(html: string): Category[] {
+export function parseFeatureComparison(html: string): Category[] {
     const tbodyMatch = html.match(/<tbody>([\s\S]*?)<\/tbody>/i);
     if (!tbodyMatch) {
         throw new Error(`Could not find <tbody> in ${HTML_PATH}`);
@@ -106,6 +107,7 @@ function parseHtml(html: string): Category[] {
             bjs: cells[2] ?? "",
             notes: cells[3] ?? "",
             highlight: /\bfeat-highlight\b/.test(attrs),
+            liteExports: attrs.match(/\bdata-lite-exports="([^"]*)"/)?.[1]?.trim().split(/\s+/).filter(Boolean) ?? [],
         });
     }
 
@@ -157,7 +159,7 @@ export async function syncFeatureDoc(check = false): Promise<SyncResult> {
     // on Windows would make `--check` disagree with Linux CI.
     const doc = readFileSync(DOC_PATH, "utf-8").replace(/\r\n/g, "\n");
 
-    const categories = parseHtml(html);
+    const categories = parseFeatureComparison(html);
     const generated = renderMarkdown(categories);
     const spliced = spliceDoc(doc, generated);
     const features = categories.reduce((n, c) => n + c.rows.length, 0);

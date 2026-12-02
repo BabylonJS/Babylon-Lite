@@ -110,6 +110,7 @@ Because of this import, the modules in `lib/` need a bundler that reads `package
 
 Put a box on the **+X** side and look at it from **−Z**:
 
+<!-- docs-check:skip Uses an existing engine and scene setup. -->
 ```ts
 const camera = createArcRotateCamera(-Math.PI / 2, Math.PI / 2, 10, { x: 0, y: 0, z: 0 }); // camera at -Z
 const box = createBox(engine);

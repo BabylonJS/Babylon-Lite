@@ -88,7 +88,7 @@ This page maps the feature gap between **Babylon Lite** and **Babylon.js (BJS)**
 | Multi-Light (N lights)   |  ✅  | ✅  | Dynamic UBO packing                                                                                              |
 | Per-Mesh Light Inclusion |  ✅  | ✅  | Scene 111 — includedOnlyMeshIds-style light selection across Standard, PBR, NME, and supported shadow generators |
 | Light Intensity / Color  |  ✅  | ✅  | Diffuse + specular per light                                                                                     |
-| Area Lights              |  —   | ✅  |                                                                                                                  |
+| Area Lights              |  ✅  | ✅  | Rectangular emitters for PBR and Standard: createRectAreaLight, enableRectAreaLights (Scenes 316–320)            |
 
 ---
 
@@ -248,20 +248,20 @@ This page maps the feature gap between **Babylon Lite** and **Babylon.js (BJS)**
 
 ## Textures
 
-| Feature                | Lite | BJS | Notes                                                                                        |
-| ---------------------- | :--: | :-: | -------------------------------------------------------------------------------------------- |
-| 2D Textures            |  ✅  | ✅  |                                                                                              |
-| Cube Textures          |  ✅  | ✅  |                                                                                              |
-| Solid Color Textures   |  ✅  | ✅  | Procedural 1×1 fill                                                                          |
-| GPU Mipmap Generation  |  ✅  | ✅  | Compute shader mipmaps                                                                       |
-| sRGB Handling          |  ✅  | ✅  | Format-based gamma correction                                                                |
-| Sampler Configuration  |  ✅  | ✅  | Filter, address mode, anisotropy                                                             |
-| InvertY Control        |  ✅  | ✅  |                                                                                              |
-| Procedural Textures    |  —   | ✅  |                                                                                              |
-| Video Textures         |  —   | ✅  |                                                                                              |
-| Dynamic Textures       |  —   | ✅  |                                                                                              |
-| Render Target Textures |  ✅  | ✅  | Frame-graph RTT + sampled Texture2D, including pass-local material override (Scenes 75, 110) |
-| Multi-Render Targets   |  —   | ✅  |                                                                                              |
+| Feature                | Lite | BJS | Notes                                                                                                                                                 |
+| ---------------------- | :--: | :-: | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2D Textures            |  ✅  | ✅  |                                                                                                                                                       |
+| Cube Textures          |  ✅  | ✅  |                                                                                                                                                       |
+| Solid Color Textures   |  ✅  | ✅  | Procedural 1×1 fill                                                                                                                                   |
+| GPU Mipmap Generation  |  ✅  | ✅  | Compute shader mipmaps                                                                                                                                |
+| sRGB Handling          |  ✅  | ✅  | Format-based gamma correction                                                                                                                         |
+| Sampler Configuration  |  ✅  | ✅  | Filter, address mode, anisotropy                                                                                                                      |
+| InvertY Control        |  ✅  | ✅  |                                                                                                                                                       |
+| Procedural Textures    |  —   | ✅  |                                                                                                                                                       |
+| Video Textures         |  ⚡  | ✅  | Bind a caller-owned video to a ShaderMaterial with createExternalTexture and setShaderExternalTexture (Scene 306); no managed VideoTexture equivalent |
+| Dynamic Textures       |  ✅  | ✅  | Allocate and upload pixels with createDynamicTexture and updateDynamicTexture (Form 3D lab demo, form3d-test.html)                                    |
+| Render Target Textures |  ✅  | ✅  | Frame-graph RTT + sampled Texture2D, including pass-local material override (Scenes 75, 110)                                                          |
+| Multi-Render Targets   |  —   | ✅  |                                                                                                                                                       |
 
 ---
 
@@ -300,37 +300,37 @@ This page maps the feature gap between **Babylon Lite** and **Babylon.js (BJS)**
 
 ## Advanced Features
 
-| Feature                                 | Lite | BJS | Notes                                                                                                                                                                                                          |
-| --------------------------------------- | :--: | :-: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Physics Engine                          |  ⚡  | ✅  | Havok Physics V2 subset (Scene 40); no Ammo.js/Cannon.js/Oimo compatibility layer                                                                                                                              |
-| Particle System                         |  —   | ✅  | CPU + GPU particles                                                                                                                                                                                            |
-| Post-Processing Pipeline                |  ✅  | ✅  | Frame-graph tasks include generic fullscreen passes, Bloom, depth of field, TAA, SMAA, and final image processing/tone mapping. Scene 187 covers SMAA.                                                         |
-| GUI (2D / 3D UI)                        |  —   | ✅  |                                                                                                                                                                                                                |
-| Sprites / SpriteManager                 |  ⚡  | ✅  | 2D layers, depth-hosted sprites, facing/axis-locked/cutout billboards (Scenes 50-57); not the full BJS SpriteManager API                                                                                       |
-| Gaussian Splatting                      |  ✅  | ✅  | .ply / .splat / .sog / .spz loaders, transform baking, material plugin fragments, depth rendering, and GPU picking (Scenes 120-129)                                                                            |
-| Octree / Frustum Culling                |  —   | ✅  |                                                                                                                                                                                                                |
-| Level of Detail (LOD)                   |  —   | ✅  |                                                                                                                                                                                                                |
-| Ray Casting / Picking                   |  ✅  | ✅  | GPU ID pass + CPU ray/triangle details, normal/UV helpers, thin-instance and deformed mesh coverage (Scenes 113-115)                                                                                           |
-| WebXR / VR / AR                         |  —   | ✅  |                                                                                                                                                                                                                |
-| Glow / Highlight Layer                  |  —   | ✅  |                                                                                                                                                                                                                |
-| Screen-Space Reflections                |  ⚡  | ✅  | Opt-in Hi-Z tracer: rough reflections, environment fallback, half/quarter resolution (Scenes 369-370). Engine composite for PBR materials only; Standard and Node materials need an application composite pass |
-| SSAO                                    |  —   | ✅  |                                                                                                                                                                                                                |
-| Lens Flare                              |  —   | ✅  |                                                                                                                                                                                                                |
-| Volumetric Light Scattering             |  —   | ✅  |                                                                                                                                                                                                                |
-| Decals                                  |  —   | ✅  |                                                                                                                                                                                                                |
-| Solid Particle System                   |  —   | ✅  |                                                                                                                                                                                                                |
-| Fluid Rendering                         |  —   | ✅  |                                                                                                                                                                                                                |
-| Bones IK                                |  —   | ✅  |                                                                                                                                                                                                                |
-| Navigation Mesh                         |  ⚡  | ✅  | Recast V2 with crowds, obstacles, links and raycasts (Scenes 170-175); optional pure-JS Navcat queries, solo generation, links and debug (Navcat demo)                                                         |
-| Device Lost Recovery                    |  ✅  | ✅  | Opt-in per-kind WebGPU device-loss recovery via enableDeviceLost*Recovery APIs (Scene 164: Scene)                                                                                                              |
-| OffscreenCanvas / Worker Rendering      |  ✅  | ✅  | Engine runs unchanged on a DOM canvas or an OffscreenCanvas transferred to a Web Worker (Offscreen demo)                                                                                                       |
-| Text Rendering                          |  ✅  | ✅  | GPU text renderer with layered layout + editor (Scenes 180-181)                                                                                                                                                |
-| Gizmos                                  |  ✅  | ✅  | Position / rotation / scale, bounding-box, camera + light gizmos on a utility layer (Scenes 221-224)                                                                                                           |
-| Geometry Buffer Renderer                |  ✅  | ✅  | Frame-graph geometry renderer producing normal / depth / position textures; feeds DoF + CoC (Scenes 145-149)                                                                                                   |
-| Large World Rendering (Floating Origin) |  ✅  | ✅  | Camera-relative rendering + multi-region physics for huge world coordinates (Scenes 200-209)                                                                                                                   |
-| Scene Optimizer                         |  —   | ✅  |                                                                                                                                                                                                                |
-| Asset Manager                           |  —   | ✅  |                                                                                                                                                                                                                |
-| Scene Serialization                     |  —   | ✅  |                                                                                                                                                                                                                |
+| Feature                                 | Lite | BJS | Notes                                                                                                                                                                                                               |
+| --------------------------------------- | :--: | :-: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Physics Engine                          |  ⚡  | ✅  | Havok Physics V2 subset (Scene 40); no Ammo.js/Cannon.js/Oimo compatibility layer                                                                                                                                   |
+| Particle System                         |  ⚡  | ✅  | Node Particle Editor graphs with CPU simulation: buildNodeParticleSet, registerNodeParticleSet, startParticleSystem, stopParticleSystem (Scenes 281, 284); no GPU particle simulation                               |
+| Post-Processing Pipeline                |  ✅  | ✅  | Frame-graph tasks include generic fullscreen passes, Bloom, depth of field, TAA, SMAA, and final image processing/tone mapping. Scene 187 covers SMAA.                                                              |
+| GUI (2D / 3D UI)                        |  —   | ✅  |                                                                                                                                                                                                                     |
+| Sprites / SpriteManager                 |  ⚡  | ✅  | 2D layers, depth-hosted sprites, facing/axis-locked/cutout billboards (Scenes 50-57); not the full BJS SpriteManager API                                                                                            |
+| Gaussian Splatting                      |  ✅  | ✅  | .ply / .splat / .sog / .spz loaders, transform baking, material plugin fragments, depth rendering, and GPU picking (Scenes 120-129)                                                                                 |
+| Octree / Frustum Culling                |  ⚡  | ✅  | Opt-in GPU frustum culling for thin instances via enableThinInstanceGpuCulling (Scenes 16, 165); no scene octree or automatic frustum culling for ordinary meshes                                                   |
+| Level of Detail (LOD)                   |  ⚡  | ✅  | Thin-instance partners (setThinInstanceLodPartner, clearThinInstanceLodPartner) and streamed meshlet LOD (loadMeshLoD, createMeshLoDInstance, addMeshLoDToScene; Mesh LoD lab demo); no general per-mesh LOD levels |
+| Ray Casting / Picking                   |  ✅  | ✅  | GPU ID pass + CPU ray/triangle details, normal/UV helpers, thin-instance and deformed mesh coverage (Scenes 113-115)                                                                                                |
+| WebXR / VR / AR                         |  ✅  | ✅  | WebGPU WebXR: enterXr, exitXr, createXrCamera, createXrInputManager, createXrTeleportation, createXrHandTracking (WebXR lab demo, xr.html)                                                                          |
+| Glow / Highlight Layer                  |  ⚡  | ✅  | Emissive glow with createGlowPostProcessTask (Scenes 356–357); no HighlightLayer equivalent                                                                                                                         |
+| Screen-Space Reflections                |  ⚡  | ✅  | Opt-in Hi-Z tracer: rough reflections, environment fallback, half/quarter resolution (Scenes 369-370). Engine composite for PBR materials only; Standard and Node materials need an application composite pass      |
+| SSAO                                    |  ✅  | ✅  | Frame-graph ambient occlusion from depth and view normals via createSsaoTask (Scene 367)                                                                                                                            |
+| Lens Flare                              |  —   | ✅  |                                                                                                                                                                                                                     |
+| Volumetric Light Scattering             |  —   | ✅  |                                                                                                                                                                                                                     |
+| Decals                                  |  —   | ✅  |                                                                                                                                                                                                                     |
+| Solid Particle System                   |  —   | ✅  |                                                                                                                                                                                                                     |
+| Fluid Rendering                         |  —   | ✅  |                                                                                                                                                                                                                     |
+| Bones IK                                |  —   | ✅  |                                                                                                                                                                                                                     |
+| Navigation Mesh                         |  ⚡  | ✅  | Recast V2 with crowds, obstacles, links and raycasts (Scenes 170-175); optional pure-JS Navcat queries, solo generation, links and debug (Navcat demo)                                                              |
+| Device Lost Recovery                    |  ✅  | ✅  | Opt-in per-kind WebGPU device-loss recovery via enableDeviceLost*Recovery APIs (Scene 164: Scene)                                                                                                                   |
+| OffscreenCanvas / Worker Rendering      |  ✅  | ✅  | Engine runs unchanged on a DOM canvas or an OffscreenCanvas transferred to a Web Worker (Offscreen demo)                                                                                                            |
+| Text Rendering                          |  ✅  | ✅  | GPU text renderer with layered layout + editor (Scenes 180-181)                                                                                                                                                     |
+| Gizmos                                  |  ✅  | ✅  | Position / rotation / scale, bounding-box, camera + light gizmos on a utility layer (Scenes 221-224)                                                                                                                |
+| Geometry Buffer Renderer                |  ✅  | ✅  | Frame-graph geometry renderer producing normal / depth / position textures; feeds DoF + CoC (Scenes 145-149)                                                                                                        |
+| Large World Rendering (Floating Origin) |  ✅  | ✅  | Camera-relative rendering + multi-region physics for huge world coordinates (Scenes 200-209)                                                                                                                        |
+| Scene Optimizer                         |  —   | ✅  |                                                                                                                                                                                                                     |
+| Asset Manager                           |  —   | ✅  |                                                                                                                                                                                                                     |
+| Scene Serialization                     |  —   | ✅  |                                                                                                                                                                                                                     |
 
 <!-- AUTOGEN:feature-comparison END -->
 

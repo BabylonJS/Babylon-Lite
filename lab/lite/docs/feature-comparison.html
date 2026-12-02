@@ -348,11 +348,11 @@
                             <td>✅</td>
                             <td>Diffuse + specular per light</td>
                         </tr>
-                        <tr>
+                        <tr data-lite-exports="createRectAreaLight enableRectAreaLights">
                             <td>Area Lights</td>
-                            <td>—</td>
                             <td>✅</td>
-                            <td></td>
+                            <td>✅</td>
+                            <td>Rectangular emitters for PBR and Standard: createRectAreaLight, enableRectAreaLights (Scenes 316–320)</td>
                         </tr>
 
                         <!-- Cameras -->
@@ -727,7 +727,7 @@
                             <td>✅</td>
                             <td>Directional CSM, up to 4 cascades, PCF5, Standard + PBR receivers (Scenes 214-215)</td>
                         </tr>
-                        <tr>
+                        <tr data-lite-exports="createPointLightShadowGenerator createPcfPointLightShadowGenerator">
                             <td>Point Light Shadows</td>
                             <td>—</td>
                             <td>✅</td>
@@ -1072,17 +1072,17 @@
                             <td>✅</td>
                             <td></td>
                         </tr>
-                        <tr>
+                        <tr data-lite-exports="createExternalTexture setShaderExternalTexture">
                             <td>Video Textures</td>
-                            <td>—</td>
+                            <td>⚡</td>
                             <td>✅</td>
-                            <td></td>
+                            <td>Bind a caller-owned video to a ShaderMaterial with createExternalTexture and setShaderExternalTexture (Scene 306); no managed VideoTexture equivalent</td>
                         </tr>
-                        <tr>
+                        <tr data-lite-exports="createDynamicTexture updateDynamicTexture">
                             <td>Dynamic Textures</td>
-                            <td>—</td>
                             <td>✅</td>
-                            <td></td>
+                            <td>✅</td>
+                            <td>Allocate and upload pixels with createDynamicTexture and updateDynamicTexture (Form 3D lab demo, form3d-test.html)</td>
                         </tr>
                         <tr>
                             <td>Render Target Textures</td>
@@ -1231,11 +1231,11 @@
                             <td>✅</td>
                             <td>Havok Physics V2 subset (Scene 40); no Ammo.js/Cannon.js/Oimo compatibility layer</td>
                         </tr>
-                        <tr>
+                        <tr data-lite-exports="buildNodeParticleSet registerNodeParticleSet startParticleSystem stopParticleSystem">
                             <td>Particle System</td>
-                            <td>—</td>
+                            <td>⚡</td>
                             <td>✅</td>
-                            <td>CPU + GPU particles</td>
+                            <td>Node Particle Editor graphs with CPU simulation: buildNodeParticleSet, registerNodeParticleSet, startParticleSystem, stopParticleSystem (Scenes 281, 284); no GPU particle simulation</td>
                         </tr>
                         <tr>
                             <td>Post-Processing Pipeline</td>
@@ -1243,7 +1243,7 @@
                             <td>✅</td>
                             <td>Frame-graph tasks include generic fullscreen passes, Bloom, depth of field, TAA, SMAA, and final image processing/tone mapping. Scene 187 covers SMAA.</td>
                         </tr>
-                        <tr>
+                        <tr data-lite-exports="createGui createGuiTexture createAdvancedDynamicTexture createGui3DManager">
                             <td>GUI (2D / 3D UI)</td>
                             <td>—</td>
                             <td>✅</td>
@@ -1261,17 +1261,17 @@
                             <td>✅</td>
                             <td>.ply / .splat / .sog / .spz loaders, transform baking, material plugin fragments, depth rendering, and GPU picking (Scenes 120-129)</td>
                         </tr>
-                        <tr>
+                        <tr data-lite-exports="enableThinInstanceGpuCulling">
                             <td>Octree / Frustum Culling</td>
-                            <td>—</td>
+                            <td>⚡</td>
                             <td>✅</td>
-                            <td></td>
+                            <td>Opt-in GPU frustum culling for thin instances via enableThinInstanceGpuCulling (Scenes 16, 165); no scene octree or automatic frustum culling for ordinary meshes</td>
                         </tr>
-                        <tr>
+                        <tr data-lite-exports="setThinInstanceLodPartner clearThinInstanceLodPartner loadMeshLoD createMeshLoDInstance addMeshLoDToScene">
                             <td>Level of Detail (LOD)</td>
-                            <td>—</td>
+                            <td>⚡</td>
                             <td>✅</td>
-                            <td></td>
+                            <td>Thin-instance partners (setThinInstanceLodPartner, clearThinInstanceLodPartner) and streamed meshlet LOD (loadMeshLoD, createMeshLoDInstance, addMeshLoDToScene; Mesh LoD lab demo); no general per-mesh LOD levels</td>
                         </tr>
                         <tr>
                             <td>Ray Casting / Picking</td>
@@ -1279,17 +1279,17 @@
                             <td>✅</td>
                             <td>GPU ID pass + CPU ray/triangle details, normal/UV helpers, thin-instance and deformed mesh coverage (Scenes 113-115)</td>
                         </tr>
-                        <tr>
+                        <tr data-lite-exports="enterXr exitXr createXrCamera createXrInputManager createXrTeleportation createXrHandTracking">
                             <td>WebXR / VR / AR</td>
-                            <td>—</td>
                             <td>✅</td>
-                            <td></td>
+                            <td>✅</td>
+                            <td>WebGPU WebXR: enterXr, exitXr, createXrCamera, createXrInputManager, createXrTeleportation, createXrHandTracking (WebXR lab demo, xr.html)</td>
                         </tr>
-                        <tr>
+                        <tr data-lite-exports="createGlowPostProcessTask">
                             <td>Glow / Highlight Layer</td>
-                            <td>—</td>
+                            <td>⚡</td>
                             <td>✅</td>
-                            <td></td>
+                            <td>Emissive glow with createGlowPostProcessTask (Scenes 356–357); no HighlightLayer equivalent</td>
                         </tr>
                         <tr>
                             <td>Screen-Space Reflections</td>
@@ -1297,11 +1297,11 @@
                             <td>✅</td>
                             <td>Opt-in Hi-Z tracer: rough reflections, environment fallback, half/quarter resolution (Scenes 369-370). Engine composite for PBR materials only; Standard and Node materials need an application composite pass</td>
                         </tr>
-                        <tr>
+                        <tr data-lite-exports="createSsaoTask">
                             <td>SSAO</td>
-                            <td>—</td>
                             <td>✅</td>
-                            <td></td>
+                            <td>✅</td>
+                            <td>Frame-graph ambient occlusion from depth and view normals via createSsaoTask (Scene 367)</td>
                         </tr>
                         <tr>
                             <td>Lens Flare</td>
@@ -1315,7 +1315,7 @@
                             <td>✅</td>
                             <td></td>
                         </tr>
-                        <tr>
+                        <tr data-lite-exports="createDecal createDecalMesh">
                             <td>Decals</td>
                             <td>—</td>
                             <td>✅</td>

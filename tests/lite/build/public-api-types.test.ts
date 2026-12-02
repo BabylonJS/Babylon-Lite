@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileS
 import { createRequire } from "module";
 import { resolve } from "path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { checkLiteDocs } from "./lite-docs.js";
 
 const ROOT = resolve(__dirname, "../../..");
 const PACKAGE_DIR = resolve(ROOT, "packages/babylon-lite");
@@ -34,6 +35,14 @@ beforeAll(() => {
         }
     }
 }, 300_000);
+
+it("keeps Lite documentation examples and feature availability aligned with the built package", () => {
+    const { snippets, diagnostics, featureMismatches } = checkLiteDocs(ROOT, DTS_PATH);
+    expect(snippets).toBeGreaterThan(0);
+    expect(diagnostics).toBe("");
+    expect(featureMismatches).toEqual([]);
+    expect(readFileSync(DTS_PATH, "utf8")).not.toMatch(/\bfrom ["']babylon-lite["']/);
+});
 
 describe("build/index.d.ts", () => {
     it("exposes reusable volumetric fog through the root without GPU handles or attached methods", () => {
