@@ -157,10 +157,10 @@ function attachRecoveryCapture(engine: EngineContext): void {
                 fallback,
             });
         },
-        p(tex: Texture2D, data: Uint8Array, options: PixelsTexture2DOptions): void {
+        p(tex: Texture2D, data: Uint8Array | null, options: PixelsTexture2DOptions): void {
             stamp(tex, {
                 kind: "pixels",
-                data: data.slice(0, tex.width * tex.height * 4),
+                data: data?.slice(0, tex.width * tex.height * 4) ?? null,
                 width: tex.width,
                 height: tex.height,
                 options: { ...options },
@@ -175,11 +175,12 @@ function attachRecoveryCapture(engine: EngineContext): void {
                 return;
             }
             const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+            const mirror = (source.data ??= new Uint8Array(source.width * source.height * 4));
             const rowBytes = width * 4;
             for (let row = 0; row < height; row++) {
                 const srcStart = dataOffset + row * bytesPerRow;
                 const dstStart = ((y + row) * source.width + x) * 4;
-                source.data.set(bytes.subarray(srcStart, srcStart + rowBytes), dstStart);
+                mirror.set(bytes.subarray(srcStart, srcStart + rowBytes), dstStart);
             }
         },
         m(

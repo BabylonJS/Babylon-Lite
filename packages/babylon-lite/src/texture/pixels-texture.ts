@@ -35,17 +35,19 @@ export interface PixelsTexture2DOptions {
  * Create a `Texture2D` from a tightly-packed RGBA8 byte buffer.
  *
  * @param engine - Engine context.
- * @param data - `width * height * 4` bytes, row-major, top-to-bottom, straight alpha.
+ * @param data - `width * height * 4` bytes, row-major, top-to-bottom, straight alpha. Pass `null` for a
+ *   transparent-black texture to fill later with `updateTexture2DFromPixels`: WebGPU zero-initializes
+ *   textures, so no CPU buffer is allocated and nothing is uploaded.
  * @param width - Texture width in pixels (\>= 1).
  * @param height - Texture height in pixels (\>= 1).
  * @param options - Sampler / format overrides.
  */
-export function createTexture2DFromPixels(engine: EngineContext, data: Uint8Array, width: number, height: number, options: PixelsTexture2DOptions = {}): Texture2D {
+export function createTexture2DFromPixels(engine: EngineContext, data: Uint8Array | null, width: number, height: number, options: PixelsTexture2DOptions = {}): Texture2D {
     if (width < 1 || height < 1) {
         throw new Error(`createTexture2DFromPixels: width/height must be >= 1 (got ${width}x${height})`);
     }
     const expected = width * height * 4;
-    if (data.length < expected) {
+    if (data !== null && data.length < expected) {
         throw new Error(`createTexture2DFromPixels: data too short — need ${expected} bytes for ${width}x${height} RGBA, got ${data.length}`);
     }
 
@@ -58,7 +60,9 @@ export function createTexture2DFromPixels(engine: EngineContext, data: Uint8Arra
         usage: TU.TEXTURE_BINDING | TU.COPY_DST,
     });
 
-    device.queue.writeTexture({ texture }, data as Uint8Array<ArrayBuffer>, { bytesPerRow: width * 4, rowsPerImage: height }, { width, height });
+    if (data !== null) {
+        device.queue.writeTexture({ texture }, data as Uint8Array<ArrayBuffer>, { bytesPerRow: width * 4, rowsPerImage: height }, { width, height });
+    }
 
     const samplerDesc: TextureSamplerDescriptor = {
         addressModeU: options.addressModeU ?? "clamp-to-edge",
