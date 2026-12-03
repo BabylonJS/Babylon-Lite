@@ -395,7 +395,11 @@ export function disposeGLEngine(engine: GLEngineContext): void {
 }
 
 /** Match drawing-buffer size to (clientSize × devicePixelRatio / _hsl). No-op
- *  if size already matches. Never touches viewport — `setViewport` owns that. */
+ *  if size already matches. Never touches viewport — `setViewport` owns that.
+ *
+ *  @remarks This resizes one canvas and applies the hardware scaling level.
+ *  `@babylonjs/lite`'s `resizeEngine` auto-sizes all layout-backed surfaces
+ *  using each surface's device pixel ratio cap instead. */
 export function resizeGLEngine(engine: GLEngineContext): void {
     if (engine._disposed || engine._isLost) {
         return;
@@ -424,6 +428,9 @@ export function resizeGLEngine(engine: GLEngineContext): void {
  * is computed directly (e.g. animation dimensions × scale × dpr) rather than
  * derived from CSS layout via {@link resizeGLEngine}. No-op on a disposed
  * engine. Never touches the viewport — `setViewport` owns that.
+ *
+ * @remarks `@babylonjs/lite`'s `setEngineSize` writes device pixels directly to
+ * the primary surface, without dividing by the hardware scaling level.
  *
  * @param engine - The engine to resize.
  * @param width - Target drawing-buffer width in physical pixels.

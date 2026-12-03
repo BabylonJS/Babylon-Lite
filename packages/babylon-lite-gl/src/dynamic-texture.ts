@@ -113,6 +113,10 @@ export function createDynamicTexture(engine: GLEngineContext, width: number, hei
  *  the storage). No-op when the context is lost/disposed or the texture is
  *  disposed.
  *
+ *  @remarks Unlike `@babylonjs/lite`, which takes the engine first and defaults
+ *  to `invertY: true` and `premultiplyAlpha: false` on every update, omitted
+ *  flags here inherit the texture's creation options.
+ *
  *  @param tex - A texture created by {@link createDynamicTexture}.
  *  @param source - The 2D pixel source to upload.
  *  @param options - Per-update `invertY` / `premultiplyAlpha`; each defaults to

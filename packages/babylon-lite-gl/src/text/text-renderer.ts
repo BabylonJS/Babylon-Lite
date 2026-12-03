@@ -266,7 +266,13 @@ export function removeTextRendererLayer(renderer: GLTextRenderer, layer: GLTextL
     return true;
 }
 
-/** Register one automatic draw callback with the engine's render loop. Idempotent. */
+/**
+ * Register one automatic draw callback with the engine's render loop. Idempotent.
+ *
+ * @remarks This uses `runRenderLoop`; `@babylonjs/lite` registers the renderer
+ * with its surface scheduler instead. Call `renderText` directly to control
+ * draw order in your own loop.
+ */
 export function registerTextRenderer(renderer: GLTextRenderer): void {
     if (renderer._disposed || renderer._loopFn !== null) {
         return;

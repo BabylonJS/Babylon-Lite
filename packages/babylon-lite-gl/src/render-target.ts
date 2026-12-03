@@ -230,6 +230,9 @@ export interface GLRenderTarget {
  * own restore hook), unless {@link GLRenderTargetOptions.colorTexture} supplies a
  * caller-managed (BYO) one. Mirrors Babylon's `createRenderTargetTexture`.
  *
+ * @remarks Unlike `@babylonjs/lite`'s descriptor-only `createRenderTarget`,
+ * this takes an engine and fixed dimensions and allocates attachments immediately.
+ *
  * @param engine - The engine to allocate GL resources on.
  * @param width - Color attachment width in texels. Must be a positive integer up to `caps.maxTextureSize`.
  * @param height - Color attachment height in texels. Must be a positive integer up to `caps.maxTextureSize`.

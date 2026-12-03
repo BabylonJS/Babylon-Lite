@@ -11,7 +11,12 @@ interface AlphaToCoverageState {
 // module from extending engine lifetime, and non-importing consumers allocate no feature state.
 let _states: WeakMap<GLEngineContext, AlphaToCoverageState> | null = null;
 
-/** Enable or disable WebGL2 sample alpha-to-coverage. Repeated state is elided. */
+/**
+ * Enable or disable WebGL2 sample alpha-to-coverage. Repeated state is elided.
+ *
+ * @remarks This is engine-wide state for subsequent multisampled draws. In
+ * `@babylonjs/lite` the setting applies to one material or renderable's pipeline.
+ */
 export function setAlphaToCoverage(engine: GLEngineContext, enabled: boolean): void {
     if (engine._disposed) {
         return;

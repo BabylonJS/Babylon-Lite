@@ -595,8 +595,8 @@ export function createTextureFromHandle(engine: GLEngineContext, handle: WebGLTe
     return tex;
 }
 
-/** Asynchronous image upload.The returned texture is immediately usable (1×1
- *  transparent placeholder); `isReady` flips true once the image has been
+/** Start an asynchronous image upload and return a synchronous 1×1 transparent
+ *  placeholder. `isReady` flips true once the image has been
  *  decoded and uploaded. The decoded `ImageBitmap` is retained on the texture
  *  for offline-safe `webglcontextrestored` replay by default; on a host-owned
  *  engine (`createHostOwnedGLEngine`), it is closed/released after the upload,
@@ -606,7 +606,12 @@ export function createTextureFromHandle(engine: GLEngineContext, handle: WebGLTe
  *  disposing the texture before its decode finishes cancels the load silently. `invertY` and
  *  `premultiplyAlpha` are applied at decode time (`createImageBitmap`'s
  *  `imageOrientation` / `premultiplyAlpha`) because the `UNPACK_*` flags are
- *  ignored for `ImageBitmap` sources. */
+ *  ignored for `ImageBitmap` sources.
+ *
+ *  @remarks Unlike `@babylonjs/lite`, which returns a promise for the uploaded
+ *  texture, this returns a `GLTexture` immediately. Check `isReady` before using
+ *  the loaded pixels or dimensions. Defaults are `invertY: false`, clamp-to-edge,
+ *  and no mipmaps (lite defaults to `invertY: true`, repeat, and mipmaps). */
 export function loadTexture2D(engine: GLEngineContext, url: string, options?: GLTextureOptions, onLoad?: (tex: GLTexture) => void, onError?: (err: Error) => void): GLTexture {
     const gl = engine.gl;
     const handle = gl.createTexture();

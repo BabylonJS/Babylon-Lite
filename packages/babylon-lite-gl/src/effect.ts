@@ -3,6 +3,8 @@ import type { GLEffectOptions } from "./family.js";
 import { compileShader, getLinkError, isLinkComplete, linkProgram } from "./shader.js";
 import { bindTextureRaw, type GLTexture } from "./texture.js";
 
+declare const process: { env: { NODE_ENV?: string } };
+
 /** A compiled + linked shader program with cached uniform, sampler and
  *  attribute locations. Created by `createEffect`; most fields are managed
  *  internally — drive it via `isEffectReady` / `useEffect` / the `setEffect*`
@@ -589,20 +591,52 @@ export function setEffectIntArray(effect: GLEffect, name: string, array: Int32Ar
     engine.gl.uniform1iv(loc, array);
 }
 
-/** Bind a texture to the sampler's pre-assigned unit, or pass `null` to unbind
- *  that unit (§4.4). NO `gl.uniform1i` is issued — that was done exactly once per program lifetime during
- *  finalization. This is the key win over Babylon's `Effect.setTexture` which
- *  re-issues the sampler binding on every call. */
+/**
+ * Bind a texture to the sampler's pre-assigned unit, or pass `null` to unbind.
+ * No `gl.uniform1i` is issued; readiness finalization already set the unit.
+ *
+ * @remarks Unlike `@babylonjs/lite`, this takes an effect and a sampler name,
+ * not a wrapper and a name or index. An unknown name is a no-op rather than
+ * an error, with one warning per effect and name in development.
+ */
 export function setEffectTexture(effect: GLEffect, samplerName: string, tex: GLTexture | null): void {
     const engine = effect._engine;
     if (engine._isLost || engine._disposed || !effect.isReady) {
         return;
     }
     const unit = effect.samplerUnits[samplerName];
-    if (unit === undefined || tex?._disposed) {
+    if (typeof unit !== "number" || tex?._disposed) {
+        if (typeof unit !== "number") {
+            // Bundlers fold NODE_ENV in production. Native browser ESM has no
+            // process global; in that case only a Vite dev build enables the warning.
+            try {
+                if (process.env.NODE_ENV !== "production") {
+                    warnUnknownSampler(effect, samplerName);
+                }
+            } catch {
+                if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
+                    warnUnknownSampler(effect, samplerName);
+                }
+            }
+        }
         return;
     }
-    bindTextureRaw(engine, unit, tex === null ? null : tex.handle);
+    bindTextureRaw(engine, unit, tex && tex.handle);
+}
+
+let warnedSamplers: WeakMap<GLEffect, Set<string>> | undefined;
+
+function warnUnknownSampler(effect: GLEffect, name: string): void {
+    const warnings = (warnedSamplers ??= new WeakMap());
+    let names = warnings.get(effect);
+    if (!names) {
+        names = new Set();
+        warnings.set(effect, names);
+    }
+    if (!names.has(name)) {
+        names.add(name);
+        console.warn(`lite-gl: setEffectTexture: effect "${effect.name}" has no sampler "${name}".`);
+    }
 }
 
 /** Resolve (and cache) a vertex-attribute location by name — the lite-gl

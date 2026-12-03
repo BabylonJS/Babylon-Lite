@@ -134,6 +134,8 @@ packages are imported together.
       `EffectRenderer` is a registerable rendering context; lite-gl instead
       exposes the lower-level `applyEffectWrapper(wrapper)` + `drawEffect(engine)`
       primitives, and the fullscreen quad is a context-owned lazy resource.
+    - For differences in same-name APIs and their defaults, see the
+      [porting guide](../porting-guide.md#same-name-apis-that-differ-from-babylonjslite).
 
 4. **The barrel re-exports explicitly — never `export *`.** `src/index.ts`
    re-exports the public API by name (`export { … } from "./mod.js"` for values,
@@ -436,7 +438,7 @@ export function setEffectColor3(effect: GLEffect, name: string, c: { r: number; 
 export function setEffectColor4(effect: GLEffect, name: string, c: { r: number; g: number; b: number; a: number }): void;
 export function setEffectInt(effect: GLEffect, name: string, x: number): void;
 export function setEffectFloatArray3(effect: GLEffect, name: string, array: Float32Array | number[]): void;
-export function setEffectTexture(effect: GLEffect, samplerName: string, tex: GLTexture): void;
+export function setEffectTexture(effect: GLEffect, samplerName: string, tex: GLTexture | null): void;
 ```
 
 `setEffectFloatArray3` uploads packed XYZ triples through `gl.uniform3fv`,
@@ -1611,7 +1613,8 @@ Then `setEffectTexture(effect, name, tex)` is:
 
 ```ts
 const unit = effect.samplerUnits[samplerName]; // O(1) lookup
-bindTexture(tex, unit); // cached: maybe-activeTexture + maybe-bindTexture
+// If no unit is assigned, return without binding (warn once per effect/name in development).
+// Otherwise bind the handle, or unbind the unit if tex is null, via the texture cache.
 // NO gl.uniform1i — it's already set for the lifetime of the program.
 ```
 

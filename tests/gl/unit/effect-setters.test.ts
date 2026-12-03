@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createGLEngine, disposeGLEngine } from "../../../packages/babylon-lite-gl/src/context";
 import {
     createEffect,
@@ -205,6 +205,61 @@ describe("lite-gl effect: extended uniform setters", () => {
         setEffectTexture(eff, "u_tex", null);
 
         expect(callsNamed(mock, "bindTexture")[0]?.args).toEqual([engine.gl.TEXTURE_2D, null]);
+    });
+
+    it("setEffectTexture warns once per effect and unknown sampler name without touching GL", () => {
+        const { mock, engine } = makeEngine();
+        const first = createEffect(engine, {
+            name: "first",
+            vertexSource: "v",
+            fragmentSource: "f",
+            uniformNames: [],
+            samplerNames: ["u_tex"],
+        });
+        const second = createEffect(engine, { ...first.options, name: "second", fragmentSource: "f2" });
+        const tex = createRawTexture(engine, new Uint8Array(4), 1, 1);
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            setEffectTexture(first, "typo", tex); // Unready effects do not diagnose yet.
+            expect(warn).not.toHaveBeenCalled();
+            expect(isEffectReady(first)).toBe(true);
+            expect(isEffectReady(second)).toBe(true);
+            setEffectTexture(first, "u_tex", tex);
+            expect(warn).not.toHaveBeenCalled();
+            mock.clear();
+
+            setEffectTexture(first, "typo", tex);
+            setEffectTexture(first, "typo", null);
+            setEffectTexture(first, "toString", tex);
+            setEffectTexture(second, "typo", tex);
+            setEffectTexture(second, "typo", tex);
+
+            expect(mock.log).toEqual([]);
+            expect(warn.mock.calls).toEqual([
+                ['lite-gl: setEffectTexture: effect "first" has no sampler "typo".'],
+                ['lite-gl: setEffectTexture: effect "first" has no sampler "toString".'],
+                ['lite-gl: setEffectTexture: effect "second" has no sampler "typo".'],
+            ]);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it("setEffectTexture silently ignores unknown sampler names in production", () => {
+        const { mock, engine } = makeEngine();
+        const eff = makeReadyEffect(engine);
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        vi.stubEnv("NODE_ENV", "production");
+        mock.clear();
+        try {
+            setEffectTexture(eff, "typo", null);
+
+            expect(mock.log).toEqual([]);
+            expect(warn).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllEnvs();
+            warn.mockRestore();
+        }
     });
 
     it("matrix/array setters no-op on a missing uniform", () => {
