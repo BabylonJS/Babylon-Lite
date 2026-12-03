@@ -199,8 +199,8 @@ decodes its faces with `decodeEnvFaces`, keeping only the bitmaps, size, mip cou
 and SH. The DDS branch fetches, parses, and computes SH. The LUT branch
 loads its bitmap. `joinOwned` rejects as soon as either branch fails, keeps the other
 branch's rejection observed, and closes bitmaps a successful branch produces after a
-failure. `decodeEnvFaces` settles every face and closes successful bitmaps if any face
-fails; device recovery uses the same helper. The DDS loader allocates its cube only
+failure. `decodeEnvFaces` rejects on the first failed face and closes every other face
+bitmap as it settles; device recovery uses the same helper. The DDS loader allocates its cube only
 after both inputs are ready, so a LUT failure leaves no partial GPU texture.
 
 Callers retain bitmap ownership and close it after upload. GPU texture acquisition,
@@ -228,7 +228,7 @@ export interface ProceduralSkyEnvironmentOptions {
 }
 
 export interface ProceduralSkyEnvironmentLoadOptions extends ProceduralSkyEnvironmentOptions {
-    readonly brdfUrl?: string;
+    readonly brdfUrl: string;
 }
 
 export interface ProceduralSkyEnvironment {
@@ -236,12 +236,16 @@ export interface ProceduralSkyEnvironment {
 }
 
 export function computeProceduralSkySunColor(options: ProceduralSkyEnvironmentOptions): [number, number, number];
-export function loadProceduralSkyEnvironment(scene: SceneContext, options: ProceduralSkyEnvironmentLoadOptions): Promise<ProceduralSkyEnvironment>;
+export function loadProceduralSkyEnvironment(
+    scene: SceneContext,
+    options: ProceduralSkyEnvironmentOptions | ProceduralSkyEnvironmentLoadOptions
+): Promise<ProceduralSkyEnvironment>;
 export function updateProceduralSkyEnvironment(environment: ProceduralSkyEnvironment, options: ProceduralSkyEnvironmentOptions): Promise<boolean>;
 ```
 
 This opt-in loader creates the scene's initial environment before registration and loads only the
-bundled BRDF LUT (or the override supplied by `brdfUrl`); it rejects existing environments and registered scenes rather than
+bundled BRDF LUT for plain `ProceduralSkyEnvironmentOptions` (or the `brdfUrl` override in
+`ProceduralSkyEnvironmentLoadOptions`, whose required field stays readable as a string); it rejects existing environments and registered scenes rather than
 silently replacing bound cube views. It renders Babylon.js `SkyMaterial` atmospheric radiance into
 a 128×128 six-face `rgba16float` reflection-probe cube, generates ordinary face mipmaps, sets
 `lodGenerationScale = 0`, and computes the probe spherical polynomial with the same cubemap

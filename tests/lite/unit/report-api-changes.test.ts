@@ -647,36 +647,75 @@ describe("API report required-to-optional input classifier", () => {
         "        brdfUrl?: string;",
         "        signal?: AbortSignal;",
         "    }",
-        "): Promise<EnvironmentLoadResult>;",
-        "",
-        "// @public",
-        "export interface ProceduralSkyEnvironmentLoadOptions {",
-        "    readonly brdfUrl?: string;",
-        "}"
+        "): Promise<EnvironmentLoadResult>;"
     );
+    const blockDiff = (...lines: string[]): string => ["diff --git a/target.api.md b/current.api.md", "--- a/target.api.md", "+++ b/current.api.md", "@@", ...lines].join("\n");
 
-    it("treats the CI-reported optional brdfUrl and options lines as additive", () => {
-        expect(breakingApiLines(apiDiff("options: {", "options?: {"), functionReport)).toEqual([]);
-        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"), functionReport)).toEqual([]);
-        expect(breakingApiLines(apiDiff("readonly brdfUrl: string;", "readonly brdfUrl?: string;"), functionReport)).toEqual([]);
+    it("treats the CI-reported optional function options lines as additive", () => {
+        const diff = blockDiff(
+            "     url: string,",
+            "-    options: {",
+            "-        brdfUrl: string;",
+            "+    options?: {",
+            "+        brdfUrl?: string;",
+            "         signal?: AbortSignal;"
+        );
+
+        expect(breakingApiLines(diff, functionReport)).toEqual([]);
     });
 
-    it("flags the same relaxation in output or nested positions as breaking", () => {
-        const outputReport = apiReport("// @public", "export interface EnvironmentTask {", "    brdfUrl?: string;", "}");
+    it("does not let one relaxation excuse an unrelated removal in the same hunk", () => {
+        const report = apiReport(
+            "// @public",
+            "export function load(",
+            "    options: {",
+            "        url?: string;",
+            "    }",
+            "): LoadResult;",
+            "",
+            "// @public",
+            "export interface LoadResult {",
+            "}"
+        );
+        const diff = blockDiff(
+            " export function load(",
+            "     options: {",
+            "-        url: string;",
+            "+        url?: string;",
+            "     }",
+            " ): LoadResult;",
+            " export interface LoadResult {",
+            "-    url: string;",
+            " }"
+        );
+
+        expect(breakingApiLines(diff, report)).toEqual(["url: string;"]);
+    });
+
+    it("flags the relaxation on named interfaces, even ones named Options", () => {
+        const namedReport = apiReport(
+            "// @public",
+            "export function getDefaults(): LoaderOptions;",
+            "",
+            "// @public",
+            "export interface LoaderOptions {",
+            "    readonly url?: string;",
+            "}"
+        );
         const nestedReport = apiReport(
             "// @public",
             "export function load(",
             "    options?: {",
             "        nested: {",
-            "            brdfUrl?: string;",
+            "            url?: string;",
             "        };",
             "    }",
             "): void;"
         );
         const mixedReport = [functionReport, apiReport("// @public", "export class Loader {", "    brdfUrl?: string;", "}")].join("\n");
 
-        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"), outputReport)).toEqual(["brdfUrl: string;"]);
-        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"), nestedReport)).toEqual(["brdfUrl: string;"]);
+        expect(breakingApiLines(apiDiff("readonly url: string;", "readonly url?: string;"), namedReport)).toEqual(["readonly url: string;"]);
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), nestedReport)).toEqual(["url: string;"]);
         expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"), mixedReport)).toEqual(["brdfUrl: string;"]);
         expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"))).toEqual(["brdfUrl: string;"]);
     });
@@ -684,5 +723,48 @@ describe("API report required-to-optional input classifier", () => {
     it("flags optional-to-required or type changes as breaking", () => {
         expect(breakingApiLines(apiDiff("brdfUrl?: string;", "brdfUrl: string;"), functionReport)).toEqual(["brdfUrl?: string;"]);
         expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: number;"), functionReport)).toEqual(["brdfUrl: string;"]);
+    });
+});
+
+describe("API report wrapped signature classifier", () => {
+    const wrappedDiff = (addedType: string): string =>
+        [
+            "diff --git a/target.api.md b/current.api.md",
+            "--- a/target.api.md",
+            "+++ b/current.api.md",
+            "@@",
+            " // @public",
+            "-export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;",
+            "+export function loadSky(",
+            "+    scene: SceneContext,",
+            `+    options: ${addedType}`,
+            "+): Promise<Sky>;",
+        ].join("\n");
+
+    it("accepts a union-widened parameter when API Extractor wraps the signature", () => {
+        expect(breakingApiLines(wrappedDiff("SkyOptions | SkyLoadOptions"))).toEqual([]);
+    });
+
+    it("still flags a wrapped signature that replaces the parameter type", () => {
+        expect(breakingApiLines(wrappedDiff("SkyOptions"))).toEqual(["export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;"]);
+    });
+});
+
+describe("API report wrapped signature block boundaries", () => {
+    it("does not join a wrapped signature across unchanged context lines", () => {
+        const diff = [
+            "diff --git a/target.api.md b/current.api.md",
+            "--- a/target.api.md",
+            "+++ b/current.api.md",
+            "@@",
+            "-export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;",
+            "+export function loadSky(",
+            "+    scene: SceneContext,",
+            "     extra: number,",
+            "+    options: SkyOptions | SkyLoadOptions",
+            "+): Promise<Sky>;",
+        ].join("\n");
+
+        expect(breakingApiLines(diff)).toEqual(["export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;"]);
     });
 });

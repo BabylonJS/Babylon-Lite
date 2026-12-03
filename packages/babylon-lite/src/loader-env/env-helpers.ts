@@ -29,21 +29,20 @@ export function joinOwned<A, B>(a: Promise<A>, b: Promise<B>, releaseA: (value: 
 }
 
 /**
- * Decode `.env` face images with raw RGBD bytes. If any face fails, close every face that decoded
- * before rethrowing, so a corrupt face cannot leak its siblings' bitmaps.
+ * Decode `.env` face images with raw RGBD bytes. Rejects on the first failed face and closes every
+ * other face as it decodes, so a corrupt face neither waits for its siblings nor leaks their bitmaps.
  */
-export async function decodeEnvFaces(blobs: readonly Blob[]): Promise<ImageBitmap[]> {
-    const results = await Promise.allSettled(blobs.map((blob) => createImageBitmap(blob, RAW_RGBD_DECODE)));
-    const failed = results.find((result) => result.status === "rejected");
-    if (failed) {
-        for (const result of results) {
-            if (result.status === "fulfilled") {
-                result.value.close();
-            }
+export function decodeEnvFaces(blobs: readonly Blob[]): Promise<ImageBitmap[]> {
+    const decodes = blobs.map((blob) => createImageBitmap(blob, RAW_RGBD_DECODE));
+    return Promise.all(decodes).catch((error: unknown) => {
+        for (const decode of decodes) {
+            decode.then(
+                (bitmap) => bitmap.close(),
+                () => {}
+            );
         }
-        throw failed.reason;
-    }
-    return results.map((result) => (result as PromiseFulfilledResult<ImageBitmap>).value);
+        throw error;
+    });
 }
 
 /** Decode the bundled BRDF lookup texture, or fetch and decode an override with URL-specific diagnostics. */

@@ -21,6 +21,10 @@ type CallableSignature = {
 type ChangedApiHunk = {
     removedLines: string[];
     addedLines: string[];
+    /** Same-position replacement for each removed line within its contiguous change block, when the block's counts match. */
+    replacementLines: (string | undefined)[];
+    /** Multiline signatures added inside one contiguous change block, joined into single lines. */
+    joinedSignatures: string[];
 };
 
 const PACKAGE_NAME = "@babylonjs/lite";
@@ -236,14 +240,28 @@ function isIgnorableApiLine(content: string): boolean {
 function collectChangedApiHunks(diff: string): ChangedApiHunk[] {
     const hunks: ChangedApiHunk[] = [];
     let currentHunk: ChangedApiHunk | undefined;
+    let blockRemoved: string[] = [];
+    let blockAdded: string[] = [];
+    const closeBlock = (): void => {
+        const matched = blockRemoved.length === blockAdded.length;
+        currentHunk?.replacementLines.push(...blockRemoved.map((_, index) => (matched ? blockAdded[index] : undefined)));
+        currentHunk?.joinedSignatures.push(...joinAddedMultilineSignatures(blockAdded));
+        blockRemoved = [];
+        blockAdded = [];
+    };
 
     for (const line of diff.split(/\r?\n/)) {
         if (line.startsWith("@@")) {
-            currentHunk = { removedLines: [], addedLines: [] };
+            closeBlock();
+            currentHunk = { removedLines: [], addedLines: [], replacementLines: [], joinedSignatures: [] };
             hunks.push(currentHunk);
             continue;
         }
-        if (!currentHunk || (!line.startsWith("+") && !line.startsWith("-")) || line.startsWith("+++") || line.startsWith("---")) {
+        if (!currentHunk || line.startsWith("+++") || line.startsWith("---")) {
+            continue;
+        }
+        if (!line.startsWith("+") && !line.startsWith("-")) {
+            closeBlock();
             continue;
         }
 
@@ -252,8 +270,15 @@ function collectChangedApiHunks(diff: string): ChangedApiHunk[] {
             continue;
         }
 
-        (line.startsWith("+") ? currentHunk.addedLines : currentHunk.removedLines).push(content);
+        if (line.startsWith("+")) {
+            currentHunk.addedLines.push(content);
+            blockAdded.push(content);
+        } else {
+            currentHunk.removedLines.push(content);
+            blockRemoved.push(content);
+        }
     }
+    closeBlock();
 
     return hunks;
 }
@@ -604,22 +629,20 @@ function braceDelta(content: string): number {
 }
 
 /**
- * True when `memberLine` occurs in a full `.api.md` report and every occurrence is an input position: a direct member of
- * an `…Config`/`…Options` interface, a parameter of a multiline exported function, or a direct member of such a
- * parameter's inline object type. Any other occurrence (classes, other interfaces, nested or returned types) fails closed.
+ * True when `memberLine` occurs in a full `.api.md` report and every occurrence is a proven input position: a parameter
+ * of a multiline exported function, or a direct member of such a parameter's inline object type. Named types can also be
+ * returned or read by callers, so any other occurrence (interfaces, classes, nested or returned types) fails closed.
  */
 function isInputOnlyApiLine(report: string, memberLine: string): boolean {
     let occurrences = 0;
     let parameters = false;
-    let inputInterface: boolean | undefined;
     let depth = 0;
     let inputObject = false;
     for (const line of report.split(/\r?\n/)) {
         const content = normalizeApiLine(line);
         if (content === memberLine) {
             occurrences += 1;
-            const input = parameters ? depth === 0 || (depth === 1 && inputObject) : inputInterface === true && depth === 1;
-            if (!input) {
+            if (!parameters || !(depth === 0 || (depth === 1 && inputObject))) {
                 return false;
             }
         }
@@ -632,32 +655,21 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
                 inputObject = OBJECT_PARAMETER_OPENER.test(content);
             }
             depth += braceDelta(content);
-        } else if (inputInterface !== undefined) {
-            depth += braceDelta(content);
-            if (depth <= 0) {
-                inputInterface = undefined;
-            }
         } else if (FUNCTION_PARAMETERS_HEADER.test(content)) {
             parameters = true;
             depth = 0;
-        } else {
-            const header = INTERFACE_HEADER_PATTERN.exec(content);
-            if (header) {
-                depth = braceDelta(content);
-                inputInterface = depth > 0 ? INPUT_INTERFACE_NAME.test(header[1]!) : undefined;
-            }
         }
     }
     return occurrences > 0;
 }
 
 /**
- * Treat a required input that only becomes optional as non-breaking — e.g. `brdfUrl: string;` → `brdfUrl?: string;`
- * in an `…Options` interface or a function's inline options object, or `options: {` → `options?: {` on an exported
- * function. Every value callers passed before is still accepted. Reads of non-input types can now see `undefined`, so
- * {@link isInputOnlyApiLine} must confirm every occurrence is an input; without the full report it stays breaking.
+ * Treat a required function input that only becomes optional as non-breaking — e.g. `options: {` → `options?: {`, or
+ * `brdfUrl: string;` → `brdfUrl?: string;` inside that inline options object. Every value callers passed before is still
+ * accepted. The added line must be the removed line's same-position replacement in its change block, so an unrelated
+ * removal elsewhere in the hunk cannot borrow it, and {@link isInputOnlyApiLine} must prove it is an input everywhere.
  */
-function isNonBreakingRequiredInputRelaxation(removedLine: string, addedLine: string, currentReport: string): boolean {
+function isNonBreakingRequiredInputRelaxation(removedLine: string, addedLine: string | undefined, currentReport: string): boolean {
     const removed = REQUIRED_MEMBER_PATTERN.exec(removedLine);
     return !!removed && `${removed[1]}${removed[2]}?: ${removed[3]}` === addedLine && isInputOnlyApiLine(currentReport, addedLine);
 }
@@ -1005,21 +1017,49 @@ function isNonBreakingTypedArrayGenericWidening(removedLine: string, addedLine: 
  * classifier resolve `extends` chains — the base types usually pre-date the PR and so
  * never appear in the diff. Omitting it only makes the gate stricter.
  */
+/**
+ * Join each multiline signature added within one change block into one line, so the single-line
+ * signature rules still apply when API Extractor wraps a longer declaration. Only flat
+ * parameter lists qualify: inline object parameters (`{`) are left alone.
+ */
+function joinAddedMultilineSignatures(addedLines: string[]): string[] {
+    const joined: string[] = [];
+    for (let start = 0; start < addedLines.length; start += 1) {
+        const header = addedLines[start]!;
+        if (!/^export (?:declare )?function [A-Za-z_$][\w$]*(?:<.*>)?\($/.test(header)) {
+            continue;
+        }
+        const parameters: string[] = [];
+        for (let index = start + 1; index < addedLines.length; index += 1) {
+            const line = addedLines[index]!;
+            if (line.startsWith(")")) {
+                joined.push(`${header}${parameters.join(", ")}${line}`);
+                break;
+            }
+            if (line.includes("{")) {
+                break;
+            }
+            parameters.push(line.replace(/,$/, ""));
+        }
+    }
+    return joined;
+}
+
 export function breakingApiLines(diff: string, currentReport = ""): string[] {
     const hunks = collectChangedApiHunks(diff);
-    const addedLines = hunks.flatMap((hunk) => hunk.addedLines);
+    const addedLines = hunks.flatMap((hunk) => [...hunk.addedLines, ...hunk.joinedSignatures]);
     const declarations = collectInterfaceDeclarations(currentReport);
     const aliases = collectSimpleUnionAliases(currentReport);
 
     return hunks.flatMap((hunk) =>
         hunk.removedLines.filter(
-            (removedLine) =>
+            (removedLine, index) =>
+                !isNonBreakingRequiredInputRelaxation(removedLine, hunk.replacementLines[index], currentReport) &&
                 !hunk.addedLines.some(
                     (addedLine) =>
                         isNonBreakingUndocumentedCommentLayoutChange(removedLine, addedLine) ||
                         isNonBreakingReadonlyMemberRelaxation(removedLine, addedLine) ||
-                        isNonBreakingOptionalConfigMemberWidening(removedLine, addedLine, currentReport) ||
-                        isNonBreakingRequiredInputRelaxation(removedLine, addedLine, currentReport)
+                        isNonBreakingOptionalConfigMemberWidening(removedLine, addedLine, currentReport)
                 ) &&
                 !isNonBreakingMultilineOptionalParameterExpansion(removedLine, hunk.addedLines) &&
                 !addedLines.some(

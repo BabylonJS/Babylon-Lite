@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { joinOwned, loadBrdfImage } from "../../../packages/babylon-lite/src/loader-env/env-helpers";
+import { decodeEnvFaces, joinOwned, loadBrdfImage } from "../../../packages/babylon-lite/src/loader-env/env-helpers";
 
 describe("loadBrdfImage", () => {
     afterEach(() => {
@@ -109,5 +109,33 @@ describe("joinOwned", () => {
         await later;
         await Promise.resolve();
         expect(release).toHaveBeenCalledWith("bitmap");
+    });
+});
+
+describe("decodeEnvFaces", () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it("rejects on the first failed face without waiting for a pending sibling, then closes every bitmap", async () => {
+        const decoded = { close: vi.fn() } as unknown as ImageBitmap;
+        const late = { close: vi.fn() } as unknown as ImageBitmap;
+        let resolveLate!: (bitmap: ImageBitmap) => void;
+        const failure = new Error("corrupt face");
+        const results = [Promise.resolve(decoded), Promise.reject(failure), new Promise<ImageBitmap>((resolve) => (resolveLate = resolve))];
+        vi.stubGlobal(
+            "createImageBitmap",
+            vi.fn(() => results.shift()!)
+        );
+
+        await expect(decodeEnvFaces([new Blob(), new Blob(), new Blob()])).rejects.toBe(failure);
+        await Promise.resolve();
+        expect(decoded.close).toHaveBeenCalledOnce();
+        expect(late.close).not.toHaveBeenCalled();
+
+        resolveLate(late);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(late.close).toHaveBeenCalledOnce();
     });
 });
