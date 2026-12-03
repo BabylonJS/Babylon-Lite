@@ -4,7 +4,7 @@ import type { Color4, Vec3 } from "../math/types.js";
 import type { LineMaterial } from "../material/line/line-material.js";
 import { createLineMaterial } from "../material/line/line-material.js";
 import type { Mesh } from "./mesh.js";
-import { createMeshFromData, updateMeshColors, updateMeshPositions } from "./mesh-factories.js";
+import { _writeMeshAttributeRange, createMeshFromData } from "./mesh-factories.js";
 
 export interface LineSystemData {
     readonly positions: Float32Array;
@@ -171,7 +171,14 @@ export function createLines(engine: EngineContext, options: LinesOptions): Mesh 
 }
 
 /** Update line positions and optional colors without changing line/point counts. */
-export function updateLineSystem(engine: EngineContext, mesh: Mesh, options: LineSystemUpdateOptions): void {
+export function updateLineSystem(mesh: Mesh, options: LineSystemUpdateOptions): void;
+/** @deprecated Use updateLineSystem(mesh, ...) instead. */
+export function updateLineSystem(engine: EngineContext, mesh: Mesh, options: LineSystemUpdateOptions): void;
+export function updateLineSystem(engineOrReceiver: EngineContext | Mesh, second: Mesh | LineSystemUpdateOptions, third?: LineSystemUpdateOptions): void {
+    const legacy = "_device" in engineOrReceiver;
+    const mesh = (legacy ? second : engineOrReceiver) as Mesh;
+    const engine = legacy ? engineOrReceiver : mesh._engine!;
+    const options = (legacy ? third : second) as LineSystemUpdateOptions;
     const pointCounts = mesh._linePointCounts;
     if (!pointCounts) {
         throw new Error("updateLineSystem requires a mesh created by createLineSystem");
@@ -193,9 +200,12 @@ export function updateLineSystem(engine: EngineContext, mesh: Mesh, options: Lin
         vertexCount += count;
     }
     const data = flattenLineAttributes(options, vertexCount);
-    updateMeshPositions(engine, mesh, data.positions);
+    _writeMeshAttributeRange(engine, mesh, mesh._gpu.positionBuffer, data.positions, 3);
     if (data.colors) {
-        updateMeshColors(engine, mesh, data.colors);
+        const colorBuffer = mesh._gpu.colorBuffer;
+        if (colorBuffer) {
+            _writeMeshAttributeRange(engine, mesh, colorBuffer, data.colors, 4);
+        }
     }
 
     const [min, max] = computeAabb(data.positions);

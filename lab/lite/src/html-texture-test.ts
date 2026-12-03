@@ -124,10 +124,7 @@ function buildColorStudio(onChange: () => void): ColorStudio {
     const TRACK_L = ROW_L + PAD + CHIP + GAP;
     const TRACK_W = ROW_W - 2 * PAD - CHIP - 2 * GAP - VAL_W;
 
-    const root = el(
-        "div",
-        PANEL_ROOT_CSS + "background:linear-gradient(160deg,#1e1b4b 0%,#0f172a 60%,#020617 100%);padding:0;"
-    );
+    const root = el("div", PANEL_ROOT_CSS + "background:linear-gradient(160deg,#1e1b4b 0%,#0f172a 60%,#020617 100%);padding:0;");
 
     root.appendChild(
         el(
@@ -155,10 +152,7 @@ function buildColorStudio(onChange: () => void): ColorStudio {
                 ch.name
             )
         );
-        const track = el(
-            "div",
-            "position:relative;flex:1 1 auto;height:14px;border-radius:8px;background:rgba(255,255,255,0.12);overflow:hidden;"
-        );
+        const track = el("div", "position:relative;flex:1 1 auto;height:14px;border-radius:8px;background:rgba(255,255,255,0.12);overflow:hidden;");
         const fill = el("div", `position:absolute;left:0;top:0;height:100%;width:0%;background:${ch.accent};`);
         track.appendChild(fill);
         row.appendChild(track);
@@ -169,23 +163,14 @@ function buildColorStudio(onChange: () => void): ColorStudio {
         values[i] = val;
     });
 
-    const swatch = el(
-        "div",
-        "position:absolute;left:24px;top:318px;width:52px;height:44px;border-radius:12px;border:2px solid rgba(255,255,255,0.25);"
-    );
+    const swatch = el("div", "position:absolute;left:24px;top:318px;width:52px;height:44px;border-radius:12px;border:2px solid rgba(255,255,255,0.25);");
     root.appendChild(swatch);
     const hex = el(
         "div",
         "position:absolute;left:92px;top:318px;height:44px;display:flex;align-items:center;font-size:24px;font-weight:600;letter-spacing:1px;font-family:'Consolas',monospace;"
     );
     root.appendChild(hex);
-    root.appendChild(
-        el(
-            "div",
-            "position:absolute;right:24px;top:326px;font-size:13px;opacity:0.6;text-align:right;line-height:1.35;",
-            "tap along a bar →"
-        )
-    );
+    root.appendChild(el("div", "position:absolute;right:24px;top:326px;font-size:13px;opacity:0.6;text-align:right;line-height:1.35;", "tap along a bar →"));
 
     function redraw(): void {
         const toHex = (n: number): string => n.toString(16).padStart(2, "0");
@@ -441,7 +426,7 @@ async function run(): Promise<void> {
         const u = Math.min(1, Math.max(0, localX / PLANE_W + 0.5));
         const v = Math.min(1, Math.max(0, localY / PLANE_H + 0.5));
         panel.hit(u * TEX_W, (1 - v) * TEX_H);
-        requestHtmlTextureUpdate(engine, panel.tex);
+        requestHtmlTextureUpdate(panel.tex);
     });
 
     (window as unknown as { __htmlTextureDemo: unknown }).__htmlTextureDemo = {

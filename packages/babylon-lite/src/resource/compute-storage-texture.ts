@@ -180,6 +180,7 @@ export function _createComputeStorageTexture(
     if (sampling) {
         sampledTexture = {
             texture: gpu.texture,
+            _engine: engine,
             view: sampling.view,
             sampler: sampling.sampler._sampler,
             width: options.width,

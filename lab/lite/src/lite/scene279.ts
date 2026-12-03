@@ -67,7 +67,7 @@ async function main(): Promise<void> {
         useThinInstanceColors: true,
     });
     const mesh = createLineSystem(engine, { name: "updated-instanced-lines", lines: INITIAL, material });
-    updateLineSystem(engine, mesh, { lines: UPDATED });
+    updateLineSystem(mesh, { lines: UPDATED });
     setThinInstances(mesh, createMatrices(), INSTANCE_POSITIONS.length);
     setThinInstanceColors(mesh, new Float32Array([1, 0.2, 0.2, 0.9, 0.2, 1, 0.35, 0.75, 0.2, 0.55, 1, 0.65, 1, 0.75, 0.15, 0.55, 0.85, 0.25, 1, 0.45]));
     addToScene(scene, mesh);

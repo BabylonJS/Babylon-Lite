@@ -22,7 +22,9 @@ interface StorageBufferOptions {
 }
 
 function createStorageBuffer(engine: EngineContext, source: ArrayBufferView | number, labelOrOptions?: string | StorageBufferOptions): StorageBuffer;
-function updateStorageBuffer(engine: EngineContext, buffer: StorageBuffer, data: ArrayBufferView, byteOffset?: number): void;
+function updateStorageBuffer(buffer: StorageBuffer, data: ArrayBufferView, byteOffset?: number): void;
+function updateStorageBufferRange(buffer: StorageBuffer, data: ArrayBufferView, byteOffset?: number): void;
+function clearStorageBuffer(buffer: StorageBuffer, byteOffset?: number, byteLength?: number): void;
 function readStorageBuffer(buffer: StorageBuffer, byteOffset?: number, byteLength?: number): Promise<ArrayBuffer>;
 function disposeStorageBuffer(buffer: StorageBuffer): void;
 ```

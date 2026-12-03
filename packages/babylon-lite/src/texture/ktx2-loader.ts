@@ -315,7 +315,7 @@ function uploadCompressed(engine: EngineContext, mips: Ktx2DecodedMip[], format:
         const copyH = Math.ceil(mip.height / format.blockH) * format.blockH;
         engine._device.queue.writeTexture({ texture, mipLevel: level }, mip.data as Uint8Array<ArrayBuffer>, { bytesPerRow: rowBytes }, { width: copyW, height: copyH });
     }
-    const tex2d: Texture2D = { texture, view: texture.createView(), sampler: makeSampler(engine, mips.length), width, height, invertY: true };
+    const tex2d: Texture2D = { texture, view: texture.createView(), sampler: makeSampler(engine, mips.length), width, height, invertY: true, _engine: engine };
     acquireTexture(tex2d);
     return tex2d;
 }
@@ -342,7 +342,7 @@ function uploadUncompressed(engine: EngineContext, mips: Ktx2DecodedMip[], info:
             { width: mip.width, height: mip.height }
         );
     }
-    const tex2d: Texture2D = { texture, view: texture.createView(), sampler: makeSampler(engine, mips.length), width, height, invertY: true };
+    const tex2d: Texture2D = { texture, view: texture.createView(), sampler: makeSampler(engine, mips.length), width, height, invertY: true, _engine: engine };
     acquireTexture(tex2d);
     return tex2d;
 }

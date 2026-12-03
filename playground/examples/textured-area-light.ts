@@ -39,7 +39,7 @@ async function main(): Promise<void> {
         Math.cos(yaw / 2) * Math.cos(pitch / 2)
     );
     // Assign the processed map to the light, not the original image.
-    light.emissionTexture = await processAreaLightTexture(engine, source);
+    light.emissionTexture = await processAreaLightTexture(source);
     addToScene(scene, light);
 
     // Optional visible panel: illumination comes from the light above.

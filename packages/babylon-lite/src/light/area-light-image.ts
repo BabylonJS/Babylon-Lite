@@ -40,7 +40,7 @@ export function validateAreaLightImage(source: Texture2D, device: GPUDevice): vo
     validateAreaLightSource(source);
     const image = source._areaLightImage;
     if (!image || image.texture !== source.texture) {
-        throw new Error("RectAreaLight: emissionTexture must be returned by processAreaLightTexture(engine, source)");
+        throw new Error("RectAreaLight: emissionTexture must be returned by processAreaLightTexture(source)");
     }
     if (image.device !== device) {
         throw new Error("RectAreaLight: emissionTexture belongs to a different device; preprocess it on the current engine");

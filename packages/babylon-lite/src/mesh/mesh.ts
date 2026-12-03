@@ -108,6 +108,8 @@ export interface MeshGPU {
  *  Works with both standard and PBR pipelines; routing is based on material type.
  *  Extends SceneNode for the full TRS + parent + children hierarchy. */
 export interface Mesh extends SceneNode {
+    /** @internal Engine that owns the mesh's GPU geometry. */
+    _engine?: EngineContext;
     /** Unique ID from source file (e.g. .babylon). Used for light include/exclude filtering. */
     id?: string;
     material: Material;

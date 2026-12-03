@@ -24,7 +24,7 @@ interface RectAreaLight extends LightBase {
 }
 function createRectAreaLight(position: [number, number, number], width: number, height: number, intensity?: number): RectAreaLight;
 function enableRectAreaLights(scene: SceneContext): Promise<void>;
-function processAreaLightTexture(engine: EngineContext, source: Texture2D): Promise<Texture2D>;
+function processAreaLightTexture(source: Texture2D): Promise<Texture2D>;
 ```
 
 Defaults: white diffuse/specular and intensity 1. Dimensions must be finite and nonnegative; zero produces no contribution. Intensity must be finite and nonnegative. Position uses ordinary SceneNode local coordinates. Emission is along **local -Z**. Rotation, quaternion, scaling, parenting, visibility, metadata, and mesh inclusion/exclusion are ordinary SceneNode/LightBase state. Changes to dimensions, intensity, and color (including tuple element writes) bump the light version.
@@ -121,7 +121,7 @@ Area shadows are unsupported. Node lighting is rejected in scenes containing are
 
 ### Preprocessing, orientation, and ownership
 
-`processAreaLightTexture(engine, source)` is standalone, asynchronous, scene-free, and root-exported. It accepts a live, single-sampled, sampleable color `Texture2D` on the engine's current device. Depth, integer, unfilterable, array/3D, malformed size, released resource, and wrong-device resources reject explicitly. Ordinary raster textures should use `srgb:false`: Babylon's preprocessing works in the sampled RGB byte domain, with no extra gamma conversion. Source UV transforms are not applied, matching the upstream fullscreen processor. `invertY` is respected for top-origin codec/pixel sources; the ordinary raster-upload flip already supplies Babylon Y-up texels.
+`processAreaLightTexture(source)` is standalone, asynchronous, scene-free, and root-exported. It accepts a live, single-sampled, sampleable color `Texture2D` on the engine's current device. Depth, integer, unfilterable, array/3D, malformed size, released resource, and wrong-device resources reject explicitly. Ordinary raster textures should use `srgb:false`: Babylon's preprocessing works in the sampled RGB byte domain, with no extra gamma conversion. Source UV transforms are not applied, matching the upstream fullscreen processor. `invertY` is respected for top-origin codec/pixel sources; the ordinary raster-upload flip already supplies Babylon Y-up texels.
 
 Create a 1024×1024 `rgba8unorm` render attachment, with COPY_SRC/COPY_DST/TEXTURE_BINDING and 11 mip levels. Render a fullscreen triangle whose storage row 0 samples Y-up source V=0, using UV `(uv-0.125)/0.75`, mirror-repeat U/V, and implicit source LOD from pixel derivatives. Retain the source's pooled min/mag/mip/anisotropy settings; ordinary raster sources are trilinear. The existing sampler pool's canonical descriptor key supplies these settings without a second retained metadata cache; an unknown sampler falls back to trilinear. This creates the same orientation as the upstream effect render followed by its raw-texture update: processed storage rows are sampled directly, without an additional V flip in the LTC helper. The processor owns its sampler rather than modifying any source fields.
 

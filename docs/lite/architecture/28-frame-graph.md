@@ -410,7 +410,7 @@ export interface RenderTargetTextureResult {
 }
 
 export type RenderTargetDepthSampler = (engine: EngineContext, target: RenderTarget) => Texture2D;
-export function withSampledDepthTexture(engine: EngineContext, target: RenderTarget): Texture2D;
+export function withSampledDepthTexture(target: RenderTarget): Texture2D;
 export function createRenderTargetTexture(engine: EngineContext, descriptor: RenderTargetDescriptor, sampleDepth?: RenderTargetDepthSampler): RenderTargetTextureResult;
 export function createSurfaceRenderTargetTexture(
     engine: EngineContext,
@@ -1078,7 +1078,7 @@ export interface OverdrawCostMeasure {
     repeats: number;
 }
 
-export function measureRenderTaskOverdrawCost(engine: EngineContext, task: RenderTask, options?: { repeats?: number }): Promise<OverdrawCostMeasure>;
+export function measureRenderTaskOverdrawCost(task: RenderTask, options?: { repeats?: number }): Promise<OverdrawCostMeasure>;
 ```
 
 `measureRenderTaskOverdrawCost()` is an explicit, diagnostic-only probe for a previously rendered task. It replays the task's current visible bindings into transient attachments matching the task's color, depth, sample count, viewport, and scene bind group. Each repeat records three timestamped passes: shipped order with fresh depth, the same bindings against the first pass's final depth, and opaque/direct bindings sorted front-to-back while preserving transparent order. The returned medians estimate the current hidden-fragment shading budget and the portion recoverable by a per-draw sort.

@@ -41,7 +41,6 @@ export function createTexture2DArray(
 ): Texture2DArray;
 
 export function uploadImageToArrayLayer(
-    engine: EngineContext,
     tex: Texture2DArray,
     layer: number,
     source: GPUCopyExternalImageSource,
@@ -49,7 +48,6 @@ export function uploadImageToArrayLayer(
 ): void;
 
 export function loadImageToArrayLayer(
-    engine: EngineContext,
     tex: Texture2DArray,
     layer: number,
     url: string,
@@ -72,7 +70,6 @@ export function createTexture2DArrayFromPixels(
 ): Texture2DArray;
 
 export function updateTexture2DArrayFromPixels(
-    engine: EngineContext,
     tex: Texture2DArray,
     data: Uint8Array,
     mipLevel?: number

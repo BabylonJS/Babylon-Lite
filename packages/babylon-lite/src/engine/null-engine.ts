@@ -26,7 +26,7 @@ export interface NullEngineOptions {
  * - `createSceneContext(engine, { defaultRenderTask: false })` — a scene with **no** frame-graph
  *   render task (so no swapchain / GPU resources are ever built).
  * - `onBeforeRender(scene, cb)` callbacks (physics `createHavokWorld` registers its step this way).
- * - `stepScene(engine, scene, deltaMs)` to advance one fixed step (replaces the browser
+ * - `stepScene(scene, deltaMs)` to advance one fixed step (replaces the browser
  *   `requestAnimationFrame` loop that `startEngine` uses).
  * - Physics with **primitive** collider shapes (box/sphere/capsule/cylinder) whose geometry is
  *   given explicitly or derived from `mesh.boundMin`/`boundMax`.
@@ -58,7 +58,7 @@ export interface NullEngineOptions {
  * // const world = createHavokWorld(scene, await HavokPhysics());
  *
  * const stepMs = 1000 / 60;
- * for (let i = 0; i < 180; i++) stepScene(engine, scene, stepMs); // 3s, no rendering
+ * for (let i = 0; i < 180; i++) stepScene(scene, stepMs); // 3s, no rendering
  * ```
  */
 export function createNullEngine(_options?: NullEngineOptions): EngineContext {
@@ -99,26 +99,44 @@ export function createNullEngine(_options?: NullEngineOptions): EngineContext {
  * `onBeforeRender(scene, …)` callbacks (physics step, animation evaluation, user logic). It does
  * **not** record or submit any GPU work.
  *
- * @param engine - A null engine from {@link createNullEngine}.
  * @param scene - A scene created with `createSceneContext(engine, { defaultRenderTask: false })`.
  * @param deltaMs - The fixed timestep for this step, in milliseconds (e.g. `1000 / 60`).
  */
-export function stepScene(engine: EngineContext, scene: SceneContext, deltaMs: number): void {
-    engine._currentDelta = deltaMs;
-    scene._update();
+export function stepScene(scene: SceneContext, deltaMs: number): void;
+/** @deprecated Use stepScene(scene, ...) instead. */
+export function stepScene(engine: EngineContext, scene: SceneContext, deltaMs: number): void;
+export function stepScene(engineOrReceiver: EngineContext | SceneContext, second: SceneContext | number, third?: number): void {
+    const legacy = !("surface" in engineOrReceiver);
+    const scene = (legacy ? second : engineOrReceiver) as SceneContext;
+    const engine = legacy ? engineOrReceiver : scene.surface.engine;
+    const deltaMs = (legacy ? third : second) as number;
+    step(engine, scene, deltaMs);
 }
 
 /**
  * Convenience driver: advance a headless scene by a fixed number of steps at a fixed timestep.
  * Equivalent to calling {@link stepScene} `steps` times.
  *
- * @param engine - A null engine from {@link createNullEngine}.
  * @param scene - A scene created with `createSceneContext(engine, { defaultRenderTask: false })`.
  * @param steps - Number of fixed steps to advance.
  * @param deltaMs - The fixed timestep per step, in milliseconds (default `1000 / 60`).
  */
-export function runHeadlessSteps(engine: EngineContext, scene: SceneContext, steps: number, deltaMs = 1000 / 60): void {
+export function runHeadlessSteps(scene: SceneContext, steps: number, deltaMs?: number): void;
+/** @deprecated Use runHeadlessSteps(scene, ...) instead. */
+export function runHeadlessSteps(engine: EngineContext, scene: SceneContext, steps: number, deltaMs?: number): void;
+export function runHeadlessSteps(engineOrReceiver: EngineContext | SceneContext, second: SceneContext | number, third?: number, fourth?: number): void {
+    const legacy = !("surface" in engineOrReceiver);
+    const scene = (legacy ? second : engineOrReceiver) as SceneContext;
+    const engine = legacy ? engineOrReceiver : scene.surface.engine;
+    const steps = (legacy ? third : second) as number;
+    const inputDeltaMs = (legacy ? fourth : third) as number | undefined;
+    const deltaMs = inputDeltaMs === undefined ? 1000 / 60 : inputDeltaMs;
     for (let i = 0; i < steps; i++) {
-        stepScene(engine, scene, deltaMs);
+        step(engine, scene, deltaMs);
     }
+}
+
+function step(engine: EngineContext, scene: SceneContext, deltaMs: number): void {
+    engine._currentDelta = deltaMs;
+    scene._update();
 }

@@ -293,6 +293,7 @@ function createRenderTaskTransmission(task: RenderTaskBase, engine: EngineContex
         width,
         height,
         invertY: false,
+        _engine: engine,
     };
     return {
         texture: tex,

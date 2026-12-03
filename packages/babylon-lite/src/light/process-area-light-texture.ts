@@ -33,7 +33,12 @@ export async function prepareEmissionLighting(scene: SceneContext, lighting: Sce
 }
 
 /** Preprocess an ordinary color texture for RectAreaLight emission. The caller owns the returned texture. */
-export async function processAreaLightTexture(engine: EngineContext, source: Texture2D): Promise<Texture2D> {
+export function processAreaLightTexture(source: Texture2D): Promise<Texture2D>;
+/** @deprecated Use processAreaLightTexture(source) instead. */
+export function processAreaLightTexture(engine: EngineContext, source: Texture2D): Promise<Texture2D>;
+export async function processAreaLightTexture(engineOrReceiver: EngineContext | Texture2D, second?: Texture2D): Promise<Texture2D> {
+    const source = ("_device" in engineOrReceiver ? second : engineOrReceiver) as Texture2D;
+    const engine = engineOrReceiver === source ? source._engine! : (engineOrReceiver as EngineContext);
     validateAreaLightSource(source);
     const device = engine._device;
     const input = { ...source };
@@ -114,6 +119,7 @@ return textureSample(image,imageSampler,(sourceUV - vec2<f32>(0.125))/0.75);
             sampler: getOrCreateSampler(engine, { addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge", minFilter: "linear", magFilter: "linear", mipmapFilter: "linear" }),
             width: 1024,
             height: 1024,
+            _engine: engine,
             _areaLightImage: { device, texture },
         };
         acquireTexture(result);

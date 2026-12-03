@@ -31,7 +31,7 @@ describe("StorageBuffer", () => {
         expect(storage._data).toBeNull();
         expect(getCpuStorageRecoveryLimits(engine)).toBeUndefined();
         const update = new Uint32Array([9]);
-        updateStorageBuffer(engine, storage, update, 4);
+        updateStorageBuffer(storage, update, 4);
         expect(device.queue.writeBuffer).toHaveBeenCalledWith(storage._buffer, 4, update.buffer, 0, 4);
         expect(storage._data).toBeNull();
         device.createBuffer.mockClear();

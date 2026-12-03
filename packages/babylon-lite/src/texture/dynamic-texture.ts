@@ -25,7 +25,7 @@
  * ctx.fillStyle = "#000"; ctx.fillRect(0, 0, 256, 64);
  * ctx.fillStyle = "#fff"; ctx.font = "40px sans-serif";
  * ctx.fillText("600 mm", 10, 44);
- * updateDynamicTexture(engine, label, canvas);
+ * updateDynamicTexture(label, canvas);
  * ```
  *
  * The whole feature is a set of free functions with zero module-level side
@@ -125,7 +125,7 @@ export function createDynamicTexture(engine: EngineContext, width: number, heigh
     };
     const sampler = getOrCreateSampler(engine, samplerDesc);
 
-    const tex: Texture2D = { texture, view: texture.createView(), sampler, width, height };
+    const tex: Texture2D = { texture, view: texture.createView(), sampler, width, height, _engine: engine };
     acquireTexture(tex);
     engine._dlr?.dt(tex, width, height, format, levels, samplerDesc);
     return tex as DynamicTexture2D;
@@ -139,12 +139,27 @@ export function createDynamicTexture(engine: EngineContext, width: number, heigh
  * is a single GPU copy with no CPU readback. If the texture was created with
  * mipmaps, its mip chain is regenerated after upload.
  *
- * @param engine - Engine context.
  * @param tex - Target texture (from {@link createDynamicTexture}).
  * @param source - A WebGPU external-image source sized `tex.width`×`tex.height`.
  * @param opts - Flip-Y / premultiply overrides.
  */
-export function updateDynamicTexture(engine: EngineContext, tex: DynamicTexture2D, source: GPUCopyExternalImageSource, opts: DynamicTextureUpdateOptions = {}): void {
+export function updateDynamicTexture(tex: DynamicTexture2D, source: GPUCopyExternalImageSource, opts?: DynamicTextureUpdateOptions): void;
+/** @deprecated Use updateDynamicTexture(tex, ...) instead. */
+export function updateDynamicTexture(engine: EngineContext, tex: DynamicTexture2D, source: GPUCopyExternalImageSource, opts?: DynamicTextureUpdateOptions): void;
+export function updateDynamicTexture(
+    engineOrReceiver: EngineContext | DynamicTexture2D,
+    second: DynamicTexture2D | GPUCopyExternalImageSource,
+    third?: GPUCopyExternalImageSource | DynamicTextureUpdateOptions,
+    fourth?: DynamicTextureUpdateOptions
+): void {
+    if ("_device" in engineOrReceiver) {
+        uploadDynamicTexture(engineOrReceiver, second as DynamicTexture2D, third as GPUCopyExternalImageSource, fourth);
+    } else {
+        uploadDynamicTexture(engineOrReceiver._engine!, engineOrReceiver, second as GPUCopyExternalImageSource, third as DynamicTextureUpdateOptions);
+    }
+}
+
+function uploadDynamicTexture(engine: EngineContext, tex: DynamicTexture2D, source: GPUCopyExternalImageSource, opts: DynamicTextureUpdateOptions = {}): void {
     const invertY = opts.invertY ?? true;
     const premultipliedAlpha = opts.premultiplyAlpha ?? false;
 

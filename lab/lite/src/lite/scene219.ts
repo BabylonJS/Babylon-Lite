@@ -56,7 +56,7 @@ async function main(): Promise<void> {
     let swim: VatClip | null = null;
     if (mesh && groups?.length) {
         const baked = bakeVat(engine, mesh, groups);
-        handle = attachVat(engine, mesh, baked, "swimming");
+        handle = attachVat(mesh, baked, "swimming");
         swim = baked.clips["swimming"] ?? null;
 
         // ONE thin-instance at identity → the instanced VAT path runs, and finalWorld = mesh.world * skin

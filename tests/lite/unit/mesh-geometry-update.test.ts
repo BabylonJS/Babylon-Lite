@@ -67,6 +67,7 @@ function makeFixture(overrides: Partial<MeshGPU> = {}) {
         _dlr: { m: captureMesh },
         _renderingContexts: [],
     } as unknown as EngineContext;
+    mesh._engine = engine;
     return { buffers, gpu, mesh, originalPositions, writeBuffer, createBuffer, captureMesh, engine };
 }
 
@@ -84,10 +85,10 @@ function replacementGeometry() {
 
 describe("updateMeshGeometry", () => {
     it("updates all existing buffers and retained geometry without replacing GPU identities", () => {
-        const { buffers, gpu, mesh, writeBuffer, captureMesh, engine } = makeFixture();
+        const { buffers, gpu, mesh, writeBuffer, captureMesh } = makeFixture();
         const geometry = replacementGeometry();
 
-        updateMeshGeometry(engine, mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors);
+        updateMeshGeometry(mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors);
 
         expect(mesh._gpu).toBe(gpu);
         expect(writeBuffer.mock.calls.map((call) => call[0])).toEqual([buffers.position, buffers.normal, buffers.index, buffers.uv, buffers.uv2, buffers.tangent, buffers.color]);

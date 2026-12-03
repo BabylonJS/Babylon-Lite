@@ -189,7 +189,7 @@ export function createDepthPyramid(engine: EngineContext, opts: DepthPyramidOpti
     function makeWrapper(tex: GPUTexture): Texture2D {
         // One base ref so a consuming material's per-version release/acquire churn never drives the pool count to
         // 0 and destroys the texture out from under us. `_sampleType: "float"` — r32float sampled as unfilterable float.
-        const wr = { texture: tex, view: tex.createView(), sampler, width: levelSize(w), height: levelSize(h), _sampleType: "float" } as Texture2D;
+        const wr: Texture2D = { texture: tex, view: tex.createView(), sampler, width: levelSize(w), height: levelSize(h), _sampleType: "float", _engine: engine };
         acquireTexture(wr);
         return wr;
     }

@@ -47,7 +47,7 @@ interface CsmStaticCacheOptions {
     cascadeCoveragePadding?: number; // 0 or omitted: off; otherwise 2 / mapSize through 1, stabilizeCascades only
 }
 
-function enableCsmStaticCache(engine: EngineContext, shadowGenerator: ShadowGenerator, options: CsmStaticCacheOptions): Promise<void>;
+function enableCsmStaticCache(shadowGenerator: ShadowGenerator, options: CsmStaticCacheOptions): Promise<void>;
 
 function getCsmReceiverTexture(shadowGenerator: ShadowGenerator): Texture2D;
 
@@ -151,7 +151,7 @@ and wire it with the public `setShadowCasterMaterial(visibleMaterial, casterMate
 
 ### Static cache and refit gate
 
-Awaiting `enableCsmStaticCache(engine, generator, options)` enables the static
+Awaiting `enableCsmStaticCache(generator, options)` enables the static
 shadow cache before scene registration or receiver-texture access. Casters begin in the dynamic
 overlay, become static after 120 quiet frames, and return to the dynamic set
 immediately when their world, thin-instance or visibility version changes. A refit recomputes

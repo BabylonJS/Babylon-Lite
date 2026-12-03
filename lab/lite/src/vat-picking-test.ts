@@ -94,7 +94,7 @@ async function run(): Promise<void> {
         }
 
         const baked = bakeVat(engine, mesh, groups);
-        const handle = attachVat(engine, mesh, baked, "swimming");
+        const handle = attachVat(mesh, baked, "swimming");
         const swimming = baked.clips["swimming"];
         if (!swimming) {
             throw new Error("VAT picking test could not find the swimming clip.");

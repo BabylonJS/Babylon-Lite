@@ -84,16 +84,16 @@ async function main(): Promise<void> {
             active = kind === "card" ? card : points;
             setMeshVisible(card, active === card);
             setMeshVisible(points, active === points);
-            setMeshDrawRange(engine, active, range);
+            setMeshDrawRange(active, range);
         },
         restoreCard(capacity): void {
             active = card;
             setMeshVisible(card, true);
             setMeshVisible(points, false);
             if (capacity) {
-                updateMeshGeometryCapacity(engine, card, cardPositions, cardNormals, cardIndices, cardUvs);
+                updateMeshGeometryCapacity(card, cardPositions, cardNormals, cardIndices, cardUvs);
             } else {
-                updateMeshGeometry(engine, card, cardPositions, cardNormals, cardIndices, cardUvs);
+                updateMeshGeometry(card, cardPositions, cardNormals, cardIndices, cardUvs);
             }
         },
         render(): void {

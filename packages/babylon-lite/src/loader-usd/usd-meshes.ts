@@ -20,6 +20,7 @@ export function createUsdDraw(context: UsdContext, geometry: UsdGeometry, materi
     const [boundMin, boundMax] = source ? [source.mesh.boundMin, source.mesh.boundMax] : computeAabb(geometry.positions);
     const mesh = initMeshTransform({
         name,
+        _engine: context.engine,
         material,
         _gpu: gpu,
         receiveShadows: false,

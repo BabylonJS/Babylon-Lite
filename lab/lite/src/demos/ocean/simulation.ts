@@ -491,7 +491,7 @@ export async function createOceanSimulation(engine: EngineContext, size: number,
             },
             async setSpectrum(nextSettings: OceanSpectrumSettings): Promise<void> {
                 assertOceanScopeActive(scope);
-                updateStorageBuffer(engine, spectra, createOceanSpectrumBuffer(nextSettings));
+                updateStorageBuffer(spectra, createOceanSpectrumBuffer(nextSettings));
                 for (let index = 0; index < spectrumWriters.length; index++) {
                     writeSpectrumUniforms(spectrumWriters[index]!, index, size, nextSettings);
                 }

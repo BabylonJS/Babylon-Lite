@@ -375,6 +375,7 @@ export function buildInterleavedMesh(engine: EngineContext, m: GltfMeshData, ind
 
     const mesh = initMeshTransform({
         name: name || `gltf_mesh_${index}`,
+        _engine: engine,
         material,
         receiveShadows: false,
         boundMin,

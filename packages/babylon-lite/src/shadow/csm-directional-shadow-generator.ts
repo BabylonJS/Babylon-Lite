@@ -103,6 +103,7 @@ export function createCsmDirectionalShadowGenerator(engine: EngineContext, _ligh
 
     const sg: ShadowGenerator = {
         _shadowType: "csm" as const,
+        _engine: engine,
         _light,
         _depthTexture: depthTexture,
         _depthSampler: device.createSampler({ compare: "less", magFilter: "linear", minFilter: "linear" }),
@@ -150,6 +151,7 @@ export function getCsmReceiverTexture(sg: ShadowGenerator): Texture2D {
         sampler: sg._depthSampler,
         width: texture.width,
         height: texture.height,
+        _engine: sg._engine,
         _sampleType: "depth",
     };
     // ShaderMaterial packets acquire/release every bound Texture2D. Keep the

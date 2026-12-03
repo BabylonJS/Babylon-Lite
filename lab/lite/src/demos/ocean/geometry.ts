@@ -281,12 +281,12 @@ export function createOceanClipmap(
     const meshes = [center, ...rings, ...trims, skirtMesh];
 
     const resize = (mesh: Mesh, geometry: OceanGeometryData): void => {
-        resizeMeshGeometry(engine, mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs);
+        resizeMeshGeometry(mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs);
         setWireframeTopology(mesh, useWireframe);
         markMeshRenderableDirty(mesh);
     };
     const resizeFamily = (family: readonly Mesh[], geometry: OceanGeometryData): void => {
-        resizeSharedMeshGeometry(engine, family, geometry.positions, geometry.normals, geometry.indices, geometry.uvs);
+        resizeSharedMeshGeometry(family, geometry.positions, geometry.normals, geometry.indices, geometry.uvs);
         for (const mesh of family) {
             setWireframeTopology(mesh, useWireframe);
             markMeshRenderableDirty(mesh);

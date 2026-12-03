@@ -36,7 +36,17 @@ function attach(target: RenderTarget, texture: Texture2D, layer: number, mipLeve
  * disposing it never destroys the texture another owner still uses. One target per subresource is created
  * once and reused; switching a task between targets of the same format allocates nothing.
  */
-export function createTextureRenderTarget(_engine: EngineContext, texture: Texture2D, options?: TextureRenderTargetOptions): RenderTarget {
+export function createTextureRenderTarget(texture: Texture2D, options?: TextureRenderTargetOptions): RenderTarget;
+/** @deprecated Use createTextureRenderTarget(texture, ...) instead. */
+export function createTextureRenderTarget(engine: EngineContext, texture: Texture2D, options?: TextureRenderTargetOptions): RenderTarget;
+export function createTextureRenderTarget(
+    engineOrTexture: EngineContext | Texture2D,
+    second?: Texture2D | TextureRenderTargetOptions,
+    third?: TextureRenderTargetOptions
+): RenderTarget {
+    const receiverFirst = "texture" in engineOrTexture;
+    const texture = (receiverFirst ? engineOrTexture : second) as Texture2D;
+    const options = (receiverFirst ? second : third) as TextureRenderTargetOptions | undefined;
     const gpu = texture.texture;
     const layer = options?.layer ?? 0;
     const mipLevel = options?.mipLevel ?? 0;
@@ -66,6 +76,7 @@ export function createTextureRenderTarget(_engine: EngineContext, texture: Textu
     target._width = width;
     target._height = height;
     target._eager = true;
+    target._engine = texture._engine ?? (receiverFirst ? undefined : engineOrTexture);
     // Re-attach when the facade's GPU texture was replaced in place (device-lost recovery rebuilds it).
     target._syncEager = function (this: RenderTarget): void {
         if (this._disposed) {

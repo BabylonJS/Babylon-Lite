@@ -47,6 +47,7 @@ export function uploadTex(
     }
     const result: Texture2D = {
         texture: tex,
+        _engine: engine,
         view: tex.createView(),
         sampler,
         width: w,

@@ -690,7 +690,7 @@ describe("device-lost recovery unreferenced texture rebuild", () => {
         expected.set([11, 12, 13, 14], 40);
 
         try {
-            updateTextureRegion(engine, atlas, data, region);
+            updateTextureRegion(atlas, data, region);
             expect(atlas._recoverySource).toMatchObject({ kind: "pixels", data: expected });
             expect(() => updateTextureRegion(engine, atlas, new DataView(bytes.buffer, 6, 8), region)).toThrow(/cannot hold/);
             expect(engine._device.queue.writeTexture).toHaveBeenCalledTimes(2);

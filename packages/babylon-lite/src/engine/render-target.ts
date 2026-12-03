@@ -72,6 +72,8 @@ type DirectRenderTargetDescriptor = Omit<RenderTargetDescriptor, "size"> & {
 
 /** Allocated GPU state for a render target. */
 export interface RenderTarget {
+    /** @internal Engine owning the current attachments once built. */
+    _engine?: EngineContext;
     /** @internal */
     _descriptor: RenderTargetDescriptor;
     /** @internal Resolve the descriptor's current allocation dimensions. */
@@ -154,6 +156,7 @@ export function buildRenderTarget(rt: RenderTarget, engine: EngineContext): void
         return;
     }
     disposeRenderTarget(rt);
+    rt._engine = engine;
 
     const desc = rt._descriptor;
     const size = (rt._resolveSize ?? resolveDirectRenderTargetSize)(desc);

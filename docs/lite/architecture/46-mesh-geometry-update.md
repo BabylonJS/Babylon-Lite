@@ -16,6 +16,10 @@ grow-only capacity and keeps the inactive index tail degenerate so live procedur
 
 ## Public API Surface
 
+Mesh mutation APIs take the mesh first and use its owning engine. Shared geometry resize takes
+the mesh list first and uses the first mesh's owning engine. Engine-first overloads remain
+available for compatibility with the same validation, defaults, and GPU operations.
+
 ### Exact active draw ranges (opt-in)
 
 ```ts
@@ -23,7 +27,7 @@ export interface MeshDrawRange {
     readonly vertices: MeshGeometryRange;
     readonly indices: MeshGeometryRange;
 }
-export function setMeshDrawRange(engine: EngineContext, mesh: Mesh, range: MeshDrawRange): void;
+export function setMeshDrawRange(mesh: Mesh, range: MeshDrawRange): void;
 ```
 
 `setMeshDrawRange` selects initialized, retained geometry within owned, unshared, tightly-packed
@@ -67,9 +71,9 @@ Example (one initial upload, exact subsequent submissions):
 
 ```ts
 const mesh = createMeshFromData(engine, "card", positions, normals, indices);
-setMeshDrawRange(engine, mesh, { vertices: { offset: 0, count: 3 }, indices: { offset: 0, count: 3 } });
-setMeshDrawRange(engine, mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 0, count: 6 } });
-setMeshDrawRange(engine, mesh, { vertices: { offset: 0, count: 0 }, indices: { offset: 0, count: 0 } });
+setMeshDrawRange(mesh, { vertices: { offset: 0, count: 3 }, indices: { offset: 0, count: 3 } });
+setMeshDrawRange(mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 0, count: 6 } });
+setMeshDrawRange(mesh, { vertices: { offset: 0, count: 0 }, indices: { offset: 0, count: 0 } });
 ```
 
 Legacy `updateMeshGeometryCapacity` callers retain their padded triangle-list behavior unless they
@@ -78,7 +82,6 @@ lengths, not merely spare allocation: uninitialized reservation tails cannot be 
 
 ```ts
 export function updateMeshGeometry(
-    engine: EngineContext,
     mesh: Mesh,
     positions: Float32Array,
     normals: Float32Array,
@@ -96,7 +99,6 @@ export interface MeshGeometryCapacityResult {
 }
 
 export function updateMeshGeometryCapacity(
-    engine: EngineContext,
     mesh: Mesh,
     positions: Float32Array,
     normals: Float32Array,
@@ -109,7 +111,6 @@ export function updateMeshGeometryCapacity(
 ): MeshGeometryCapacityResult;
 
 export function resizeSharedMeshGeometry(
-    engine: EngineContext,
     meshes: readonly Mesh[],
     positions: Float32Array,
     normals: Float32Array,
@@ -129,12 +130,12 @@ The list may select only part of a clone family; omitted owners keep the old all
 The existing single-attribute update helpers also accept optional source/destination vertex ranges:
 
 ```ts
-export function updateMeshPositions(engine: EngineContext, mesh: Mesh, values: Float32Array, vertexOffset?: number, vertexCount?: number, sourceVertexOffset?: number): void;
-export function updateMeshNormals(engine: EngineContext, mesh: Mesh, values: Float32Array, vertexOffset?: number, vertexCount?: number, sourceVertexOffset?: number): void;
-export function updateMeshColors(engine: EngineContext, mesh: Mesh, values: Float32Array, vertexOffset?: number, vertexCount?: number, sourceVertexOffset?: number): void;
-export function updateMeshUvs(engine: EngineContext, mesh: Mesh, values: Float32Array, vertexOffset?: number, vertexCount?: number, sourceVertexOffset?: number): void;
-export function updateMeshUv2(engine: EngineContext, mesh: Mesh, values: Float32Array, vertexOffset?: number, vertexCount?: number, sourceVertexOffset?: number): void;
-export function updateMeshTangents(engine: EngineContext, mesh: Mesh, values: Float32Array, vertexOffset?: number, vertexCount?: number, sourceVertexOffset?: number): void;
+export function updateMeshPositions(mesh: Mesh, values: Float32Array, vertexOffset?: number, vertexCount?: number, sourceVertexOffset?: number): void;
+export function updateMeshNormals(mesh: Mesh, values: Float32Array, vertexOffset?: number, vertexCount?: number, sourceVertexOffset?: number): void;
+export function updateMeshColors(mesh: Mesh, values: Float32Array, vertexOffset?: number, vertexCount?: number, sourceVertexOffset?: number): void;
+export function updateMeshUvs(mesh: Mesh, values: Float32Array, vertexOffset?: number, vertexCount?: number, sourceVertexOffset?: number): void;
+export function updateMeshUv2(mesh: Mesh, values: Float32Array, vertexOffset?: number, vertexCount?: number, sourceVertexOffset?: number): void;
+export function updateMeshTangents(mesh: Mesh, values: Float32Array, vertexOffset?: number, vertexCount?: number, sourceVertexOffset?: number): void;
 ```
 
 These helpers pass the original `ArrayBuffer` plus byte offset/length directly to `GPUQueue.writeBuffer`;

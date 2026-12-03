@@ -108,12 +108,12 @@ other[6] = bitcast<u32>(-1i); other[7] = 0u;
         ["two", 2],
     ] as const) {
         document.getElementById(id)!.onclick = () => {
-            updateUniformBuffer(engine, control, new Uint32Array([mode, 0, 0, 0]));
+            updateUniformBuffer(control, new Uint32Array([mode, 0, 0, 0]));
             publish(id);
         };
     }
     document.getElementById("replace")!.onclick = () => {
-        updateUniformBuffer(engine, control, new Uint32Array([1, 0, 0, 0]));
+        updateUniformBuffer(control, new Uint32Array([1, 0, 0, 0]));
         setMeshIndexedIndirect(mesh, other, 12);
         publish("replace");
     };

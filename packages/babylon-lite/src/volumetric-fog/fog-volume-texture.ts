@@ -26,7 +26,7 @@ export function createFogVolumeDensityTexture(engine: EngineContext, options: { 
     });
     device.queue.writeTexture({ texture }, data, { bytesPerRow: width, rowsPerImage: height }, [width, height, depth]);
     const sampler = getOrCreateSampler(engine, { addressModeU: "repeat", addressModeV: "repeat", addressModeW: "repeat", magFilter: "linear", minFilter: "linear" });
-    const handle: Texture3D = { texture, view: texture.createView({ dimension: "3d" }), sampler, width, height, depth };
+    const handle: Texture3D = { texture, view: texture.createView({ dimension: "3d" }), sampler, width, height, depth, _engine: engine };
     acquireTexture(handle);
     return handle;
 }

@@ -128,7 +128,7 @@ describe("createSpriteAtlasFromFrames — sub-rect sources", () => {
         const blue = makePaddedFrame(1, 1, [0, 0, 255, 255]);
         const atlas = createSpriteAtlasFromFrames(probe.engine, [red], { paddingPx: 0, capacityPx: [2, 1] });
 
-        appendSpriteAtlasFrames(probe.engine, atlas, [blue]);
+        appendSpriteAtlasFrames(atlas, [blue]);
 
         const source = atlas.texture._recoverySource;
         expect(source?.kind).toBe("pixels");
@@ -230,7 +230,7 @@ describe("appendSpriteAtlasFrames", () => {
 
         const second = makePaddedFrame(4, 4, [0, 255, 0, 255]);
         const third = makePaddedFrame(4, 4, [0, 0, 255, 255]);
-        const indices = appendSpriteAtlasFrames(probe.engine, atlas, [second, third]);
+        const indices = appendSpriteAtlasFrames(atlas, [second, third]);
 
         expect(indices).toEqual([1, 2]);
         expect(atlas.frames).toHaveLength(3);

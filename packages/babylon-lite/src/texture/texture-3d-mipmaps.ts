@@ -127,7 +127,7 @@ function createMipmappedVolume(engine: EngineContext, data: Uint8Array, width: n
         mipmapFilter: filter,
     });
     const view = texture.createView({ dimension: "3d", format: sampledFormat, usage: TU.TEXTURE_BINDING });
-    const tex: Texture3D = { texture, view, sampler, width, height, depth };
+    const tex: Texture3D = { texture, view, sampler, width, height, depth, _engine: engine };
     acquireTexture(tex);
     return tex;
 }

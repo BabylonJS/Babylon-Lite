@@ -33,7 +33,18 @@ let enabling: WeakMap<ShadowGenerator, Promise<void>> | null = null;
  * receiver texture. The cache implementation is dynamically imported, so CSM scenes
  * that do not call this function fetch none of its code.
  */
-export function enableCsmStaticCache(engine: EngineContext, sg: ShadowGenerator, options: CsmStaticCacheOptions): Promise<void> {
+export function enableCsmStaticCache(sg: ShadowGenerator, options: CsmStaticCacheOptions): Promise<void>;
+/** @deprecated Use enableCsmStaticCache(sg, ...) instead. */
+export function enableCsmStaticCache(engine: EngineContext, sg: ShadowGenerator, options: CsmStaticCacheOptions): Promise<void>;
+export function enableCsmStaticCache(
+    engineOrReceiver: EngineContext | ShadowGenerator,
+    second: ShadowGenerator | CsmStaticCacheOptions,
+    third?: CsmStaticCacheOptions
+): Promise<void> {
+    const legacy = "_device" in engineOrReceiver;
+    const sg = (legacy ? second : engineOrReceiver) as ShadowGenerator;
+    const engine = legacy ? engineOrReceiver : sg._engine!;
+    const options = (legacy ? third : second) as CsmStaticCacheOptions;
     if (sg._shadowType !== "csm") {
         return Promise.reject(new Error("enableCsmStaticCache requires a CSM shadow generator"));
     }

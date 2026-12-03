@@ -31,7 +31,7 @@ interface TextureReadbackResult {
     height: number;
 }
 function getTextureReadbackInfo(texture: Texture2D | CubeTexture): TextureReadbackInfo;
-function readTexturePixelsRGBA8(engine: EngineContext, texture: Texture2D | CubeTexture, options?: TextureReadbackOptions): Promise<TextureReadbackResult>;
+function readTexturePixelsRGBA8(texture: Texture2D | CubeTexture, options?: TextureReadbackOptions): Promise<TextureReadbackResult>;
 ```
 
 `Texture2DArray` and `Texture3D` are already assignable to `Texture2D`. Cube dimensions are

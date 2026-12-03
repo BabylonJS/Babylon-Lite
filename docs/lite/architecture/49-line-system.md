@@ -93,9 +93,9 @@ export function createLineMaterial(options?: LineMaterialOptions): LineMaterial;
 export function setLineMaterialColor(material: LineMaterial, color: Color4): void;
 export function createLineSystem(engine: EngineContext, options: LineSystemOptions): Mesh;
 export function createLines(engine: EngineContext, options: LinesOptions): Mesh;
-export function updateLineSystem(engine: EngineContext, mesh: Mesh, options: LineSystemUpdateOptions): void;
+export function updateLineSystem(mesh: Mesh, options: LineSystemUpdateOptions): void;
 export function createDashedLines(engine: EngineContext, options: DashedLinesOptions): Mesh;
-export function updateDashedLines(engine: EngineContext, mesh: Mesh, options: DashedLinesUpdateOptions): void;
+export function updateDashedLines(mesh: Mesh, options: DashedLinesUpdateOptions): void;
 ```
 
 Defaults:
@@ -312,8 +312,8 @@ unlit and do not sample textures.
 | `LinesMesh` geometry                                  | ordinary `Mesh` with `_topology = 2`                           |
 | `LinesMesh` default color shader                      | `LineMaterial`                                                 |
 | `LinesMesh.color` + `.alpha`                          | `setLineMaterialColor`                                         |
-| `options.instance` update                             | `updateLineSystem(engine, mesh, options)`                      |
-| dashed `options.instance` update                      | `updateDashedLines(engine, mesh, options)`                     |
+| `options.instance` update                             | `updateLineSystem(mesh, options)`                              |
+| dashed `options.instance` update                      | `updateDashedLines(mesh, options)`                             |
 | `useVertexAlpha`                                      | `LineMaterial.useVertexAlpha`                                  |
 | line thin instances                                   | existing `setThinInstances` with a thin-instance line material |
 

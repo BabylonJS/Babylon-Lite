@@ -144,6 +144,7 @@ export function createMeshFromStorageBuffer(engine: EngineContext, name: string,
 
     const mesh = initMeshTransform({
         name,
+        _engine: engine,
         material: null as unknown as Mesh["material"],
         receiveShadows: false,
         boundMin: options.boundMin ? [...options.boundMin] : undefined,

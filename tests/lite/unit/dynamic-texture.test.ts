@@ -107,7 +107,7 @@ describe("updateDynamicTexture", () => {
             },
         });
 
-        updateDynamicTexture(engine, tex, fakeSource(16, 16));
+        updateDynamicTexture(tex, fakeSource(16, 16));
 
         expect(cap.copyCalls).toHaveLength(1);
     });
@@ -132,7 +132,7 @@ describe("updateDynamicTexture", () => {
         const cap = newCap();
         const engine = makeEngine(cap);
         const tex = createDynamicTexture(engine, 16, 16);
-        updateDynamicTexture(engine, tex, fakeSource(16, 16), { invertY: false, premultiplyAlpha: true });
+        updateDynamicTexture(tex, fakeSource(16, 16), { invertY: false, premultiplyAlpha: true });
         const call = cap.copyCalls[0]!;
         expect((call.src as { flipY?: boolean }).flipY).toBe(false);
         expect((call.dst as { premultipliedAlpha?: boolean }).premultipliedAlpha).toBe(true);
@@ -150,9 +150,9 @@ describe("createDynamicTexture device-lost recovery", () => {
         updateDynamicTexture(engine, tex, first);
         recovery.disable();
         expect(engine._dlr).toBeUndefined();
-        updateDynamicTexture(engine, tex, latest, { invertY: false, premultiplyAlpha: true });
+        updateDynamicTexture(tex, latest, { invertY: false, premultiplyAlpha: true });
         const uncaptured = createDynamicTexture(engine, 16, 16);
-        updateDynamicTexture(engine, uncaptured, latest);
+        updateDynamicTexture(uncaptured, latest);
         expect(uncaptured._recoverySource).toBeUndefined();
 
         const resumed = enableDeviceLostSpriteRecovery(engine);

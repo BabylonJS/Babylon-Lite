@@ -162,7 +162,7 @@ export class Viewmodel {
         if (frame !== e.curFrame) {
             e.curFrame = frame;
             expandFrame(model, frame, scratch);
-            updateMeshPositions(this.engine, mesh, scratch);
+            updateMeshPositions(mesh, scratch);
         }
     }
 }

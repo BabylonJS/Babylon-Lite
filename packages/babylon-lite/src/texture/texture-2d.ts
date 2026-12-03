@@ -23,6 +23,8 @@ export interface Texture2D {
     sampler: GPUSampler;
     width: number;
     height: number;
+    /** @internal Engine that owns this facade's allocation, when created by Lite. */
+    readonly _engine?: EngineContext;
     /** Per-texture UV transform fields. All optional; defaults make identity.
      *  Match BJS Texture.uScale/vScale/uOffset/vOffset/uAng semantics. These
      *  fields are **build-time**: they are sampled when a material pipeline
@@ -264,7 +266,7 @@ async function loadTexture2DImpl(engine: EngineContext, url: string, opts: Textu
         maxAnisotropy: allLinear ? 4 : 1,
     });
 
-    const tex2d: Texture2D = { texture, view: texture.createView(), sampler, width, height };
+    const tex2d: Texture2D = { texture, view: texture.createView(), sampler, width, height, _engine: engine };
     engine._dlr?.u(tex2d, url, opts);
     acquireTexture(tex2d);
     return tex2d;

@@ -143,7 +143,7 @@ export function createTexture2DArray(engine: EngineContext, width: number, heigh
         mipmapFilter: mipMaps ? "linear" : "nearest",
     });
 
-    const tex: Texture2DArray = { texture, view: texture.createView({ dimension: "2d-array" }), sampler, width, height, layers };
+    const tex: Texture2DArray = { texture, view: texture.createView({ dimension: "2d-array" }), sampler, width, height, layers, _engine: engine };
     acquireTexture(tex);
     return tex;
 }
@@ -156,13 +156,28 @@ export function createTexture2DArray(engine: EngineContext, width: number, heigh
  * so this is a single GPU copy with no per-source-type branching. If the array
  * was created with mipmaps, the layer's mip chain is regenerated after upload.
  *
- * @param engine - Engine context.
  * @param tex - Target texture array (from `createTexture2DArray`).
  * @param layer - Destination layer index in `[0, tex.layers)`.
  * @param source - Any WebGPU external-image source sized `tex.width`×`tex.height`.
  * @param opts - Flip-Y / premultiply overrides.
  */
-export function uploadImageToArrayLayer(engine: EngineContext, tex: Texture2DArray, layer: number, source: GPUCopyExternalImageSource, opts: ArrayLayerUploadOptions = {}): void {
+export function uploadImageToArrayLayer(tex: Texture2DArray, layer: number, source: GPUCopyExternalImageSource, opts?: ArrayLayerUploadOptions): void;
+/** @deprecated Use uploadImageToArrayLayer(tex, ...) instead. */
+export function uploadImageToArrayLayer(engine: EngineContext, tex: Texture2DArray, layer: number, source: GPUCopyExternalImageSource, opts?: ArrayLayerUploadOptions): void;
+export function uploadImageToArrayLayer(
+    engineOrReceiver: EngineContext | Texture2DArray,
+    second: Texture2DArray | number,
+    third: number | GPUCopyExternalImageSource,
+    fourth?: GPUCopyExternalImageSource | ArrayLayerUploadOptions,
+    fifth?: ArrayLayerUploadOptions
+): void {
+    const legacy = "_device" in engineOrReceiver;
+    const tex = (legacy ? second : engineOrReceiver) as Texture2DArray;
+    const engine = legacy ? engineOrReceiver : tex._engine!;
+    const layer = (legacy ? third : second) as number;
+    const source = (legacy ? fourth : third) as GPUCopyExternalImageSource;
+    const inputOpts = (legacy ? fifth : fourth) as ArrayLayerUploadOptions | undefined;
+    const opts = inputOpts === undefined ? {} : inputOpts;
     if (layer < 0 || layer >= tex.layers || (layer | 0) !== layer) {
         throw new Error(`uploadImageToArrayLayer: layer must be an integer in [0, ${tex.layers}) (got ${layer})`);
     }
@@ -182,13 +197,28 @@ export function uploadImageToArrayLayer(engine: EngineContext, tex: Texture2DArr
  * `uploadImageToArrayLayer()`; keeping it a separate function means apps that
  * already hold a decoded source never pull in the fetch/decode path.
  *
- * @param engine - Engine context.
  * @param tex - Target texture array (from `createTexture2DArray`).
  * @param layer - Destination layer index in `[0, tex.layers)`.
  * @param url - Image URL to fetch and decode.
  * @param opts - Flip-Y / premultiply overrides.
  */
-export async function loadImageToArrayLayer(engine: EngineContext, tex: Texture2DArray, layer: number, url: string, opts: ArrayLayerUploadOptions = {}): Promise<void> {
+export function loadImageToArrayLayer(tex: Texture2DArray, layer: number, url: string, opts?: ArrayLayerUploadOptions): Promise<void>;
+/** @deprecated Use loadImageToArrayLayer(tex, ...) instead. */
+export function loadImageToArrayLayer(engine: EngineContext, tex: Texture2DArray, layer: number, url: string, opts?: ArrayLayerUploadOptions): Promise<void>;
+export async function loadImageToArrayLayer(
+    engineOrReceiver: EngineContext | Texture2DArray,
+    second: Texture2DArray | number,
+    third: number | string,
+    fourth?: string | ArrayLayerUploadOptions,
+    fifth?: ArrayLayerUploadOptions
+): Promise<void> {
+    const legacy = "_device" in engineOrReceiver;
+    const tex = (legacy ? second : engineOrReceiver) as Texture2DArray;
+    const engine = legacy ? engineOrReceiver : tex._engine!;
+    const layer = (legacy ? third : second) as number;
+    const url = (legacy ? fourth : third) as string;
+    const inputOpts = (legacy ? fifth : fourth) as ArrayLayerUploadOptions | undefined;
+    const opts = inputOpts === undefined ? {} : inputOpts;
     const response = await fetch(url);
     if (!response.ok) {
         throw new Error(`loadImageToArrayLayer: fetch failed for ${url} (${response.status})`);
@@ -291,7 +321,7 @@ export function createTexture2DArrayFromPixels(
 ): Texture2DArray {
     assertRgba8ArrayFormat(options.format ?? "rgba8unorm");
     const tex = createTexture2DArray(engine, width, height, layers, options);
-    updateTexture2DArrayFromPixels(engine, tex, data);
+    updateTexture2DArrayFromPixels(tex, data);
     return tex;
 }
 
@@ -310,12 +340,25 @@ function assertRgba8ArrayFormat(format: GPUTextureFormat): void {
  * of the chain; uploading an explicit higher level writes only that level, so an
  * application can author its own mip chain level by level.
  *
- * @param engine - Engine context.
  * @param tex - Target texture array (from `createTexture2DArray` / `createTexture2DArrayFromPixels`).
  * @param data - `mipWidth * mipHeight * tex.layers * 4` bytes, RGBA8, layer-major.
  * @param mipLevel - Destination mip level (default 0). Level dimensions are `max(1, size >> mipLevel)`.
  */
-export function updateTexture2DArrayFromPixels(engine: EngineContext, tex: Texture2DArray, data: Uint8Array, mipLevel = 0): void {
+export function updateTexture2DArrayFromPixels(tex: Texture2DArray, data: Uint8Array, mipLevel?: number): void;
+/** @deprecated Use updateTexture2DArrayFromPixels(tex, ...) instead. */
+export function updateTexture2DArrayFromPixels(engine: EngineContext, tex: Texture2DArray, data: Uint8Array, mipLevel?: number): void;
+export function updateTexture2DArrayFromPixels(
+    engineOrReceiver: EngineContext | Texture2DArray,
+    second: Texture2DArray | Uint8Array,
+    third?: Uint8Array | number,
+    fourth?: number
+): void {
+    const legacy = "_device" in engineOrReceiver;
+    const tex = (legacy ? second : engineOrReceiver) as Texture2DArray;
+    const engine = legacy ? engineOrReceiver : tex._engine!;
+    const data = (legacy ? third : second) as Uint8Array;
+    const inputMipLevel = (legacy ? fourth : third) as number | undefined;
+    const mipLevel = inputMipLevel === undefined ? 0 : inputMipLevel;
     assertRgba8ArrayFormat(tex.texture.format);
     if (mipLevel < 0 || mipLevel >= tex.texture.mipLevelCount || (mipLevel | 0) !== mipLevel) {
         throw new Error(`updateTexture2DArrayFromPixels: mipLevel must be an integer in [0, ${tex.texture.mipLevelCount}) (got ${mipLevel})`);
@@ -531,6 +574,7 @@ function createKtx2ArrayTexture(engine: EngineContext, plan: Ktx2ArrayUploadPlan
         return {
             texture,
             view: texture.createView({ dimension: "2d-array" }),
+            _engine: engine,
             sampler: makeSampler(engine, plan.levels.length),
             width: plan.width,
             height: plan.height,

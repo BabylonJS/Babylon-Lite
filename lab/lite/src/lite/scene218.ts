@@ -57,7 +57,7 @@ async function main(): Promise<void> {
     let handle: VatHandle | null = null;
     if (mesh && groups.length > 0) {
         const baked = bakeVat(engine, mesh, groups);
-        handle = attachVat(engine, mesh, baked, "swimming");
+        handle = attachVat(mesh, baked, "swimming");
         canvas.dataset.vatBones = String(baked.boneCount);
         canvas.dataset.vatFrames = String(baked.frameCount);
         canvas.dataset.vatClips = Object.keys(baked.clips).join(",");

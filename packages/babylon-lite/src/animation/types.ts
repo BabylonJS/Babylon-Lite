@@ -2,6 +2,7 @@
 // Designed for zero-allocation per-frame evaluation.
 
 import type { Mat4 } from "../math/types.js";
+import type { EngineContext } from "../engine/engine.js";
 import type { StorageBuffer } from "../resource/storage-buffer.js";
 import type { Skeleton } from "../skeleton/bone-control.js";
 
@@ -224,6 +225,8 @@ export interface VatData {
  *  Created by createMorphTargets() in morph/create-morph-targets.ts.
  *  Attached to mesh.morphTargets. */
 export interface MorphTargetData {
+    /** @internal Engine that owns the morph target buffers. */
+    readonly _engine?: EngineContext;
     /** Per-target names, index-aligned with targets and weights, when supplied by the source. */
     readonly names?: readonly string[];
     /** Read-only storage buffer: 6 f32 per (target, vertex) — position xyz then normal xyz. */

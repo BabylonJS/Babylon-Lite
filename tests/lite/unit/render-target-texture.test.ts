@@ -329,6 +329,7 @@ describe("createRenderTargetTexture", () => {
         expect(result.depthTexture?.texture).toBe(result.rt._depthTexture);
         expect(result.depthTexture?._sampleType).toBe("depth");
         expect(result.depthTexture?.invertY).toBe(false);
+        expect(withSampledDepthTexture(result.rt).texture).toBe(result.depthTexture?.texture);
     });
 
     it("rejects depth-only targets without the explicit helper before allocating", () => {

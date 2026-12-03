@@ -409,7 +409,7 @@ describe("requestHtmlTextureUpdate", () => {
         const engine = makeEngine(host, cap);
         const tex = createHtmlTexture(engine, makeElement(), { autoUpdate: true });
         const before = host.paintRequests;
-        requestHtmlTextureUpdate(engine, tex);
+        requestHtmlTextureUpdate(tex);
         expect(host.paintRequests).toBe(before + 1);
         expect(cap.copyElementCalls.length).toBeGreaterThanOrEqual(2);
     });
@@ -434,7 +434,7 @@ describe("disposeHtmlTexture", () => {
         // Further paints / updates are inert after dispose.
         const count = cap.copyElementCalls.length;
         host.dispatchPaint([el]);
-        updateHtmlTexture(engine, tex);
+        updateHtmlTexture(tex);
         requestHtmlTextureUpdate(engine, tex);
         expect(cap.copyElementCalls).toHaveLength(count);
     });

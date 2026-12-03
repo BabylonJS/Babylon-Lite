@@ -155,15 +155,33 @@ async function prepareScene(engine: EngineContext, scene: SceneContext, recipes:
     }
 }
 
-/** Prepare one ShaderMaterial pipeline for a known Lite target before its first draw.
+/** Prepare one ShaderMaterial pipeline for a RenderTask or allocated RenderTarget before its first draw.
  *  Supply `mesh` to prepare its packed vertex layout rather than the canonical layout. */
-export async function prepareShaderMaterialPipeline(
+export function prepareShaderMaterialPipeline(material: ShaderMaterial, layout: ShaderMaterialPipelineLayout, target: RenderTarget | RenderTask, mesh?: Mesh): Promise<void>;
+/** @deprecated Use prepareShaderMaterialPipeline(material, ...) instead. */
+export function prepareShaderMaterialPipeline(
     engine: EngineContext,
     material: ShaderMaterial,
     layout: ShaderMaterialPipelineLayout,
     target: RenderTarget | RenderTask,
     mesh?: Mesh
+): Promise<void>;
+export async function prepareShaderMaterialPipeline(
+    engineOrMaterial: EngineContext | ShaderMaterial,
+    second: ShaderMaterial | ShaderMaterialPipelineLayout,
+    third: ShaderMaterialPipelineLayout | RenderTarget | RenderTask,
+    fourth?: RenderTarget | RenderTask | Mesh,
+    fifth?: Mesh
 ): Promise<void> {
+    const legacy = "_device" in engineOrMaterial;
+    const material = (legacy ? second : engineOrMaterial) as ShaderMaterial;
+    const layout = (legacy ? third : second) as ShaderMaterialPipelineLayout;
+    const target = (legacy ? fourth : third) as RenderTarget | RenderTask;
+    const mesh = (legacy ? fifth : fourth) as Mesh | undefined;
+    const engine = legacy ? engineOrMaterial : isRenderTask(target) ? target.engine : target._engine;
+    if (!engine) {
+        throw new Error("prepareShaderMaterialPipeline requires a RenderTask or a built RenderTarget.");
+    }
     const signature = isRenderTask(target) ? target._targetSignature : renderTargetSignature(target);
     const bindings = currentBindings(engine, material);
     const vertexLayout =
@@ -185,7 +203,7 @@ export async function prepareShaderMaterialPipeline(
 
 /** Prepare one ShaderMaterial pipeline for a RenderTask using the task's exact attachment signature. */
 export function prepareShaderMaterialPipelineForTask(task: RenderTask, material: ShaderMaterial, layout: ShaderMaterialPipelineLayout, mesh?: Mesh): Promise<void> {
-    return prepareShaderMaterialPipeline(task.engine, material, layout, task, mesh);
+    return prepareShaderMaterialPipeline(material, layout, task, mesh);
 }
 
 function currentBindings(engine: EngineContext, material: ShaderMaterial): ShaderPipelineBindings {

@@ -31,13 +31,13 @@ The null engine replaces both of those:
 ```ts
 const engine = createNullEngine();                                  // no device, no canvas
 const scene = createSceneContext(engine, { defaultRenderTask: false }); // no render task
-for (let i = 0; i < steps; i++) stepScene(engine, scene, 1000 / 60);    // you drive the loop
+for (let i = 0; i < steps; i++) stepScene(scene, 1000 / 60);    // you drive the loop
 ```
 
 Two things change, and nothing else about how you build a scene:
 
 1. **`createNullEngine()`** returns a device-less engine. It's synchronous — there's no adapter to await.
-2. **You own the clock.** Instead of `startEngine`, you call **`stepScene(engine, scene, deltaMs)`** once per tick. Each call sets the frame delta and runs the scene's per-frame update, which fires every `onBeforeRender(scene, …)` callback (that's how physics and animation advance).
+2. **You own the clock.** Instead of `startEngine`, you call **`stepScene(scene, deltaMs)`** once per tick. Each call sets the frame delta and runs the scene's per-frame update, which fires every `onBeforeRender(scene, …)` callback (that's how physics and animation advance).
 
 `createSceneContext(engine, { defaultRenderTask: false })` is important: it skips creating the frame-graph render task, so **no swapchain or GPU resource is ever built**.
 
@@ -64,18 +64,18 @@ onBeforeRender(scene, () => {
 });
 
 for (let i = 0; i < 180; i++) {
-    stepScene(engine, scene, stepMs); // advance 3 seconds, no rendering
+    stepScene(scene, stepMs); // advance 3 seconds, no rendering
 }
 
 console.log("final y:", node.position.y);
 ```
 
-There's also a convenience driver, `runHeadlessSteps(engine, scene, steps, deltaMs?)`, equivalent to calling `stepScene` in a loop:
+There's also a convenience driver, `runHeadlessSteps(scene, steps, deltaMs?)`, equivalent to calling `stepScene` in a loop:
 
 ```ts
 import { runHeadlessSteps } from "@babylonjs/lite";
 
-runHeadlessSteps(engine, scene, 180); // 180 steps at the default 1000/60 ms
+runHeadlessSteps(scene, 180); // 180 steps at the default 1000/60 ms
 ```
 
 ---
@@ -104,7 +104,7 @@ createPhysicsAggregate(world, ground, PhysicsShapeType.BOX, { mass: 0, extents: 
 const box = createTransformNode("box", 0, 10, 0);
 createPhysicsAggregate(world, box, PhysicsShapeType.BOX, { mass: 1, extents: { x: 1, y: 1, z: 1 }, restitution: 0.3 });
 
-for (let i = 0; i < 180; i++) stepScene(engine, scene, 1000 / 60); // 3 s
+for (let i = 0; i < 180; i++) stepScene(scene, 1000 / 60); // 3 s
 
 console.log("box rests at y =", box.position.y.toFixed(3)); // ≈ 0.600
 ```
@@ -157,8 +157,8 @@ Under the hood the prototype builds a **partial** `EngineContext` populated with
 | Export | Description |
 | --- | --- |
 | `createNullEngine(options?)` | Create a device-less, surface-less engine. Synchronous. `options` is reserved for future use. |
-| `stepScene(engine, scene, deltaMs)` | Advance one fixed simulation step: sets the frame delta and runs the scene's per-frame update (fires all `onBeforeRender` callbacks). Records no GPU work. |
-| `runHeadlessSteps(engine, scene, steps, deltaMs?)` | Convenience: call `stepScene` `steps` times (`deltaMs` defaults to `1000 / 60`). |
+| `stepScene(scene, deltaMs)` | Advance one fixed simulation step: sets the frame delta and runs the scene's per-frame update (fires all `onBeforeRender` callbacks). Records no GPU work. |
+| `runHeadlessSteps(scene, steps, deltaMs?)` | Convenience: call `stepScene` `steps` times (`deltaMs` defaults to `1000 / 60`). |
 
 Pair these with the normal scene API — `createSceneContext(engine, { defaultRenderTask: false })`, `onBeforeRender`, `createTransformNode`, and the physics factories.
 

@@ -123,6 +123,7 @@ function createDepthGrab(engine: EngineContext, source: GPUTexture, width: numbe
         width,
         height,
         invertY: false,
+        _engine: engine,
         _sampleType: "float", // r32float samples as unfilterable float (read with textureLoad)
     } as unknown as Texture2D;
     const pipeline = getDepthGrabPipeline(engine, multisampled);

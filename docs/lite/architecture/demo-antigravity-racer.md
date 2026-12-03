@@ -462,7 +462,7 @@ Per ship: `Float32Array(256 * 4)`, `[x, y, z, intensity]` per row, index `0` = *
 ```
 history.copyWithin(0, 4)                        // == data.shift() ×4
 history.set([emit.x, emit.y, emit.z, speedRatio], 1020)   // row 255 = (256 - 1) * 4
-updateStorageBuffer(engine, buffer, history)    // exactly one upload per tick
+updateStorageBuffer(buffer, history)    // exactly one upload per tick
 ```
 
 `speedRatio` is the **pre-acceleration** ratio computed in step 4 of the tick. At spawn the buffer is
@@ -662,7 +662,7 @@ Receiving is wired through the public CSM receiver seam:
 
 ```ts
 setShaderTexture(material, "csmShadow", getCsmReceiverTexture(shadowGenerator));
-const stop = onCsmReceiverUpdate(shadowGenerator, (data) => updateStorageBuffer(engine, csmBuffer, data));
+const stop = onCsmReceiverUpdate(shadowGenerator, (data) => updateStorageBuffer(csmBuffer, data));
 ```
 
 `csmShadow` is declared `{ sampleType: "depth", viewDimension: "2d-array", comparison: true }`; the

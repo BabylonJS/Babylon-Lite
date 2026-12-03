@@ -25,7 +25,6 @@ export interface TextureRegion {
 }
 
 export function updateTextureRegion(
-    engine: EngineContext,
     texture: Texture2D,
     data: ArrayBufferView,
     region: TextureRegion

@@ -160,7 +160,7 @@ export async function createTexture2DFromExternalImage(engine: EngineContext, so
                 throw new Error("createTexture2DFromExternalImage: texture creation did not produce GPU resources");
             }
 
-            return { texture, view: texture.createView(), sampler, width, height };
+            return { texture, view: texture.createView(), sampler, width, height, _engine: engine };
         };
         const result = (await engine._dlr?.x(uploadSource, width, height, format, levels, samplerDesc, flipY, premultiplyAlpha, upload)) ?? (await upload(uploadSource));
         acquireTexture(result);

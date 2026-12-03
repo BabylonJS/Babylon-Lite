@@ -172,7 +172,7 @@ export function createShipTrail(engine: EngineContext, startPos: Vec3): ShipTrai
             history[last + 1] = pos.y;
             history[last + 2] = pos.z;
             history[last + 3] = intensity;
-            updateStorageBuffer(engine, buffer, historyBytes);
+            updateStorageBuffer(buffer, historyBytes);
         },
         dispose(): void {
             if (disposed) {

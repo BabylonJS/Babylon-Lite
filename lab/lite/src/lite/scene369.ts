@@ -116,7 +116,7 @@ async function main(): Promise<void> {
             maxRoughness: 1,
             roughnessFadeStart: 1,
             roughnessBlur: 0,
-            environment: prefilterCubeTexture(engine, await loadCubeTexture(engine, `${HILL_VALLEY_URL}cubmap_hhv`)),
+            environment: prefilterCubeTexture(await loadCubeTexture(engine, `${HILL_VALLEY_URL}cubmap_hhv`)),
         },
         engine,
         scene

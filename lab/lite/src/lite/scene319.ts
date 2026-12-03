@@ -58,7 +58,7 @@ async function main(): Promise<void> {
     const source = await loadTexture2D(engine, "https://raw.githubusercontent.com/SergioRZMasson/TemporaryAssetsRepo/refs/heads/main/Textures/Cyberpunk_AI_Square.png", {
         srgb: false,
     });
-    light.emissionTexture = await processAreaLightTexture(engine, source);
+    light.emissionTexture = await processAreaLightTexture(source);
     panelMaterial.diffuseTexture = source;
     setStandardEmissiveTexture(panelMaterial, source);
     addToScene(scene, light);

@@ -68,7 +68,7 @@ export function createTexture2DFromPixels(engine: EngineContext, data: Uint8Arra
     };
     const sampler = getOrCreateSampler(engine, samplerDesc);
 
-    const tex: Texture2D = { texture, view: texture.createView(), sampler, width, height };
+    const tex: Texture2D = { texture, view: texture.createView(), sampler, width, height, _engine: engine };
     engine._dlr?.p(tex, data, options);
     acquireTexture(tex);
     return tex;
@@ -127,7 +127,7 @@ export function createRenderTexture2D(engine: EngineContext, width: number, heig
         magFilter: options.magFilter ?? "linear",
     };
     const sampler = getOrCreateSampler(engine, samplerDesc);
-    const tex: Texture2D = { texture, view: texture.createView(), sampler, width, height, _uvTransformDisabled: true };
+    const tex: Texture2D = { texture, view: texture.createView(), sampler, width, height, _uvTransformDisabled: true, _engine: engine };
     engine._dlr?.r(tex, width, height, format, samplerDesc);
     acquireTexture(tex);
     return tex;
@@ -140,7 +140,6 @@ export function createRenderTexture2D(engine: EngineContext, width: number, heig
  * This is the runtime counterpart to `createTexture2DFromPixels` — for data textures the app mutates
  * each frame / on demand (e.g. a terrain carve heightmap stamped by a dig tool).
  *
- * @param engine - Engine context.
  * @param tex - Target texture (from `createTexture2DFromPixels`).
  * @param data - `width * height * 4` bytes for the sub-region, row-major, straight alpha.
  * @param x - Destination origin X in texels (default 0).
@@ -148,7 +147,26 @@ export function createRenderTexture2D(engine: EngineContext, width: number, heig
  * @param width - Region width in texels (default `tex.width`).
  * @param height - Region height in texels (default `tex.height`).
  */
-export function updateTexture2DFromPixels(engine: EngineContext, tex: Texture2D, data: Uint8Array, x = 0, y = 0, width = tex.width, height = tex.height): void {
+export function updateTexture2DFromPixels(tex: Texture2D, data: Uint8Array, x?: number, y?: number, width?: number, height?: number): void;
+/** @deprecated Use updateTexture2DFromPixels(tex, ...) instead. */
+export function updateTexture2DFromPixels(engine: EngineContext, tex: Texture2D, data: Uint8Array, x?: number, y?: number, width?: number, height?: number): void;
+export function updateTexture2DFromPixels(
+    engineOrReceiver: EngineContext | Texture2D,
+    second: Texture2D | Uint8Array,
+    third?: Uint8Array | number,
+    fourth?: number,
+    fifth?: number,
+    sixth?: number,
+    seventh?: number
+): void {
+    if ("_device" in engineOrReceiver) {
+        writePixels(engineOrReceiver, second as Texture2D, third as Uint8Array, fourth, fifth, sixth, seventh);
+    } else {
+        writePixels(engineOrReceiver._engine!, engineOrReceiver, second as Uint8Array, third as number | undefined, fourth, fifth, sixth);
+    }
+}
+
+function writePixels(engine: EngineContext, tex: Texture2D, data: Uint8Array, x = 0, y = 0, width = tex.width, height = tex.height): void {
     if (width < 1 || height < 1) {
         throw new Error(`updateTexture2DFromPixels: width/height must be >= 1 (got ${width}x${height})`);
     }
@@ -245,7 +263,7 @@ export function createTexture3DFromPixels(engine: EngineContext, data: Uint8Arra
         magFilter: filter,
     });
 
-    const tex: Texture3D = { texture, view: texture.createView({ dimension: "3d" }), sampler, width, height, depth };
+    const tex: Texture3D = { texture, view: texture.createView({ dimension: "3d" }), sampler, width, height, depth, _engine: engine };
     acquireTexture(tex);
     return tex;
 }

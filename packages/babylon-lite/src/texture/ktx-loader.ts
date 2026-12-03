@@ -169,6 +169,7 @@ function uploadCompressed(engine: EngineContext, parsed: KtxParseResult, opts: T
     });
 
     const tex2d: Texture2D = {
+        _engine: engine,
         texture,
         view: texture.createView(),
         sampler,

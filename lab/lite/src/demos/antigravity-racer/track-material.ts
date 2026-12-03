@@ -322,7 +322,7 @@ export function createTrackMaterial(engine: EngineContext, textures: TrackTextur
             return;
         }
         csmData.set(data);
-        updateStorageBuffer(engine, csmBuffer, csmBytes);
+        updateStorageBuffer(csmBuffer, csmBytes);
     });
 
     const casterMaterial = createShaderMaterial({
@@ -347,8 +347,8 @@ export function createTrackMaterial(engine: EngineContext, textures: TrackTextur
             if (disposed) {
                 return;
             }
-            updateStorageBuffer(engine, frameBuffer, frameBytes);
-            updateStorageBuffer(engine, infoBuffer, infoBytes);
+            updateStorageBuffer(frameBuffer, frameBytes);
+            updateStorageBuffer(infoBuffer, infoBytes);
         },
         dispose(): void {
             if (disposed) {

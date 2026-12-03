@@ -521,8 +521,9 @@ describe("VAT batching", () => {
         const mesh = makeMesh("vat", skeleton);
         const { group } = makeGroup([binding(skeleton), binding(skeleton)], false);
         const { engine, queue } = makeEngine();
+        mesh._engine = engine;
         const baked = bakeVatMany(engine, [{ mesh }], [group])[0]!;
-        attachVat(engine, mesh, baked);
+        attachVat(mesh, baked);
         const storage = {
             byteLength: 32,
             _buffer: fakeBuffer(),
@@ -540,9 +541,11 @@ describe("VAT batching", () => {
         const time = queue.writeBuffer.mock.calls.at(-1)?.[2] as Float32Array;
         expect(time[0]).toBe(2.5);
 
-        setVatTime(engine, mesh, 4);
+        setVatTime(mesh, 4);
         const reusedTime = queue.writeBuffer.mock.calls.at(-1)?.[2] as Float32Array;
         expect(reusedTime).toBe(time);
         expect(reusedTime[0]).toBe(4);
+        setVatInstanceStorage(mesh, null);
+        expect(mesh.vat?._instanceStorage).toBeNull();
     });
 });

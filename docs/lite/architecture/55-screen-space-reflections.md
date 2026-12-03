@@ -147,7 +147,7 @@ export function createScreenSpaceReflectionCompositeTask(
 export interface PrefilterCubeTextureOptions {
     gammaSpace?: boolean; // default true: 8-bit faces decoded with gamma 2.2 before filtering
 }
-export function prefilterCubeTexture(engine: EngineContext, cube: CubeTexture, options?: PrefilterCubeTextureOptions): CubeTexture;
+export function prefilterCubeTexture(cube: CubeTexture, options?: PrefilterCubeTextureOptions): CubeTexture;
 export function disposePrefilteredCubeTexture(cube: CubeTexture): void; // destroys a prefilterCubeTexture result
 
 // frame-graph/depth-pyramid.ts (additions; DepthPyramidTaskOptions.source keeps its Texture2D contract)
@@ -179,7 +179,7 @@ addTask(scene, createDepthPyramidTask(engine, scene, { name: "depth-pyramid", py
 // radiance = createMipMappedRenderTarget({ format: "rgba16float", samples: 1, size: engine }), written by an earlier pass
 addTask(scene, createGenerateMipMapsTask({ name: "color-mips", targetTexture: radiance, filter: tentMipmapFilter }, engine, scene));
 const ssr = createScreenSpaceReflectionTask(
-    { sourceTexture: radiance, depthPyramid, normalTexture, reflectivityTexture, camera, environment: prefilterCubeTexture(engine, await loadCubeTexture(engine, url)) },
+    { sourceTexture: radiance, depthPyramid, normalTexture, reflectivityTexture, camera, environment: prefilterCubeTexture(await loadCubeTexture(engine, url)) },
     engine,
     scene
 );
@@ -753,7 +753,7 @@ The environment is not mixed toward irradiance as Babylon.js's PBR does with
 
 ### Prefiltered environment cube
 
-`prefilterCubeTexture(engine, cube, { gammaSpace })` convolves a mipmapped
+`prefilterCubeTexture(cube, { gammaSpace })` convolves a mipmapped
 `CubeTexture` (e.g. `loadCubeTexture`) with the GGX lobe into a new linear
 `rgba16float` cube of the same face size and a full mip chain, queued on the device
 at once (one compute dispatch per mip, 8×8 workgroups). Mip `m` holds

@@ -91,7 +91,7 @@ describe("device-lost shadow recovery", () => {
         light.shadowGenerator = generator;
         setShadowGeneratorEnabled(generator, false);
         if (staticCache) {
-            await enableCsmStaticCache(engine, generator, { refitAngle: 0.05, refitMaxIntervalMs: 250, staticCascadesPerFrame: 1 });
+            await enableCsmStaticCache(generator, { refitAngle: 0.05, refitMaxIntervalMs: 250, staticCascadesPerFrame: 1 });
         }
         const receiverUpdate = vi.fn();
         onCsmReceiverUpdate(generator, receiverUpdate);

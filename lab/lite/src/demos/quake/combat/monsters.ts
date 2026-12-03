@@ -349,7 +349,7 @@ export class MonsterSystem {
 
     private writeFrame(m: Monster, frameIndex: number): void {
         expandFrame(m.model, frameIndex, m.scratch);
-        updateMeshPositions(this.engine, m.mesh, m.scratch);
+        updateMeshPositions(m.mesh, m.scratch);
     }
 
     /**

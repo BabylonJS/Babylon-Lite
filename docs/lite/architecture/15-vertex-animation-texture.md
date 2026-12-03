@@ -21,9 +21,9 @@ export function prepareVat(mesh: Mesh, groups: AnimationGroup[], opts?: VatBakeO
 export function prepareVatMany(targets: readonly VatBakeTarget[], groups: readonly AnimationGroup[]): PreparedVatBakeResult[];
 export function createVatBakeResult(engine: EngineContext, prepared: PreparedVatBakeResult): VatBakeResult;
 export function createVatBakeResults(engine: EngineContext, prepared: readonly PreparedVatBakeResult[]): VatBakeResult[];
-export function attachVat(engine: EngineContext, mesh: Mesh, baked: VatBakeResult, clip?: string): VatHandle;
-export function setVatInstanceStorage(engine: EngineContext, mesh: Mesh, buffer: StorageBuffer | null): void;
-export function setVatTime(engine: EngineContext, mesh: Mesh, seconds: number): void;
+export function attachVat(mesh: Mesh, baked: VatBakeResult, clip?: string): VatHandle;
+export function setVatInstanceStorage(mesh: Mesh, buffer: StorageBuffer | null): void;
+export function setVatTime(mesh: Mesh, seconds: number): void;
 ```
 
 - **`bakeVat`** — evaluates each clip in `groups` frame-by-frame (the mesh must still have its live `mesh.skeleton`), stacking the bone matrices into one `rgba32float` texture: width `boneCount*4`, height = total frame count, one animation frame per row. Returns the texture + a per-clip row map.
@@ -188,7 +188,7 @@ Because skinned-mesh `mesh.world` is identity (glTF loader, see `12-thin-instanc
 
 1. Load + animate a skinned glTF (live skeleton present).
 2. Either `bakeVat(engine, mesh, groups)` directly, or `prepareVat(mesh, groups)` followed later by `createVatBakeResult(engine, prepared)`.
-3. `attachVat(engine, mesh, baked, clip?)` → `mesh.vat` set, `mesh.skeleton = null`, VAT ext registered.
+3. `attachVat(mesh, baked, clip?)` → `mesh.vat` set, `mesh.skeleton = null`, VAT ext registered.
 4. (optional) `setThinInstances(mesh, matrices, count)` + `handle.setInstances`/`setInstancesBlend(params)` BEFORE `registerScene` (the first call sets `instanceTexture`, selecting the instanced shader variant). Per-instance params may be re-uploaded in place later.
 5. Per frame: `handle.update(dt)` advances the shared clock; per-instance matrices/params are updated via the thin-instance/VAT setters as the simulation changes.
 

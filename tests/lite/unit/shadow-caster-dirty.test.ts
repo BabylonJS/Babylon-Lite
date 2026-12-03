@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Camera } from "../../../packages/babylon-lite/src/camera/camera";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import type { Mat4 } from "../../../packages/babylon-lite/src/math/types";
-import type { MeshGPU } from "../../../packages/babylon-lite/src/mesh/mesh";
+import type { Mesh, MeshGPU } from "../../../packages/babylon-lite/src/mesh/mesh";
 import { initMeshTransform } from "../../../packages/babylon-lite/src/mesh/mesh";
 import { updateMeshGeometry, updateMeshGeometryCapacity } from "../../../packages/babylon-lite/src/mesh/mesh-factories";
 import { setThinInstanceColor, setThinInstanceDrawCount, setThinInstanceMatrix, type ThinInstanceData } from "../../../packages/babylon-lite/src/mesh/thin-instance";
@@ -41,8 +41,8 @@ function makeThinInstances(): ThinInstanceData {
 
 describe("shadow caster dirty tracking", () => {
     it.each([false, true])("redraws a cached shadow map after count-only and same-buffer geometry updates (ranged: %s)", (ranged) => {
-        const updateGeometry: typeof updateMeshGeometry = ranged
-            ? (engine, mesh, positions, normals, indices) => {
+        const updateGeometry = ranged
+            ? (engine: EngineContext, mesh: Mesh, positions: Float32Array, normals: Float32Array, indices: Uint32Array) => {
                   updateMeshGeometryCapacity(engine, mesh, positions, normals, indices, undefined, undefined, undefined, undefined, 1.25, {
                       vertices: [{ offset: 1, count: 2 }],
                       indices: [{ offset: 1, count: 2 }],

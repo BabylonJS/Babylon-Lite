@@ -138,6 +138,10 @@ export async function decodeKtx2ImageBitmapFromBuffer(buffer: ArrayBuffer): Prom
 
 ### Portable texture operations
 
+Pass the texture first when updating it. Lite-created textures retain their owning engine
+internally; an application-authored facade without that ownership must still use the
+deprecated engine-first form. Both forms use the same upload defaults and validation.
+
 ```typescript
 type PixelsTexture2DFormat = "r8unorm" | "rg8unorm" | "rgba8unorm" | "rgba8unorm-srgb" | "r16float" | "rg16float" | "rgba16float" | "r32float" | "rg32float" | "rgba32float";
 type PixelsTexture2DData = Uint8Array | Uint16Array | Float32Array;
@@ -162,6 +166,11 @@ interface TextureSamplingOptions {
 }
 function createTypedTexture2DFromPixels(engine: EngineContext, data: PixelsTexture2DData, width: number, height: number, options?: TypedPixelsTexture2DOptions): Texture2D;
 function updateTypedTexture2DFromPixels(texture: Texture2D, data: PixelsTexture2DData, options?: PixelsTexture2DUpdateOptions): void;
+function updateTexture2DFromPixels(texture: Texture2D, data: Uint8Array, x?: number, y?: number, width?: number, height?: number): void;
+function updateTextureRegion(texture: Texture2D, data: ArrayBufferView, region: TextureRegion): void;
+function updateDynamicTexture(texture: DynamicTexture2D, source: GPUCopyExternalImageSource, opts?: DynamicTextureUpdateOptions): void;
+function updateHtmlTexture(texture: HtmlTexture2D, invertY?: boolean): void;
+function requestHtmlTextureUpdate(texture: HtmlTexture2D): void;
 function isTextureReady(texture: Texture2D | CubeTexture): boolean;
 function updateTextureSampling(texture: Texture2D, options: TextureSamplingOptions, engine: EngineContext): void;
 ```
@@ -175,7 +184,7 @@ require padding to 256 bytes. The allocation has one mip; uploads do not generat
 The region updater corresponds to lite-gl `updateRawTexture`; format is inferred from the
 allocation unless explicitly checked by the caller, and cannot change. The typed updater takes the
 original typed-upload facade. `createTexture2DFromPixels` and its positional
-`updateTexture2DFromPixels(engine, texture, data, x?, y?, width?, height?)` remain the lightweight
+`updateTexture2DFromPixels(texture, data, x?, y?, width?, height?)` remain the lightweight
 RGBA8 path; neither imports format dispatch or typed-upload validation. The low-level
 `updateTextureRegion` remains available for padded input rows. The recovery seam snapshots the
 original byte layout and patches only affected rows before replay on the replacement device.

@@ -82,7 +82,7 @@ describe("createTextureRenderTarget", () => {
     it("renders into one layer and mip through a single-subresource 2D view", () => {
         const { engine } = makeEngine();
         const tiles = createTexture2DArray(engine, 256, 128, 8, { format: "rgba16float" });
-        const target = createTextureRenderTarget(engine, tiles, { layer: 5, mipLevel: 1 });
+        const target = createTextureRenderTarget(tiles, { layer: 5, mipLevel: 1 });
 
         expect(target._descriptor.format).toBe("rgba16float");
         expect(target._descriptor.samples).toBe(1);

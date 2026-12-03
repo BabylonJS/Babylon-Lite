@@ -521,7 +521,7 @@ async function runHillValley(engine: EngineContext, scene: SceneContext, canvas:
             thickness: 0.1,
             maxRoughness: 1,
             roughnessFadeStart: 1,
-            environment: prefilterCubeTexture(engine, await loadCubeTexture(engine, `${HILL_VALLEY_URL}cubmap_hhv`)),
+            environment: prefilterCubeTexture(await loadCubeTexture(engine, `${HILL_VALLEY_URL}cubmap_hhv`)),
         },
         engine,
         scene

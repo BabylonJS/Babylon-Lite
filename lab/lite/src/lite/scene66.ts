@@ -113,7 +113,7 @@ async function main(): Promise<void> {
             const t = (performance.now() - t0) / SCENE66_MORPH_PERIOD_MS;
             const s = Math.sin(t * Math.PI * 2);
             w[0] = s * s;
-            setMorphTargetWeights(engine, morph, w);
+            setMorphTargetWeights(morph, w);
         });
     }
 

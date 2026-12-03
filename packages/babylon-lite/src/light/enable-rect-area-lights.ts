@@ -28,7 +28,7 @@ export async function enableRectAreaLights(scene: SceneContext): Promise<void> {
         let packed = 0;
         for (const light of scene.lights) {
             if (light._writeLightUbo && packed++ < MAX_LIGHTS && light.lightType === "rectArea" && (light as RectAreaLight).emissionTexture !== null) {
-                throw new Error("RectAreaLight: preprocess emissionTexture with processAreaLightTexture(engine, source) before enabling");
+                throw new Error("RectAreaLight: preprocess emissionTexture with processAreaLightTexture(source) before enabling");
             }
         }
     }

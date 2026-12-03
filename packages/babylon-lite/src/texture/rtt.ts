@@ -66,6 +66,7 @@ export function _createRenderTargetTexture(engine: EngineContext, descriptor: Re
                   width: rt._width,
                   height: rt._height,
                   invertY: true,
+                  _engine: engine,
               }
             : depthTexture;
         if (!texture) {

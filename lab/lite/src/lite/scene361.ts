@@ -127,7 +127,7 @@ async function main(): Promise<void> {
     camera.radius *= 2;
 
     const loaded = scene.meshes.find((mesh: Mesh) => mesh.morphTargets) as Mesh;
-    setMorphTargetWeights(engine, loaded.morphTargets!, [INITIAL_INFLUENCE + 1, INITIAL_INFLUENCE + 1]);
+    setMorphTargetWeights(loaded.morphTargets!, [INITIAL_INFLUENCE + 1, INITIAL_INFLUENCE + 1]);
 
     await registerScene(scene);
     await startEngine(engine);

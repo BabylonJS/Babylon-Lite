@@ -1,4 +1,5 @@
 import type { Texture2D } from "../texture/texture-2d.js";
+import type { EngineContext } from "../engine/engine.js";
 import type { ShadowAlgorithm } from "../shader/fragments/shadow-algorithms.js";
 
 interface ShadowGeneratorRuntimeConfig {
@@ -33,6 +34,8 @@ export interface ShadowGeneratorEnabledState {
 
 /** Runtime state for a light's shadow generator: shadow technique, map textures, light matrix, and per-frame task hooks. */
 export interface ShadowGenerator {
+    /** @internal Engine that owns the CSM cache and attachments. */
+    readonly _engine?: EngineContext;
     /** @internal Optional surface receiver owned by its explicit enabler. */
     _receiverAlgorithm?: ShadowAlgorithm;
     /** @internal Shadow technique: 'esm' (exponential, default), 'pcf' (percentage closer filtering), or 'csm' (cascaded). */

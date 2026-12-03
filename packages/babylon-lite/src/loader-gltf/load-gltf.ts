@@ -116,6 +116,7 @@ function buildTightGltfMesh(engine: EngineContext, meshData: GltfMeshData, mater
 
     const mesh = initMeshTransform({
         name,
+        _engine: engine,
         material,
         receiveShadows: false,
         boundMin,

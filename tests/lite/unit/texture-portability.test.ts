@@ -43,12 +43,16 @@ describe("portable raw texture uploads", () => {
         expect(() => updateTypedTexture2DFromPixels(tex, pixels, { format: "rgba8unorm" })).toThrow("does not match");
     });
 
-    it("keeps the positional RGBA8 updater separate from typed validation", () => {
+    it.each(["texture-first", "engine-first"])("keeps the %s positional RGBA8 updater separate from typed validation", (form) => {
         const { engine, device } = fixture();
         const texture = createTexture2DFromPixels(engine, new Uint8Array(8), 2, 1, { srgb: true });
         expect(texture.texture.format).toBe("rgba8unorm-srgb");
         const bytes = Uint8Array.of(10, 20, 30, 40);
-        updateTexture2DFromPixels(engine, texture, bytes, 1, 0, 1, 1);
+        if (form === "texture-first") {
+            updateTexture2DFromPixels(texture, bytes, 1, 0, 1, 1);
+        } else {
+            updateTexture2DFromPixels(engine, texture, bytes, 1, 0, 1, 1);
+        }
         expect(device.queue.writeTexture).toHaveBeenLastCalledWith(
             { texture: texture.texture, origin: { x: 1, y: 0 } },
             bytes,
@@ -58,6 +62,19 @@ describe("portable raw texture uploads", () => {
         expect(() => createTypedTexture2DFromPixels(engine, new Uint8Array(8), 2, 1, { format: "r16float" })).toThrow("Uint16Array");
         expect(() => updateTypedTexture2DFromPixels(texture, bytes)).toThrow("expected a typed pixel texture");
         expect(device.queue.writeTexture).toHaveBeenCalledTimes(2);
+    });
+
+    it("uses the full dimensions when a positional update omits the region", () => {
+        const { engine, device } = fixture();
+        const bytes = new Uint8Array(24);
+        const texture = createTexture2DFromPixels(engine, bytes, 3, 2);
+        updateTexture2DFromPixels(texture, bytes);
+        expect(device.queue.writeTexture).toHaveBeenLastCalledWith(
+            { texture: texture.texture, origin: { x: 0, y: 0 } },
+            bytes,
+            { bytesPerRow: 12, rowsPerImage: 2 },
+            { width: 3, height: 2 }
+        );
     });
 
     it("requires the device feature for float32 filtering on both create and update", () => {

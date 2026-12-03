@@ -285,15 +285,15 @@ export function createHtmlTexture(engine: EngineContext, element: HTMLElement, o
                     return;
                 }
             }
-            updateHtmlTexture(engine, tex);
+            updateHtmlTexture(tex);
         };
         tex._paint = onPaint;
         host.addEventListener("paint", onPaint);
-        requestHtmlTextureUpdate(engine, tex);
+        requestHtmlTextureUpdate(tex);
     } else if (tex._useSvgFallback) {
         // No native support: rasterise a static SVG snapshot now. The upload flips
         // at copy time, so no material-side flip is needed (invertY stays unset).
-        updateHtmlTexture(engine, tex);
+        updateHtmlTexture(tex);
     } else {
         failFirstUpload(tex, new Error("createHtmlTexture: no supported HTML upload path is available."));
     }
@@ -313,11 +313,18 @@ export function whenHtmlTextureReady(tex: HtmlTexture2D): Promise<void> {
  * {@link requestHtmlTextureUpdate} to trigger a refresh from application code.
  * When the native API is unavailable it rasterises the SVG fallback (async).
  *
- * @param engine - Engine context.
  * @param tex - Target texture from {@link createHtmlTexture}.
  * @param invertY - Override the upright-orientation flag for this upload.
  */
-export function updateHtmlTexture(engine: EngineContext, tex: HtmlTexture2D, invertY: boolean = tex._invertY): void {
+export function updateHtmlTexture(tex: HtmlTexture2D, invertY?: boolean): void;
+/** @deprecated Use updateHtmlTexture(tex, ...) instead. */
+export function updateHtmlTexture(engine: EngineContext, tex: HtmlTexture2D, invertY?: boolean): void;
+export function updateHtmlTexture(engineOrReceiver: EngineContext | HtmlTexture2D, second?: HtmlTexture2D | boolean, third?: boolean): void {
+    const legacy = "_device" in engineOrReceiver;
+    const tex = (legacy ? second : engineOrReceiver) as HtmlTexture2D;
+    const engine = legacy ? engineOrReceiver : tex._engine!;
+    const inputInvertY = (legacy ? third : second) as boolean | undefined;
+    const invertY = inputInvertY === undefined ? tex._invertY : inputInvertY;
     if (tex._disposed) {
         return;
     }
@@ -347,10 +354,14 @@ export function updateHtmlTexture(engine: EngineContext, tex: HtmlTexture2D, inv
  * schedules a `paint` (`canvas.requestPaint()`) whose listener performs the copy;
  * on the fallback path it rasterises the SVG snapshot immediately.
  *
- * @param engine - Engine context.
  * @param tex - Target texture from {@link createHtmlTexture}.
  */
-export function requestHtmlTextureUpdate(engine: EngineContext, tex: HtmlTexture2D): void {
+export function requestHtmlTextureUpdate(tex: HtmlTexture2D): void;
+/** @deprecated Use requestHtmlTextureUpdate(tex) instead. */
+export function requestHtmlTextureUpdate(engine: EngineContext, tex: HtmlTexture2D): void;
+export function requestHtmlTextureUpdate(engineOrReceiver: EngineContext | HtmlTexture2D, second?: HtmlTexture2D): void {
+    const tex = ("_device" in engineOrReceiver ? second : engineOrReceiver) as HtmlTexture2D;
+    const engine = engineOrReceiver === tex ? tex._engine! : (engineOrReceiver as EngineContext);
     if (tex._disposed) {
         return;
     }

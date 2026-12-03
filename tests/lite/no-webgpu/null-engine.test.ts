@@ -57,8 +57,9 @@ describe("null engine (headless, no WebGPU)", () => {
         });
 
         const stepMs = 1000 / 60;
-        for (let i = 0; i < 60; i++) {
-            stepScene(engine, scene, stepMs);
+        stepScene(engine, scene, stepMs);
+        for (let i = 1; i < 60; i++) {
+            stepScene(scene, stepMs);
         }
 
         // Callback ran once per step with the exact delta we passed.
@@ -81,7 +82,8 @@ describe("null engine (headless, no WebGPU)", () => {
             ticks++;
         });
 
-        runHeadlessSteps(engine, scene, 120, 1000 / 60);
+        runHeadlessSteps(engine, scene, 60, 1000 / 60);
+        runHeadlessSteps(scene, 60);
         expect(ticks).toBe(120);
     });
 });

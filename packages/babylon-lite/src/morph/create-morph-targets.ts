@@ -69,7 +69,7 @@ export function createMorphTargets(
     const weights = new F32(targetCount);
     weights.set(headerWeights);
 
-    return { deltasBuffer, count: targetCount, weightsBuffer, targets, weights, ...(names ? { names } : {}) };
+    return { deltasBuffer, count: targetCount, weightsBuffer, targets, weights, _engine: engine, ...(names ? { names } : {}) };
 }
 
 /** Update morph target weights on CPU and GPU.
@@ -77,7 +77,14 @@ export function createMorphTargets(
  *  @param morphTargets - Morph target data returned by `createMorphTargets()`.
  *  @param weights - New morph weights; missing slots are reset to 0.
  */
-export function setMorphTargetWeights(engine: EngineContext, morphTargets: MorphTargetData, weights: ArrayLike<number>): void {
+export function setMorphTargetWeights(morphTargets: MorphTargetData, weights: ArrayLike<number>): void;
+/** @deprecated Use setMorphTargetWeights(morphTargets, ...) instead. */
+export function setMorphTargetWeights(engine: EngineContext, morphTargets: MorphTargetData, weights: ArrayLike<number>): void;
+export function setMorphTargetWeights(engineOrReceiver: EngineContext | MorphTargetData, second: MorphTargetData | ArrayLike<number>, third?: ArrayLike<number>): void {
+    const legacy = "_device" in engineOrReceiver;
+    const morphTargets = (legacy ? second : engineOrReceiver) as MorphTargetData;
+    const engine = legacy ? engineOrReceiver : morphTargets._engine!;
+    const weights = (legacy ? third : second) as ArrayLike<number>;
     if (morphTargets._disposed) {
         throw new Error("Cannot update disposed morph targets");
     }

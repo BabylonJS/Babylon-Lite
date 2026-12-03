@@ -149,7 +149,7 @@ function makeLabel(engine: Parameters<typeof createDynamicTexture>[0], w: number
         ctx.textAlign = align;
         const x = align === "left" ? 22 : align === "right" ? w - 22 : w / 2;
         ctx.fillText(text, x, h / 2 + 2);
-        updateDynamicTexture(engine, tex, c);
+        updateDynamicTexture(tex, c);
     };
     return { tex, draw };
 }
@@ -650,7 +650,7 @@ async function run(): Promise<void> {
         const rect = canvas.getBoundingClientRect();
         try {
             const info = await pickAsync(picker, e.clientX - rect.left, e.clientY - rect.top);
-            const group = info.hit && info.pickedMesh ? hoverGroup.get(info.pickedMesh as Mesh) ?? null : null;
+            const group = info.hit && info.pickedMesh ? (hoverGroup.get(info.pickedMesh as Mesh) ?? null) : null;
             if (group !== hovering) {
                 if (hovering) hoverApply.get(hovering)?.(false);
                 if (group) hoverApply.get(group)?.(true);

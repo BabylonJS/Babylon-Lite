@@ -46,7 +46,7 @@ async function addEmitter(scene: SceneContext, engine: EngineContext, position: 
     light.diffuse = [1, 1, 1];
     light.specular = [1, 1, 1];
     const source = await loadTexture2D(engine, `https://raw.githubusercontent.com/SergioRZMasson/TemporaryAssetsRepo/refs/heads/main/Textures/${asset}`, { srgb: false });
-    light.emissionTexture = await processAreaLightTexture(engine, source);
+    light.emissionTexture = await processAreaLightTexture(source);
     material.diffuseTexture = source;
     setStandardEmissiveTexture(material, source);
     addToScene(scene, light);

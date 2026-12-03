@@ -114,7 +114,7 @@ async function main(): Promise<void> {
         const w = new Float32Array([0]);
         const setMorphWeight = (value: number): void => {
             w[0] = value;
-            setMorphTargetWeights(engine, morph, w);
+            setMorphTargetWeights(morph, w);
         };
         (globalThis as { __scene140SetMorphWeight?: (value: number) => void }).__scene140SetMorphWeight = setMorphWeight;
         setMorphWeight(0);
@@ -140,7 +140,7 @@ async function main(): Promise<void> {
                 const s = Math.sin(t * Math.PI * 2);
                 w[0] = s * s;
             }
-            setMorphTargetWeights(engine, morph, w);
+            setMorphTargetWeights(morph, w);
         });
     }
 

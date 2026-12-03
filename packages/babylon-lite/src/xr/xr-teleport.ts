@@ -452,7 +452,7 @@ function traceArc(
 }
 
 /** @internal Rewrite the ribbon vertices so it hugs the arc as a camera-facing strip. */
-function updateArcRibbon(tp: XrTeleportation, unit: TeleportUnit, camPos: [number, number, number]): void {
+function updateArcRibbon(unit: TeleportUnit, camPos: [number, number, number]): void {
     const path = unit.arcPath;
     const out = unit.arcVerts;
     const hw = ARC_HALF_WIDTH;
@@ -484,7 +484,7 @@ function updateArcRibbon(tp: XrTeleportation, unit: TeleportUnit, camPos: [numbe
         out[o + 4] = cy - sy;
         out[o + 5] = cz - sz;
     }
-    updateMeshPositions(tp._engine, unit.arc, out);
+    updateMeshPositions(unit.arc, out);
 }
 
 /** @internal Point the landing arrow along `dir` (horizontal), laid flat on the floor, floating
@@ -595,7 +595,7 @@ export function updateXrTeleportation(tp: XrTeleportation, input: XrInputManager
                 const camPos: [number, number, number] = pose
                     ? [pose.transform.position.x, pose.transform.position.y, _rightHanded ? pose.transform.position.z : -pose.transform.position.z]
                     : origin;
-                updateArcRibbon(tp, unit, camPos);
+                updateArcRibbon(unit, camPos);
                 setSubtreeVisible(unit.arc, true);
 
                 // Classify the arc's first hit. Explicit blockers win outright; otherwise a

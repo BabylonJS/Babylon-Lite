@@ -16,6 +16,8 @@ declare const cubeTextureBrand: unique symbol;
  *  brand it would compile against a cube parameter and then fail WebGPU validation
  *  at bind-group creation (a `2d` view bound to a `texture_cube` binding). */
 export interface CubeTexture {
+    /** @internal Engine that owns the cube allocation. */
+    readonly _engine?: EngineContext;
     /** Opaque nominal brand. */
     readonly [cubeTextureBrand]: true;
     /** @internal */
@@ -71,6 +73,7 @@ export function loadCubeTexture(engine: EngineContext, baseUrl: string, ext = ".
         }
         return {
             _texture: tex,
+            _engine: engine,
             _view: tex.createView({ dimension: "cube", format: "rgba8unorm" }),
             _sampler: getTrilinearSampler(engine),
         } as CubeTexture;

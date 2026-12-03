@@ -78,6 +78,7 @@ describe("The Playroom source effects", () => {
             aimingYaw: 0,
             aimingUvsReady: false,
         } as unknown as PlayroomEffects;
+        effects.aiming._engine = effects.engine;
         const camera = { alpha: -1.25, beta: 1.2 } as ArcRotateCamera;
         const origin = { x: 0.2, y: 1.1, z: -0.4 };
         const targetPitch = camera.beta - Math.PI * 0.25;

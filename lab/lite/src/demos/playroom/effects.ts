@@ -179,7 +179,7 @@ function createAimingUvs(paths: readonly Vec3[][]): Float32Array | null {
     return uvs;
 }
 
-function makeAimingRibbonDoubleSided(engine: EngineContext, aiming: Mesh): void {
+function makeAimingRibbonDoubleSided(aiming: Mesh): void {
     const geometry = getMeshGeometry(aiming);
     if (!geometry) {
         throw new Error("The Playroom aiming ribbon geometry is unavailable.");
@@ -192,13 +192,13 @@ function makeAimingRibbonDoubleSided(engine: EngineContext, aiming: Mesh): void 
         indices[frontIndexCount + index + 1] = geometry.indices[index + 2]!;
         indices[frontIndexCount + index + 2] = geometry.indices[index + 1]!;
     }
-    resizeMeshGeometry(engine, aiming, geometry.positions, geometry.normals, indices, geometry.uvs);
+    resizeMeshGeometry(aiming, geometry.positions, geometry.normals, indices, geometry.uvs);
 }
 
 export function createPlayroomEffects(engine: EngineContext, scene: SceneContext, assets: PlayroomAssets): PlayroomEffects {
     const paths = computeAimingPath(0);
     const aiming = createRibbon(engine, { pathArray: paths });
-    makeAimingRibbonDoubleSided(engine, aiming);
+    makeAimingRibbonDoubleSided(aiming);
     aiming.material = assets.aimingMaterial;
     setMeshVisible(aiming, false);
     aiming.pickable = false;
@@ -243,12 +243,12 @@ export function updateAimingEffect(effects: PlayroomEffects, origin: Vec3, camer
         const paths = computeAimingPath(effects.aimingPitch);
         const uvs = createAimingUvs(paths);
         if (uvs) {
-            updateMeshUvs(effects.engine, effects.aiming, uvs);
+            updateMeshUvs(effects.aiming, uvs);
             effects.aimingUvsReady = true;
         }
     }
     writeAimingCurve(effects.aimingPositions, effects.aimingPitch);
-    updateMeshPositions(effects.engine, effects.aiming, effects.aimingPositions);
+    updateMeshPositions(effects.aiming, effects.aimingPositions);
     const horizontal = Math.cos(targetPitch);
     effects.aiming.position.set(origin.x - Math.cos(camera.alpha) * horizontal * 0.5, origin.y, origin.z - Math.sin(camera.alpha) * horizontal * 0.5);
     effects.aiming.rotation.y = effects.aimingYaw;

@@ -4,6 +4,7 @@ import type { GltfLoadCtx } from "../../../packages/babylon-lite/src/loader-gltf
 import type { GltfMeshData } from "../../../packages/babylon-lite/src/loader-gltf/load-gltf";
 import morphFeature from "../../../packages/babylon-lite/src/loader-gltf/gltf-feature-morph";
 import { initMeshTransform } from "../../../packages/babylon-lite/src/mesh/mesh";
+import { setMorphTargetWeight } from "../../../packages/babylon-lite/src/morph/compat-morph-targets";
 import { createMorphTargets, setMorphTargetWeights } from "../../../packages/babylon-lite/src/morph/create-morph-targets";
 
 function engineFixture() {
@@ -27,11 +28,21 @@ describe("morph target discovery", () => {
         expect(data.weights[0]).toBe(0.25);
         Object.assign(data, createMorphTargets(engine, targets, 1, [0.5]));
         expect(data.names).toBe(names);
-        setMorphTargetWeights(engine, data, [0.75]);
+        setMorphTargetWeights(data, [0.75]);
         expect(data.weights[0]).toBe(0.75);
         expect(writeBuffer).toHaveBeenCalledOnce();
         data._disposed = true;
         expect(() => setMorphTargetWeights(engine, data, [0])).toThrow("Cannot update disposed morph targets");
+    });
+
+    it("writes the same weight slot with both argument orders", () => {
+        const { engine, writeBuffer } = engineFixture();
+        const data = createMorphTargets(engine, targets, 1, null);
+        setMorphTargetWeight(engine, data, 0, 0.25);
+        setMorphTargetWeight(data, 0, 0.75);
+        expect(data.weights[0]).toBe(0.75);
+        expect(writeBuffer).toHaveBeenCalledTimes(2);
+        expect(writeBuffer.mock.calls[0]?.slice(0, 2)).toEqual(writeBuffer.mock.calls[1]?.slice(0, 2));
     });
 
     it("omits the own names property when none were supplied", () => {

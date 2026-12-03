@@ -135,7 +135,21 @@ export function _getStorageBufferHandle(engine: EngineContext, buffer: StorageBu
 }
 
 /** Replace a byte range without changing the storage buffer's binding identity. */
-export function updateStorageBuffer(engine: EngineContext, buffer: StorageBuffer, data: ArrayBufferView, byteOffset = 0): void {
+export function updateStorageBuffer(buffer: StorageBuffer, data: ArrayBufferView, byteOffset?: number): void;
+/** @deprecated Use updateStorageBuffer(buffer, ...) instead. */
+export function updateStorageBuffer(engine: EngineContext, buffer: StorageBuffer, data: ArrayBufferView, byteOffset?: number): void;
+export function updateStorageBuffer(
+    engineOrReceiver: EngineContext | StorageBuffer,
+    second: StorageBuffer | ArrayBufferView,
+    third?: ArrayBufferView | number,
+    fourth?: number
+): void {
+    const legacy = "_device" in engineOrReceiver;
+    const buffer = (legacy ? second : engineOrReceiver) as StorageBuffer;
+    const engine = legacy ? engineOrReceiver : buffer._engine!;
+    const data = (legacy ? third : second) as ArrayBufferView;
+    const inputByteOffset = (legacy ? fourth : third) as number | undefined;
+    const byteOffset = inputByteOffset === undefined ? 0 : inputByteOffset;
     if (buffer._destroyed) {
         throw new Error("StorageBuffer has been disposed.");
     }

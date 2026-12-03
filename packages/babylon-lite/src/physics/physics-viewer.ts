@@ -323,7 +323,7 @@ function updatePhysicsViewer(viewer: PhysicsViewer): void {
         copyBodyTransform(viewer._bodies[i]!, viewer._meshes[i]!);
     }
     for (let i = 0; i < viewer._constraintLines.length; i++) {
-        updateConstraintLine(viewer, viewer._constraintLines[i]!);
+        updateConstraintLine(viewer._constraintLines[i]!);
     }
     for (let i = 0; i < viewer._constraintDisks.length; i++) {
         updateConstraintDisk(viewer._constraintDisks[i]!);
@@ -412,10 +412,10 @@ function createConstraintLineMesh(viewer: PhysicsViewer, color: [number, number,
     return mesh;
 }
 
-function updateConstraintLine(viewer: PhysicsViewer, line: ConstraintLine): void {
+function updateConstraintLine(line: ConstraintLine): void {
     writeEndpoint(line.positions, 0, line.a);
     writeEndpoint(line.positions, 3, line.b);
-    updateMeshPositions(viewer.scene.surface.engine, line.mesh, line.positions);
+    updateMeshPositions(line.mesh, line.positions);
 }
 
 let rigidScratch: Float64Array | null = null;

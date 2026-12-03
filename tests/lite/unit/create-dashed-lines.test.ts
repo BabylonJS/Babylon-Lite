@@ -45,7 +45,7 @@ describe("createDashedLines", () => {
             dashNb: 5,
         });
 
-        updateDashedLines(engine, mesh, { points: [point(0, 0, 0), point(20, 0, 0)] });
+        updateDashedLines(mesh, { points: [point(0, 0, 0), point(20, 0, 0)] });
 
         expect(mesh._cpuPositions).toHaveLength(5 * 2 * 3);
         expect(Array.from(mesh._cpuPositions!.slice(0, 12))).toEqual([0, 0, 0, 3, 0, 0, 4, 0, 0, 7, 0, 0]);

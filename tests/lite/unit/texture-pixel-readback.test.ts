@@ -57,7 +57,8 @@ function fixture(overrides: Partial<GPUTexture> = {}) {
         popErrorScope: vi.fn(async (): Promise<GPUError | null> => null),
         queue: { submit: vi.fn() },
     };
-    return { engine: { _device: device } as unknown as EngineContext, texture, source, device, staging, output, encoder, pass };
+    const engine = { _device: device } as unknown as EngineContext;
+    return { engine, texture: { ...texture, _engine: engine }, source, device, staging, output, encoder, pass };
 }
 
 describe("texture pixel readback", () => {
@@ -101,7 +102,7 @@ describe("texture pixel readback", () => {
 
     it("reverses rows only when explicitly requested, retaining the middle row", async () => {
         const f = fixture();
-        const { pixels } = await readTexturePixelsRGBA8(f.engine, f.texture, { flipY: true });
+        const { pixels } = await readTexturePixelsRGBA8(f.texture, { flipY: true });
         expect(pixels).toEqual(Uint8Array.from([17, 18, 19, 20, 21, 22, 23, 24, 9, 10, 11, 12, 13, 14, 15, 16, 1, 2, 3, 4, 5, 6, 7, 8]));
     });
 

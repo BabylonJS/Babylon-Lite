@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
-import { createUniformBuffer } from "../../../packages/babylon-lite/src/compute/compute-uniform-buffer";
+import { createUniformBuffer, updateUniformBuffer } from "../../../packages/babylon-lite/src/compute/compute-uniform-buffer";
 import { createComputeTask } from "../../../packages/babylon-lite/src/compute/compute-task";
 import { createComputeUniformArena } from "../../../packages/babylon-lite/src/compute/compute-uniform-arena";
 
 function makeEngine(maxBufferSize = 1024) {
+    const writeBuffer = vi.fn();
     const createBuffer = vi.fn((descriptor: GPUBufferDescriptor) => {
         const data = new ArrayBuffer(Number(descriptor.size));
         return { destroy: vi.fn(), getMappedRange: () => data, unmap: vi.fn() } as unknown as GPUBuffer;
@@ -12,13 +13,26 @@ function makeEngine(maxBufferSize = 1024) {
     const engine = {
         _device: {
             createBuffer,
+            queue: { writeBuffer },
             limits: { maxBufferSize, minUniformBufferOffsetAlignment: 256, maxUniformBufferBindingSize: 16 },
         },
     } as unknown as EngineContext;
-    return { engine, createBuffer };
+    return { engine, createBuffer, writeBuffer };
 }
 
 describe("uniform allocation boundaries", () => {
+    it("writes aligned ranges with both uniform buffer call forms", () => {
+        const { engine, writeBuffer } = makeEngine();
+        const buffer = createUniformBuffer(engine, 16);
+        const data = Uint32Array.of(42);
+        updateUniformBuffer(buffer, data, 4);
+        updateUniformBuffer(engine, buffer, data);
+        expect(writeBuffer.mock.calls).toEqual([
+            [buffer._buffer, 4, data.buffer, 0, 4],
+            [buffer._buffer, 0, data.buffer, 0, 4],
+        ]);
+    });
+
     it.each([-1, 0.5, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1])("rejects invalid byte count %s", (size) => {
         const { engine, createBuffer } = makeEngine();
         expect(() => createUniformBuffer(engine, size)).toThrow(/non-negative safe integer/);

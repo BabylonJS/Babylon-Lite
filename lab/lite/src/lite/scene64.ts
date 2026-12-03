@@ -55,7 +55,7 @@ async function main(): Promise<void> {
         onBeforeRender(scene, () => {
             const t = (performance.now() - t0) / SCENE64_MORPH_PERIOD_MS;
             weightBuf[0] = 0.5 - 0.5 * Math.cos(t * Math.PI * 2);
-            setMorphTargetWeights(engine, morph, weightBuf);
+            setMorphTargetWeights(morph, weightBuf);
         });
     }
 

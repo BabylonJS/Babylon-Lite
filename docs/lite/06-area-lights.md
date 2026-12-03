@@ -73,7 +73,7 @@ import { addToScene, createRectAreaLight, enableRectAreaLights, loadTexture2D, p
 const source = await loadTexture2D(engine, "https://raw.githubusercontent.com/SergioRZMasson/TemporaryAssetsRepo/refs/heads/main/Textures/Cyberpunk_AI_Square.png", {
     srgb: false,
 });
-const processed = await processAreaLightTexture(engine, source);
+const processed = await processAreaLightTexture(source);
 const light = createRectAreaLight([0, 2, 3], 4, 2, 3);
 light.emissionTexture = processed;
 addToScene(scene, light);
@@ -83,7 +83,7 @@ await registerScene(scene);
 await startEngine(engine);
 ```
 
-`processAreaLightTexture(engine, source): Promise<Texture2D>` is the standalone
+`processAreaLightTexture(source): Promise<Texture2D>` is the standalone
 equivalent of Babylon.js `AreaLightTextureTools.processAsync(source)`. It produces
 a separate 1024×1024 RGBA8 texture with eleven progressively blurred mip levels
 and trilinear clamp sampling. It does not change the source sampler or transfer

@@ -99,7 +99,14 @@ export function createDashedLines(engine: EngineContext, options: DashedLinesOpt
 }
 
 /** Update dashed-line positions while preserving the mesh's existing dash topology. */
-export function updateDashedLines(engine: EngineContext, mesh: Mesh, options: DashedLinesUpdateOptions): void {
+export function updateDashedLines(mesh: Mesh, options: DashedLinesUpdateOptions): void;
+/** @deprecated Use updateDashedLines(mesh, ...) instead. */
+export function updateDashedLines(engine: EngineContext, mesh: Mesh, options: DashedLinesUpdateOptions): void;
+export function updateDashedLines(engineOrReceiver: EngineContext | Mesh, second: Mesh | DashedLinesUpdateOptions, third?: DashedLinesUpdateOptions): void {
+    const legacy = "_device" in engineOrReceiver;
+    const mesh = (legacy ? second : engineOrReceiver) as Mesh;
+    const engine = legacy ? engineOrReceiver : mesh._engine!;
+    const options = (legacy ? third : second) as DashedLinesUpdateOptions;
     const dashOptions = mesh._dashedLineOptions;
     const segmentCount = mesh._linePointCounts?.length;
     if (!dashOptions || !segmentCount) {

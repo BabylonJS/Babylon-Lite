@@ -28,7 +28,7 @@ export function createSolidTexture2D(engine: EngineContext, r: number, g: number
 
     const sampler = getBilinearSampler(engine);
 
-    const tex: Texture2D = { texture, view: texture.createView(), sampler, width: 1, height: 1 };
+    const tex: Texture2D = { texture, view: texture.createView(), sampler, width: 1, height: 1, _engine: engine };
     engine._dlr?.s(tex, r, g, b, a);
     // Creation-time ownership ref, as every other texture factory takes. Without it the
     // ref count starts at 0 instead of 1, so the FIRST `releaseTexture` — a single mesh

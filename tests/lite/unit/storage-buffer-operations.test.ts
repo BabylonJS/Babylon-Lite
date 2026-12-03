@@ -38,7 +38,7 @@ describe("compat storage-buffer operations", () => {
         const { engine, device, source, frameEncoder, directEncoder } = makeEngine();
         const storage = createStorageBuffer(engine, 16, { writable: true });
         engine._currentEncoder = frameEncoder as unknown as GPUCommandEncoder;
-        clearStorageBuffer(engine, storage, 4, 8);
+        clearStorageBuffer(storage, 4, 8);
         expect(frameEncoder.clearBuffer).toHaveBeenCalledWith(source, 4, 8);
 
         engine._currentEncoder = undefined!;
@@ -53,7 +53,7 @@ describe("compat storage-buffer operations", () => {
         clearStorageBuffer(engine, storage, 4, 4);
         expect(storage._data).toEqual(new Uint8Array([1, 2, 3, 4, 0, 0, 0, 0]));
 
-        updateStorageBufferRange(engine, storage, new Uint8Array([9, 10]), 1);
+        updateStorageBufferRange(storage, new Uint8Array([9, 10]), 1);
         expect(storage._data).toEqual(new Uint8Array([0, 9, 10, 0, 0, 0, 0, 0]));
 
         const gpuOwned = createStorageBuffer(engine, 8, { writable: true });

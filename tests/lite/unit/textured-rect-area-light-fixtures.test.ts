@@ -103,8 +103,7 @@ vi.mock("../../../packages/babylon-lite/src/index.js", () => {
             fixture.sources.push(source);
             return source;
         },
-        processAreaLightTexture: async (engine: unknown, source: FixtureTexture) => {
-            expect(engine).toBe(fixture.engine);
+        processAreaLightTexture: async (source: FixtureTexture) => {
             expect(source.kind).toBe("source");
             fixture.lifecycle.push("process-start");
             await new Promise<void>((resolve) => fixture.releaseProcessing.push(resolve));
@@ -317,7 +316,7 @@ describe("Textured RectAreaLight lab fixtures", () => {
         const example = readFileSync(resolve("playground/examples/textured-area-light.ts"), "utf8");
         expect(example).toContain('from "@babylonjs/lite"');
         expect(example).not.toMatch(/from "@babylonjs\/lite\/|GPUDevice|GPUTexture|\._/);
-        expect(example).toContain("light.emissionTexture = await processAreaLightTexture(engine, source)");
+        expect(example).toContain("light.emissionTexture = await processAreaLightTexture(source)");
         expect(example).toContain("addToScene(scene, light)");
         expect(example).toContain("await enableRectAreaLights(scene)");
         expect(example).toContain("await registerScene(scene)");

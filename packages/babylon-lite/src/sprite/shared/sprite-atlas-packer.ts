@@ -283,7 +283,18 @@ export function createSpriteAtlasFromFrames(engine: EngineContext, sources: read
  *   - The packed sources would overflow the atlas height. Pre-size the atlas via
  *     `createSpriteAtlasFromFrames(engine, [...], { capacityPx: [w, h] })` to reserve room.
  */
-export function appendSpriteAtlasFrames(engine: EngineContext, atlas: SpriteAtlas, sources: readonly SpriteAtlasFrameSource[]): number[] {
+export function appendSpriteAtlasFrames(atlas: SpriteAtlas, sources: readonly SpriteAtlasFrameSource[]): number[];
+/** @deprecated Use appendSpriteAtlasFrames(atlas, ...) instead. */
+export function appendSpriteAtlasFrames(engine: EngineContext, atlas: SpriteAtlas, sources: readonly SpriteAtlasFrameSource[]): number[];
+export function appendSpriteAtlasFrames(
+    engineOrReceiver: EngineContext | SpriteAtlas,
+    second: SpriteAtlas | readonly SpriteAtlasFrameSource[],
+    third?: readonly SpriteAtlasFrameSource[]
+): number[] {
+    const legacy = "_device" in engineOrReceiver;
+    const atlas = (legacy ? second : engineOrReceiver) as SpriteAtlas;
+    const engine = legacy ? engineOrReceiver : atlas.texture._engine!;
+    const sources = (legacy ? third : second) as readonly SpriteAtlasFrameSource[];
     if (sources.length === 0) {
         return [];
     }

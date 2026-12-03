@@ -143,9 +143,6 @@ describe("mesh clone GPU buffer ownership", () => {
             indexCount: 3,
             indexFormat: "uint16",
         };
-        const src = makeMesh(gpu);
-        const cloneA = cloneTransformNode(src) as Mesh;
-        const cloneB = cloneTransformNode(src) as Mesh;
         const createBuffer = vi.fn(mappedBuffer);
         const engine = {
             _device: {
@@ -155,11 +152,15 @@ describe("mesh clone GPU buffer ownership", () => {
             _renderingContexts: [],
             _retirements: [],
         } as unknown as EngineContext;
+        const src = makeMesh(gpu);
+        src._engine = engine;
+        const cloneA = cloneTransformNode(src) as Mesh;
+        const cloneB = cloneTransformNode(src) as Mesh;
         const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
         const normals = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]);
         const indices = new Uint32Array([0, 1, 2]);
 
-        resizeSharedMeshGeometry(engine, [src, cloneA, cloneB], positions, normals, indices);
+        resizeSharedMeshGeometry([src, cloneA, cloneB], positions, normals, indices);
 
         expect(src._gpu).toBe(cloneA._gpu);
         expect(src._gpu).toBe(cloneB._gpu);

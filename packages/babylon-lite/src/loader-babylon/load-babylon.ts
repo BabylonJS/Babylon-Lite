@@ -442,6 +442,7 @@ export async function loadBabylon(engine: EngineContext, url: string, opts: Load
                     const mesh = initMeshTransform(
                         {
                             name: md.name + (subMeshes.length > 1 ? `_sub${sub.materialIndex}` : ""),
+                            _engine: engine,
                             id: md.id,
                             material: mat,
                             receiveShadows: false,

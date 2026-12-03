@@ -233,7 +233,7 @@ describe("async ShaderMaterial pipeline compilation", () => {
         const task = targetTask(engine);
 
         const first = prepareShaderMaterialPipeline(engine, material, "mesh", task);
-        const second = prepareShaderMaterialPipeline(engine, material, "mesh", task);
+        const second = prepareShaderMaterialPipeline(material, "mesh", task);
 
         expect(createShaderModule).toHaveBeenCalledTimes(2);
         expect(createRenderPipelineAsync).toHaveBeenCalledTimes(1);

@@ -92,7 +92,18 @@ export interface PrefilterCubeTextureOptions {
  *  `createScreenSpaceReflectionTask`'s `environment`. Sparse samples read the source's mips, so a mipmapped cube such as
  *  `loadCubeTexture` returns filters best; a source without mips takes twice the samples. The work is queued
  *  immediately; the source may be destroyed once this returns. */
-export function prefilterCubeTexture(engine: EngineContext, cube: CubeTexture, options?: PrefilterCubeTextureOptions): CubeTexture {
+export function prefilterCubeTexture(cube: CubeTexture, options?: PrefilterCubeTextureOptions): CubeTexture;
+/** @deprecated Use prefilterCubeTexture(cube, ...) instead. */
+export function prefilterCubeTexture(engine: EngineContext, cube: CubeTexture, options?: PrefilterCubeTextureOptions): CubeTexture;
+export function prefilterCubeTexture(
+    engineOrReceiver: EngineContext | CubeTexture,
+    second?: CubeTexture | PrefilterCubeTextureOptions,
+    third?: PrefilterCubeTextureOptions
+): CubeTexture {
+    const legacy = "_device" in engineOrReceiver;
+    const cube = (legacy ? second : engineOrReceiver) as CubeTexture;
+    const engine = legacy ? engineOrReceiver : cube._engine!;
+    const options = (legacy ? third : second) as PrefilterCubeTextureOptions | undefined;
     const device = engine._device;
     const source = cube._texture;
     const size = source.width;
@@ -148,6 +159,7 @@ export function prefilterCubeTexture(engine: EngineContext, cube: CubeTexture, o
     }
     return {
         _texture: texture,
+        _engine: engine,
         _view: texture.createView({ dimension: "cube" }),
         _sampler: sampler,
     } as CubeTexture;

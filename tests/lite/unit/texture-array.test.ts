@@ -115,7 +115,7 @@ describe("uploadImageToArrayLayer", () => {
         const engine = makeEngine(cap);
         const tex = createTexture2DArray(engine, 4, 4, 1, { mipMaps: false });
 
-        uploadImageToArrayLayer(engine, tex, 0, fakeSource(), { invertY: false, premultiplyAlpha: true });
+        uploadImageToArrayLayer(tex, 0, fakeSource(), { invertY: false, premultiplyAlpha: true });
 
         const call = cap.copyCalls[0]!;
         expect((call.src as { flipY?: boolean }).flipY).toBe(false);
@@ -146,7 +146,7 @@ describe("loadImageToArrayLayer", () => {
         vi.stubGlobal("fetch", fetchMock);
         vi.stubGlobal("createImageBitmap", bitmapMock);
 
-        await loadImageToArrayLayer(engine, tex, 1, "layer.png");
+        await loadImageToArrayLayer(tex, 1, "layer.png");
 
         expect(fetchMock).toHaveBeenCalledWith("layer.png");
         expect(cap.copyCalls).toHaveLength(1);
@@ -292,7 +292,7 @@ describe("updateTexture2DArrayFromPixels", () => {
         const tex: Texture2DArray = createTexture2DArray(engine, 8, 8, 2); // 4 mip levels
         cap.writeCalls = [];
 
-        updateTexture2DArrayFromPixels(engine, tex, new Uint8Array(4 * 4 * 2 * 4), 1);
+        updateTexture2DArrayFromPixels(tex, new Uint8Array(4 * 4 * 2 * 4), 1);
 
         const call = cap.writeCalls![0]!;
         expect(call.dst).toEqual({ texture: tex.texture, mipLevel: 1 });

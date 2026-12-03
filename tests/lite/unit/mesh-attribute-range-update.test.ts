@@ -19,6 +19,7 @@ function fixture() {
     const writeBuffer = vi.fn();
     const engine = { _device: { queue: { writeBuffer } } } as unknown as EngineContext;
     const mesh = initMeshTransform({
+        _engine: engine,
         _gpu: {
             positionBuffer: buffers.position,
             normalBuffer: buffers.normal,
@@ -54,7 +55,7 @@ describe("mesh attribute range updates", () => {
     });
 
     it("uploads an exact source range without allocating a subarray", () => {
-        const { buffers, writeBuffer, engine, mesh } = fixture();
+        const { buffers, writeBuffer, mesh } = fixture();
         const positions = new Float32Array(30);
         const normals = new Float32Array(30);
         const colors = new Float32Array(40);
@@ -62,12 +63,12 @@ describe("mesh attribute range updates", () => {
         const uv2 = new Float32Array(20);
         const tangents = new Float32Array(40);
 
-        updateMeshPositions(engine, mesh, positions, 4, 3, 6);
-        updateMeshNormals(engine, mesh, normals, 4, 3, 6);
-        updateMeshColors(engine, mesh, colors, 4, 3, 6);
-        updateMeshUvs(engine, mesh, uvs, 4, 3, 6);
-        updateMeshUv2(engine, mesh, uv2, 4, 3, 6);
-        updateMeshTangents(engine, mesh, tangents, 4, 3, 6);
+        updateMeshPositions(mesh, positions, 4, 3, 6);
+        updateMeshNormals(mesh, normals, 4, 3, 6);
+        updateMeshColors(mesh, colors, 4, 3, 6);
+        updateMeshUvs(mesh, uvs, 4, 3, 6);
+        updateMeshUv2(mesh, uv2, 4, 3, 6);
+        updateMeshTangents(mesh, tangents, 4, 3, 6);
 
         expect(writeBuffer.mock.calls).toEqual([
             [buffers.position, 4 * 3 * 4, positions.buffer, positions.byteOffset + 6 * 3 * 4, 3 * 3 * 4],

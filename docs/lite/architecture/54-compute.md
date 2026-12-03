@@ -157,7 +157,7 @@ export interface UniformBufferOptions {
 }
 
 export function createUniformBuffer(engine: EngineContext, source: ArrayBufferView | number, options?: UniformBufferOptions): UniformBuffer;
-export function updateUniformBuffer(engine: EngineContext, buffer: UniformBuffer, data: ArrayBufferView, byteOffset?: number): void;
+export function updateUniformBuffer(buffer: UniformBuffer, data: ArrayBufferView, byteOffset?: number): void;
 export function disposeUniformBuffer(buffer: UniformBuffer): void;
 ```
 

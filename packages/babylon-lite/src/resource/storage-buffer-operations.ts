@@ -10,7 +10,17 @@ function validateRange(buffer: StorageBuffer, byteOffset: number, byteLength: nu
 }
 
 /** Clear an aligned storage-buffer range on the GPU. */
-export function clearStorageBuffer(engine: EngineContext, buffer: StorageBuffer, byteOffset = 0, byteLength = buffer.byteLength - byteOffset): void {
+export function clearStorageBuffer(buffer: StorageBuffer, byteOffset?: number, byteLength?: number): void;
+/** @deprecated Use clearStorageBuffer(buffer, ...) instead. */
+export function clearStorageBuffer(engine: EngineContext, buffer: StorageBuffer, byteOffset?: number, byteLength?: number): void;
+export function clearStorageBuffer(engineOrReceiver: EngineContext | StorageBuffer, second?: StorageBuffer | number, third?: number, fourth?: number): void {
+    const legacy = "_device" in engineOrReceiver;
+    const buffer = (legacy ? second : engineOrReceiver) as StorageBuffer;
+    const engine = legacy ? engineOrReceiver : buffer._engine!;
+    const inputByteOffset = (legacy ? third : second) as number | undefined;
+    const byteOffset = inputByteOffset === undefined ? 0 : inputByteOffset;
+    const inputByteLength = (legacy ? fourth : third) as number | undefined;
+    const byteLength = inputByteLength === undefined ? buffer.byteLength - byteOffset : inputByteLength;
     validateRange(buffer, byteOffset, byteLength, "clearStorageBuffer");
     if ((byteOffset & 3) !== 0 || (byteLength & 3) !== 0) {
         throw new RangeError("clearStorageBuffer byteOffset and byteLength must be multiples of 4.");
@@ -37,7 +47,21 @@ export function clearStorageBuffer(engine: EngineContext, buffer: StorageBuffer,
 }
 
 /** Write a storage-buffer range using Babylon.js/WebGPU alignment and zero-padding semantics. */
-export function updateStorageBufferRange(engine: EngineContext, buffer: StorageBuffer, data: ArrayBufferView, byteOffset = 0): void {
+export function updateStorageBufferRange(buffer: StorageBuffer, data: ArrayBufferView, byteOffset?: number): void;
+/** @deprecated Use updateStorageBufferRange(buffer, ...) instead. */
+export function updateStorageBufferRange(engine: EngineContext, buffer: StorageBuffer, data: ArrayBufferView, byteOffset?: number): void;
+export function updateStorageBufferRange(
+    engineOrReceiver: EngineContext | StorageBuffer,
+    second: StorageBuffer | ArrayBufferView,
+    third?: ArrayBufferView | number,
+    fourth?: number
+): void {
+    const legacy = "_device" in engineOrReceiver;
+    const buffer = (legacy ? second : engineOrReceiver) as StorageBuffer;
+    const engine = legacy ? engineOrReceiver : buffer._engine!;
+    const data = (legacy ? third : second) as ArrayBufferView;
+    const inputByteOffset = (legacy ? fourth : third) as number | undefined;
+    const byteOffset = inputByteOffset === undefined ? 0 : inputByteOffset;
     validateRange(buffer, byteOffset, data.byteLength, "updateStorageBufferRange");
     if (data.byteLength === 0) {
         return;

@@ -16,7 +16,7 @@ export interface TextureRenderTargetOptions {
     readonly mipLevel?: number;
 }
 
-export function createTextureRenderTarget(engine: EngineContext, texture: Texture2D, options?: TextureRenderTargetOptions): RenderTarget;
+export function createTextureRenderTarget(texture: Texture2D, options?: TextureRenderTargetOptions): RenderTarget;
 
 export function disposeRenderTarget(target: RenderTarget | null | undefined): void;
 ```

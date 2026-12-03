@@ -87,6 +87,7 @@ describe("updateLineSystem", () => {
         const indices = new Uint32Array([0, 1, 1, 2]);
         const mesh = {
             name: "lines",
+            _engine: engine,
             _linePointCounts: new Uint32Array([3]),
             _gpu: {
                 positionBuffer,
@@ -106,7 +107,7 @@ describe("updateLineSystem", () => {
             _cpuIndexFormat: "uint32",
         } as unknown as Mesh;
 
-        updateLineSystem(engine, mesh, { lines: [[point(-2, -1, 0), point(0, 2, 0), point(3, -1, 0)]] });
+        updateLineSystem(mesh, { lines: [[point(-2, -1, 0), point(0, 2, 0), point(3, -1, 0)]] });
 
         expect(writeBuffer).toHaveBeenCalledTimes(1);
         expect(writeBuffer.mock.calls[0]![0]).toBe(positionBuffer);
@@ -127,6 +128,7 @@ describe("updateLineSystem", () => {
         const engine = { _device: { queue: { writeBuffer } } } as unknown as EngineContext;
         const mesh = {
             name: "lines",
+            _engine: engine,
             _linePointCounts: new Uint32Array([2, 2]),
             _gpu: {
                 positionBuffer: fakeBuffer(),
@@ -145,7 +147,7 @@ describe("updateLineSystem", () => {
 
         expect(() => updateLineSystem(engine, mesh, { lines: [[point(0, 0, 0)], [point(1, 0, 0), point(2, 0, 0), point(3, 0, 0)]] })).toThrow("unchanged line and point counts");
         expect(() =>
-            updateLineSystem(engine, mesh, {
+            updateLineSystem(mesh, {
                 lines: [
                     [point(0, 0, 0), point(1, 0, 0)],
                     [point(2, 0, 0), point(3, 0, 0)],

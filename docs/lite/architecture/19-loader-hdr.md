@@ -123,7 +123,7 @@ GPU compute shader converts equirectangular panorama to 6-face cubemap.
 ### Stage 4: Cubemap Prefiltering — `prefilterHdrCubemap()`
 
 Importance-sampled GGX prefiltering for the IBL specular cubemap, delegated to the shared
-`prefilterCubeTexture(engine, cube, { gammaSpace: false })` (specified in
+`prefilterCubeTexture(cube, { gammaSpace: false })` (specified in
 `55-screen-space-reflections.md`, "Prefiltered environment cube"); the source cube is destroyed
 once the work is queued.
 

@@ -38,14 +38,14 @@ describe("setMeshDrawRange", () => {
         expect(descriptor?.set).toBeUndefined();
         expect(descriptor?.writable).toBeUndefined();
         expect(gpu.indexCount).toBe(3);
-        updateMeshGeometry(f.engine, f.mesh, f.positions, f.normals, f.indices);
+        updateMeshGeometry(f.mesh, f.positions, f.normals, f.indices);
         expect(gpu.indexCount).toBe(6);
         expect(f.mesh._gpu).toBe(gpu);
     });
 
     it("keeps independently recovered clone selections isolated", async () => {
         const f = fixture();
-        setMeshDrawRange(f.engine, f.mesh, triangle);
+        setMeshDrawRange(f.mesh, triangle);
         const clone = cloneTransformNode(f.mesh) as typeof f.mesh;
         f.scene.meshes.push(clone);
         await _rebuildMeshes(f.engine, f.scene);
@@ -90,7 +90,7 @@ describe("setMeshDrawRange", () => {
 
     it("submits exact active counts without uploads or allocation and preserves legacy capacity behavior", () => {
         const f = fixture();
-        updateMeshGeometryCapacity(f.engine, f.mesh, f.positions.subarray(0, 9), f.normals.subarray(0, 9), f.indices.subarray(0, 3), undefined, undefined, undefined, undefined, 1);
+        updateMeshGeometryCapacity(f.mesh, f.positions.subarray(0, 9), f.normals.subarray(0, 9), f.indices.subarray(0, 3), undefined, undefined, undefined, undefined, 1);
         expect(f.mesh._gpu.indexCount).toBe(6);
         f.writeBuffer.mockClear();
         const gpu = f.mesh._gpu;
