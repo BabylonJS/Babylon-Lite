@@ -13,12 +13,13 @@ export function checkLiteDocs(root: string, declarationPath: string, docsDir = r
         const docPath = resolve(docsDir, name);
         const lines = readFileSync(docPath, "utf8").split(/\r?\n/);
         for (let i = 0; i < lines.length; i++) {
-            const opening = /^(`{3,}|~{3,})[ \t]*(\S*)/.exec(lines[i]!);
+            const opening = /^( {0,3})(`{3,}|~{3,})[ \t]*(\S*)/.exec(lines[i]!);
             if (!opening) {
                 continue;
             }
-            const fence = opening[1]!;
-            const language = opening[2]!;
+            const indent = opening[1];
+            const fence = opening[2]!;
+            const language = opening[3]!;
             const start = i + 1;
             const closing = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`);
             while (++i < lines.length && !closing.test(lines[i]!)) {
@@ -28,7 +29,7 @@ export function checkLiteDocs(root: string, declarationPath: string, docsDir = r
                 throw new Error(`${docPath}:${start}: unclosed code fence`);
             }
             const preceding = lines[start - 2]?.trim() || lines[start - 3] || "";
-            if (!["ts", "typescript", "tsx"].includes(language) || SKIP_MARKER.test(preceding)) {
+            if (indent || !["ts", "typescript", "tsx"].includes(language) || SKIP_MARKER.test(preceding)) {
                 continue;
             }
             const code = "\n".repeat(start) + lines.slice(start, i).join("\n");

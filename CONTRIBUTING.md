@@ -2,7 +2,7 @@
 
 ## Checking Lite documentation
 
-Run `REUSE_BROWSER=1 pnpm test:build -t "keeps Lite documentation"` to type-check `ts`, `typescript`, and `tsx` fences in `docs/lite/*.md` against the built `@babylonjs/lite` declarations. Put runnable examples in top-level fences that start at column one, not inside blockquotes or lists. For an intentional fragment or an example requiring dependencies outside this workspace, put `<!-- docs-check:skip Reason for skipping. -->` directly before the opening fence. Import Lite from `@babylonjs/lite`, not the workspace-only `babylon-lite` package.
+Run `pnpm test:build -t "keeps Lite documentation"` to type-check `ts`, `typescript`, and `tsx` fences in `docs/lite/*.md` against the built `@babylonjs/lite` declarations. Put runnable examples in top-level fences that start at column one, not inside blockquotes or lists. For an intentional fragment or an example requiring dependencies outside this workspace, put `<!-- docs-check:skip Reason for skipping. -->` directly before the opening fence. Import Lite from `@babylonjs/lite`, not the workspace-only `babylon-lite` package.
 
 Edit feature statuses in `lab/lite/docs/feature-comparison.html`, then run `pnpm gen:feature-doc`. When a row has a public API, list its exported names in its `data-lite-exports` attribute (quoted and space-separated). For unavailable features, the attribute can track prospective export names. CI rejects an unavailable row if any configured export exists, or a supported/partial row if a configured export is missing.
 
