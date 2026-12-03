@@ -672,11 +672,11 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
     try {
         if (region.width === 0) {
             const size = canvas.getElementImageDefaultSize!(source);
-            const element = region.source as HTMLElement;
-            // The canvas grid can scale each axis differently from CSS pixels.
-            const scaled = rect && isElement(element);
-            const scaleX = scaled ? size.width / (element.offsetWidth || size.width) : 1;
-            const scaleY = scaled ? size.height / (element.offsetHeight || size.height) : 1;
+            // A crop is in CSS pixels; the default size is in canvas grid pixels. Scale each axis by
+            // the canvas grid ratio, not the element's rounded (possibly zero) offset size.
+            const host = rect && isElement(region.source) ? tex._host : null;
+            const scaleX = host?.clientWidth ? host.width / host.clientWidth : 1;
+            const scaleY = host?.clientHeight ? host.height / host.clientHeight : 1;
             region.width = Math.max(1, Math.ceil(rect ? rect.width * scaleX : size.width));
             region.height = Math.max(1, Math.ceil(rect ? rect.height * scaleY : size.height));
             // An oversized element allocates nothing and fails the bounds check below.
@@ -686,13 +686,15 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
                 tex.height = region.height;
                 tex._upload(engine);
             }
-            placeRegion(tex, region);
         }
         // Checked on every attempt: a retry of a failed region must not issue an out-of-range upload.
-        if (region.x < 0 || region.y < 0 || region.x + region.width > tex.width || region.y + region.height > tex.height) {
+        // Positions are validated non-negative texels on placement; written so a non-finite size also fails.
+        if (!(region.x + region.width <= tex.width && region.y + region.height <= tex.height)) {
             fail(region, "out-of-bounds");
             return false;
         }
+        // UVs are published only for a size that fits.
+        placeRegion(tex, region);
         setUnpackState(engine, tex._invertY!, tex._premultiplyAlpha!);
         bindTextureForUpload(engine, tex.handle);
         (gl as unknown as { texElementSubImage2D: HicUpload }).texElementSubImage2D(

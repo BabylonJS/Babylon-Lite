@@ -169,6 +169,11 @@ function element(name = "el", parent?: FakeNode): HTMLElement {
     return el as unknown as HTMLElement;
 }
 
+/** Sets the canvas grid to `sx`×`sy` grid pixels per CSS pixel (100×100 CSS px canvas). */
+function grid(h: Harness, sx: number, sy: number): void {
+    Object.assign(h.canvas, { clientWidth: 100, clientHeight: 100, width: 100 * sx, height: 100 * sy });
+}
+
 async function rejection(promise: Promise<void>): Promise<GLHtmlInCanvasError> {
     try {
         await promise;
@@ -1029,6 +1034,7 @@ describe("lite-gl: HTML-in-Canvas atlas", () => {
         const gl = h.engine.gl;
         expect(h.mock.log.find((c) => c.name === "texStorage2D")!.args).toEqual([gl.TEXTURE_2D, 7, gl.RGBA8, 64, 64]);
         expect(h.mock.log).toContainEqual({ name: "texParameteri", args: [gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR] });
+        grid(h, 2, 2);
         setHtmlInCanvasAtlasElement(atlas, el, 0, 0, { sourceRect: { x: -2, y: -2, width: 14, height: 9 } });
         h.paint();
         await whenHtmlInCanvasTextureReady(atlas);
@@ -1036,16 +1042,45 @@ describe("lite-gl: HTML-in-Canvas atlas", () => {
         expect(h.mock.count("generateMipmap")).toBe(1);
     });
 
-    it("scales source rects per axis", async () => {
+    it("scales source rects per axis by the canvas grid", async () => {
         const h = setup();
         const el = element();
-        (el as unknown as FakeNode).offsetHeight = 10;
+        grid(h, 2, 1);
         h.sizes.set(el, { width: 20, height: 10 });
         const atlas = createHtmlInCanvasAtlas(h.engine, 20, 10);
         const region = setHtmlInCanvasAtlasElement(atlas, el, 0, 0, { sourceRect: { x: 0, y: 0, width: 10, height: 10 } });
         h.paint();
         await whenHtmlInCanvasTextureReady(atlas);
         expect([region.width, region.height]).toEqual([20, 10]);
+    });
+
+    it("scales crops of fractional-height elements by the canvas grid, not the rounded offset height", async () => {
+        const h = setup();
+        const el = element();
+        grid(h, 4, 4);
+        // A 1.25 CSS px tall border box: 5 grid texels, but offsetHeight rounds to 1.
+        (el as unknown as FakeNode).offsetHeight = 1;
+        h.sizes.set(el, { width: 40, height: 5 });
+        const atlas = createHtmlInCanvasAtlas(h.engine, 64, 40);
+        const region = setHtmlInCanvasAtlasElement(atlas, el, 0, 0, { sourceRect: { x: 0, y: 0, width: 10, height: 10 } });
+        h.paint();
+        await whenHtmlInCanvasTextureReady(atlas);
+        expect([region.width, region.height]).toEqual([40, 40]);
+    });
+
+    it("sizes outset crops of a zero-height element and publishes finite UVs", async () => {
+        const h = setup();
+        const el = element();
+        grid(h, 4, 4);
+        (el as unknown as FakeNode).offsetHeight = 0;
+        h.sizes.set(el, { width: 40, height: 0 });
+        const atlas = createHtmlInCanvasAtlas(h.engine, 64, 64);
+        const region = setHtmlInCanvasAtlasElement(atlas, el, 0, 0, { sourceRect: { x: -2, y: -2, width: 14, height: 4 } });
+        h.paint();
+        await whenHtmlInCanvasTextureReady(atlas);
+        expect([region.width, region.height]).toEqual([56, 16]);
+        expect([region.uOffset, region.vOffset, region.uSize, region.vSize].every(Number.isFinite)).toBe(true);
+        expect(h.uploads()[0]![5]).toEqual({ sx: -2, sy: -2, swidth: 14, sheight: 4, width: 56, height: 16 });
     });
 
     it("uploads ElementImage snapshots immediately and replays them on restore", async () => {

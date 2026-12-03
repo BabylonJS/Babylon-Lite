@@ -213,9 +213,11 @@ is ever produced.
 Size resolution: `getElementImageDefaultSize(source)` returns canvas grid
 pixels (CSS px × `canvas.width / clientWidth`, independent of
 `devicePixelRatio`). With a `sourceRect` the size is
-`ceil(rect.width × default.width / element.offsetWidth)` by
-`ceil(rect.height × default.height / element.offsetHeight)`, scaling each axis separately. Sizes are `max(1, ceil(…))`.
-An atlas region that does not fit rejects `"out-of-bounds"`.
+`ceil(rect.width × canvas.width / canvas.clientWidth)` by
+`ceil(rect.height × canvas.height / canvas.clientHeight)`: each axis uses the canvas grid ratio,
+not the element's rounded (possibly zero) `offsetWidth` / `offsetHeight`. Sizes are `max(1, ceil(…))`.
+The resolved size is bounds-checked before UVs are published; an atlas region that does not fit
+(or has a non-finite size) rejects `"out-of-bounds"`.
 `setHtmlInCanvasAtlasElement` throws `RangeError` before any region is added or
 changed unless `x` / `y` are non-negative integers and an explicit size is
 positive integers that fit. Placing a region (new or moved) clears its previous
