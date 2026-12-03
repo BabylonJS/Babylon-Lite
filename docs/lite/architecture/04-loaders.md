@@ -15,6 +15,7 @@
 > - `packages/babylon-lite/src/loader-env/load-env.ts` — Babylon .env environment loader
 > - `packages/babylon-lite/src/loader-env/load-dds-env.ts` — DDS cubemap environment loader
 > - `packages/babylon-lite/src/loader-env/env-helpers.ts` — Shared environment assembly helpers
+> - `packages/babylon-lite/src/loader-env/default-brdf.ts` — Lazy bundled BRDF image decoder
 > - `packages/babylon-lite/src/loader-env/rgbd-decode.ts` — Shared RGBD PNG/cubemap decode (GPU compute)
 > - `packages/babylon-lite/src/loader-hdr/load-hdr.ts` — HDR panorama environment loader
 > - `packages/babylon-lite/src/loader-hdr/hdr-parser.ts` — RGBE CPU parser + SH extraction
@@ -176,17 +177,19 @@ export async function loadEnvironment(
 ): Promise<EnvironmentTextures>;
 ```
 
-### Shared BRDF default (`env-helpers.ts`)
+### Shared BRDF default (`default-brdf.ts`, `env-helpers.ts`)
 
 `.env`, DDS, and procedural-sky environment loaders use the checked-in
 `packages/babylon-lite/assets/brdf-lut.png` when `brdfUrl` is omitted.
-`loadDefaultBrdfBlob(): Promise<Blob>` dynamically imports the PNG with Vite's
+`loadBrdfImage(undefined)` dynamically imports `default-brdf.ts` only when the default is
+requested. `loadDefaultBrdfBlob(): Promise<Blob>` then imports the PNG with Vite's
 `?inline` asset query and decodes the base64 payload locally into an `image/png` Blob.
 This emits self-contained bytes in the package, not a path applications must copy or
 a dependency on a remote CDN. The default is never passed to `fetch`, so a
 `connect-src 'self'` Content Security Policy cannot block it. The module-granular build
-keeps the payload behind the dynamic import; the intentionally single-file browser
-build inlines it. No module-level GPU allocation is required.
+keeps both the default decoder and payload behind dynamic imports; explicit-URL
+consumers do not load that module. The intentionally single-file browser build inlines
+it. No module-level GPU allocation is required.
 
 `loadBrdfImage(url?: string)` decodes the bundled Blob when `url` is `undefined`;
 otherwise it fetches the override. Both paths preserve raw RGBD channels with
@@ -951,7 +954,8 @@ output_L1_-1 = raw_L1_-1 × B1m
 | `src/loader-gltf/gltf-feature-camera.ts` | ~110 lines | glTF `camera` node property — perspective/orthographic import, handedness + scale fixup |
 | `src/loader-env/load-env.ts`             | ~470 lines | .env parsing, RGBD decode, BRDF LUT upload, SH conversion                               |
 | `src/loader-env/load-dds-env.ts`         | ~286 lines | DDS cubemap loader, float16 SH extraction, BRDF PNG decode orchestration                |
-| `src/loader-env/env-helpers.ts`          | ~34 lines  | Shared sampler creation, EnvironmentTextures assembly                                   |
+| `src/loader-env/env-helpers.ts`          | —          | Shared BRDF selection, face decode cleanup, input joining, and EnvironmentTextures assembly |
+| `src/loader-env/default-brdf.ts`         | —          | Lazy base64 decode of the bundled BRDF PNG                                               |
 | `src/loader-env/rgbd-decode.ts`          | ~125 lines | Shared GPU compute RGBD PNG/cubemap → rgba16float decode                                |
 | `src/loader-hdr/load-hdr.ts`             | ~102 lines | HDR environment loader orchestrator, deferred background builder                        |
 | `src/loader-hdr/hdr-parser.ts`           | ~218 lines | RGBE CPU parser, RLE scanline decoder, equirect SH computation                          |

@@ -1,20 +1,9 @@
 import type { EnvironmentTextures } from "./load-env.js";
 import { polynomialToPreScaledHarmonics } from "./load-env.js";
 import type { EngineContext } from "../engine/engine.js";
-import { U8 } from "../engine/typed-arrays.js";
 import { getBilinearSampler, getTrilinearSampler } from "../resource/samplers.js";
 
 const RAW_RGBD_DECODE: ImageBitmapOptions = { premultiplyAlpha: "none", colorSpaceConversion: "none" };
-
-/**
- * Lazily load the bundled, pre-baked RGBD BRDF PNG as a Blob. The inlined `data:` URL is decoded
- * locally rather than fetched, so a `connect-src 'self'` Content Security Policy cannot block it.
- */
-export async function loadDefaultBrdfBlob(): Promise<Blob> {
-    const dataUrl = (await import("../../assets/brdf-lut.png?inline")).default;
-    const binary = atob(dataUrl.slice(dataUrl.indexOf(",") + 1));
-    return new Blob([U8.from(binary, (char) => char.charCodeAt(0))], { type: "image/png" });
-}
 
 /**
  * Join two independently prepared inputs. Rejects as soon as either input fails, keeps the other
@@ -48,6 +37,7 @@ export function decodeEnvFaces(blobs: readonly Blob[]): Promise<ImageBitmap[]> {
 /** Decode the bundled BRDF lookup texture, or fetch and decode an override with URL-specific diagnostics. */
 export async function loadBrdfImage(url?: string): Promise<ImageBitmap> {
     if (url === undefined) {
+        const { loadDefaultBrdfBlob } = await import("./default-brdf.js");
         return createImageBitmap(await loadDefaultBrdfBlob(), RAW_RGBD_DECODE);
     }
     const response = await fetch(url);

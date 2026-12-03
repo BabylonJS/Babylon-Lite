@@ -761,6 +761,31 @@ describe("API report required-to-optional input classifier", () => {
         expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report)).toEqual(["url: string;"]);
     });
 
+    it("flags optional properties nested in generic tuple inputs", () => {
+        const report = apiReport(
+            "// @public",
+            "export function listen(",
+            "    listener: Handler<[",
+            "        details: {",
+            "            token?: string;",
+            "        }",
+            "    ]>,",
+            "    options: {",
+            "        brdfUrl?: string;",
+            "    }",
+            "): void;"
+        );
+
+        expect(breakingApiLines(apiDiff("token: string;", "token?: string;"), report)).toEqual(["token: string;"]);
+        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"), report)).toEqual([]);
+    });
+
+    it("fails closed when optionalizing an input on an overloaded function", () => {
+        const report = apiReport("// @public", "export function load(", "    url?: string", "): Asset;", "// @public", "export function load(): Defaults;");
+
+        expect(breakingApiLines(apiDiff("url: string", "url?: string"), report)).toEqual(["url: string"]);
+    });
+
     it("flags optional-to-required or type changes as breaking", () => {
         expect(breakingApiLines(apiDiff("brdfUrl?: string;", "brdfUrl: string;"), functionReport)).toEqual(["brdfUrl?: string;"]);
         expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: number;"), functionReport)).toEqual(["brdfUrl: string;"]);

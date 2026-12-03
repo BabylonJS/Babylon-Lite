@@ -611,7 +611,8 @@ function isNonBreakingOptionalConfigMemberWidening(removedLine: string, addedLin
 }
 
 const REQUIRED_MEMBER_PATTERN = /^((?:readonly )?)([A-Za-z_$][\w$]*): (.+)$/;
-const FUNCTION_PARAMETERS_HEADER = /^export (?:declare )?function [A-Za-z_$][\w$]*(?:<.*>)?\($/;
+const FUNCTION_PARAMETERS_HEADER = /^export (?:declare )?function ([A-Za-z_$][\w$]*)(?:<.*>)?\($/;
+const FUNCTION_DECLARATION_PATTERN = /^export (?:declare )?function ([A-Za-z_$][\w$]*)(?:<.*>)?\(/;
 const OBJECT_PARAMETER_OPENER = /^[A-Za-z_$][\w$]*\??: \{$/;
 
 /**
@@ -625,14 +626,27 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
     let parameters = false;
     let depth = 0;
     let parentheses = 0;
+    let angleDepth = 0;
+    let squareDepth = 0;
     let inputObject = false;
     let unproven = false;
+    let functionName: string | undefined;
+    const inputFunctionNames = new Set<string>();
+    const functionOverloads = new Map<string, number>();
     for (const line of report.split(/\r?\n/)) {
         const content = normalizeApiLine(line);
+        const declaration = FUNCTION_DECLARATION_PATTERN.exec(content);
+        if (declaration) {
+            const name = declaration[1]!;
+            functionOverloads.set(name, (functionOverloads.get(name) ?? 0) + 1);
+        }
         if (content === memberLine) {
             occurrences += 1;
-            if (!parameters || unproven || parentheses !== 0 || !(depth === 0 || (depth === 1 && inputObject))) {
+            if (!parameters || unproven || parentheses !== 0 || angleDepth !== 0 || squareDepth !== 0 || !(depth === 0 || (depth === 1 && inputObject))) {
                 return false;
+            }
+            if (functionName) {
+                inputFunctionNames.add(functionName);
             }
         }
         if (parameters) {
@@ -640,7 +654,7 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
                 parameters = false;
                 continue;
             }
-            if (depth === 0 && parentheses === 0) {
+            if (depth === 0 && parentheses === 0 && angleDepth === 0 && squareDepth === 0) {
                 inputObject = OBJECT_PARAMETER_OPENER.test(content);
             }
             scanner.setText(content);
@@ -653,21 +667,36 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
                     parentheses += 1;
                 } else if (token === ts.SyntaxKind.CloseParenToken) {
                     parentheses -= 1;
+                } else if (token === ts.SyntaxKind.LessThanToken) {
+                    angleDepth += 1;
+                } else if (token === ts.SyntaxKind.GreaterThanToken) {
+                    angleDepth -= 1;
+                } else if (token === ts.SyntaxKind.OpenBracketToken) {
+                    squareDepth += 1;
+                } else if (token === ts.SyntaxKind.CloseBracketToken) {
+                    squareDepth -= 1;
                 } else if (token === ts.SyntaxKind.TemplateHead || token === ts.SyntaxKind.Unknown) {
                     unproven = true;
                 }
-                if (scanner.isUnterminated() || depth < 0 || parentheses < 0) {
+                if (scanner.isUnterminated() || depth < 0 || parentheses < 0 || angleDepth < 0 || squareDepth < 0) {
                     unproven = true;
                 }
             }
-        } else if (FUNCTION_PARAMETERS_HEADER.test(content)) {
+        } else {
+            const functionHeader = FUNCTION_PARAMETERS_HEADER.exec(content);
+            if (!functionHeader) {
+                continue;
+            }
             parameters = true;
             depth = 0;
             parentheses = 0;
+            angleDepth = 0;
+            squareDepth = 0;
             unproven = false;
+            functionName = functionHeader[1]!;
         }
     }
-    return occurrences > 0;
+    return occurrences > 0 && [...inputFunctionNames].every((name) => functionOverloads.get(name) === 1);
 }
 
 /**

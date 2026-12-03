@@ -96,7 +96,7 @@ await loadProceduralSkyEnvironment(scene, {});
         const png = readFileSync(resolve(PACKAGE_DIR, "assets/brdf-lut.png")).toString("base64");
         const dataUrl = `data:image/png;base64,${png}`;
         expect(readFileSync(resolve(BUILD_DIR, "dist/index.js"), "utf8")).toContain(dataUrl);
-        const helperUrl = pathToFileURL(resolve(BUILD_DIR, "lib/loader-env/env-helpers.js")).href;
+        const helperUrl = pathToFileURL(resolve(BUILD_DIR, "lib/loader-env/default-brdf.js")).href;
         const resolved = spawnSync(
             NODE,
             [
