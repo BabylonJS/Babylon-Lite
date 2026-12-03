@@ -1068,6 +1068,24 @@ describe("lite-gl: HTML-in-Canvas atlas", () => {
         expect([region.width, region.height]).toEqual([40, 40]);
     });
 
+    it("publishes inferred UVs once instead of on every refresh", async () => {
+        const h = setup();
+        const el = element();
+        const atlas = createHtmlInCanvasAtlas(h.engine, 64, 64);
+        const region = setHtmlInCanvasAtlasElement(atlas, el, 16, 0);
+        h.paint();
+        await whenHtmlInCanvasTextureReady(atlas);
+        expect(region.uOffset).toBe(0.25);
+        const published = Object.getOwnPropertyDescriptor(region, "uOffset")!;
+        let writes = 0;
+        Object.defineProperty(region, "uOffset", { get: () => published.value, set: () => void writes++ });
+        requestHtmlInCanvasTextureUpdate(atlas);
+        h.paint();
+        await whenHtmlInCanvasTextureReady(atlas);
+        expect(h.uploads()).toHaveLength(2);
+        expect(writes).toBe(0);
+    });
+
     it("sizes outset crops of a zero-height element and publishes finite UVs", async () => {
         const h = setup();
         const el = element();

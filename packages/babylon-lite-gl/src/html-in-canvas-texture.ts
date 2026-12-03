@@ -670,7 +670,8 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
     const source = region._image ?? region.source;
     const rect = region._rect;
     try {
-        if (region.width === 0) {
+        const inferred = region.width === 0;
+        if (inferred) {
             const size = canvas.getElementImageDefaultSize!(source);
             // A crop is in CSS pixels; the default size is in canvas grid pixels. Scale each axis by
             // the canvas grid ratio, not the element's rounded (possibly zero) offset size.
@@ -693,8 +694,10 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
             fail(region, "out-of-bounds");
             return false;
         }
-        // UVs are published only for a size that fits.
-        placeRegion(tex, region);
+        if (inferred) {
+            // Newly inferred sizes publish UVs once they fit; explicit placements publish in the setter.
+            placeRegion(tex, region);
+        }
         setUnpackState(engine, tex._invertY!, tex._premultiplyAlpha!);
         bindTextureForUpload(engine, tex.handle);
         (gl as unknown as { texElementSubImage2D: HicUpload }).texElementSubImage2D(

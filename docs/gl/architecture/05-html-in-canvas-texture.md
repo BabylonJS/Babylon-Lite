@@ -216,8 +216,9 @@ pixels (CSS px × `canvas.width / clientWidth`, independent of
 `ceil(rect.width × canvas.width / canvas.clientWidth)` by
 `ceil(rect.height × canvas.height / canvas.clientHeight)`: each axis uses the canvas grid ratio,
 not the element's rounded (possibly zero) `offsetWidth` / `offsetHeight`. Sizes are `max(1, ceil(…))`.
-The resolved size is bounds-checked before UVs are published; an atlas region that does not fit
-(or has a non-finite size) rejects `"out-of-bounds"`.
+A newly inferred size is bounds-checked before its UVs are published, once; later refreshes reuse
+them (explicit placements publish in the setter). An atlas region that does not fit (or has a
+non-finite size) rejects `"out-of-bounds"`.
 `setHtmlInCanvasAtlasElement` throws `RangeError` before any region is added or
 changed unless `x` / `y` are non-negative integers and an explicit size is
 positive integers that fit. Placing a region (new or moved) clears its previous
