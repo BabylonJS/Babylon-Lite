@@ -215,6 +215,46 @@ describe("rebuildSceneEnvironment", () => {
         }
     });
 
+    it("closes faces that decode, including late ones, when another face fails and the LUT also fails", async () => {
+        stubNetwork();
+        const faceError = new Error("corrupt face");
+        let resolveLateFace!: (image: ImageBitmap) => void;
+        const lateFace = { close: vi.fn() } as unknown as ImageBitmap;
+        const earlyFaces: ImageBitmap[] = [];
+        let call = 0;
+        vi.mocked(createImageBitmap).mockImplementation(() => {
+            const index = call++;
+            if (index === 0) {
+                return Promise.reject(faceError);
+            }
+            if (index === 1) {
+                return new Promise<ImageBitmap>((resolve) => {
+                    resolveLateFace = resolve;
+                });
+            }
+            const face = { close: vi.fn() } as unknown as ImageBitmap;
+            earlyFaces.push(face);
+            return Promise.resolve(face);
+        });
+        const loadLut = vi.spyOn(envHelpers, "loadBrdfImage").mockRejectedValueOnce(new Error("LUT module download failed"));
+        try {
+            const loading = loadEnvironment(makeLoadScene(), "/studio.env");
+            const settled = loading.catch(() => {});
+            await vi.waitFor(() => expect(createImageBitmap).toHaveBeenCalledTimes(6));
+            resolveLateFace(lateFace);
+            await expect(loading).rejects.toThrow("LUT module download failed");
+            await settled;
+            await vi.waitFor(() => {
+                for (const face of [...earlyFaces, lateFace]) {
+                    expect(face.close).toHaveBeenCalledOnce();
+                }
+            });
+            expect(earlyFaces).toHaveLength(4);
+        } finally {
+            loadLut.mockRestore();
+        }
+    });
+
     it("closes decoded faces when the LUT fails, and observes a LUT rejection after an environment failure", async () => {
         stubNetwork();
         const lutError = new Error("LUT module download failed");

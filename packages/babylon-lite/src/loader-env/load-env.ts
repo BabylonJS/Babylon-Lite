@@ -2,7 +2,7 @@ import { F32 } from "../engine/typed-arrays.js";
 import type { SceneContext } from "../scene/scene.js";
 import { acquireGPUTexture } from "../resource/gpu-texture-acquire.js";
 import { releaseGPUTexture } from "../resource/gpu-texture-release.js";
-import { assembleEnvironmentTextures, joinOwned, loadBrdfImage } from "./env-helpers.js";
+import { assembleEnvironmentTextures, decodeEnvFaces, joinOwned, loadBrdfImage } from "./env-helpers.js";
 import { parseEnvFile } from "./env-parse.js";
 import { computeSceneSize } from "../material/pbr/scene-size.js";
 import { registerEnvSceneUniforms } from "../scene/scene-ubo-extras.js";
@@ -60,10 +60,9 @@ export async function loadEnvironment(
     const envPromise = fetch(url)
         .then((r) => r.arrayBuffer())
         .then(async (buffer) => {
-            const parsed = parseEnvFile(buffer);
-            // Decode all face images in parallel (raw RGBD bytes — no color space conversion)
-            const faceImages = await Promise.all(parsed.faceBlobs.map((blob) => createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" })));
-            return { ...parsed, faceImages };
+            // Keep only what upload needs, so the compressed face blobs are not retained while the LUT loads.
+            const { faceBlobs, irradianceSH, width, mipCount } = parseEnvFile(buffer);
+            return { irradianceSH, width, mipCount, faceImages: await decodeEnvFaces(faceBlobs) };
         });
     const [{ irradianceSH, width, mipCount, faceImages }, brdfImage] = await joinOwned(
         envPromise,

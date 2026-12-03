@@ -195,11 +195,13 @@ including an empty string, remain errors; they never fall back to the default.
 
 Each loader prepares its inputs independently and joins them just before GPU upload
 with `joinOwned(a, b, releaseA, releaseB)`. The `.env` branch fetches, parses, and
-decodes its faces; the DDS branch fetches, parses, and computes SH; the LUT branch
+decodes its faces with `decodeEnvFaces`, keeping only the bitmaps, size, mip count,
+and SH. The DDS branch fetches, parses, and computes SH. The LUT branch
 loads its bitmap. `joinOwned` rejects as soon as either branch fails, keeps the other
 branch's rejection observed, and closes bitmaps a successful branch produces after a
-failure. The DDS loader allocates its cube only after both inputs are ready, so a LUT
-failure leaves no partial GPU texture.
+failure. `decodeEnvFaces` settles every face and closes successful bitmaps if any face
+fails; device recovery uses the same helper. The DDS loader allocates its cube only
+after both inputs are ready, so a LUT failure leaves no partial GPU texture.
 
 Callers retain bitmap ownership and close it after upload. GPU texture acquisition,
 disposal, and device ownership are unchanged; there is no shared GPU cache.

@@ -4,7 +4,7 @@ import type { EngineContext } from "../engine/engine.js";
 import { U8 } from "../engine/typed-arrays.js";
 import { getBilinearSampler, getTrilinearSampler } from "../resource/samplers.js";
 
-const BRDF_DECODE: ImageBitmapOptions = { premultiplyAlpha: "none", colorSpaceConversion: "none" };
+const RAW_RGBD_DECODE: ImageBitmapOptions = { premultiplyAlpha: "none", colorSpaceConversion: "none" };
 
 /**
  * Lazily load the bundled, pre-baked RGBD BRDF PNG as a Blob. The inlined `data:` URL is decoded
@@ -28,10 +28,28 @@ export function joinOwned<A, B>(a: Promise<A>, b: Promise<B>, releaseA: (value: 
     });
 }
 
+/**
+ * Decode `.env` face images with raw RGBD bytes. If any face fails, close every face that decoded
+ * before rethrowing, so a corrupt face cannot leak its siblings' bitmaps.
+ */
+export async function decodeEnvFaces(blobs: readonly Blob[]): Promise<ImageBitmap[]> {
+    const results = await Promise.allSettled(blobs.map((blob) => createImageBitmap(blob, RAW_RGBD_DECODE)));
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) {
+        for (const result of results) {
+            if (result.status === "fulfilled") {
+                result.value.close();
+            }
+        }
+        throw failed.reason;
+    }
+    return results.map((result) => (result as PromiseFulfilledResult<ImageBitmap>).value);
+}
+
 /** Decode the bundled BRDF lookup texture, or fetch and decode an override with URL-specific diagnostics. */
 export async function loadBrdfImage(url?: string): Promise<ImageBitmap> {
     if (url === undefined) {
-        return createImageBitmap(await loadDefaultBrdfBlob(), BRDF_DECODE);
+        return createImageBitmap(await loadDefaultBrdfBlob(), RAW_RGBD_DECODE);
     }
     const response = await fetch(url);
     // A non-OK status is rejected without reading the body, so a 404 placeholder image cannot
@@ -41,7 +59,7 @@ export async function loadBrdfImage(url?: string): Promise<ImageBitmap> {
             // A bare `createImageBitmap` rejects as an opaque `InvalidStateError` naming nothing, so
             // every decode failure — SPA 200 HTML fallback, text/plain, corrupt PNG — funnels into
             // the diagnostic below.
-            return await createImageBitmap(await response.blob(), BRDF_DECODE);
+            return await createImageBitmap(await response.blob(), RAW_RGBD_DECODE);
         } catch {
             // Fall through to the shared diagnostic.
         }
