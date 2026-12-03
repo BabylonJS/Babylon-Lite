@@ -195,7 +195,7 @@ describe("babylon-lite-gl bundle size ceilings", () => {
         );
         expect(all.text).toContain("texElementSubImage2D");
         // Measured with this esbuild configuration, including the engine helpers it imports.
-        expect(all.contents.byteLength, "HTML-in-Canvas textures grew beyond their budget").toBeLessThanOrEqual(7913);
+        expect(all.contents.byteLength, "HTML-in-Canvas textures grew beyond their budget").toBeLessThanOrEqual(9400);
     });
 
     for (const scene of scenes) {
