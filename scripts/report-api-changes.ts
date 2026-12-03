@@ -382,8 +382,11 @@ function parseCallableSignature(line: string): CallableSignature | undefined {
     };
 }
 
+/** A rest parameter only accepts zero arguments when its type is an array; tuple or generic rest types may require some. */
+const ZERO_ARITY_REST_PARAMETER = /^\.\.\.[A-Za-z_$][\w$]*: (?:(?:readonly )?[^[\]]*\[\]|(?:Readonly)?Array<.*>)$/;
+
 function isOptionalParameter(parameter: string): boolean {
-    return parameter.startsWith("...") || /^[A-Za-z_$][\w$]*\s*\?:/.test(parameter);
+    return ZERO_ARITY_REST_PARAMETER.test(parameter) || /^[A-Za-z_$][\w$]*\s*\?:/.test(parameter);
 }
 
 function isNonBreakingOptionalParameterExpansion(removedLine: string, addedLine: string): boolean {
@@ -495,14 +498,23 @@ function isNonBreakingConstLiteralWidening(removedLine: string, addedLine: strin
 const TYPE_ALIAS_PATTERN = /^export (?:declare )?type ([A-Za-z_$][\w$]*) = (.+);$/;
 
 /** Split a union type's right-hand side into its top-level members (by ` | `), ignoring `|`
- *  nested inside `<>`, `()`, `[]`, or `{}` so e.g. `Array<A | B> | C` splits into two members. */
+ *  nested inside `<>`, `()`, `[]`, `{}` or string literals so e.g. `Array<A | B> | C` splits into two members. */
 function splitUnionMembers(rhs: string): string[] {
     const members: string[] = [];
     let depth = 0;
     let start = 0;
+    let quote: string | undefined;
     for (let i = 0; i < rhs.length; i += 1) {
         const ch = rhs[i]!;
-        if (ch === "<" || ch === "(" || ch === "[" || ch === "{") {
+        if (quote) {
+            if (ch === "\\") {
+                i += 1;
+            } else if (ch === quote) {
+                quote = undefined;
+            }
+        } else if (ch === '"' || ch === "'" || ch === "`") {
+            quote = ch;
+        } else if (ch === "<" || ch === "(" || ch === "[" || ch === "{") {
             depth += 1;
         } else if (ch === ">" || ch === ")" || ch === "]" || ch === "}") {
             depth -= 1;
@@ -617,6 +629,7 @@ const REQUIRED_MEMBER_PATTERN = /^((?:readonly )?)([A-Za-z_$][\w$]*): (.+)$/;
 const FUNCTION_PARAMETERS_HEADER = /^export (?:declare )?function ([A-Za-z_$][\w$]*)(?:<.*>)?\($/;
 /** Any exported function declaration line, including one whose type parameter list wraps after `<`. */
 const FUNCTION_DECLARATION_PATTERN = /^export (?:declare )?function ([A-Za-z_$][\w$]*)(?=[<(]|$)/;
+const GENERIC_FUNCTION_DECLARATION = /^export (?:declare )?function [A-Za-z_$][\w$]*</;
 
 /** Count exported function declarations (overloads) by name in a full `.api.md` report. */
 function countFunctionDeclarations(report: string): Map<string, number> {
@@ -1097,12 +1110,13 @@ export function breakingApiLines(diff: string, currentReport = "", targetReport 
     const hunks = collectChangedApiHunks(diff);
     const addedLines = hunks.flatMap((hunk) => hunk.addedLines);
     // A wrapped signature is only compared as a whole when both reports prove it is the function's sole declaration:
-    // with overloads, widening one signature can change which overload a call resolves to.
+    // with overloads, widening one signature can change which overload a call resolves to. Generic signatures are
+    // excluded too, because widening an inference site (e.g. `value: T` → `value: T | unknown`) can change inference.
     const currentCounts = countFunctionDeclarations(currentReport);
     const targetCounts = countFunctionDeclarations(targetReport);
     const singleDeclaration = (line: string): string | undefined => {
         const name = FUNCTION_DECLARATION_PATTERN.exec(line)?.[1];
-        return name && currentCounts.get(name) === 1 && targetCounts.get(name) === 1 ? name : undefined;
+        return name && !GENERIC_FUNCTION_DECLARATION.test(line) && currentCounts.get(name) === 1 && targetCounts.get(name) === 1 ? name : undefined;
     };
     const joinedSignatures = hunks.flatMap((hunk) => hunk.joinedSignatures).filter((signature) => singleDeclaration(signature));
     const declarations = collectInterfaceDeclarations(currentReport);

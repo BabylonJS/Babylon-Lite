@@ -854,6 +854,41 @@ describe("API report wrapped signature classifier", () => {
 
         expect(breakingApiLines(diff, report, target)).toEqual([removed]);
     });
+
+    function singleWrappedChange(removed: string, addedLines: string[]): string[] {
+        const diff = [
+            "diff --git a/target.api.md b/current.api.md",
+            "--- a/target.api.md",
+            "+++ b/current.api.md",
+            "@@",
+            `-${removed}`,
+            ...addedLines.map((line) => `+${line}`),
+        ].join("\n");
+        return breakingApiLines(diff, apiReport("// @public", ...addedLines), apiReport("// @public", removed));
+    }
+
+    it("flags a wrapped signature that appends a required rest tuple", () => {
+        const removed = "export function loadSky(scene: SceneContext, url: string): Promise<Sky>;";
+        expect(
+            singleWrappedChange(removed, ["export function loadSky(", "    scene: SceneContext,", "    url: string,", "    ...args: [signal: AbortSignal]", "): Promise<Sky>;"])
+        ).toEqual([removed]);
+        expect(
+            singleWrappedChange(removed, ["export function loadSky(", "    scene: SceneContext,", "    url: string,", "    ...signals: AbortSignal[]", "): Promise<Sky>;"])
+        ).toEqual([]);
+    });
+
+    it("flags a wrapped generic signature whose widening can change inference", () => {
+        const removed = "export function identity<T>(value: T, label: string): T;";
+        expect(singleWrappedChange(removed, ["export function identity<T>(", "    value: T | unknown,", "    label: string", "): T;"])).toEqual([removed]);
+    });
+
+    it("compares whole string literal union members in a wrapped signature", () => {
+        const removed = 'export function copy(scene: SceneContext, mode: "source|destination"): void;';
+        expect(singleWrappedChange(removed, ["export function copy(", "    scene: SceneContext,", '    mode: "source|intermediate" | "staging|destination"', "): void;"])).toEqual([
+            removed,
+        ]);
+        expect(singleWrappedChange(removed, ["export function copy(", "    scene: SceneContext,", '    mode: "source|destination" | "staging"', "): void;"])).toEqual([]);
+    });
 });
 
 describe("API report wrapped signature block boundaries", () => {
