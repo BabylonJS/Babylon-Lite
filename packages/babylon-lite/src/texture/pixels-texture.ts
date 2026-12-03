@@ -174,11 +174,22 @@ export interface PixelsTexture3DOptions {
     filter?: GPUFilterMode;
     /** Use sRGB format (rgba8unorm-srgb). Leave false for a linear/display LUT. Default false. */
     srgb?: boolean;
+    /** Generate a full mip chain after `enableTexture3DMipmaps()` is called. Defaults to false.
+     *  Unlike lite-gl `generateTexture3DMipMaps`, this is set when the texture is created. */
+    generateMipmaps?: boolean;
 }
 
 /** A `Texture2D` handle whose underlying GPU texture is `dimension:"3d"`, plus its depth. Bind it to a
  *  fullscreen effect with `viewDimension:"3d"` and sample it in WGSL as `texture_3d<f32>`. */
 export type Texture3D = Texture2D & { depth: number };
+
+type CreateMipmappedVolume = (engine: EngineContext, data: Uint8Array, width: number, height: number, depth: number, options: PixelsTexture3DOptions) => Texture3D;
+let _createMipmappedVolume: CreateMipmappedVolume | null = null;
+
+/** @internal Install the optional volume mipmap factory. */
+export function _installTexture3DMipmaps(create: CreateMipmappedVolume): void {
+    _createMipmappedVolume = create;
+}
 
 /**
  * Create a **3D** texture from a tightly-packed RGBA8 byte buffer — the volumetric analog of
@@ -189,6 +200,9 @@ export type Texture3D = Texture2D & { depth: number };
  * = trilinear interpolation between grid points; clamp = no wrap at the cube faces). The returned handle
  * is a `Texture2D` (so it drops straight into `setEffectTexture`) with an extra `depth` field; its `view`
  * is created with `dimension:"3d"`.
+ *
+ * Like lite-gl `createTexture3DFromPixels`, this creates a single mip level by default.
+ * Opt into mip generation at creation time with `enableTexture3DMipmaps()` and `options.generateMipmaps`.
  *
  * @param engine - Engine context.
  * @param data - `width * height * depth * 4` bytes, RGBA8, ordered x fastest, then y, then z (slice-major).
@@ -204,6 +218,9 @@ export function createTexture3DFromPixels(engine: EngineContext, data: Uint8Arra
     const expected = width * height * depth * 4;
     if (data.length < expected) {
         throw new Error(`createTexture3DFromPixels: data too short — need ${expected} bytes for ${width}x${height}x${depth} RGBA, got ${data.length}`);
+    }
+    if (_createMipmappedVolume && options.generateMipmaps && Math.max(width, height, depth) > 1) {
+        return _createMipmappedVolume(engine, data, width, height, depth, options);
     }
 
     const device = engine._device;

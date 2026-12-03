@@ -191,7 +191,8 @@ export interface TextRendererOptions {
     clear?: boolean; // default true
     clearValue?: GPUColorDict;
 }
-export function createTextRenderer(engine: EngineContext, opts: TextRendererOptions): TextRenderer;
+export function createTextRenderer(surface: SurfaceContext, opts: TextRendererOptions): TextRenderer;
+export function isTextRendererReady(renderer: TextRenderer): boolean;
 export function addTextRendererLayer(tr: TextRenderer, layer: TextLayer): void;
 export function removeTextRendererLayer(tr: TextRenderer, layer: TextLayer): boolean;
 export function registerTextRenderer(tr: TextRenderer): void;
@@ -205,6 +206,12 @@ visible `TextLayer` in `order` order. The MVP is a pure CPU-built 2D affine
 (layer position/rotation/scale + ortho projection) — there is no view matrix.
 Layers can be added/removed at any time; their pixel position/rotation/scale/
 opacity may be mutated directly between frames.
+
+`isTextRendererReady`, the counterpart to lite-gl's same-named query, is read-only.
+Each visible layer with glyphs needs prepared pipelines, current instance/style
+uploads, and current atlas bindings on the engine device. First preparation happens
+during the renderer's update; hidden and empty layers do not block readiness.
+The query does not load fonts, compile pipelines, or wait for GPU completion.
 
 A scene that wants 2D HUD text on top of 3D uses `registerScene` first, then
 `createTextRenderer` + `registerTextRenderer` so the text pass runs after the

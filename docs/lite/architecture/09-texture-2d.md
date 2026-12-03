@@ -8,6 +8,8 @@
 > - `packages/babylon-lite/src/texture/ktx2-loader.ts` — KTX2/BasisU upload for glTF `KHR_texture_basisu`
 > - `packages/babylon-lite/src/texture/compressed-formats.ts` — GL→WebGPU format mapping
 > - `packages/babylon-lite/src/texture/mip-count.ts` — Biased mip-count helper for transmission refraction
+> - `packages/babylon-lite/src/texture/pixels-texture.ts` — Raw RGBA8 upload, including volumes
+> - `packages/babylon-lite/src/texture/texture-3d-mipmaps.ts` — Opt-in volume mipmap generation
 
 ## Purpose
 
@@ -19,6 +21,36 @@ Loads textures into WebGPU from four sources:
 4. **KTX2/BasisU glTF texture sources** (`uploadKtx2Texture2D`) — Internal dynamic path used by the glTF `KHR_texture_basisu` extension. It loads Babylon's KTX2 decoder lazily, decodes/upload the full mip chain, and remains out of all scenes that do not declare `KHR_texture_basisu`.
 
 Both return the same `Texture2D` interface — callers can't tell whether they got compressed or uncompressed.
+
+### Raw 3D textures
+
+```typescript
+interface PixelsTexture3DOptions {
+    addressMode?: GPUAddressMode;
+    filter?: GPUFilterMode;
+    srgb?: boolean;
+    generateMipmaps?: boolean;
+}
+function enableTexture3DMipmaps(): void;
+function createTexture3DFromPixels(engine: EngineContext, data: Uint8Array, width: number, height: number, depth: number, options?: PixelsTexture3DOptions): Texture3D;
+```
+
+By default the texture has one mip level. Call `enableTexture3DMipmaps()` once before
+creating volumes with `generateMipmaps: true`. This is the creation-time counterpart
+to lite-gl `generateTexture3DMipMaps`; WebGPU fixes the mip count at allocation.
+The enabler alone does not change existing textures or default allocations. Without it
+the factory does not include volume-mipmap code.
+
+Mipmapped volumes upload level 0 and allocate `1 + floor(log2(max(width, height, depth)))`
+levels. A compute dispatch per level reads a single-level 3D view and writes a disjoint
+3D `rgba8unorm` storage view, using 4×4×4 workgroups with a destination bounds check.
+Each destination voxel is the volume-weighted average of the source texels intersecting
+its footprint; this includes odd-sized edges and applies along X, Y, and Z. For sRGB,
+sample through an `rgba8unorm-srgb` view and re-encode only the filtered RGB before
+storing to `rgba8unorm`; alpha remains linear. The final sampled sRGB view uses the
+same compatible view format across the full chain. Upload and generation are queued
+before the factory returns, so later submissions can sample the texture directly.
+Mip-level filtering follows `filter` (default `"linear"`).
 
 ---
 

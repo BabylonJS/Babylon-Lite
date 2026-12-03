@@ -179,6 +179,9 @@ export function getOrCreateShaderPipeline(
     const label = material.name ?? "shader";
     let key = `${targetSignatureKey(sig)}${variantKey}`;
     if (!cache) {
+        if (stencil) {
+            key += `:${stencil._key}`;
+        }
         const cached = bindings.pipelines.get(key);
         if (cached) {
             return cached;

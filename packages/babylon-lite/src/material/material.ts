@@ -49,6 +49,18 @@ export interface MaterialRenderFeatures {
     features2?: number;
 }
 
+/** Compare and operations for one stencil face, the baked counterpart to lite-gl `setStencilOpSeparate`. */
+export interface StencilFaceState {
+    /** Stencil compare function. Defaults to `"always"` in the shared state. */
+    readonly compare?: GPUCompareFunction;
+    /** Stencil operation when the stencil + depth tests both pass. Defaults to `"keep"` in the shared state. */
+    readonly passOp?: GPUStencilOperation;
+    /** Stencil operation when the stencil test fails. Defaults to `"keep"` in the shared state. */
+    readonly failOp?: GPUStencilOperation;
+    /** Stencil operation when the stencil test passes but depth fails. Defaults to `"keep"` in the shared state. */
+    readonly depthFailOp?: GPUStencilOperation;
+}
+
 /** Optional stencil-test state baked into a material's main-pass pipeline. Shared by every concrete material kind
  *  (Standard, PBR, Shader) so none has to depend on another. Lets one material WRITE the stencil buffer where it
  *  draws (a mask) and another DISCARD fragments where the stencil was written — with NO dynamic stencil reference:
@@ -57,19 +69,15 @@ export interface MaterialRenderFeatures {
  *  stencil reference is 0. Only takes effect on a stencil-capable depth target (the main color pass); ignored on
  *  depth-only/shadow targets. Assigning `material.stencil` is inert until {@link enableMaterialStencil} is called
  *  (the opt-in that keeps stencil-free scenes byte-identical) — call it once before `registerScene`. */
-export interface StencilState {
-    /** Stencil compare function, applied to front & back faces. Default `"always"`. */
-    readonly compare?: GPUCompareFunction;
-    /** Stencil operation when the stencil + depth tests both pass. Default `"keep"`. */
-    readonly passOp?: GPUStencilOperation;
-    /** Stencil operation when the stencil test fails. Default `"keep"`. */
-    readonly failOp?: GPUStencilOperation;
-    /** Stencil operation when the stencil test passes but depth fails. Default `"keep"`. */
-    readonly depthFailOp?: GPUStencilOperation;
-    /** Stencil read mask. Default `0xFF`. */
+export interface StencilState extends StencilFaceState {
+    /** Stencil read mask for both faces. Default `0xFF`. */
     readonly readMask?: number;
-    /** Stencil write mask. Default `0xFF`. */
+    /** Stencil write mask for both faces. Default `0xFF`. */
     readonly writeMask?: number;
+    /** Front-face overrides, like lite-gl `setStencilOpSeparate` for `FRONT`. Omitted fields inherit the shared values. */
+    readonly stencilFront?: StencilFaceState;
+    /** Back-face overrides, like lite-gl `setStencilOpSeparate` for `BACK`. Omitted fields inherit the shared values. */
+    readonly stencilBack?: StencilFaceState;
 }
 
 /** A lightweight render view over an editable source material.

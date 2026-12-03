@@ -376,6 +376,47 @@ export function createTextRenderer(surface: SurfaceContext, opts: TextRendererOp
     return rr;
 }
 
+/**
+ * Check whether this renderer has prepared the pipelines, atlas bindings, and uploads needed by its visible glyphs.
+ * Like lite-gl `isTextRendererReady`, this ignores hidden layers. Visible empty layers also need no resources.
+ * This only inspects state: it does not load fonts, prepare a frame, or wait for the GPU.
+ * @param renderer - The standalone text renderer to check.
+ * @returns False after disposal or while any visible glyph resources still need preparation.
+ */
+export function isTextRendererReady(renderer: TextRenderer): boolean {
+    const surface = renderer._surface;
+    const engine = surface.engine;
+    if (renderer._disposed || !engine.surfaces.includes(surface)) {
+        return false;
+    }
+    for (const layer of renderer._layers) {
+        const data = layer.data;
+        if (!layer.visible || data._instanceCount === 0) {
+            continue;
+        }
+        const gpu = renderer._layerGpu.get(layer);
+        if (!gpu?._pipeline || gpu._uploadedDataVersion !== data._version || gpu._uploadedStyleVersion !== data._styleVersion) {
+            return false;
+        }
+        for (let i = 0; i < data._groups.length; i++) {
+            const group = data._groups[i]!;
+            const atlas = group._curveSet._atlas;
+            const atlasGpu = atlas._gpu;
+            const binding = gpu._bindGroupCache[i];
+            if (
+                (group._groupKey !== group._curveSetId && !gpu._variantPipeline) ||
+                atlasGpu?._device !== engine._device ||
+                atlasGpu._uploadedVersion !== atlas._version ||
+                binding?._curveSetId !== group._curveSetId ||
+                binding._atlasVersion !== atlasGpu._uploadedVersion
+            ) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 function textRendererUpdate(rr: TextRenderer): void {
     if (rr._disposed) {
         return;

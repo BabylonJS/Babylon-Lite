@@ -209,6 +209,7 @@ export { enableRenderTaskMeshRefresh } from "./frame-graph/render-task-mesh-refr
 
 // ─── Fullscreen Effects ─────────────────────────────────────────────
 export { createEffectWrapper, setEffectUniforms, setEffectTexture, createEffectRenderTask, disposeEffectWrapper } from "./effect/effect-renderer.js";
+export { setEffectScissor, type EffectScissorPixels } from "./effect/effect-scissor.js";
 export type {
     EffectBindingKind,
     EffectBindingLayout,
@@ -536,6 +537,7 @@ export { isTextureReady } from "./texture/texture-readiness.js";
 export { updateTextureSampling } from "./texture/texture-sampling.js";
 export type { TextureSamplingOptions } from "./texture/texture-sampling.js";
 export { createTexture3DFromPixels } from "./texture/pixels-texture.js";
+export { enableTexture3DMipmaps } from "./texture/texture-3d-mipmaps.js";
 export type { Texture3D, PixelsTexture3DOptions } from "./texture/pixels-texture.js";
 export type { PixelsTexture2DOptions, RenderTexture2DOptions } from "./texture/pixels-texture.js";
 export { createTypedTexture2DFromPixels, updateTypedTexture2DFromPixels } from "./texture/typed-pixels-texture.js";
@@ -1123,7 +1125,7 @@ export type { MeshExtent } from "./mesh/compute-max-extents.js";
 export { ObservableVec3 } from "./math/observable-vec3.js";
 export { ObservableQuat } from "./math/observable-quat.js";
 export type { StandardMaterialProps, FogConfig } from "./material/standard/standard-material.js";
-export type { Material, MaterialRenderFeatures, MaterialView, StencilState } from "./material/material.js";
+export type { Material, MaterialRenderFeatures, MaterialView, StencilFaceState, StencilState } from "./material/material.js";
 export type {
     ShaderMaterial,
     ShaderMaterialOptions,
@@ -1422,6 +1424,7 @@ export {
     createTextLayer,
     setTextLayerPosition,
     createTextRenderer,
+    isTextRendererReady,
     addTextRendererLayer,
     removeTextRendererLayer,
     registerTextRenderer,

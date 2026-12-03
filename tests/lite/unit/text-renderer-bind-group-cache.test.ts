@@ -22,7 +22,7 @@ import { createGlyphStorage } from "../../../packages/babylon-lite/src/text/glyp
 import type { GlyphRun } from "../../../packages/babylon-lite/src/text/text-data";
 import { createTextData, updateTextData } from "../../../packages/babylon-lite/src/text/text-data";
 import type { TextLayer, TextRenderer } from "../../../packages/babylon-lite/src/text/text-renderer";
-import { createTextLayer, createTextRenderer } from "../../../packages/babylon-lite/src/text/text-renderer";
+import { createTextLayer, createTextRenderer, disposeTextRenderer, isTextRendererReady } from "../../../packages/babylon-lite/src/text/text-renderer";
 import type { SurfaceContext } from "../../../packages/babylon-lite/src/engine/surface";
 import { getRenderingContextKind } from "../../../packages/babylon-lite/src/engine/engine";
 
@@ -73,12 +73,14 @@ function createMockDevice() {
  *  pipeline cache (keyed by device) does not leak between tests. */
 function createMockSurface() {
     const { device, counters } = createMockDevice();
-    const engine = { _device: device };
+    const engine = { _device: device, surfaces: [] as SurfaceContext[] };
     const surface = {
         engine,
         canvas: { width: 800, height: 600 },
         format: "bgra8unorm",
+        _renderingContexts: [],
     } as unknown as SurfaceContext;
+    engine.surfaces.push(surface);
     return { surface, counters };
 }
 
@@ -147,6 +149,29 @@ function expectBindGroupsMatchGroups(rr: TextRenderer, layer: TextLayer): void {
 }
 
 describe("text renderer bind-group cache", () => {
+    it("reports readiness only after visible glyphs and their atlas bindings are prepared", () => {
+        const { surface, counters } = createMockSurface();
+        const storage = makeStorage();
+        const data = createTextData(storage, [run("f", 0)]);
+        const layer = createTextLayer(data);
+        const renderer = createTextRenderer(surface, { layers: [layer, createTextLayer(createTextData(storage, []))] });
+
+        expect(isTextRendererReady(renderer)).toBe(false);
+        expect(counters.texturesCreated).toBe(0);
+        layer.visible = false;
+        expect(isTextRendererReady(renderer)).toBe(true);
+        layer.visible = true;
+        renderer._update();
+        expect(isTextRendererReady(renderer)).toBe(true);
+
+        updateTextData(data, { update: "reset", runs: [run("g", 5)] });
+        expect(isTextRendererReady(renderer)).toBe(false);
+        renderer._update();
+        expect(isTextRendererReady(renderer)).toBe(true);
+        disposeTextRenderer(renderer);
+        expect(isTextRendererReady(renderer)).toBe(false);
+    });
+
     it("rebinds the correct atlas after a reset reorders draw groups", () => {
         const { surface } = createMockSurface();
         const storage = makeStorage();

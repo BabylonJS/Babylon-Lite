@@ -18,13 +18,18 @@ targets.
 ## Public API Surface
 
 ```typescript
-interface StencilState {
+interface StencilFaceState {
     readonly compare?: GPUCompareFunction; // default "always"
     readonly passOp?: GPUStencilOperation; // default "keep"
     readonly failOp?: GPUStencilOperation; // default "keep"
     readonly depthFailOp?: GPUStencilOperation; // default "keep"
+}
+
+interface StencilState extends StencilFaceState {
     readonly readMask?: number; // default 0xFF
     readonly writeMask?: number; // default 0xFF
+    readonly stencilFront?: StencilFaceState;
+    readonly stencilBack?: StencilFaceState;
 }
 
 // Attach to a material (post-creation optional property on all three kinds):
@@ -39,6 +44,10 @@ Mask/test without a dynamic reference: a **writer** uses `compare: "always"` + `
 (stencil 0 → 1 where it draws); a **tester** uses `compare: "equal"`, which passes only where the stencil is
 still the render pass's default reference of `0` (i.e. NOT written).
 
+`stencilFront` and `stencilBack` are the baked counterparts of lite-gl `setStencilOpSeparate`,
+and also allow per-face comparison. Omitted fields inherit the corresponding top-level fields, then
+the defaults above. Read/write masks and stencil reference are shared across both faces.
+
 ## Internal Architecture — Zero-Cost Opt-in
 
 Stencil is an **explicit opt-in** so stencil-free scenes stay **byte-identical** to a build without it
@@ -50,10 +59,11 @@ that the tree-shaker + minifier can fold away when the opt-in is absent.
   `let _stencilResolver: ((s: StencilState) => ResolvedStencil) | null = null` plus a single exported setter
   (`_installPbrStencilResolver` / `_installStandardStencilResolver` / `_installShaderStencilResolver`).
 - `stencil-state.ts` → `_resolveStencil(stencil)` returns `ResolvedStencil { _desc, _key }`:
-    - `_desc`: a partial `GPUDepthStencilState` (`stencilFront`/`stencilBack` share one ops object,
-      `stencilReadMask`/`stencilWriteMask`), default-filled here so the object literals never land in the
-      always-fetched graph.
-    - `_key`: a pipeline-cache-key suffix so two materials differing only in stencil never share a pipeline.
+    - `_desc`: a partial `GPUDepthStencilState` with resolved front/back faces and shared read/write
+      masks, default-filled here so the object literals never land in the always-fetched graph.
+    - `_key`: the resolved front compare and three ops, then the masks, with the back
+      compare and ops appended when they differ from the front. Pipeline keys distinguish
+      every effective front/back configuration regardless of how defaults are specified.
 - `enable-material-stencil.ts` → `enableMaterialStencil()` imports `_resolveStencil` + the three setters and
   installs the resolver into all three pipelines. It is the **only** module that imports the heavy resolver,
   so when an application never calls it, `stencil-state.ts` and `enable-material-stencil.ts` are not in the
@@ -64,7 +74,8 @@ that the tree-shaker + minifier can fold away when the opt-in is absent.
   into `getOrCreate{Pbr,Standard}Bindings`, which resolve via the hook, fold `_key` into the bindings cache
   key, and store `_desc`. `getOrCreate{Pbr,Standard}Pipeline` spread `bindings._stencil` into the
   depth-stencil descriptor only when `sig._depthStencilFormat.includes("stencil")`. `shader-pipeline.ts`
-  resolves via its own hook in `getOrCreateShaderPipeline` and spreads the resolved `_desc`.
+  resolves via its own hook in `getOrCreateShaderPipeline`, includes the stencil key in local and shared
+  pipeline-cache lookups, and spreads the resolved `_desc`.
 
 ## Pipeline Configuration
 

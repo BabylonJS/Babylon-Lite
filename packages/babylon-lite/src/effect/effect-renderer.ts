@@ -10,6 +10,7 @@ import type { SceneContext } from "../scene/scene-core.js";
 import type { Texture2D } from "../texture/texture-2d.js";
 import type { Task } from "../frame-graph/task.js";
 import type { NormalizedViewport } from "../camera/camera.js";
+import type { EffectScissorPixels } from "./effect-scissor.js";
 import { wgsl } from "../shader/wgsl.js";
 
 const DEFAULT_VERTEX_WGSL = wgsl`struct EffectVertexOutput{@builtin(position) position:vec4<f32>,@location(0) uv:vec2<f32>};
@@ -105,6 +106,8 @@ export interface EffectRenderTask extends Task {
      *  fullscreen pass only rasterizes this rectangle (a scissor; the target is still cleared whole when `clear` is on);
      *  an empty rectangle draws nothing. `null`/absent draws the whole target. Plain data: update it any frame. */
     scissor?: NormalizedViewport | null;
+    /** @internal Pixel scissor, installed via `setEffectScissor`. */
+    _pixelScissor?: EffectScissorPixels | null;
     /** @internal */
     readonly _config: EffectRenderTaskConfig;
     /** @internal */
@@ -149,6 +152,16 @@ export interface EffectRendererOptions {
  */
 export interface EffectRenderer extends RenderingContext {
     readonly name: string;
+    /** @internal Pixel scissor, installed via `setEffectScissor`. */
+    _pixelScissor?: EffectScissorPixels | null;
+}
+
+type ApplyPixelScissor = (pass: GPURenderPassEncoder, rect: EffectScissorPixels, width: number, height: number) => boolean;
+let _applyPixelScissor: ApplyPixelScissor | null = null;
+
+/** @internal Install the optional pixel-scissor pass hook. */
+export function _installEffectPixelScissor(apply: ApplyPixelScissor): void {
+    _applyPixelScissor = apply;
 }
 
 interface EffectRendererInternal extends EffectRenderer {
@@ -274,7 +287,11 @@ export function createEffectRenderTask(config: EffectRenderTaskConfig, engine: E
             task._bindGroup = getEffectBindGroup(effect);
             applyColorAttachmentState(task._colorAttachment, rt, undefined, task._config.clear !== false, task._config.clearColor!);
             const pass = eng._currentEncoder.beginRenderPass(task._renderPassDescriptor);
-            const scissor = task.scissor;
+            if (_applyPixelScissor && task._pixelScissor && !_applyPixelScissor(pass, task._pixelScissor, rt._width, rt._height)) {
+                pass.end();
+                return 0;
+            }
+            const scissor = _applyPixelScissor && task._pixelScissor ? null : task.scissor;
             if (scissor) {
                 const x0 = Math.max(0, Math.floor(scissor.x * rt._width));
                 const x1 = Math.min(rt._width, Math.ceil((scissor.x + scissor.width) * rt._width));
@@ -401,6 +418,10 @@ export function createEffectRenderer(surface: SurfaceContext, effect: EffectWrap
                 throw new Error(`EffectRenderer "${er.name}" recorded before registerEffectRenderer().`);
             }
             const pass = encoder.beginRenderPass(er._renderPassDescriptor);
+            if (_applyPixelScissor && er._pixelScissor && !_applyPixelScissor(pass, er._pixelScissor, rt._width, rt._height)) {
+                pass.end();
+                return 0;
+            }
             pass.setPipeline(pipeline);
             if (er._bindGroup) {
                 pass.setBindGroup(0, er._bindGroup);

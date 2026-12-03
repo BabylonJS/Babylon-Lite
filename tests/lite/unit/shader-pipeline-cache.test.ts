@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import type { RenderTargetSignature } from "../../../packages/babylon-lite/src/engine/render-target";
+import { enableMaterialStencil } from "../../../packages/babylon-lite/src/material/enable-material-stencil";
 import { enableShaderMaterialFinalColor } from "../../../packages/babylon-lite/src/material/shader/enable-shader-material-final-color";
 import { enableShaderMaterialInstanceWorld } from "../../../packages/babylon-lite/src/material/shader/enable-shader-material-instance-world";
 import { getShaderExternalTexture } from "../../../packages/babylon-lite/src/material/shader/shader-external-texture";
@@ -56,6 +57,41 @@ const signature = {
     _depthStencilFormat: "depth24plus",
     _sampleCount: 1,
 } as RenderTargetSignature;
+
+describe("per-face stencil pipelines", () => {
+    it("inherits shared fields per face and invalidates a local cache hit when the back face changes", () => {
+        enableMaterialStencil();
+        const { engine, createRenderPipeline } = makeEngine();
+        const stencilSignature = { ...signature, _depthStencilFormat: "depth24plus-stencil8" } as const;
+        const material = makeMaterial();
+        const bindings = getOrCreateShaderPipelineBindings(engine, material);
+        material.stencil = { compare: "equal", passOp: "replace", stencilBack: { depthFailOp: "invert" }, writeMask: 0x0f };
+        const first = getOrCreateShaderPipeline(engine, stencilSignature, material, bindings);
+        expect(createRenderPipeline.mock.lastCall?.[0].depthStencil).toMatchObject({
+            stencilFront: { compare: "equal", passOp: "replace", failOp: "keep", depthFailOp: "keep" },
+            stencilBack: { compare: "equal", passOp: "replace", failOp: "keep", depthFailOp: "invert" },
+            stencilReadMask: 0xff,
+            stencilWriteMask: 0x0f,
+        });
+
+        material.stencil = { compare: "equal", passOp: "replace", stencilBack: { depthFailOp: "zero" }, writeMask: 0x0f };
+        const next = getOrCreateShaderPipeline(engine, stencilSignature, material, bindings);
+        expect(next).not.toBe(first);
+        expect(createRenderPipeline.mock.lastCall?.[0].depthStencil?.stencilBack?.depthFailOp).toBe("zero");
+
+        material.stencil = { ...material.stencil, stencilFront: { compare: "never" } };
+        expect(getOrCreateShaderPipeline(engine, stencilSignature, material, bindings)).not.toBe(next);
+        expect(createRenderPipeline.mock.lastCall?.[0].depthStencil).toMatchObject({ stencilFront: { compare: "never" }, stencilBack: { compare: "equal" } });
+
+        material.stencil = { compare: "equal", passOp: "replace", writeMask: 0x0f };
+        const shared = getOrCreateShaderPipeline(engine, stencilSignature, material, bindings);
+        expect(shared).not.toBe(next);
+        const depthStencil = createRenderPipeline.mock.lastCall?.[0].depthStencil;
+        expect(depthStencil?.stencilBack).toEqual(depthStencil?.stencilFront);
+        material.stencil = { ...material.stencil, stencilFront: { depthFailOp: "keep" } };
+        expect(getOrCreateShaderPipeline(engine, stencilSignature, material, bindings)).toBe(shared);
+    });
+});
 
 describe("ShaderMaterial pipeline cache", () => {
     it("shares layouts, modules, and pipelines across equivalent material instances", () => {

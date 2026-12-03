@@ -89,6 +89,15 @@ export interface EffectRenderTask extends Task {
     readonly _rt: RenderTarget;
 }
 
+export interface EffectScissorPixels {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
+export function setEffectScissor(target: EffectRenderTask | EffectRenderer, rect: EffectScissorPixels | null): void;
+
 export function createEffectWrapper(engine: EngineContext, options: EffectWrapperOptions): EffectWrapper;
 export function isEffectWrapperReady(wrapper: EffectWrapper): boolean;
 export function whenEffectWrapperReady(wrapper: EffectWrapper): Promise<void>;
@@ -254,6 +263,20 @@ If a custom `vertexWGSL` is supplied, it must provide an `@vertex` entry point n
 4. `addTaskAtStart(scene, task)` (or `addTask`) schedules the pass before the scene's default render pass.
 5. `registerScene` / `startEngine` as normal.
 6. Optional: set `task.scissor` (any frame) to rasterize only that normalized rectangle of the target without changing the fullscreen viewport or UVs. `execute()` converts it to pixels with the same rounding as a post-process viewport (`floor` on the low edges, `ceil` on the high edges), clamps it to the target, and calls `setScissorRect` before the draw. A non-positive normalized width/height or an empty clamped rectangle ends the pass without drawing and returns `0`; a draw returns `1`. A clear still happens when `clear` is on, since the clear belongs to the attachment. `null` or absent draws the whole target. The region and current target dimensions are read on each execution, so mutations and target resizing require no re-recording.
+
+### Pixel scissor (swapchain or offscreen)
+
+`setEffectScissor(target, rect)` is the effect-local counterpart to lite-gl `setScissor`.
+The coordinates are target pixels with a **bottom-left** origin, matching lite-gl. Round
+the low edges down and high edges up, flip Y to WebGPU's **top-left** origin, and intersect
+with the current attachment bounds. Empty or non-finite rectangles skip the draw but not
+the attachment clear. This does not change the viewport or UVs. Pixels take precedence
+over an offscreen task's normalized `scissor`; passing `null` restores the task's normalized
+scissor (if set), or full-target rendering.
+
+The setter retains the rectangle and installs the optional render-pass hook. Each pass
+reads the current rectangle and attachment extent, so resizing and in-place rectangle edits
+need no re-recording. Without the setter the hook and pixel logic are stripped.
 7. `disposeEffectWrapper(wrapper)` when done.
 
 ### Uniform-only frame-graph path (`createUniformEffectRenderTask`)
