@@ -57,6 +57,7 @@ The **Examples** dropdown in the toolbar seeds ready-made scenes — from a mini
 
 Projects can span several files, just like the classic Playground's multi-file snippets. The tab bar above the editor lets you **add** (`+`), **rename** (double-click a tab), and **delete** (`×`) files, and the dot on each tab marks the **entry** file that the runner bundles from. Files import each other with relative specifiers:
 
+<!-- docs-check:skip The other file is supplied by the Playground project. -->
 ```typescript
 import { buildScene } from "./scene";
 ```
@@ -65,6 +66,7 @@ import { buildScene } from "./scene";
 
 Any bare import other than `@babylonjs/lite` is resolved from the [esm.sh](https://esm.sh) CDN at run time, so external ESM packages work with no configuration:
 
+<!-- docs-check:skip Demonstrates a dependency resolved by esm.sh, not the workspace. -->
 ```typescript
 import seedrandom from "seedrandom"; // resolved from esm.sh automatically
 ```

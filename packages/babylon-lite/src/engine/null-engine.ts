@@ -48,8 +48,8 @@ export interface NullEngineOptions {
  *
  * @example
  * ```ts
- * import { createNullEngine, stepScene } from "babylon-lite";
- * import { createSceneContext, onBeforeRender } from "babylon-lite";
+ * import { createNullEngine, stepScene } from "@babylonjs/lite";
+ * import { createSceneContext } from "@babylonjs/lite";
  *
  * const engine = createNullEngine();
  * const scene = createSceneContext(engine, { defaultRenderTask: false });

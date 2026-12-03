@@ -29,6 +29,7 @@ For example, add a canvas and a button to your page:
 
 Then run the following TypeScript in a bundler-based application after the elements exist:
 
+<!-- docs-check:skip Requires the separately installed Inspector package. -->
 ```ts
 import {
   addToScene,
@@ -132,6 +133,7 @@ In **Tools**, select a primary or auxiliary surface:
 
 Audio engines are independent of the graphics engine and are not discovered automatically. Attach an existing Babylon Lite audio engine to the token returned by `ShowInspector`:
 
+<!-- docs-check:skip Uses the app's Inspector token and audio engine. -->
 ```ts
 inspector.setAudioEngine(audioEngine);
 
@@ -159,6 +161,7 @@ Use `IEngineContext` with `EngineContextIdentity` when a service needs the Lite 
 
 The following Explorer and Statistics snippets are alternatives: each registers a different service set and shows its own `ShowInspector` call. In your app, put their imports with the other imports, define the service objects in the setup scope, and make the selected `ShowInspector(engine, ...)` call inside `main()` after `engine` has been created (for example, where the initial setup calls `ShowInspector(engine)`). Here, `engine` is that local `EngineContext`, not a module-global value.
 
+<!-- docs-check:skip Uses the separate Inspector package and the app's engine. -->
 ```ts
 import {
   EngineContextIdentity,
@@ -208,6 +211,7 @@ Use `addRenderingContextPresentationProvider` to override a matching rendering c
 
 For a custom Statistics section, consume `IStatsService` with `StatsServiceIdentity`. Section content is a React component that receives the inspected Lite engine as its `context`:
 
+<!-- docs-check:skip Requires the separate Inspector and React packages. -->
 ```ts
 import { createElement } from "react";
 import {

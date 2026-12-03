@@ -108,7 +108,7 @@ export interface ProceduralSkyEnvironmentOptions {
 
 /** Initial procedural-sky parameters plus the BRDF lookup texture URL. */
 export interface ProceduralSkyEnvironmentLoadOptions extends ProceduralSkyEnvironmentOptions {
-    /** URL of the BRDF lookup texture used by PBR environment lighting. */
+    /** Required URL of an RGBD-encoded BRDF LUT PNG, such as {@link https://liteplayground.babylonjs.com/brdf-lut.png | Lite's hosted LUT}. */
     readonly brdfUrl: string;
     /** @internal Test hook for deterministic asynchronous chunk scheduling. */
     readonly _yield?: () => Promise<void>;

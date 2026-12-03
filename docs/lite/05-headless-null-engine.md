@@ -19,6 +19,7 @@ That makes it a good fit for running a scene **on a server or in a headless proc
 
 A normal Lite app wires up a GPU device and a `requestAnimationFrame` loop:
 
+<!-- docs-check:skip Lifecycle fragment using an existing canvas. -->
 ```ts
 const engine = await createEngine(canvas); // acquires a WebGPU device
 const scene = createSceneContext(engine);
@@ -28,6 +29,7 @@ await startEngine(engine);                 // drives frames via requestAnimation
 
 The null engine replaces both of those:
 
+<!-- docs-check:skip Lifecycle fragment with an application-supplied step count. -->
 ```ts
 const engine = createNullEngine();                                  // no device, no canvas
 const scene = createSceneContext(engine, { defaultRenderTask: false }); // no render task
@@ -72,6 +74,7 @@ console.log("final y:", node.position.y);
 
 There's also a convenience driver, `runHeadlessSteps(engine, scene, steps, deltaMs?)`, equivalent to calling `stepScene` in a loop:
 
+<!-- docs-check:skip Continues with the engine and scene from the quick start. -->
 ```ts
 import { runHeadlessSteps } from "@babylonjs/lite";
 
@@ -82,36 +85,53 @@ runHeadlessSteps(engine, scene, 180); // 180 steps at the default 1000/60 ms
 
 ## Real physics — Havok, headless
 
-The null engine's primary use case is physics. Havok runs entirely on the CPU in Lite (it's stepped from `onBeforeRender`), so it works unchanged on a null engine. Here a 1 kg box falls onto a static ground and comes to rest:
+The null engine's primary use case is physics. Havok runs entirely on the CPU in Lite (it's stepped from `onBeforeRender`), so it works on a null engine. Install the Havok package alongside `@babylonjs/lite` before running this example:
+
+```bash
+npm install @babylonjs/havok
+```
+
+This Node.js example reads Havok's WASM from disk instead of fetching it. A 1 kg box falls onto a static ground and comes to rest:
 
 ```ts
 import {
     createNullEngine, stepScene, createSceneContext, createTransformNode,
-    createHavokWorld, createPhysicsAggregate, PhysicsShapeType,
+    createHavokWorld, createPhysicsBody, createPhysicsShape, PhysicsMotionType, PhysicsShapeType,
+    setPhysicsBodyMass, setPhysicsBodyShape, setPhysicsShapeMaterial,
 } from "@babylonjs/lite";
 import HavokPhysics from "@babylonjs/havok";
+import { readFile } from "node:fs/promises";
 
 const engine = createNullEngine();
 const scene = createSceneContext(engine, { defaultRenderTask: false });
 
-const hk = await HavokPhysics();
+const wasmUrl = import.meta.resolve("@babylonjs/havok/lib/esm/HavokPhysics.wasm");
+const wasm = await readFile(new URL(wasmUrl));
+const hk = await HavokPhysics({ wasmBinary: new Uint8Array(wasm).buffer });
 const world = createHavokWorld(scene, hk, { x: 0, y: -9.81, z: 0 });
 
 // Static ground (mass 0) and a dynamic box, both with explicit box extents.
 const ground = createTransformNode("ground", 0, 0, 0);
-createPhysicsAggregate(world, ground, PhysicsShapeType.BOX, { mass: 0, extents: { x: 100, y: 0.2, z: 100 } });
+const groundBody = createPhysicsBody(world, ground, PhysicsMotionType.STATIC);
+const groundShape = createPhysicsShape(world, { type: PhysicsShapeType.BOX, parameters: { extents: { x: 100, y: 0.2, z: 100 } } });
+setPhysicsBodyShape(world, groundBody, groundShape);
+setPhysicsShapeMaterial(world, groundShape, 0.2, 0.2);
 
 const box = createTransformNode("box", 0, 10, 0);
-createPhysicsAggregate(world, box, PhysicsShapeType.BOX, { mass: 1, extents: { x: 1, y: 1, z: 1 }, restitution: 0.3 });
+const boxBody = createPhysicsBody(world, box, PhysicsMotionType.DYNAMIC);
+const boxShape = createPhysicsShape(world, { type: PhysicsShapeType.BOX, parameters: { extents: { x: 1, y: 1, z: 1 } } });
+setPhysicsBodyShape(world, boxBody, boxShape);
+setPhysicsShapeMaterial(world, boxShape, 0.2, 0.3);
+setPhysicsBodyMass(world, boxBody, 1);
 
 for (let i = 0; i < 180; i++) stepScene(engine, scene, 1000 / 60); // 3 s
 
 console.log("box rests at y =", box.position.y.toFixed(3)); // ≈ 0.600
 ```
 
-This exact scenario is validated end to end (in both Node and Deno): first ground contact matches the analytic free-fall time (~1.384 s) and the box settles at `y = 0.600`.
+After three seconds of simulation, the box rests at `y = 0.600`.
 
-> **Provide collider geometry explicitly.** On a null engine there's no rendering pass to derive bounds from, so give **primitive** shapes their `extents`/`radius` directly (as above), or set `node.boundMin` / `node.boundMax`. Mesh and convex-hull colliders are not supported yet — see [Limitations](#limitations).
+> **Provide collider geometry explicitly.** Use `createPhysicsBody()` with a transform node and give `createPhysicsShape()` the primitive's `extents` or `radius`. `createPhysicsAggregate()` takes a `Mesh`, not a plain transform node. Mesh and convex-hull colliders are not supported here — see [Limitations](#limitations).
 
 ---
 
