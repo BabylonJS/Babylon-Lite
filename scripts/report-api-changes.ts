@@ -24,6 +24,8 @@ type ChangedApiHunk = {
     addedLines: string[];
     /** Same-position replacement for each removed line within its contiguous change block, when the block's counts match. */
     replacementLines: (string | undefined)[];
+    /** Multiline signatures added inside one contiguous change block, joined into single lines. */
+    joinedSignatures: string[];
 };
 
 const PACKAGE_NAME = "@babylonjs/lite";
@@ -244,6 +246,7 @@ function collectChangedApiHunks(diff: string): ChangedApiHunk[] {
     const closeBlock = (): void => {
         const matched = blockRemoved.length === blockAdded.length;
         currentHunk?.replacementLines.push(...blockRemoved.map((_, index) => (matched ? blockAdded[index] : undefined)));
+        currentHunk?.joinedSignatures.push(...joinAddedMultilineSignatures(blockAdded));
         blockRemoved = [];
         blockAdded = [];
     };
@@ -251,7 +254,7 @@ function collectChangedApiHunks(diff: string): ChangedApiHunk[] {
     for (const line of diff.split(/\r?\n/)) {
         if (line.startsWith("@@")) {
             closeBlock();
-            currentHunk = { removedLines: [], addedLines: [], replacementLines: [] };
+            currentHunk = { removedLines: [], addedLines: [], replacementLines: [], joinedSignatures: [] };
             hunks.push(currentHunk);
             continue;
         }
@@ -612,7 +615,20 @@ function isNonBreakingOptionalConfigMemberWidening(removedLine: string, addedLin
 
 const REQUIRED_MEMBER_PATTERN = /^((?:readonly )?)([A-Za-z_$][\w$]*): (.+)$/;
 const FUNCTION_PARAMETERS_HEADER = /^export (?:declare )?function ([A-Za-z_$][\w$]*)(?:<.*>)?\($/;
-const FUNCTION_DECLARATION_PATTERN = /^export (?:declare )?function ([A-Za-z_$][\w$]*)(?:<.*>)?\(/;
+/** Any exported function declaration line, including one whose type parameter list wraps after `<`. */
+const FUNCTION_DECLARATION_PATTERN = /^export (?:declare )?function ([A-Za-z_$][\w$]*)(?=[<(]|$)/;
+
+/** Count exported function declarations (overloads) by name in a full `.api.md` report. */
+function countFunctionDeclarations(report: string): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const line of report.split(/\r?\n/)) {
+        const name = FUNCTION_DECLARATION_PATTERN.exec(normalizeApiLine(line))?.[1];
+        if (name) {
+            counts.set(name, (counts.get(name) ?? 0) + 1);
+        }
+    }
+    return counts;
+}
 const OBJECT_PARAMETER_OPENER = /^[A-Za-z_$][\w$]*\??: \{$/;
 
 /**
@@ -632,14 +648,8 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
     let unproven = false;
     let functionName: string | undefined;
     const inputFunctionNames = new Set<string>();
-    const functionOverloads = new Map<string, number>();
     for (const line of report.split(/\r?\n/)) {
         const content = normalizeApiLine(line);
-        const declaration = FUNCTION_DECLARATION_PATTERN.exec(content);
-        if (declaration) {
-            const name = declaration[1]!;
-            functionOverloads.set(name, (functionOverloads.get(name) ?? 0) + 1);
-        }
         if (content === memberLine) {
             occurrences += 1;
             if (!parameters || unproven || parentheses !== 0 || angleDepth !== 0 || squareDepth !== 0 || !(depth === 0 || (depth === 1 && inputObject))) {
@@ -696,6 +706,7 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
             functionName = functionHeader[1]!;
         }
     }
+    const functionOverloads = countFunctionDeclarations(report);
     return occurrences > 0 && [...inputFunctionNames].every((name) => functionOverloads.get(name) === 1);
 }
 
@@ -1047,15 +1058,53 @@ function isNonBreakingTypedArrayGenericWidening(removedLine: string, addedLine: 
 }
 
 /**
+ * Join each multiline signature added within one change block into one line, so the single-line
+ * signature rules still apply when API Extractor wraps a longer declaration. Only flat
+ * parameter lists qualify: inline object parameters (`{`) are left alone.
+ */
+function joinAddedMultilineSignatures(addedLines: string[]): string[] {
+    const joined: string[] = [];
+    for (let start = 0; start < addedLines.length; start += 1) {
+        const header = addedLines[start]!;
+        if (!FUNCTION_PARAMETERS_HEADER.test(header)) {
+            continue;
+        }
+        const parameters: string[] = [];
+        for (let index = start + 1; index < addedLines.length; index += 1) {
+            const line = addedLines[index]!;
+            if (line.startsWith(")")) {
+                joined.push(`${header}${parameters.join(", ")}${line}`);
+                break;
+            }
+            if (line.includes("{")) {
+                break;
+            }
+            parameters.push(line.replace(/,$/, ""));
+        }
+    }
+    return joined;
+}
+
+/**
  * Classify the removed public API lines in `diff` that are genuinely breaking.
  *
  * `currentReport` is the full text of the PR's `.api.md`. It lets the interface
  * classifier resolve `extends` chains — the base types usually pre-date the PR and so
- * never appear in the diff. Omitting it only makes the gate stricter.
+ * never appear in the diff. `targetReport` is the base branch's `.api.md`; together they prove a
+ * wrapped function has a single declaration. Omitting either only makes the gate stricter.
  */
-export function breakingApiLines(diff: string, currentReport = ""): string[] {
+export function breakingApiLines(diff: string, currentReport = "", targetReport = ""): string[] {
     const hunks = collectChangedApiHunks(diff);
     const addedLines = hunks.flatMap((hunk) => hunk.addedLines);
+    // A wrapped signature is only compared as a whole when both reports prove it is the function's sole declaration:
+    // with overloads, widening one signature can change which overload a call resolves to.
+    const currentCounts = countFunctionDeclarations(currentReport);
+    const targetCounts = countFunctionDeclarations(targetReport);
+    const singleDeclaration = (line: string): string | undefined => {
+        const name = FUNCTION_DECLARATION_PATTERN.exec(line)?.[1];
+        return name && currentCounts.get(name) === 1 && targetCounts.get(name) === 1 ? name : undefined;
+    };
+    const joinedSignatures = hunks.flatMap((hunk) => hunk.joinedSignatures).filter((signature) => singleDeclaration(signature));
     const declarations = collectInterfaceDeclarations(currentReport);
     const aliases = collectSimpleUnionAliases(currentReport);
 
@@ -1070,7 +1119,7 @@ export function breakingApiLines(diff: string, currentReport = ""): string[] {
                         isNonBreakingOptionalConfigMemberWidening(removedLine, addedLine, currentReport)
                 ) &&
                 !isNonBreakingMultilineOptionalParameterExpansion(removedLine, hunk.addedLines) &&
-                !addedLines.some(
+                ![...addedLines, ...joinedSignatures.filter((signature) => singleDeclaration(signature) === singleDeclaration(removedLine))].some(
                     (addedLine) =>
                         isNonBreakingOptionalParameterExpansion(removedLine, addedLine) ||
                         isNonBreakingParameterWidening(removedLine, addedLine, declarations, aliases) ||
@@ -1197,7 +1246,7 @@ async function main(): Promise<void> {
         await normalizeApiReport(targetReport, prettierConfig);
 
         const diff = diffReports(rootDir, targetReport, currentReport);
-        const breakingLines = breakingApiLines(diff, readFileSync(currentReport, "utf-8"));
+        const breakingLines = breakingApiLines(diff, readFileSync(currentReport, "utf-8"), readFileSync(targetReport, "utf-8"));
         const comment = formatComment(diff, breakingLines);
 
         mkdirSync(dirname(commentPath), { recursive: true });

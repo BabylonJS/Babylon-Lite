@@ -182,12 +182,14 @@ export async function loadEnvironment(
 `.env`, DDS, and procedural-sky environment loaders use the checked-in
 `packages/babylon-lite/assets/brdf-lut.png` when `brdfUrl` is omitted.
 `loadBrdfImage(undefined)` dynamically imports `default-brdf.ts` only when the default is
-requested. `loadDefaultBrdfBlob(): Promise<Blob>` then imports the PNG with Vite's
-`?inline` asset query and decodes the base64 payload locally into an `image/png` Blob.
+requested. That module statically imports the PNG with Vite's `?inline` asset query, so
+the decoder and payload arrive in one lazy chunk without a second sequential request.
+`loadDefaultBrdfBlob(): Promise<Blob>` decodes the base64 payload locally into an
+`image/png` Blob.
 This emits self-contained bytes in the package, not a path applications must copy or
 a dependency on a remote CDN. The default is never passed to `fetch`, so a
 `connect-src 'self'` Content Security Policy cannot block it. The module-granular build
-keeps both the default decoder and payload behind dynamic imports; explicit-URL
+keeps the default decoder and payload behind that one dynamic import; explicit-URL
 consumers do not load that module. The intentionally single-file browser build inlines
 it. No module-level GPU allocation is required.
 

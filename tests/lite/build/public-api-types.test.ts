@@ -139,7 +139,17 @@ await loadProceduralSkyEnvironment(scene, {});
                 }
                 if (usesEnvironment) {
                     const payload = chunks.find((chunk) => chunk.code.includes(dataUrl))!;
-                    expect(chunks.some((chunk) => chunk.dynamicImports.includes(payload.fileName))).toBe(true);
+                    const eager = new Set<string>();
+                    const pending = chunks.filter((chunk) => chunk.isEntry).map((chunk) => chunk.fileName);
+                    for (let fileName = pending.pop(); fileName !== undefined; fileName = pending.pop()) {
+                        if (!eager.has(fileName)) {
+                            eager.add(fileName);
+                            pending.push(...(chunks.find((chunk) => chunk.fileName === fileName)?.imports ?? []));
+                        }
+                    }
+                    // The payload must sit in the first lazy chunk, loaded directly from eager code rather than behind a second dynamic edge.
+                    expect(chunks.some((chunk) => eager.has(chunk.fileName) && chunk.dynamicImports.includes(payload.fileName))).toBe(true);
+                    expect(payload.code).toContain("loadDefaultBrdfBlob");
                 }
             }
         } finally {

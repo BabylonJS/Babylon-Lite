@@ -786,6 +786,12 @@ describe("API report required-to-optional input classifier", () => {
         expect(breakingApiLines(apiDiff("url: string", "url?: string"), report)).toEqual(["url: string"]);
     });
 
+    it("counts overloads whose type parameter list wraps", () => {
+        const report = apiReport("// @public", "export function load(", "    url?: string", "): Asset;", "// @public", "export function load<", "    T", ">(): T;");
+
+        expect(breakingApiLines(apiDiff("url: string", "url?: string"), report)).toEqual(["url: string"]);
+    });
+
     it("flags optional-to-required or type changes as breaking", () => {
         expect(breakingApiLines(apiDiff("brdfUrl?: string;", "brdfUrl: string;"), functionReport)).toEqual(["brdfUrl?: string;"]);
         expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: number;"), functionReport)).toEqual(["brdfUrl: string;"]);
@@ -809,6 +815,14 @@ describe("API report wrapped signature classifier", () => {
 
     it("reports wrapped union widening conservatively when overload order is unknown", () => {
         expect(breakingApiLines(wrappedDiff("SkyOptions | SkyLoadOptions"))).toEqual(["export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;"]);
+    });
+
+    it("accepts wrapped union widening when both reports prove a single declaration", () => {
+        const target = apiReport("// @public", "export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;");
+        const current = apiReport("// @public", "export function loadSky(", "    scene: SceneContext,", "    options: SkyOptions | SkyLoadOptions", "): Promise<Sky>;");
+
+        expect(breakingApiLines(wrappedDiff("SkyOptions | SkyLoadOptions"), current, target)).toEqual([]);
+        expect(breakingApiLines(wrappedDiff("SkyOptions"), current, target)).toEqual(["export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;"]);
     });
 
     it("still flags a wrapped signature that replaces the parameter type", () => {
@@ -836,8 +850,9 @@ describe("API report wrapped signature classifier", () => {
             '    value: "x" | "y"',
             '): "specific";'
         );
+        const target = apiReport("// @public", removed, "// @public", "export function classify(value: string): string;");
 
-        expect(breakingApiLines(diff, report)).toEqual([removed]);
+        expect(breakingApiLines(diff, report, target)).toEqual([removed]);
     });
 });
 
