@@ -80,13 +80,24 @@ describe("keeps Lite documentation checks reliable", () => {
                     "```ts",
                     'const count: number = "wrong type";',
                     "```",
+                    "",
+                    "- Note:",
+                    "",
+                    "  ```ts",
+                    "  this list example must not be compiled",
+                    "    ```",
+                    "",
+                    "```ts",
+                    'const total: number = "wrong type";',
+                    "```",
                 ].join("\n")
             );
             const { snippets, diagnostics } = checkLiteDocs(ROOT, DTS_PATH, dir);
-            expect(snippets).toBe(2);
+            expect(snippets).toBe(3);
             expect(diagnostics.split("\n")).toEqual([
                 `${docPath}:12: use @babylonjs/lite instead of the workspace-only import "babylon-lite".`,
                 `${docPath}:25:7: TS2322: Type 'string' is not assignable to type 'number'.`,
+                `${docPath}:35:7: TS2322: Type 'string' is not assignable to type 'number'.`,
             ]);
         } finally {
             rmSync(dir, { recursive: true, force: true });

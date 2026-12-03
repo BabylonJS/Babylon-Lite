@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import MarkdownIt from "markdown-it";
 import ts from "typescript";
 import { parseFeatureComparison } from "../../../scripts/gen-feature-comparison.js";
 
@@ -9,30 +10,30 @@ export function checkLiteDocs(root: string, declarationPath: string, docsDir = r
     const declarationFile = declarationPath.replaceAll("\\", "/");
     const sources = new Map<string, { docPath: string; code: string }>();
     const importErrors: string[] = [];
+    const markdown = new MarkdownIt("commonmark");
     for (const name of readdirSync(docsDir).filter((entry) => entry.endsWith(".md"))) {
         const docPath = resolve(docsDir, name);
-        const lines = readFileSync(docPath, "utf8").split(/\r?\n/);
-        for (let i = 0; i < lines.length; i++) {
-            const opening = /^( {0,3})(`{3,}|~{3,})[ \t]*(\S*)/.exec(lines[i]!);
-            if (!opening) {
+        const text = readFileSync(docPath, "utf8");
+        const lines = text.split(/\r\n?|\n/);
+        for (const token of markdown.parse(text, {})) {
+            if (token.type !== "fence" || token.level !== 0 || !token.map) {
                 continue;
             }
-            const indent = opening[1];
-            const fence = opening[2]!;
-            const language = opening[3]!;
-            const start = i + 1;
-            const closing = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`);
-            while (++i < lines.length && !closing.test(lines[i]!)) {
-                // Skip everything inside the fence, including any nested fence of another language.
+            const [opening, end] = token.map;
+            if (!lines[opening]?.startsWith(token.markup)) {
+                continue;
             }
-            if (i === lines.length) {
+            const start = opening + 1;
+            const closing = new RegExp(`^ {0,3}${token.markup[0]}{${token.markup.length},}[ \\t]*$`);
+            if (end === start || !closing.test(lines[end - 1]!)) {
                 throw new Error(`${docPath}:${start}: unclosed code fence`);
             }
+            const language = token.info.trim().split(/\s+/, 1)[0]!;
             const preceding = lines[start - 2]?.trim() || lines[start - 3] || "";
-            if (indent || !["ts", "typescript", "tsx"].includes(language) || SKIP_MARKER.test(preceding)) {
+            if (!["ts", "typescript", "tsx"].includes(language) || SKIP_MARKER.test(preceding)) {
                 continue;
             }
-            const code = "\n".repeat(start) + lines.slice(start, i).join("\n");
+            const code = "\n".repeat(start) + token.content;
             const workspaceImports = ts.preProcessFile(code, true, true).importedFiles.filter(({ fileName }) => /^babylon-lite(?:\/|$)/.test(fileName));
             if (workspaceImports.length) {
                 for (const { fileName, pos } of workspaceImports) {
