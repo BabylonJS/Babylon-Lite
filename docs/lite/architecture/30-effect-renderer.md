@@ -23,12 +23,19 @@ This module is meant for post-processes, procedural fullscreen passes, render-to
 ```ts
 export type EffectBindingKind = "uniform" | "texture" | "sampler";
 
+export interface EffectUniformField {
+    name: string;
+    type: "f32" | "i32" | "u32" | "vec2f" | "vec3f" | "vec4f" | "mat3x3f" | "mat4x4f";
+    count?: number;
+}
+
 export interface EffectBindingLayout {
     name?: string;
     binding: number;
     kind: EffectBindingKind;
     visibility?: GPUShaderStageFlags;
     uniformByteLength?: number;
+    fields?: readonly EffectUniformField[];
     textureSampleType?: GPUTextureSampleType;
     samplerType?: GPUSamplerBindingType;
     textureBinding?: string | number;
@@ -83,7 +90,25 @@ export interface EffectRenderTask extends Task {
 }
 
 export function createEffectWrapper(engine: EngineContext, options: EffectWrapperOptions): EffectWrapper;
+export function isEffectWrapperReady(wrapper: EffectWrapper): boolean;
+export function whenEffectWrapperReady(wrapper: EffectWrapper): Promise<void>;
+export function getEffectWrapperCompilationError(wrapper: EffectWrapper): string | null;
 export function setEffectUniforms(wrapper: EffectWrapper, data: ArrayBuffer | ArrayBufferView | Record<string | number, ArrayBuffer | ArrayBufferView>): void;
+export function setEffectFloat(wrapper: EffectWrapper, name: string, x: number): void;
+export function setEffectFloat2(wrapper: EffectWrapper, name: string, x: number, y: number): void;
+export function setEffectFloat3(wrapper: EffectWrapper, name: string, x: number, y: number, z: number): void;
+export function setEffectFloat4(wrapper: EffectWrapper, name: string, x: number, y: number, z: number, w: number): void;
+export function setEffectInt(wrapper: EffectWrapper, name: string, x: number): void;
+export function setEffectVector2(wrapper: EffectWrapper, name: string, v: { x: number; y: number }): void;
+export function setEffectColor3(wrapper: EffectWrapper, name: string, c: { r: number; g: number; b: number }): void;
+export function setEffectColor4(wrapper: EffectWrapper, name: string, c: { r: number; g: number; b: number; a: number }): void;
+export function setEffectMatrix(wrapper: EffectWrapper, name: string, matrix: Mat4 | ArrayLike<number>): void;
+export function setEffectMatrix3x3(wrapper: EffectWrapper, name: string, matrix: ArrayLike<number>): void;
+export function setEffectFloatArray(wrapper: EffectWrapper, name: string, values: ArrayLike<number>): void;
+export function setEffectFloatArray2(wrapper: EffectWrapper, name: string, values: ArrayLike<number>): void;
+export function setEffectFloatArray3(wrapper: EffectWrapper, name: string, values: ArrayLike<number>): void;
+export function setEffectFloatArray4(wrapper: EffectWrapper, name: string, values: ArrayLike<number>): void;
+export function setEffectIntArray(wrapper: EffectWrapper, name: string, values: ArrayLike<number>): void;
 export function setEffectTexture(wrapper: EffectWrapper, bindingNameOrIndex: string | number, texture: Texture2D): void;
 export function createEffectRenderTask(config: EffectRenderTaskConfig, engine: EngineContext, scene: SceneContext): EffectRenderTask;
 export function disposeEffectWrapper(wrapper: EffectWrapper): void;
@@ -140,6 +165,18 @@ Uniform data is copied into wrapper-owned uniform buffers. `setEffectUniforms(wr
 
 - a single `ArrayBuffer` / typed-array payload, written to the first uniform binding;
 - a record whose keys are binding names or numeric binding indices, written to matching uniform bindings.
+
+### Named uniform writes
+
+Declare `fields` on a `"uniform"` binding in WGSL member order, with names unique across the wrapper. The declaration describes the buffer; it does not generate or parse WGSL. `uniformByteLength` remains the buffer allocation size (defaults to 16); specify it for larger blocks. This leaves allocation and raw-byte access unchanged and avoids shipping any named-UBO code without a named setter.
+
+On the first named write, `effect-uniforms.ts` computes and caches member offsets per wrapper. Round each offset up to the field alignment, then advance by its size. Scalar `f32`/`i32`/`u32` align to 4 bytes, `vec2f` to 8, and larger vectors and matrices to 16. A non-array `vec3f` occupies 12 bytes, allowing a following scalar in the remaining lane. `mat3x3f` holds three column-major 3-float columns, each padded to 16 bytes, and `mat4x4f` holds four 16-byte columns. A positive integer `count` denotes a fixed-size array (even `1`); align it to 16 and round the element size up to 16 for the stride. Round the block's size up to its largest member alignment and ensure the allocated buffer covers it. In portable WGSL, explicitly pad scalar and `vec2f` array elements with a struct whose member uses `@align(16)`, e.g. `struct ScalarElement { @align(16) value: f32 }` and `array<ScalarElement, 4>`; `array<f32, 4>` does not have the required stride.
+
+Setters throw for unknown names and incompatible declarations or payload sizes. Integer setters support both `i32` and `u32`. Array setters accept a tightly packed prefix of complete elements, leaving the remaining elements unchanged; matrix setters take exactly 16 or 9 column-major values. Each setter packs its field into reusable CPU scratch storage, then immediately issues one `queue.writeBuffer` for that range. There is no draw-time flush, bind-group rebuild, or risk of overwriting other fields from an outdated CPU copy; named and raw uploads compose in call order. For fewer uploads when updating many fields together, use `setEffectUniforms`.
+
+### Shader readiness
+
+Any readiness query requests `GPUShaderModule.getCompilationInfo()` on the existing lazy combined shader module. `isEffectWrapperReady` returns false while pending or after failure; `whenEffectWrapperReady` shares the pending promise and rejects on errors; `getEffectWrapperCompilationError` returns `null` until a failure is known, then returns its message. Error diagnostics retain line/column information and warnings alone do not fail readiness. This checks WGSL module compilation, not a particular target's pipeline, blend, or binding compatibility. Target-specific pipeline creation is unchanged and remains lazy. Call these APIs on a live wrapper; existing callers do no compilation-info work.
 
 `setEffectTexture(wrapper, bindingNameOrIndex, texture)` stores the `Texture2D` handle on the texture binding. Sampler bindings use either:
 

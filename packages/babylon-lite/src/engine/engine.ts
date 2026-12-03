@@ -477,7 +477,7 @@ export async function createEngine(canvas: RenderCanvas, options?: EngineOptions
 /** Resize every surface attached to this engine (including the engine's own primary
  *  surface). For DOM-canvas surfaces, snaps the swapchain backing store to the current
  *  `clientWidth × clientHeight × devicePixelRatio` (capped by each surface's
- *  `maxDevicePixelRatio`). For `OffscreenCanvas` surfaces this is a no-op per surface —
+ *  `maxDevicePixelRatio` before applying any hardware scaling level). For `OffscreenCanvas` surfaces this is a no-op per surface —
  *  call `setSurfaceSize` on the specific surface instead, since an `OffscreenCanvas`
  *  has no layout. */
 export function resizeEngine(engine: EngineContext): void {
@@ -503,16 +503,30 @@ export function getRenderTargetSize(surface: SurfaceContext): RenderTargetSize {
     return { width: c.width, height: c.height };
 }
 
+let beforeRenderFrame: ((engine: EngineContext, deltaMs: number) => void) | undefined;
+let adoptRenderLoop: ((engine: EngineContext) => Promise<void> | undefined) | undefined;
+
+/** @internal Install scene-independent frame callbacks and their rAF ownership handoff. */
+export function _installEngineRenderLoopHooks(frame: NonNullable<typeof beforeRenderFrame>, adopt: NonNullable<typeof adoptRenderLoop>): void {
+    beforeRenderFrame = frame;
+    adoptRenderLoop = adopt;
+}
+
 /**
  * Start the render loop. Resolves after the first frame has been rendered.
  * Scenes registered via `registerScene()` before this call are included in
- * the first frame; later registrations join on subsequent frames.
+ * the first frame; later registrations join on subsequent frames. Adopts an
+ * active loop started by `runRenderLoop` without scheduling another one.
  */
 export function startEngine(engine: EngineContext): Promise<void> {
+    const active = adoptRenderLoop?.(engine);
+    if (active) {
+        return active;
+    }
     return new Promise<void>((resolve) => {
         let firstRafFrame = true;
         let lastTime = 0;
-        engine._renderFn = (now: number) => {
+        engine._renderFn = function render(now: number): void {
             const delta = firstRafFrame ? 0 : lastTime > 0 ? now - lastTime : 16.667;
             lastTime = now;
             resizeEngine(engine);
@@ -521,11 +535,8 @@ export function startEngine(engine: EngineContext): Promise<void> {
                 firstRafFrame = false;
                 resolve();
             }
-            // `stopEngine()` may have been called from inside this frame (e.g. from an
-            // `onBeforeRender` callback), which nulls `_renderFn` and zeroes `_animFrameId`.
-            // Re-arming unconditionally would both throw on `requestAnimationFrame(null)` and
-            // resurrect the loop the caller just stopped.
-            if (engine._renderFn) {
+            // A callback can stop/restart the engine before the current frame returns.
+            if (engine._renderFn && (!adoptRenderLoop || engine._renderFn === render)) {
                 engine._animFrameId = requestAnimationFrame(engine._renderFn);
             }
         };
@@ -574,6 +585,7 @@ export function renderFrame(engine: EngineContext, delta: number, surfaces = eng
 }
 
 function _renderFrame(engine: EngineContext, delta: number, surfaces: readonly [SurfaceContext, ...SurfaceContext[]] = engine._surfaces): void {
+    beforeRenderFrame?.(engine, delta);
     // Skip the encoder allocation if no selected surface has any rendering contexts.
     let total = 0;
     for (let i = surfaces.length; i--;) {

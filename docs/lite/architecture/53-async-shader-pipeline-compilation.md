@@ -6,6 +6,8 @@
 
 This opt-in prepares ShaderMaterial render pipelines before `FrameGraph.build()` or before a caller-defined readiness boundary. It moves WebGPU pipeline compilation off the first synchronous `Renderable.bind()` without changing pixels, pipeline keys, descriptors, or the synchronous fallback. Standard, PBR, NodeMaterial, geometry-material, post-process, and effect pipelines are outside this module.
 
+For fullscreen effects, the separate [EffectWrapper readiness APIs](30-effect-renderer.md#shader-readiness) check the WGSL shader module on demand. They do not prepare a target-specific pipeline.
+
 ## Public API Surface
 
 ```ts

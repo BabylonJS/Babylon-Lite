@@ -1,0 +1,109 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { EngineContext, RenderingContext } from "../../../packages/babylon-lite/src/engine/engine";
+import { renderFrame, startEngine, stopEngine } from "../../../packages/babylon-lite/src/engine/engine";
+import { runRenderLoop, stopRenderLoop } from "../../../packages/babylon-lite/src/engine/engine-render-loop";
+
+function harness() {
+    const rafs = new Map<number, FrameRequestCallback>();
+    let id = 0;
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+        rafs.set(++id, cb);
+        return id;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (handle: number) => void rafs.delete(handle));
+
+    const createCommandEncoder = vi.fn(() => ({ finish: () => ({}) }));
+    const engine = {
+        _renderFn: null,
+        _animFrameId: 0,
+        _renderingContexts: [] as RenderingContext[],
+        canvas: { width: 64, height: 32 },
+        _context: { getCurrentTexture: () => ({ createView: () => ({}), width: 64, height: 32 }) },
+        scRT: {},
+        _device: { createCommandEncoder, queue: { submit: vi.fn() } },
+        _cbs: [],
+    } as unknown as EngineContext;
+    const surfaces = [engine];
+    Object.assign(engine, { engine, surfaces, _surfaces: surfaces });
+    function tick(time: number): void {
+        expect(rafs.size).toBe(1);
+        const [handle, cb] = rafs.entries().next().value!;
+        rafs.delete(handle);
+        cb(time);
+    }
+
+    return { engine, rafs, tick, createCommandEncoder };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("engine render-loop callbacks", () => {
+    it("runs unique callbacks in order before surface work with the same delta", () => {
+        const { engine, tick, rafs } = harness();
+        const order: string[] = [];
+        const a = (delta: number) => order.push(`a:${delta}`);
+        const b = (delta: number) => order.push(`b:${delta}`);
+        engine._renderingContexts.push({
+            _kind: "test",
+            _drawCallsPre: 0,
+            clearColor: { r: 0, g: 0, b: 0, a: 1 },
+            _update: () => void order.push(`update:${engine._currentDelta}`),
+            _record: () => 1,
+        });
+
+        runRenderLoop(engine, a);
+        runRenderLoop(engine, a);
+        runRenderLoop(engine, b);
+        tick(10);
+        stopRenderLoop(engine, a);
+        tick(26);
+        stopRenderLoop(engine);
+        expect(order).toEqual(["a:0", "b:0", "update:0", "b:16", "update:16"]);
+        expect(rafs.size).toBe(0);
+    });
+
+    it("can take explicit ownership without a second rAF and keeps it when callbacks are removed", async () => {
+        const { engine, tick, rafs, createCommandEncoder } = harness();
+        const callback = vi.fn();
+        runRenderLoop(engine, callback);
+        const firstFrame = startEngine(engine);
+        expect(rafs.size).toBe(1);
+        tick(10);
+        await firstFrame;
+        stopRenderLoop(engine, callback);
+        tick(30);
+        expect(callback).toHaveBeenCalledExactlyOnceWith(0);
+        expect(createCommandEncoder).not.toHaveBeenCalled();
+        stopEngine(engine);
+        expect(rafs.size).toBe(0);
+
+        const explicit = startEngine(engine);
+        runRenderLoop(engine, callback);
+        tick(40);
+        await explicit;
+        stopRenderLoop(engine);
+        expect(rafs.size).toBe(1);
+        stopEngine(engine);
+    });
+
+    it("uses a stable dispatch list and does not double-schedule a replacement loop", () => {
+        const { engine, tick, rafs } = harness();
+        const next = vi.fn();
+        const previous = vi.fn();
+        runRenderLoop(engine, () => {
+            stopRenderLoop(engine);
+            runRenderLoop(engine, next);
+        });
+        runRenderLoop(engine, previous);
+
+        tick(10);
+        expect(previous).toHaveBeenCalledExactlyOnceWith(0);
+        expect(next).not.toHaveBeenCalled();
+        tick(20);
+        expect(next).toHaveBeenLastCalledWith(0);
+        renderFrame(engine, 25);
+        expect(next).toHaveBeenLastCalledWith(25);
+        stopRenderLoop(engine, next);
+        expect(rafs.size).toBe(0);
+    });
+});

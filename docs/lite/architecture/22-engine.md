@@ -107,8 +107,15 @@ export function waitForGpuIdle(engine: EngineContext): Promise<void>;
 export function waitForGpuResourceRetirements(engine: EngineContext): Promise<void>;
 /** Stop the render loop. */
 export function stopEngine(engine: EngineContext): void;
+export function runRenderLoop(engine: EngineContext, cb: (deltaMs: number) => void): void;
+export function stopRenderLoop(engine: EngineContext, cb?: (deltaMs: number) => void): void;
 /** Resize render targets to match canvas layout size. No-op for an OffscreenCanvas. */
 export function resizeEngine(engine: EngineContext): void;
+export function getRenderWidth(surface: SurfaceContext): number;
+export function getRenderHeight(surface: SurfaceContext): number;
+export function getRenderingCanvas(surface: SurfaceContext): RenderCanvas;
+export function getHardwareScalingLevel(surface: SurfaceContext): number;
+export function setHardwareScalingLevel(surface: SurfaceContext, level: number): void;
 /** Set the backing-store size directly in device pixels (used for OffscreenCanvas). */
 export function setEngineSize(engine: EngineContext, widthPx: number, heightPx: number): void;
 /** Release all engine-owned GPU resources (render targets, device). */
@@ -252,14 +259,17 @@ color-facade and bilinear-sampler path merely because GPU allocation receives th
 
 ### Resize Logic
 
-`resizeEngine(engine)` is called at the **start of every frame** (inside the rAF callback), not on a resize event. It auto-sizes only a **DOM canvas** from its layout box:
+`resizeEngine(engine)` is called at the **start of every scheduled frame** and calls `resizeSurface` for every attached canvas. `getRenderWidth` and `getRenderHeight` report the current canvas backing-store dimensions in pixels, not CSS dimensions or the dimensions of an offscreen render target. `getRenderingCanvas` returns the canvas itself. The engine is also its primary surface, so all five sizing helpers accept either the engine or an auxiliary surface.
 
 ```
-if canvas is not an HTMLCanvasElement: return         // OffscreenCanvas → externally sized
-w = canvas.clientWidth * devicePixelRatio | 0
-h = canvas.clientHeight * devicePixelRatio | 0
-setEngineSize(engine, w, h)                           // applies only if changed
+if canvas is not a DOM canvas or the layout size is zero: return
+scale = min(devicePixelRatio || 1, surface.maxDevicePixelRatio) / hardwareScalingLevel
+w = clientWidth * scale | 0
+h = clientHeight * scale | 0
+setSurfaceSize(surface, w, h)
 ```
+
+The per-surface hardware scaling level defaults to `1`, preserving DPR and its existing cap. The level is an inverse multiplier applied **after** the cap; e.g. DPR 3 capped at 2 with level 2 renders at CSS-pixel size. Levels below 1 increase resolution and may exceed the cap, which limits only the baseline DPR. `setHardwareScalingLevel` requires a finite positive value and immediately re-runs `resizeSurface`; later resizes use the stored value. It has no effect on a direct `setSurfaceSize` / `setEngineSize` write, or on an `OffscreenCanvas` (where the host owns backing-store sizing). The first setter call that uses a non-default level installs the resize seam from the optional `surface-sizing.ts` module; the uninstalled seam folds away with the setter.
 
 `setEngineSize(engine, w, h)` is the shared apply path:
 
@@ -285,6 +295,10 @@ Everything else (adapter/device acquisition, `getContext("webgpu")`, the rAF ren
 ### Render Loop
 
 `startEngine(engine)` returns a `Promise<void>` that resolves after the first frame has been rendered. Any scene registered before the call participates in the first frame; later registrations join on subsequent frames.
+
+`runRenderLoop(engine, cb)` registers a scene-independent callback and schedules the usual engine loop if stopped. It returns immediately; call `await startEngine(engine)` after it to await the first frame and take explicit ownership without scheduling another loop. Callbacks run in registration order before surface rendering, including on an engine with no contexts and on a manual `renderFrame`. Scheduled frames resize first and pass the same millisecond delta used by the surfaces (zero on the first frame). Registering the same callback twice has no effect. Removing or adding callbacks during dispatch changes the next frame's list, not the current snapshot.
+
+`stopRenderLoop(engine, cb)` removes a single callback; omitting it removes all. When no callbacks remain, it stops only the scheduled loop it still owns, leaving an explicitly started loop alone. `stopEngine` always stops scheduling, without unregistering callbacks. The opt-in `engine-render-loop.ts` module installs the dispatch and ownership seams on first use; uninstalled seams fold out of bundles. Once installed, a stopped/replaced rAF callback cannot re-arm a newer loop when it returns.
 
 `waitForGpuIdle(engine)` delegates to the WebGPU queue fence and resolves after all commands submitted before the call have completed. It does not wait for deferred resource-release callbacks. It is intended for infrequent lifecycle synchronization, not steady-state frame loops.
 

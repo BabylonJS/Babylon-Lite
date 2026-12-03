@@ -41,6 +41,8 @@ export type { NullEngineOptions } from "./engine/null-engine.js";
 export { setRenderTaskGpuTimingEnabled, isRenderTaskGpuTimingSupported, getRenderTaskGpuTimings, measureRenderTaskOverdrawCost } from "./engine/gpu-task-timing.js";
 export type { RenderTaskGpuTiming, RenderTaskGpuTimings, RenderTaskGpuTimingStatus, OverdrawCostMeasure } from "./engine/gpu-task-timing.js";
 export { createSurface, disposeSurface, resizeSurface, setSurfaceSize } from "./engine/surface.js";
+export { getRenderWidth, getRenderHeight, getRenderingCanvas, getHardwareScalingLevel, setHardwareScalingLevel } from "./engine/surface-sizing.js";
+export { runRenderLoop, stopRenderLoop } from "./engine/engine-render-loop.js";
 export { enableSurfaceResizeObserver } from "./engine/enable-surface-resize-observer.js";
 export type { SurfaceContext, SurfaceOptions } from "./engine/surface.js";
 export { captureScreenshot } from "./engine/screenshot.js";
@@ -202,7 +204,33 @@ export { enableRenderTaskMeshRefresh } from "./frame-graph/render-task-mesh-refr
 
 // ─── Fullscreen Effects ─────────────────────────────────────────────
 export { createEffectWrapper, setEffectUniforms, setEffectTexture, createEffectRenderTask, disposeEffectWrapper } from "./effect/effect-renderer.js";
-export type { EffectBindingKind, EffectBindingLayout, EffectWrapperOptions, EffectWrapper, EffectRenderTaskConfig, EffectRenderTask } from "./effect/effect-renderer.js";
+export type {
+    EffectBindingKind,
+    EffectBindingLayout,
+    EffectUniformField,
+    EffectWrapperOptions,
+    EffectWrapper,
+    EffectRenderTaskConfig,
+    EffectRenderTask,
+} from "./effect/effect-renderer.js";
+export { isEffectWrapperReady, whenEffectWrapperReady, getEffectWrapperCompilationError } from "./effect/effect-readiness.js";
+export {
+    setEffectFloat,
+    setEffectFloat2,
+    setEffectFloat3,
+    setEffectFloat4,
+    setEffectInt,
+    setEffectVector2,
+    setEffectColor3,
+    setEffectColor4,
+    setEffectMatrix,
+    setEffectMatrix3x3,
+    setEffectFloatArray,
+    setEffectFloatArray2,
+    setEffectFloatArray3,
+    setEffectFloatArray4,
+    setEffectIntArray,
+} from "./effect/effect-uniforms.js";
 export { createEffectRenderer, registerEffectRenderer, unregisterEffectRenderer, disposeEffectRenderer } from "./effect/effect-renderer.js";
 export type { EffectRendererOptions, EffectRenderer } from "./effect/effect-renderer.js";
 export { createUniformEffectWrapper, setUniformEffectUniforms, createUniformEffectRenderTask, disposeUniformEffectWrapper } from "./effect/uniform-effect-renderer.js";

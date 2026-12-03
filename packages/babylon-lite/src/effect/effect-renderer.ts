@@ -18,13 +18,26 @@ const DEFAULT_VERTEX_WGSL = wgsl`struct EffectVertexOutput{@builtin(position) po
 /** Kind of GPU binding an effect exposes: a uniform buffer, a sampled texture, or a sampler. */
 export type EffectBindingKind = "uniform" | "texture" | "sampler";
 
+/** A named member of a WGSL uniform block, in shader declaration order. */
+export interface EffectUniformField {
+    /** Field name, unique across the wrapper's uniform bindings. */
+    name: string;
+    /** WGSL scalar, vector, or column-major matrix element type. */
+    type: "f32" | "i32" | "u32" | "vec2f" | "vec3f" | "vec4f" | "mat3x3f" | "mat4x4f";
+    /** Positive fixed array length. Omit for a single element. */
+    count?: number;
+}
+
 /** Describes a single bind-group entry (binding slot, kind, and type details) for an effect wrapper. */
 export interface EffectBindingLayout {
     name?: string;
     binding: number;
     kind: EffectBindingKind;
     visibility?: GPUShaderStageFlags;
+    /** Uniform buffer allocation in bytes (defaults to 16). Must cover any declared fields. */
     uniformByteLength?: number;
+    /** Optional uniform fields for the named setters. Does not generate or modify WGSL. */
+    fields?: readonly EffectUniformField[];
     textureSampleType?: GPUTextureSampleType;
     /** Texture view dimension for a `texture` binding (default `"2d"`). Set `"2d-array"`/`"cube"`/… so a
      *  fullscreen effect can sample an array/cube texture (e.g. the CSM cascade depth array). */
@@ -69,6 +82,11 @@ interface EffectWrapperInternal extends EffectWrapper {
     _pipelines: Map<string, GPURenderPipeline> | null;
     _uniforms: EffectUniformSlot[];
     _textures: EffectTextureSlot[];
+}
+
+/** @internal Access existing uniform slots and their device only from the optional named setters. */
+export function _getEffectWrapperState(wrapper: EffectWrapper): EffectWrapperInternal {
+    return wrapper as EffectWrapperInternal;
 }
 
 /** Configuration for `createEffectRenderTask`: the effect to draw, its render target, and optional clear state. */
@@ -503,6 +521,11 @@ function getShaderModule(wrapper: EffectWrapperInternal): GPUShaderModule {
         });
     }
     return wrapper._shader;
+}
+
+/** @internal Expose the same lazy shader module to the optional readiness queries. */
+export function _getEffectShaderModule(wrapper: EffectWrapper): GPUShaderModule {
+    return getShaderModule(wrapper as EffectWrapperInternal);
 }
 
 function getPipelineLayout(wrapper: EffectWrapperInternal): GPUPipelineLayout {

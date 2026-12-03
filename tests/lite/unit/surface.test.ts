@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type EngineContext, type RenderingContext, registerRenderingContext, unregisterRenderingContext } from "../../../packages/babylon-lite/src/engine/engine";
 import { enableSurfaceResizeObserver } from "../../../packages/babylon-lite/src/engine/enable-surface-resize-observer";
 import { createSurface, disposeSurface, resizeSurface, setSurfaceSize } from "../../../packages/babylon-lite/src/engine/surface";
+import { getHardwareScalingLevel, getRenderingCanvas, getRenderHeight, getRenderWidth, setHardwareScalingLevel } from "../../../packages/babylon-lite/src/engine/surface-sizing";
 import { VERSION } from "../../../packages/babylon-lite/src/engine/version";
 
 function setDevicePixelRatio(value: number): void {
@@ -117,6 +118,56 @@ function makeRenderingContext(onResize?: () => void): RenderingContext {
         _resize: onResize,
     };
 }
+
+describe("surface sizing convenience APIs", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("queries backing pixels and applies the inverse scale after the cap, independently per surface", () => {
+        vi.stubGlobal("devicePixelRatio", 3);
+        const engine = makeMockEngine();
+        const canvas = makeMockCanvas({ clientWidth: 101, clientHeight: 55 });
+        const surface = createSurface(engine, canvas, { maxDevicePixelRatio: 2 });
+        const onResize = vi.fn();
+        registerRenderingContext(surface, makeRenderingContext(onResize));
+
+        expect(getRenderingCanvas(surface)).toBe(canvas);
+        expect(getRenderingCanvas(engine)).toBe(engine.canvas);
+        expect(getRenderWidth(surface)).toBe(202);
+        expect(getRenderHeight(surface)).toBe(110);
+        expect(getHardwareScalingLevel(surface)).toBe(1);
+
+        setHardwareScalingLevel(surface, 2);
+        expect(getHardwareScalingLevel(surface)).toBe(2);
+        expect(getHardwareScalingLevel(engine)).toBe(1);
+        expect([getRenderWidth(surface), getRenderHeight(surface)]).toEqual([101, 55]);
+        expect([surface.scRT._width, surface.scRT._height]).toEqual([101, 55]);
+        expect(onResize).toHaveBeenCalledOnce();
+
+        vi.stubGlobal("devicePixelRatio", 1.5);
+        resizeSurface(surface);
+        expect([getRenderWidth(surface), getRenderHeight(surface)]).toEqual([75, 41]);
+        setHardwareScalingLevel(surface, 0.5);
+        expect([getRenderWidth(surface), getRenderHeight(surface)]).toEqual([303, 165]);
+        setHardwareScalingLevel(surface, 1);
+        expect([getRenderWidth(surface), getRenderHeight(surface)]).toEqual([151, 82]);
+    });
+
+    it("does not scale explicit offscreen dimensions and rejects invalid levels", () => {
+        const engine = makeMockEngine();
+        const offscreen = makeMockOffscreenCanvas();
+        const surface = createSurface(engine, offscreen);
+        setSurfaceSize(surface, 500, 300);
+        setHardwareScalingLevel(surface, 2);
+        resizeSurface(surface);
+        expect(getRenderingCanvas(surface)).toBe(offscreen);
+        expect([getRenderWidth(surface), getRenderHeight(surface)]).toEqual([500, 300]);
+
+        for (const invalid of [0, -1, NaN, Infinity]) {
+            expect(() => setHardwareScalingLevel(surface, invalid)).toThrow(RangeError);
+        }
+        expect(getHardwareScalingLevel(surface)).toBe(2);
+    });
+});
 
 describe("createSurface / disposeSurface", () => {
     it("uses ResizeObserver dimensions and disconnects it on disposal", () => {

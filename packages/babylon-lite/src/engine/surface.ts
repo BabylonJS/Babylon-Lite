@@ -64,12 +64,14 @@ export interface SurfaceContext {
      */
     readonly scRT: RenderTarget;
 
-    /** Clamps the effective device pixel ratio used for this surface's swapchain backing
-     *  store. The backing store is sized at `min(devicePixelRatio, maxDevicePixelRatio) * cssPixels`.
+    /** Clamps the baseline device pixel ratio used for this surface's swapchain backing
+     *  store, before applying any hardware scaling level.
      *  `maxDevicePixelRatio = 1` renders at native CSS-pixel resolution (no DPR upscaling);
      *  the default `Infinity` is unclamped (full devicePixelRatio). Mutable at runtime — set
      *  before the next `resizeSurface` to take effect (mirrors Babylon `setHardwareScalingRatio`). */
     maxDevicePixelRatio: number;
+    /** @internal Inverse multiplier for layout-driven sizing, set only by the optional sizing API. */
+    _hardwareScalingLevel?: number;
 
     /** @internal */
     _context: GPUCanvasContext;
@@ -266,10 +268,20 @@ export function resizeSurface(surface: SurfaceContext): void {
     if (!(clientWidth > 0 && clientHeight > 0)) {
         return;
     }
-    const scale = Math.min(globalThis.devicePixelRatio || 1, surface.maxDevicePixelRatio);
+    let scale = Math.min(globalThis.devicePixelRatio || 1, surface.maxDevicePixelRatio);
+    if (applyHardwareScaling) {
+        scale = applyHardwareScaling(surface, scale);
+    }
     const w = (clientWidth * scale) | 0;
     const h = (clientHeight * scale) | 0;
     setSurfaceSize(surface, w, h);
+}
+
+let applyHardwareScaling: ((surface: SurfaceContext, baseline: number) => number) | undefined;
+
+/** @internal Install the optional sizing seam; tree-shaken when no setter is used. */
+export function _installHardwareScaling(apply: typeof applyHardwareScaling): void {
+    applyHardwareScaling = apply;
 }
 
 /** Set this surface's swapchain backing-store size directly, in device pixels. Use this
