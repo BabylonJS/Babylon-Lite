@@ -248,6 +248,11 @@ shader/pipeline caches naturally select new-device entries.
 URL, solid, bitmap, dynamic, raw-pixel, and empty render-target textures carry
 pure recovery data only when Scene or Sprite recovery capture is enabled.
 Raw-pixel updates and runtime atlas appends update the retained CPU copy.
+A raw-pixel texture created without data (`createTexture2DFromPixels(engine, null, ...)`,
+which an empty `createSpriteAtlasFromFrames` atlas uses) is neither uploaded nor
+copied: WebGPU zero-initializes it, so its `pixels` source retains `data: null`
+until the first regional write allocates the zeroed mirror, and a rebuild of a
+still-null source only recreates the zero-initialized texture.
 After a successful `updateTextureRegion` queue write, the same optional `w`
 capture seam receives the source `ArrayBufferView`, destination x/y/extent,
 view-relative byte offset, and row stride. Only the enabled capture module
