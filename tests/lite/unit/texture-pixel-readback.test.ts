@@ -3,6 +3,8 @@ import { getTextureReadbackInfo, readTexturePixelsRGBA8 } from "../../../package
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine.js";
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
 import type { CubeTexture } from "../../../packages/babylon-lite/src/texture/cube-texture.js";
+import { createRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target.js";
+import { readRenderTargetPixels } from "../../../packages/babylon-lite/src/texture/render-target-readback.js";
 
 function fixture(overrides: Partial<GPUTexture> = {}) {
     const source = {
@@ -27,7 +29,7 @@ function fixture(overrides: Partial<GPUTexture> = {}) {
             const bytes = new Uint8Array(768);
             for (let row = 0; row < 3; row++) {
                 bytes.set(
-                    Uint8Array.from({ length: 8 }, (_, i) => row * 8 + i + 1),
+                    Uint8Array.from({ length: Math.max(8, output.width * 4) }, (_, i) => row * 8 + i + 1),
                     row * 256
                 );
             }
@@ -59,6 +61,18 @@ function fixture(overrides: Partial<GPUTexture> = {}) {
 }
 
 describe("texture pixel readback", () => {
+    it("reads a top-left rectangle from the render target's selected mip and layer", async () => {
+        const f = fixture({ width: 8, height: 6, depthOrArrayLayers: 4, format: "rgba16float" });
+        const rt = createRenderTarget({ size: { width: 4, height: 3 }, samples: 1, format: "rgba16float" });
+        rt._colorTexture = f.texture.texture;
+        rt._colorSubresource = { mipLevel: 1, layer: 2 };
+
+        await expect(readRenderTargetPixels(rt, f.engine, { x: 2, y: 1, width: 1 })).resolves.toEqual(Uint8Array.of(17, 18, 19, 20, 25, 26, 27, 28));
+        expect(f.source.createView).toHaveBeenCalledWith({ dimension: "2d", baseMipLevel: 1, mipLevelCount: 1, baseArrayLayer: 2, arrayLayerCount: 1 });
+        await expect(readRenderTargetPixels(rt, f.engine, { x: 3, width: 2 })).rejects.toThrow("width");
+        expect(f.device.createTexture).toHaveBeenCalledTimes(1);
+    });
+
     it("reports native allocation metadata, including opaque cubes and single-layer arrays", () => {
         const f = fixture();
         expect(getTextureReadbackInfo(f.texture)).toEqual({ kind: "2d", width: 2, height: 3, depthOrArrayLayers: 1, mipLevelCount: 2 });

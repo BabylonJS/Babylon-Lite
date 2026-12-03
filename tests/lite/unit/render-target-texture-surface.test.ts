@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import { disposeGpuResourceRetirements } from "../../../packages/babylon-lite/src/engine/gpu-resource-retirement";
 import { buildRenderTarget, createRenderTarget, disposeRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target";
+import { createResizableRenderTargetTexture, resizeRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target-resize";
 import { acquireTexture, releaseTexture, _textureOwners } from "../../../packages/babylon-lite/src/resource/gpu-pool";
 import { disposeRenderTargetTexture } from "../../../packages/babylon-lite/src/texture/rtt";
 import { createSurfaceRenderTargetTexture, onRenderTargetTextureResize } from "../../../packages/babylon-lite/src/texture/rtt-surface";
@@ -38,6 +39,62 @@ function makeEngine(): EngineContext {
 }
 
 describe("createSurfaceRenderTargetTexture", () => {
+    it("keeps fixed sampled target facades and existing clones current, with a binding refresh before retirement", () => {
+        const engine = makeEngine();
+        const result = createResizableRenderTargetTexture(
+            engine,
+            { format: "rgba8unorm", dFormat: "depth32float", samples: 1, size: { width: 8, height: 4 } },
+            withSampledDepthTexture
+        );
+        const { rt, texture, depthTexture } = result;
+        const clone = cloneTexture2D(texture, { uScale: 2 });
+        acquireTexture(clone);
+        const oldColor = texture.texture;
+        const oldDepth = depthTexture!.texture;
+        const rebound = vi.fn(() => {
+            expect(oldColor.destroy).not.toHaveBeenCalled();
+            expect(oldDepth.destroy).not.toHaveBeenCalled();
+            expect(clone.view).toBe(texture.view);
+            expect(depthTexture!.width).toBe(16);
+        });
+        onRenderTargetTextureResize(result, rebound);
+
+        resizeRenderTarget(rt, 16, 2);
+        resizeRenderTarget(rt, 16, 2);
+        expect(rebound).toHaveBeenCalledOnce();
+        expect(clone.texture).toBe(rt._colorTexture);
+        expect(texture.texture).not.toBe(oldColor);
+        expect(depthTexture!.texture).not.toBe(oldDepth);
+        expect([texture.width, texture.height]).toEqual([16, 2]);
+        disposeGpuResourceRetirements(engine);
+        expect(oldColor.destroy).toHaveBeenCalledOnce();
+        expect(oldDepth.destroy).toHaveBeenCalledOnce();
+        releaseTexture(clone);
+        disposeRenderTargetTexture(result);
+    });
+
+    it("resizes an unbuilt descriptor without changing another target that shares the descriptor", () => {
+        const engine = makeEngine();
+        const descriptor = { format: "rgba8unorm", samples: 1, size: { width: 8, height: 4 } } as const;
+        const first = createRenderTarget(descriptor);
+        const sibling = createRenderTarget(descriptor);
+        expect(() => resizeRenderTarget(first, 9.5, 6)).toThrow("integers");
+        resizeRenderTarget(first, 12, 6);
+        expect(engine._device.createTexture).not.toHaveBeenCalled();
+        buildRenderTarget(first, engine);
+        buildRenderTarget(sibling, engine);
+        expect([first._width, first._height, sibling._width, sibling._height]).toEqual([12, 6, 8, 4]);
+        const old = first._colorTexture;
+        expect(() => resizeRenderTarget(first, 4, 3)).toThrow("owning engine");
+        resizeRenderTarget(first, 4, 3, engine);
+        expect([first._width, first._height, sibling._width, sibling._height]).toEqual([4, 3, 8, 4]);
+        expect(first._colorTexture).not.toBe(old);
+        disposeGpuResourceRetirements(engine);
+        expect(old!.destroy).toHaveBeenCalledOnce();
+        disposeRenderTarget(first);
+        disposeRenderTarget(sibling);
+    });
+
     it("tracks scaled live surface dimensions with floor rounding and a one-pixel minimum", () => {
         const engine = makeEngine();
         const result = createSurfaceRenderTargetTexture(engine, {

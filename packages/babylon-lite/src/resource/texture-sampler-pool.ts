@@ -49,6 +49,11 @@ export function clearSamplerCache(engine: EngineContext): void {
     samplerCaches?.delete(engine._device);
 }
 
+/** @internal Read the existing cache without recording sampler ownership on creation. */
+export function _getPooledSamplerEntries(engine: EngineContext): ReadonlyMap<string, GPUSampler> | undefined {
+    return samplerCaches?.get(engine._device);
+}
+
 /** @internal Recover ordinary sampler settings from this pool's canonical descriptor key without retaining another cache. */
 export function getTextureSamplerDescriptor(engine: EngineContext, sampler: GPUSampler): TextureSamplerDescriptor | undefined {
     const cache = samplerCaches?.get(engine._device);

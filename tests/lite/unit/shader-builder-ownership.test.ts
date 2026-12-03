@@ -8,7 +8,9 @@ import { initMeshTransform, type Mesh } from "../../../packages/babylon-lite/src
 import type { MeshRebuildResources } from "../../../packages/babylon-lite/src/render/renderable";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import { wgsl } from "../../../packages/babylon-lite/src/shader/wgsl";
+import { getNearestSampler } from "../../../packages/babylon-lite/src/resource/samplers";
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d";
+import { updateTextureSampling } from "../../../packages/babylon-lite/src/texture/texture-sampling";
 
 function createFixture(failBindGroup = false): {
     engine: EngineContext;
@@ -33,6 +35,7 @@ function createFixture(failBindGroup = false): {
         }),
         createShaderModule: vi.fn((descriptor: GPUShaderModuleDescriptor) => descriptor as unknown as GPUShaderModule),
         createRenderPipeline: vi.fn((descriptor: GPURenderPipelineDescriptor) => descriptor as unknown as GPURenderPipeline),
+        createSampler: vi.fn((descriptor: GPUSamplerDescriptor) => ({ ...descriptor }) as unknown as GPUSampler),
         queue: { writeBuffer: vi.fn() },
     } as unknown as GPUDevice;
     const engine = { _device: device, canvas: { width: 1, height: 1 } } as unknown as EngineContext;
@@ -172,7 +175,7 @@ describe("ShaderMaterial auxiliary ownership", () => {
         expect(newTexture.texture.destroy).not.toHaveBeenCalled();
     });
 
-    it("rebuilds a binding when the same texture facade exposes a replacement view", () => {
+    it.each(["view", "sampler"] as const)("rebuilds a binding when rebinding a texture facade with a new %s", (resource) => {
         const { engine, scene, mesh, resources } = createFixture();
         const material = createShaderMaterial({
             vertexSource: wgsl`@vertex fn mainVertex(input: VertexInput) -> @builtin(position) vec4f { return vec4f(input.position, 1); }`,
@@ -182,6 +185,9 @@ describe("ShaderMaterial auxiliary ownership", () => {
         });
         mesh.material = material;
         const facade = texture();
+        if (resource === "sampler") {
+            facade.sampler = getNearestSampler(engine);
+        }
         setShaderTexture(material, "color", facade);
         const renderable = buildShaderMaterialRenderables(scene, []).rebuildSingle(scene, mesh, material, resources);
         const binding = renderable.bind(engine, { _colorFormat: "rgba8unorm", _sampleCount: 1 } as never);
@@ -192,15 +198,20 @@ describe("ShaderMaterial auxiliary ownership", () => {
         setShaderTexture(material, "color", facade);
         expect(material._resourceVersion).toBe(version);
 
-        const replacementView = {} as GPUTextureView;
-        facade.view = replacementView;
+        if (resource === "view") {
+            facade.view = {} as GPUTextureView;
+        } else {
+            updateTextureSampling(facade, { addressModeU: "repeat" }, engine);
+            binding.update!({ targetWidth: 1, targetHeight: 1 });
+            expect(createBindGroup).toHaveBeenCalledTimes(initialCalls);
+        }
         setShaderTexture(material, "color", facade);
         expect(material._resourceVersion).toBe(version + 1);
         binding.update!({ targetWidth: 1, targetHeight: 1 });
 
         expect(createBindGroup).toHaveBeenCalledTimes(initialCalls + 1);
         const descriptor = createBindGroup.mock.calls.at(-1)![0];
-        expect(Array.from(descriptor.entries).some((entry) => entry.resource === replacementView)).toBe(true);
+        expect(Array.from(descriptor.entries).some((entry) => entry.resource === facade[resource])).toBe(true);
         resources._lifetimeDisposers[0]!();
     });
 });

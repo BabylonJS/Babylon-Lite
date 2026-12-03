@@ -17,6 +17,7 @@ import type { Texture2D, Texture2DOptions } from "../../../packages/babylon-lite
 import { cloneTexture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
 import { rebuildTexture2D } from "../../../packages/babylon-lite/src/texture/texture-recovery.js";
 import { createTexture2DFromPixels } from "../../../packages/babylon-lite/src/texture/pixels-texture.js";
+import { createTypedTexture2DFromPixels, updateTypedTexture2DFromPixels } from "../../../packages/babylon-lite/src/texture/typed-pixels-texture.js";
 import { updateTextureRegion } from "../../../packages/babylon-lite/src/texture/texture-region.js";
 import { createStorageBuffer, type StorageBuffer } from "../../../packages/babylon-lite/src/resource/storage-buffer.js";
 import { buildGroundRenderable } from "../../../packages/babylon-lite/src/material/pbr/background-ground.js";
@@ -649,6 +650,29 @@ describe("device-lost recovery unreferenced texture rebuild", () => {
         expect(Array.from(upload![1] as Uint8Array)).toEqual([1, 1, 1, 1, 9, 9, 9, 9]);
         vi.unstubAllGlobals();
         recovery.disable();
+    });
+
+    it("replays half-float edits with the original format and texel stride", async () => {
+        const engine = trackingEngine();
+        const recovery = enableDeviceLostSpriteRecovery(engine);
+        const texture = createTypedTexture2DFromPixels(engine, new Uint16Array(6).fill(0x3c00), 3, 2, { format: "r16float" });
+        const patch = Uint16Array.of(0x4000, 0x4200);
+        const replacement = device();
+        vi.stubGlobal("navigator", { gpu: { requestAdapter: vi.fn(async () => ({ features: new Set<GPUFeatureName>(), requestDevice: vi.fn(async () => replacement) })) } });
+        try {
+            updateTypedTexture2DFromPixels(texture, patch, { x: 1, y: 1 });
+            patch.fill(0);
+            await runDeviceLostRecovery(engine, engine._deviceLostRecovery!, []);
+            expect(texture.texture.format).toBe("r16float");
+            const [, bytes, layout] = vi.mocked(replacement.queue.writeTexture).mock.calls[0]!;
+            const expected = Uint16Array.of(0x3c00, 0x3c00, 0x3c00, 0x3c00, 0x4000, 0x4200);
+            expect(bytes).toEqual(new Uint8Array(expected.buffer));
+            expect(layout).toEqual({ bytesPerRow: 6, rowsPerImage: 2 });
+        } finally {
+            vi.unstubAllGlobals();
+            recovery.disable();
+            releaseTexture(texture);
+        }
     });
 
     it.each(["byte", "word", "data-view"] as const)("recovers strided regional pixel updates from a %s view", async (kind) => {

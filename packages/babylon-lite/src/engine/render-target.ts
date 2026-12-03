@@ -73,7 +73,7 @@ type DirectRenderTargetDescriptor = Omit<RenderTargetDescriptor, "size"> & {
 /** Allocated GPU state for a render target. */
 export interface RenderTarget {
     /** @internal */
-    readonly _descriptor: RenderTargetDescriptor;
+    _descriptor: RenderTargetDescriptor;
     /** @internal Resolve the descriptor's current allocation dimensions. */
     _resolveSize?(descriptor: Pick<RenderTargetDescriptor, "size">): ResolvedRenderTargetSize;
     /** @internal */

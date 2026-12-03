@@ -544,3 +544,6 @@ function effectiveTargetFormat(target: RenderTarget): GPUTextureFormat {
     }
     return fmt;
 }
+
+/** @internal Pipeline primitives reused by whole-surface presentation. */
+export { resetCache as _resetCopyPipelineCache, getOrCreateCopyPipeline as _getOrCreateCopyPipeline };

@@ -129,6 +129,8 @@ export { createMeshBlendRadiusDefinition, createMeshBlendingPostProcessTask, Mes
 export type { MeshBlendingPostProcessTask, MeshBlendingPostProcessTaskConfig } from "./post-process/mesh-blending.js";
 export { createCopyToTextureTask } from "./frame-graph/copy-to-texture-task.js";
 export type { CopyToTextureTask, CopyToTextureTaskConfig } from "./frame-graph/copy-to-texture-task.js";
+export { presentRenderTarget } from "./frame-graph/present-render-target.js";
+export type { PresentRenderTargetTask } from "./frame-graph/present-render-target.js";
 export { createClearTextureTask } from "./frame-graph/clear-texture-task.js";
 export type { ClearTextureTask, ClearTextureTaskConfig } from "./frame-graph/clear-texture-task.js";
 export { createGenerateMipMapsTask } from "./frame-graph/generate-mipmaps-task.js";
@@ -145,6 +147,9 @@ export { GeometryTextureType } from "./frame-graph/geometry-types.js";
 export type { ShadowTask } from "./frame-graph/shadow-task.js";
 export type { RenderTarget, RenderTargetDescriptor, RenderTargetSurfaceSize } from "./engine/render-target.js";
 export { createRenderTarget, disposeRenderTarget } from "./engine/render-target.js";
+export { createResizableRenderTargetTexture, resizeRenderTarget } from "./engine/render-target-resize.js";
+export { readRenderTargetPixels } from "./texture/render-target-readback.js";
+export type { RenderTargetReadbackOptions } from "./texture/render-target-readback.js";
 export { createMipMappedRenderTarget } from "./engine/render-target-mipmaps.js";
 export { createRenderTargetTexture, disposeRenderTargetTexture } from "./texture/rtt.js";
 export { createSurfaceRenderTargetTexture, onRenderTargetTextureResize } from "./texture/rtt-surface.js";
@@ -527,9 +532,14 @@ export type { RenderDrawTask, RenderDrawTaskConfig } from "./render-shader/rende
 // ─── Textures ────────────────────────────────────────────────────────
 export { createSolidTexture2D } from "./texture/solid-texture.js";
 export { createTexture2DFromPixels, updateTexture2DFromPixels, createRenderTexture2D } from "./texture/pixels-texture.js";
+export { isTextureReady } from "./texture/texture-readiness.js";
+export { updateTextureSampling } from "./texture/texture-sampling.js";
+export type { TextureSamplingOptions } from "./texture/texture-sampling.js";
 export { createTexture3DFromPixels } from "./texture/pixels-texture.js";
 export type { Texture3D, PixelsTexture3DOptions } from "./texture/pixels-texture.js";
 export type { PixelsTexture2DOptions, RenderTexture2DOptions } from "./texture/pixels-texture.js";
+export { createTypedTexture2DFromPixels, updateTypedTexture2DFromPixels } from "./texture/typed-pixels-texture.js";
+export type { PixelsTexture2DData, PixelsTexture2DFormat, PixelsTexture2DUpdateOptions, TypedPixelsTexture2DOptions } from "./texture/typed-pixels-texture.js";
 // Any-format texture data paths: render into one layer/mip of an existing texture, and upload a box of
 // texels in the texture's own format without allocating per call.
 export { createTextureRenderTarget } from "./texture/texture-render-target.js";

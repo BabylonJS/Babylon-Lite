@@ -72,7 +72,8 @@ export type Texture2DRecoverySource =
           data: Uint8Array;
           width: number;
           height: number;
-          options: PixelsTexture2DOptions;
+          options: PixelsTexture2DOptions & { format?: GPUTextureFormat };
+          bytesPerTexel?: number;
       }
     | {
           kind: "render";

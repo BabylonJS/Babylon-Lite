@@ -182,13 +182,13 @@ async function rebuildFromSource(engine: EngineContext, tex: Texture2D, source: 
         const options = source.options;
         const texture = engine._device.createTexture({
             size: { width: source.width, height: source.height },
-            format: options.srgb ? "rgba8unorm-srgb" : "rgba8unorm",
+            format: options.srgb ? "rgba8unorm-srgb" : (options.format ?? "rgba8unorm"),
             usage: TU.TEXTURE_BINDING | TU.COPY_DST,
         });
         engine._device.queue.writeTexture(
             { texture },
             source.data as Uint8Array<ArrayBuffer>,
-            { bytesPerRow: source.width * 4, rowsPerImage: source.height },
+            { bytesPerRow: source.width * (source.bytesPerTexel ?? 4), rowsPerImage: source.height },
             { width: source.width, height: source.height }
         );
         tex.texture = texture;

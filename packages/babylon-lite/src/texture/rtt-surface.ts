@@ -32,11 +32,7 @@ export function createSurfaceRenderTargetTexture(
     }
     const result = _createRenderTargetTexture(engine, descriptor, sampleDepth);
     try {
-        _shareTextureBacking(result.texture);
-        if (result.depthTexture && result.depthTexture !== result.texture) {
-            _shareTextureBacking(result.depthTexture);
-        }
-        installSurfaceResizeSync(engine, result);
+        _installRenderTargetResizeSync(engine, result);
         return result;
     } catch (error) {
         runGpuResourceCallbacks([() => disposeRenderTargetTexture(result)]);
@@ -44,8 +40,13 @@ export function createSurfaceRenderTargetTexture(
     }
 }
 
-function installSurfaceResizeSync(engine: EngineContext, result: RenderTargetTextureResult): void {
+/** @internal Install shared attachment generation replacement for sampled render targets. */
+export function _installRenderTargetResizeSync(engine: EngineContext, result: RenderTargetTextureResult): void {
     const { rt, texture, depthTexture } = result;
+    _shareTextureBacking(texture);
+    if (depthTexture && depthTexture !== texture) {
+        _shareTextureBacking(depthTexture);
+    }
     const depthFacade = depthTexture;
     const callbacks = (result._resizeCallbacks ??= new Set());
     let notificationPending = false;
@@ -175,7 +176,8 @@ function installSurfaceResizeSync(engine: EngineContext, result: RenderTargetTex
     };
 }
 
-/** Invoke `callback` after a surface-sized render-target texture replaces its GPU attachments.
+/** Invoke `callback` after a sampled render target replaces its GPU attachments, including
+ *  an explicit Lite `resizeRenderTarget` (the counterpart of lite-gl `resizeRenderTarget`).
  *  Every registered consumer is attempted even if another throws. Failed callbacks retry on
  *  the next target build, including unchanged-size builds; successful callbacks are not repeated.
  *  Old attachments remain alive until delivery completes, then retire behind a GPU fence.

@@ -16,11 +16,7 @@ export interface TextureRenderTargetOptions {
     readonly mipLevel?: number;
 }
 
-export function createTextureRenderTarget(
-    engine: EngineContext,
-    texture: Texture2D,
-    options?: TextureRenderTargetOptions
-): RenderTarget;
+export function createTextureRenderTarget(engine: EngineContext, texture: Texture2D, options?: TextureRenderTargetOptions): RenderTarget;
 
 export function disposeRenderTarget(target: RenderTarget | null | undefined): void;
 ```
@@ -28,6 +24,49 @@ export function disposeRenderTarget(target: RenderTarget | null | undefined): vo
 Both subresource indices default to zero. The function accepts `Texture2DArray` through its
 `Texture2D` base interface. Dispose the returned target with `disposeRenderTarget(target)`;
 the supplied texture remains caller-owned. Both operations are available from the public package root.
+
+### Portable render target operations
+
+```typescript
+function createResizableRenderTargetTexture(engine: EngineContext, descriptor: RenderTargetDescriptor, sampleDepth?: RenderTargetDepthSampler): RenderTargetTextureResult;
+function resizeRenderTarget(rt: RenderTarget, width: number, height: number, engine?: EngineContext): void;
+interface RenderTargetReadbackOptions {
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+}
+function readRenderTargetPixels(rt: RenderTarget, engine: EngineContext, options?: RenderTargetReadbackOptions): Promise<Uint8Array<ArrayBuffer>>;
+function presentRenderTarget(surface: SurfaceContext, rt: RenderTarget): PresentRenderTargetTask;
+```
+
+`resizeRenderTarget` is the Lite counterpart of lite-gl `resizeRenderTarget`. It changes explicit
+device-pixel dimensions, not surface-relative descriptors or borrowed texture subresources.
+Unbuilt owned targets allocate at the new size on their first build. Pass the owning engine to
+resize an already-built ordinary target. Built targets allocate a
+replacement color/depth pair through the normal build path, preserve the target identity, and
+discard previous contents. Create sampled targets that need explicit resizing with
+`createResizableRenderTargetTexture`: it installs attachment-generation backing before exposing
+the color and optional depth facades (and clones), and remembers the owning engine. The original
+fixed-size factory remains unchanged and carries no resize machinery. Use `onRenderTargetTextureResize` to
+refresh bindings for sampled targets, or rebuild the consuming frame graph and materials after
+resize and before the next draw (await asynchronous material rebuilds). Native views already captured by custom tasks are immutable.
+Change sizes between frames; a new frame graph build re-records the passes that cache attachments.
+
+`readRenderTargetPixels` is the async counterpart of lite-gl `readRenderTargetPixels`. It reads
+only already-submitted work from the built, single-sample color attachment (including a selected
+array layer or mip). Defaults are top-left origin and the remaining width/height from that origin.
+Unlike WebGL's typed source-format and bottom-up readback, Lite returns tightly packed top-down
+RGBA8; floats clamp to `[0,1]`, with no tone mapping. Uses the existing texture readback conversion
+pass and copies the requested rows out of the selected subresource. Resolve MSAA first.
+
+`presentRenderTarget(surface, rt)` is the frame-graph version of lite-gl `presentRenderTarget`.
+Add the returned task after the producers in a scene or standalone graph for that same surface.
+It borrows the source, uses the existing copy-to-texture blit pipeline and reads the
+current swapchain view at execution. It does not submit work, reconfigure the surface, or
+preserve prior canvas contents. Use a float-sampleable color source; supported MSAA inputs
+use the existing shader resolve, while single-sample inputs use the existing linear blit.
+The presentation task automatically rebinds when the source view changes.
 
 ## Internal Architecture
 

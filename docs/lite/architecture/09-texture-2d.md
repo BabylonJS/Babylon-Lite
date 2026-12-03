@@ -104,6 +104,84 @@ export async function uploadKtx2Texture2D(engine: EngineContextInternal, buffer:
 export async function decodeKtx2ImageBitmapFromBuffer(buffer: ArrayBuffer): Promise<ImageBitmap>;
 ```
 
+### Portable texture operations
+
+```typescript
+type PixelsTexture2DFormat = "r8unorm" | "rg8unorm" | "rgba8unorm" | "rgba8unorm-srgb" | "r16float" | "rg16float" | "rgba16float" | "r32float" | "rg32float" | "rgba32float";
+type PixelsTexture2DData = Uint8Array | Uint16Array | Float32Array;
+interface TypedPixelsTexture2DOptions extends PixelsTexture2DOptions {
+    format?: PixelsTexture2DFormat;
+}
+interface PixelsTexture2DUpdateOptions {
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+    format?: PixelsTexture2DFormat;
+}
+interface TextureSamplingOptions {
+    minFilter?: GPUFilterMode;
+    magFilter?: GPUFilterMode;
+    mipmapFilter?: GPUMipmapFilterMode;
+    addressModeU?: GPUAddressMode;
+    addressModeV?: GPUAddressMode;
+    addressModeW?: GPUAddressMode;
+    maxAnisotropy?: number;
+}
+function createTypedTexture2DFromPixels(engine: EngineContext, data: PixelsTexture2DData, width: number, height: number, options?: TypedPixelsTexture2DOptions): Texture2D;
+function updateTypedTexture2DFromPixels(texture: Texture2D, data: PixelsTexture2DData, options?: PixelsTexture2DUpdateOptions): void;
+function isTextureReady(texture: Texture2D | CubeTexture): boolean;
+function updateTextureSampling(texture: Texture2D, options: TextureSamplingOptions, engine: EngineContext): void;
+```
+
+`createTypedTexture2DFromPixels` corresponds to lite-gl `createRawTexture` / `createFloatTexture`.
+Pass `format` in `TypedPixelsTexture2DOptions`; `srgb` still selects the sRGB variant of RGBA8 and is
+incompatible with other channel layouts. Use bytes for unorm, binary16 bit patterns in a
+`Uint16Array` for half floats, and `Float32Array` for float32. Rows are packed in storage order,
+with 1, 2, or 4 channels multiplied by the element byte size. `queue.writeTexture` does not
+require padding to 256 bytes. The allocation has one mip; uploads do not generate or flip mips.
+The region updater corresponds to lite-gl `updateRawTexture`; format is inferred from the
+allocation unless explicitly checked by the caller, and cannot change. The typed updater takes the
+original typed-upload facade. `createTexture2DFromPixels` and its positional
+`updateTexture2DFromPixels(engine, texture, data, x?, y?, width?, height?)` remain the lightweight
+RGBA8 path; neither imports format dispatch or typed-upload validation. The low-level
+`updateTextureRegion` remains available for padded input rows. The recovery seam snapshots the
+original byte layout and patches only affected rows before replay on the replacement device.
+
+Float32 textures require WebGPU `float32-filterable` for linear sampling or anisotropy. Without it,
+use a custom binding with `sampleType: "unfilterable-float"` and a non-filtering sampler, or `textureLoad`.
+The built-in material texture slots expect filterable bindings; choose half float for those slots
+when the feature is not available.
+
+`isTextureReady` matches lite-gl `isTextureReady`: a URL loader returns a handle only after its
+promise resolves, HTML texture handles remain unready until their first upload, and releasing
+the last texture reference makes the handle unready. Replace lite-gl `disposeTexture` with
+`releaseTexture` in Lite. The check covers facade lifetime, not device loss or GPU completion.
+
+`updateTextureSampling` combines lite-gl `updateTextureSamplingMode` and `updateTextureWrapMode`.
+`TextureSamplingOptions` accepts `minFilter`, `magFilter`, `mipmapFilter`, `addressModeU/V/W`,
+and `maxAnisotropy`. Pass the owning engine, which allows the opt-in helper to look up that
+device's pooled sampler without maintaining a reverse index for every texture. Omitted fields
+keep their current values. The texture's pooled sampler is
+replaced without re-uploading pixels or creating mips. The operation affects that facade only,
+not independent clones or other textures sharing the same pooled sampler. WebGPU bind groups
+are immutable and have no reverse map to their texture references. New groups and existing groups
+already invalidated for another reason read the replacement automatically. For a cached group:
+
+- Effects: call `setEffectTexture(effect, binding, texture)` even if that binding already uses the
+  same facade. The effect rebuilds its group on the next draw.
+- Shader materials: call `setShaderTexture(material, name, texture)` for each affected slot.
+  The setter detects the new sampler and marks affected groups for refresh on their next draw,
+  without a full material build.
+- Other scene materials: call `rebuildMaterial(scene, material)` and await it if asynchronous.
+  Repeat per owning scene. For custom bindings or explicit samplers, rebuild the binding or change
+  its explicit sampler; setting a facade sampler does not override an explicitly selected sampler.
+
+Automatic invalidation for arbitrary cached groups would require tracking consumers at bind time
+or checking versions during draws, imposing work on applications that never change sampling.
+Device recovery of a previously captured texture restores the original sampling options
+unless the application reapplies the changes.
+
 ### Imports
 
 Imports `Engine` from the engine module (to access `GPUDevice` internally), plus `acquireTexture`/`getOrCreateSampler` from the resource pool.

@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import { createRenderTarget, disposeRenderTarget, type RenderTarget } from "../../../packages/babylon-lite/src/engine/render-target";
 import { createCopyToTextureTask } from "../../../packages/babylon-lite/src/frame-graph/copy-to-texture-task";
+import { presentRenderTarget } from "../../../packages/babylon-lite/src/frame-graph/present-render-target";
+import type { SurfaceContext } from "../../../packages/babylon-lite/src/engine/surface";
 import { releaseTexture } from "../../../packages/babylon-lite/src/resource/texture-release";
 import { createSceneContext } from "../../../packages/babylon-lite/src/scene/scene";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
@@ -39,7 +41,10 @@ function makeMockEngine(capture: BeginPassCapture): EngineContext {
         createPipelineLayout: (d: GPUPipelineLayoutDescriptor) => d as unknown as GPUPipelineLayout,
         createRenderPipeline: (d: GPURenderPipelineDescriptor) => {
             capture.pipelines.push(d);
-            return d as unknown as GPURenderPipeline;
+            return {
+                ...d,
+                getBindGroupLayout: (index: number) => Array.from((d.layout as unknown as GPUPipelineLayoutDescriptor).bindGroupLayouts)[index],
+            } as unknown as GPURenderPipeline;
         },
         createShaderModule: (d: GPUShaderModuleDescriptor) => d as unknown as GPUShaderModule,
         createSampler: (d: GPUSamplerDescriptor) => d as unknown as GPUSampler,
@@ -129,6 +134,32 @@ function buildColor(rt: ReturnType<typeof makeOffscreenRT>, engine: EngineContex
 }
 
 describe("CopyToTextureTask", () => {
+    it("presents a borrowed target to the auxiliary surface's current view, not the primary or recorded swapchain", () => {
+        const capture: BeginPassCapture = { descriptors: [], viewports: [], scissors: [], draws: 0, copies: [], pipelines: [] };
+        const engine = makeMockEngine(capture);
+        const swap = { ...engine.scRT, _colorView: {} as GPUTextureView };
+        const surface = { engine, scRT: swap, format: "rgba8unorm" } as SurfaceContext;
+        engine._surfaces.push(surface);
+        const source = makeOffscreenRT("rgba8unorm", 64, 32);
+        buildColor(source, engine);
+        const bind = vi.spyOn(engine._device, "createBindGroup");
+        const task = presentRenderTarget(surface, source);
+        task.record();
+        const nextView = { label: "next auxiliary swapchain" } as GPUTextureView;
+        swap._colorView = nextView;
+        expect(task.execute!()).toBe(1);
+        expect(Array.from(capture.descriptors[0]!.colorAttachments)[0]!.view).toBe(nextView);
+        expect(capture.viewports).toEqual([]);
+        expect(bind).toHaveBeenCalledOnce();
+        buildColor(source, engine);
+        task.execute!();
+        expect(bind).toHaveBeenCalledTimes(2);
+        expect(Array.from(bind.mock.lastCall![0].entries)[0]!.resource).toBe(source._colorView);
+        task.dispose();
+        expect(source._colorTexture).not.toBeNull();
+        expect(() => presentRenderTarget(surface, engine.scRT)).toThrow("offscreen");
+    });
+
     it("uses the encoder-copy fast path when source/target match", () => {
         const capture: BeginPassCapture = { descriptors: [], viewports: [], scissors: [], draws: 0, copies: [], pipelines: [] };
         const engine = makeMockEngine(capture);

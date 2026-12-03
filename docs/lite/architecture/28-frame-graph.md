@@ -451,7 +451,7 @@ Resize prepares replacement attachments before publishing them, transfers both w
 references, and retains the old allocation until resize consumers have rebuilt their bindings.
 Only then is the old allocation retired after submitted GPU work drains.
 
-Surface-sized RTT-derived `cloneTexture2D` wrappers share an attachment backing record with their source,
+Sampled RTT-derived `cloneTexture2D` wrappers share an attachment backing record with their source,
 including clones of clones. Replacing its allocation generation updates texture, view, width,
 and height for every wrapper atomically. UV transforms and sampler choices remain wrapper-local.
 Ordinary texture clones retain snapshot semantics. Clone creation does not acquire a reference:
@@ -459,9 +459,11 @@ each sampled owner must still pair `acquireTexture` and `releaseTexture`. Cached
 still require the existing resize callback to rebuild their captured views.
 
 `createRenderTargetTexture` is the fixed-size factory. It retains attachment ownership and disposal
-guards, but imports neither resize support nor replaceable clone backing. Surface-sized descriptors
-require the separate `createSurfaceRenderTargetTexture` import; passing one to the fixed factory is
-an explicit error, not a silently frozen target.
+guards without importing resize logic. To resize a sampled fixed target, use
+`createResizableRenderTargetTexture`, then call `resizeRenderTarget(result.rt, width, height)`
+between frames. Only the opt-in factory installs replacement backing for the target and its clones.
+Surface-sized descriptors require the separate `createSurfaceRenderTargetTexture` import; passing
+one to the fixed factory is an explicit error, not a silently frozen target.
 
 The surface factory lives in `texture/rtt-surface.ts`. Its target reallocates during a frame-graph
 rebuild when resolved dimensions or the owning `GPUDevice` change, updates shared facades, and
