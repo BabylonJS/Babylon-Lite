@@ -15,12 +15,7 @@ type ShaderMaterialPipelineLayout = "mesh" | "thin-instances" | "thin-instances-
 
 function enableAsyncShaderPipelineCompilation(engine: EngineContext): void;
 
-function prepareShaderMaterialPipeline(
-    material: ShaderMaterial,
-    layout: ShaderMaterialPipelineLayout,
-    target: RenderTarget | RenderTask,
-    mesh?: Mesh
-): Promise<void>;
+function prepareShaderMaterialPipeline(material: ShaderMaterial, layout: ShaderMaterialPipelineLayout, target: RenderTarget | RenderTask, mesh?: Mesh): Promise<void>;
 
 function prepareShaderMaterialPipelineForTask(task: RenderTask, material: ShaderMaterial, layout: ShaderMaterialPipelineLayout, mesh?: Mesh): Promise<void>;
 ```
@@ -53,7 +48,7 @@ matrix-only or matrix-and-color layout inside the opt-in module. Explicit prepar
 the same mesh resolver. Scenes that do not import the enabler retain none of the registrar
 branch, explicit resolver, or descriptor-capture code.
 
-Each bindings object may lazily own an internal pending-pipeline map. It is allocated only when async preparation is used. One promise is retained per final pipeline key. Concurrent requests for the same key await that promise. The entry is removed on fulfillment or rejection. A synchronous bind remains available throughout; if it wins a race, its pipeline remains authoritative in the shared completed cache.
+Each bindings object may lazily own an internal pending-pipeline map. It is allocated only when async preparation is used. One promise is retained per final draw-time pipeline key, including resolved front/back stencil state. Concurrent requests for the same key await that promise. The entry is removed on fulfillment or rejection. A synchronous bind remains available throughout; if it wins a race, its pipeline remains authoritative in the shared completed cache.
 
 Automatic scene-registration preparation is best-effort. Rejections are reported through `console.error` and do not abort frame-graph construction or scene registration; the first bind then uses the unchanged synchronous path. Explicit preparation APIs reject so callers that define their own readiness boundary can handle the failure directly.
 

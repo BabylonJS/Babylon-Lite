@@ -12,8 +12,9 @@ import { TU } from "../../../packages/babylon-lite/src/engine/gpu-flags.js";
 import { createStandardMaterial } from "../../../packages/babylon-lite/src/material/standard/create-standard-material.js";
 import { setStandardReflectionCubeTexture } from "../../../packages/babylon-lite/src/material/standard/set-std-cube-reflection.js";
 import type { CubeTexture } from "../../../packages/babylon-lite/src/texture/cube-texture.js";
-import { prefilterCubeTexture } from "../../../packages/babylon-lite/src/texture/prefilter-cube-texture.js";
+import { disposePrefilteredCubeTexture, prefilterCubeTexture } from "../../../packages/babylon-lite/src/texture/prefilter-cube-texture.js";
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
+import { isTextureReady } from "../../../packages/babylon-lite/src/texture/texture-readiness.js";
 
 describe("CubeTexture brand", () => {
     it("only accepts a loadCubeTexture result (compile-time)", () => {
@@ -51,5 +52,28 @@ describe("CubeTexture brand", () => {
 
         expect(copyTextureToTexture).toHaveBeenNthCalledWith(1, { texture }, { texture: first._texture }, { width: 1, height: 1, depthOrArrayLayers: 6 });
         expect(copyTextureToTexture).toHaveBeenNthCalledWith(2, { texture }, { texture: second._texture }, { width: 1, height: 1, depthOrArrayLayers: 6 });
+    });
+
+    it("reports a prefiltered cube as no longer ready after disposal", () => {
+        const destroy = vi.fn();
+        const texture = { width: 1, mipLevelCount: 1, format: "rgba16float", usage: TU.COPY_SRC, createView: () => ({}) };
+        const engine = {
+            _device: {
+                createTexture: () => ({ ...texture, destroy }),
+                createComputePipeline: () => ({}),
+                createShaderModule: () => ({}),
+                createSampler: () => ({}),
+                createCommandEncoder: () => ({ copyTextureToTexture: vi.fn(), finish: () => ({}) }),
+                queue: { submit: vi.fn() },
+            },
+        } as unknown as EngineContext;
+        const source = { _engine: engine, _texture: texture, _view: texture.createView() } as unknown as CubeTexture;
+        const cube = prefilterCubeTexture(source, { gammaSpace: false });
+
+        expect(isTextureReady(cube)).toBe(true);
+        disposePrefilteredCubeTexture(cube);
+        expect(destroy).toHaveBeenCalledOnce();
+        expect(isTextureReady(cube)).toBe(false);
+        expect(isTextureReady(source)).toBe(true);
     });
 });

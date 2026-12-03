@@ -286,6 +286,7 @@ function ensureUnit(ctx: XrSessionContext, index: number, eye: XREye): XrEyeUnit
     // Eager: textures are owned by the XR compositor and supplied per frame, so the
     // frame graph must neither allocate nor destroy them (disposeRenderTarget no-ops).
     rt._eager = true;
+    rt._engine = ctx.engine;
     const camera = createXrCamera(eye);
     const task = _createAutomaticRenderTask({ name: `xr-eye-${index}`, rt, clr: true, cam: camera }, ctx.engine, ctx.scene);
     const unit: XrEyeUnit = { rt, camera, task, recorded: false };

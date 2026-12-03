@@ -117,6 +117,7 @@ export function createSsaoTask(config: SsaoTaskConfig, engine: EngineContext, sc
     const temporal: SsaoTemporalSettings = { enabled: typeof temporalConfig === "boolean" ? temporalConfig : enabled, historySamples, resetVersion: 0 };
     const name = config.name ?? "ssao";
     const output = createRenderTarget({ lbl: `${name}-visibility`, format: "rgba16float", samples: 1, size: depth._descriptor.size });
+    output._engine = engine;
     let depthIdentity: GPUTexture | null = null;
     let validatedNormal = normal;
     let sourceView: GPUTextureView | null = null;

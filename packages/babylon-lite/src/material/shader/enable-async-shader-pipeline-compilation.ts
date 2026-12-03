@@ -1,7 +1,6 @@
 import { _rightHanded } from "#coordinate-system";
 import type { EngineContext } from "../../engine/engine.js";
 import type { RenderTarget, RenderTargetSignature } from "../../engine/render-target.js";
-import { targetSignatureKey } from "../../engine/render-target-signature.js";
 import type { RenderTask } from "../../frame-graph/render-task.js";
 import type { RenderTaskBase } from "../../frame-graph/render-task-base.js";
 import { prepareTaskRenderables } from "../../frame-graph/render-task-transaction.js";
@@ -12,7 +11,14 @@ import { _getShadowTaskCasterMeshes } from "../../frame-graph/shadow-inputs.js";
 import type { SceneContext } from "../../scene/scene-core.js";
 import { _installAsyncShaderPipelinePreparation } from "../../scene/scene-core.js";
 import { retargetShaderPipelineCache } from "./shader-pipeline-cache.js";
-import { _resolveShaderPipelineVariantKey, getOrCreateShaderPipeline, getOrCreateShaderPipelineBindings, type ShaderPipelineBindings } from "./shader-pipeline.js";
+import {
+    _resolveShaderPipelineStencil,
+    _resolveShaderPipelineVariantKey,
+    _simpleShaderPipelineKey,
+    getOrCreateShaderPipeline,
+    getOrCreateShaderPipelineBindings,
+    type ShaderPipelineBindings,
+} from "./shader-pipeline.js";
 import type { ShaderMaterial } from "./shader-material.js";
 import { _installAsyncShaderPipelineRegistrar, _resolveShaderMeshVertexLayout, type ShaderAsyncVertexLayout } from "./shader-renderable.js";
 import { wgsl } from "../../shader/wgsl.js";
@@ -156,6 +162,7 @@ async function prepareScene(engine: EngineContext, scene: SceneContext, recipes:
 }
 
 /** Prepare one ShaderMaterial pipeline for a RenderTask or allocated RenderTarget before its first draw.
+ *  Uses the current material state, including enabled stencil settings.
  *  Supply `mesh` to prepare its packed vertex layout rather than the canonical layout. */
 export function prepareShaderMaterialPipeline(material: ShaderMaterial, layout: ShaderMaterialPipelineLayout, target: RenderTarget | RenderTask, mesh?: Mesh): Promise<void>;
 /** @deprecated Use prepareShaderMaterialPipeline(material, ...) instead. */
@@ -220,14 +227,16 @@ async function prepareShaderPipeline(
     vertexBuffers: readonly GPUVertexBufferLayout[],
     instanceAttrs: string
 ): Promise<void> {
-    const simpleKey = `${targetSignatureKey(signature)}${_resolveShaderPipelineVariantKey(signature, material, variantKey)}`;
-    if (bindings.pipelines.has(simpleKey)) {
-        return;
-    }
-    const simplePending = bindings._P?.get(simpleKey);
-    if (simplePending) {
-        await simplePending;
-        return;
+    if (!material._shaderPipelineCache) {
+        const key = _simpleShaderPipelineKey(signature, _resolveShaderPipelineVariantKey(signature, material, variantKey), _resolveShaderPipelineStencil(material));
+        if (bindings.pipelines.has(key)) {
+            return;
+        }
+        const pending = bindings._P?.get(key);
+        if (pending) {
+            await pending;
+            return;
+        }
     }
 
     const device = engine._device;

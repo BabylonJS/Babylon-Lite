@@ -22,6 +22,7 @@ export function createMipMappedRenderTarget(descriptor: RenderTargetDescriptor):
     const target = createRenderTarget(descriptor);
     let device: GPUDevice | null = null;
     target._eager = true;
+    target._resizable = "mipmapped";
     target._syncEager = function (engine: EngineContext): void {
         if (this._disposed) {
             throw new Error("Mipmapped render target has been disposed.");

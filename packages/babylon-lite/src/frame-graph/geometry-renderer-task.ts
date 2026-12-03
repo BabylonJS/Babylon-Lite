@@ -330,9 +330,9 @@ export function createGeometryRendererTask(config: GeometryRendererTaskConfig, e
     const depthClearValue = config.targetTexture?._descriptor.depthClearValue ?? config.depthTexture?._descriptor.depthClearValue;
 
     const typeAccessors = new Array<RenderTarget | null>(GEOMETRY_TEXTURE_DESCRIPTIONS.length).fill(null) as unknown as Record<GeometryTextureType, RenderTarget | null>;
-    const wrapperTargets = attachments.map((a) => (typeAccessors[a._type] = createWrapperRenderTarget(outputTarget, a)));
+    const wrapperTargets = attachments.map((a) => (typeAccessors[a._type] = createWrapperRenderTarget(engine, outputTarget, a)));
 
-    const ownedDepthWrapper: RenderTarget | null = config.depthTexture ? null : createDepthWrapperRenderTarget(outputTarget, samples, depthClearValue, depthCompare);
+    const ownedDepthWrapper: RenderTarget | null = config.depthTexture ? null : createDepthWrapperRenderTarget(engine, outputTarget, samples, depthClearValue, depthCompare);
     const geometryDepthTexture: RenderTarget = config.depthTexture ?? ownedDepthWrapper!;
 
     const sceneUBO = createEmptyUniformBuffer(eng, SCENE_UBO_BYTES);
@@ -1034,7 +1034,7 @@ function resolveSourceMaterial(task: GeometryRendererTaskInternal, material: Mat
  *  single-attachment RT. The wrapper is `_eager: true`: `buildRenderTarget`
  *  becomes a no-op and `disposeRenderTarget` will not destroy the shared
  *  underlying texture. Slots are populated by `recordTask`. */
-function createWrapperRenderTarget(mrt: RenderTargetMrt, attachment: AttachmentInfo): RenderTarget {
+function createWrapperRenderTarget(engine: EngineContext, mrt: RenderTargetMrt, attachment: AttachmentInfo): RenderTarget {
     const baseDesc = mrt._descriptor;
     const wrapperDesc: RenderTargetDescriptor = {
         lbl: `${baseDesc.label ?? "geometry"}.${attachment._index}`,
@@ -1043,6 +1043,7 @@ function createWrapperRenderTarget(mrt: RenderTargetMrt, attachment: AttachmentI
         size: baseDesc.size,
     };
     return {
+        _engine: engine,
         _descriptor: wrapperDesc,
         _colorTexture: null,
         _colorView: null,
@@ -1055,6 +1056,7 @@ function createWrapperRenderTarget(mrt: RenderTargetMrt, attachment: AttachmentI
 }
 
 function createDepthWrapperRenderTarget(
+    engine: EngineContext,
     mrt: RenderTargetMrt,
     sampleCount: number,
     depthClearValue: number | undefined,
@@ -1070,6 +1072,7 @@ function createDepthWrapperRenderTarget(
         size: baseDesc.size,
     };
     return {
+        _engine: engine,
         _descriptor: wrapperDesc,
         _colorTexture: null,
         _colorView: null,

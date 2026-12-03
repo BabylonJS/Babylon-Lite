@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext, RenderingContext } from "../../../packages/babylon-lite/src/engine/engine";
 import { renderFrame, startEngine, stopEngine } from "../../../packages/babylon-lite/src/engine/engine";
 import { runRenderLoop, stopRenderLoop } from "../../../packages/babylon-lite/src/engine/engine-render-loop";
+import type { DeviceLostRecoveryState } from "../../../packages/babylon-lite/src/engine/device-lost-recovery";
+import { runDeviceLostRecovery } from "../../../packages/babylon-lite/src/engine/device-lost-recovery-run";
 
 function harness() {
     const rafs = new Map<number, FrameRequestCallback>();
@@ -18,8 +20,9 @@ function harness() {
         _animFrameId: 0,
         _renderingContexts: [] as RenderingContext[],
         canvas: { width: 64, height: 32 },
-        _context: { getCurrentTexture: () => ({ createView: () => ({}), width: 64, height: 32 }) },
+        _context: { configure: vi.fn(), getCurrentTexture: () => ({ createView: () => ({}), width: 64, height: 32 }) },
         scRT: {},
+        device: {},
         _device: { createCommandEncoder, queue: { submit: vi.fn() } },
         _cbs: [],
     } as unknown as EngineContext;
@@ -35,7 +38,10 @@ function harness() {
     return { engine, rafs, tick, createCommandEncoder };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+});
 
 describe("engine render-loop callbacks", () => {
     it("runs unique callbacks in order before surface work with the same delta", () => {
@@ -83,6 +89,50 @@ describe("engine render-loop callbacks", () => {
         await explicit;
         stopRenderLoop(engine);
         expect(rafs.size).toBe(1);
+        stopEngine(engine);
+    });
+
+    it("reports a throwing callback without blocking the rest of the frame or the next rAF", async () => {
+        const { engine, tick, rafs } = harness();
+        const report = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const error = new Error("callback failure");
+        const next = vi.fn();
+        runRenderLoop(engine, () => {
+            throw error;
+        });
+        runRenderLoop(engine, next);
+        const firstFrame = startEngine(engine);
+
+        tick(10);
+        await firstFrame;
+        expect(report).toHaveBeenCalledWith(expect.any(String), error);
+        expect(next).toHaveBeenCalledExactlyOnceWith(0);
+        expect(rafs.size).toBe(1);
+        stopEngine(engine);
+    });
+
+    it.each(["callback", "explicit"])("preserves %s ownership across device recovery", async (owner) => {
+        const { engine, tick, rafs } = harness();
+        const callback = vi.fn();
+        runRenderLoop(engine, callback);
+        const firstFrame = owner === "explicit" ? startEngine(engine) : undefined;
+        tick(10);
+        if (firstFrame) {
+            await firstFrame;
+        }
+        vi.stubGlobal("navigator", {
+            gpu: { requestAdapter: async () => ({ features: new Set(), requestDevice: async () => ({}) }) },
+        });
+        const state = { _requiredFeatures: [], _textures: new Set() } as unknown as DeviceLostRecoveryState;
+
+        const recovery = runDeviceLostRecovery(engine, state, []);
+        expect(rafs.size).toBe(0);
+        await vi.waitFor(() => expect(rafs.size).toBe(1));
+        tick(20);
+        await recovery;
+        expect(callback).toHaveBeenCalledTimes(2);
+        stopRenderLoop(engine, callback);
+        expect(rafs.size).toBe(owner === "callback" ? 0 : 1);
         stopEngine(engine);
     });
 

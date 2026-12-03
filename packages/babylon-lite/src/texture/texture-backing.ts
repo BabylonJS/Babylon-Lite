@@ -1,9 +1,13 @@
 import { _setSharedTextureCloneHook, type Texture2D } from "./texture-2d.js";
+import type { EngineContext } from "../engine/engine.js";
+import { getOrCreateSampler, getTextureSamplerDescriptor } from "../resource/texture-sampler-pool.js";
 
 type AttachmentGeneration = Pick<Texture2D, "texture" | "view" | "width" | "height">;
 
 interface TextureBacking {
     current: AttachmentGeneration;
+    facades: Set<WeakRef<Texture2D>>;
+    pruneAt: number;
 }
 
 let backings: WeakMap<Texture2D, TextureBacking> | null = null;
@@ -24,6 +28,19 @@ function bindBacking(facade: Texture2D, backing: TextureBacking): void {
         bindProperty(facade, backing, key);
     }
     backings!.set(facade, backing);
+    if (backing.facades.size >= backing.pruneAt) {
+        pruneFacades(backing);
+    }
+    backing.facades.add(new WeakRef(facade));
+}
+
+function pruneFacades(backing: TextureBacking): void {
+    for (const ref of backing.facades) {
+        if (!ref.deref()) {
+            backing.facades.delete(ref);
+        }
+    }
+    backing.pruneAt = Math.max(32, backing.facades.size * 2);
 }
 
 /** @internal Opt a replaceable facade and its future clones into shared attachment generations. */
@@ -38,8 +55,32 @@ export function _shareTextureBacking(facade: Texture2D): void {
         });
     }
     if (!backings.has(facade)) {
-        bindBacking(facade, { current: { texture: facade.texture, view: facade.view, width: facade.width, height: facade.height } });
+        bindBacking(facade, {
+            current: { texture: facade.texture, view: facade.view, width: facade.width, height: facade.height },
+            facades: new Set(),
+            pruneAt: 32,
+        });
     }
+}
+
+/** @internal Prepare new-device samplers without publishing any changes until allocation succeeds. */
+export function _prepareTextureBackingSamplers(facade: Texture2D, engine: EngineContext, previousDevice: GPUDevice): () => void {
+    const backing = backings!.get(facade)!;
+    pruneFacades(backing);
+    const replacements: [Texture2D, GPUSampler][] = [];
+    for (const ref of backing.facades) {
+        const member = ref.deref();
+        if (member) {
+            const descriptor =
+                getTextureSamplerDescriptor(engine, member.sampler, previousDevice) ?? (member._sampleType === "depth" ? {} : { minFilter: "linear", magFilter: "linear" });
+            replacements.push([member, getOrCreateSampler(engine, descriptor)]);
+        }
+    }
+    return () => {
+        for (const [member, sampler] of replacements) {
+            member.sampler = sampler;
+        }
+    };
 }
 
 /** @internal Publish one replacement allocation to all related wrappers. */

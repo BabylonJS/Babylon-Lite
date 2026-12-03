@@ -3,12 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import { disposeGpuResourceRetirements } from "../../../packages/babylon-lite/src/engine/gpu-resource-retirement";
 import { buildRenderTarget, createRenderTarget, disposeRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target";
+import { createMipMappedRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target-mipmaps";
 import { createResizableRenderTargetTexture, resizeRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target-resize";
-import { acquireTexture, releaseTexture, _textureOwners } from "../../../packages/babylon-lite/src/resource/gpu-pool";
+import { createEffectRenderer, createEffectWrapper, registerEffectRenderer, setEffectTexture } from "../../../packages/babylon-lite/src/effect/effect-renderer";
+import { acquireTexture, clearSamplerCache, releaseTexture, _textureOwners } from "../../../packages/babylon-lite/src/resource/gpu-pool";
 import { disposeRenderTargetTexture } from "../../../packages/babylon-lite/src/texture/rtt";
 import { createSurfaceRenderTargetTexture, onRenderTargetTextureResize } from "../../../packages/babylon-lite/src/texture/rtt-surface";
 import { withSampledDepthTexture } from "../../../packages/babylon-lite/src/texture/rtt-depth";
 import { cloneTexture2D, type Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d";
+import { updateTextureSampling } from "../../../packages/babylon-lite/src/texture/texture-sampling";
 
 const gpuGlobals = globalThis as unknown as Omit<typeof globalThis, "GPUTextureUsage"> & {
     GPUTextureUsage?: Record<string, number>;
@@ -17,6 +20,7 @@ gpuGlobals.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, R
 
 function makeEngine(): EngineContext {
     const device = {
+        limits: { maxTextureDimension2D: 4096 },
         createTexture: vi.fn((descriptor: GPUTextureDescriptor) => {
             const texture = {
                 format: descriptor.format,
@@ -26,7 +30,7 @@ function makeEngine(): EngineContext {
             };
             return texture as unknown as GPUTexture;
         }),
-        createSampler: vi.fn((descriptor: GPUSamplerDescriptor) => descriptor as unknown as GPUSampler),
+        createSampler: vi.fn((descriptor: GPUSamplerDescriptor) => ({ descriptor, device }) as unknown as GPUSampler),
         queue: { onSubmittedWorkDone: vi.fn(async (): Promise<undefined> => undefined) },
     } as unknown as GPUDevice;
     const engine = {
@@ -34,11 +38,105 @@ function makeEngine(): EngineContext {
         canvas: { width: 64, height: 32 },
         _renderingContexts: [],
     } as unknown as EngineContext;
-    Object.assign(engine, { engine });
+    Object.assign(engine, { engine, _surfaces: [engine] });
     return engine;
 }
 
 describe("createSurfaceRenderTargetTexture", () => {
+    it("refreshes sampler and resized attachment bindings on a registered direct effect", () => {
+        const engine = makeEngine();
+        const rt = createRenderTarget({ format: "rgba8unorm", samples: 1, size: { width: 64, height: 32 } });
+        buildRenderTarget(rt, engine);
+        const copiedGroup = vi.fn();
+        Object.assign(engine, {
+            scRT: rt,
+            msaaSamples: 1,
+            _currentEncoder: { beginRenderPass: () => ({ setBindGroup: copiedGroup, setPipeline: vi.fn(), draw: vi.fn(), end: vi.fn() }) },
+        });
+        Object.assign(engine._device, {
+            createShaderModule: vi.fn(),
+            createRenderPipeline: () => ({}),
+            createBindGroupLayout: vi.fn(),
+            createPipelineLayout: vi.fn(),
+            createBindGroup: (descriptor: GPUBindGroupDescriptor) => descriptor,
+        });
+        const source = createResizableRenderTargetTexture(engine, { format: "rgba8unorm", samples: 1, size: { width: 8, height: 4 } });
+        const { texture } = source;
+        const effect = createEffectWrapper(engine, {
+            fragmentWGSL: "",
+            bindings: [
+                { binding: 0, kind: "texture" },
+                { binding: 1, kind: "sampler" },
+            ],
+        });
+        setEffectTexture(effect, 0, texture);
+        const renderer = createEffectRenderer(engine, effect);
+        registerEffectRenderer(renderer);
+        renderer._record();
+        const oldSampler = texture.sampler;
+        const oldView = texture.view;
+
+        updateTextureSampling(texture, { addressModeU: "repeat" }, engine);
+        setEffectTexture(effect, 0, texture);
+        renderer._record();
+        expect(texture.sampler).not.toBe(oldSampler);
+        expect(copiedGroup).toHaveBeenLastCalledWith(
+            0,
+            expect.objectContaining({
+                entries: [
+                    { binding: 0, resource: oldView },
+                    { binding: 1, resource: texture.sampler },
+                ],
+            })
+        );
+
+        onRenderTargetTextureResize(source, () => setEffectTexture(effect, 0, texture));
+        resizeRenderTarget(source.rt, 16, 8);
+        renderer._record();
+        expect(texture.view).not.toBe(oldView);
+        expect(copiedGroup).toHaveBeenLastCalledWith(
+            0,
+            expect.objectContaining({
+                entries: [
+                    { binding: 0, resource: texture.view },
+                    { binding: 1, resource: texture.sampler },
+                ],
+            })
+        );
+    });
+
+    it("publishes replacement-device samplers with facade-specific settings before notifying observers", () => {
+        const engine = makeEngine();
+        const result = createResizableRenderTargetTexture(
+            engine,
+            { format: "rgba8unorm", dFormat: "depth32float", samples: 1, size: { width: 8, height: 4 } },
+            withSampledDepthTexture
+        );
+        const { rt, texture, depthTexture } = result;
+        const colorClone = cloneTexture2D(texture, {});
+        const depthClone = cloneTexture2D(depthTexture!, {});
+        updateTextureSampling(texture, { addressModeU: "repeat" }, engine);
+        updateTextureSampling(depthClone, { addressModeW: "mirror-repeat" }, engine);
+        const facades = [texture, colorClone, depthTexture!, depthClone];
+        const previous = facades.map((facade) => facade.sampler);
+        clearSamplerCache(engine);
+        const replacement = makeEngine()._device;
+        const notify = vi.fn(() => {
+            expect(facades.map((facade) => facade.sampler)).toEqual([
+                expect.objectContaining({ device: replacement, descriptor: expect.objectContaining({ addressModeU: "repeat", minFilter: "linear" }) }),
+                expect.objectContaining({ device: replacement, descriptor: expect.objectContaining({ addressModeU: "clamp-to-edge", minFilter: "linear" }) }),
+                expect.objectContaining({ device: replacement, descriptor: expect.objectContaining({ addressModeW: "clamp-to-edge", minFilter: "nearest" }) }),
+                expect.objectContaining({ device: replacement, descriptor: expect.objectContaining({ addressModeW: "mirror-repeat", minFilter: "nearest" }) }),
+            ]);
+            facades.forEach((facade, i) => expect(facade.sampler).not.toBe(previous[i]));
+        });
+        onRenderTargetTextureResize(result, notify);
+
+        engine._device = replacement;
+        buildRenderTarget(rt, engine);
+        expect(notify).toHaveBeenCalledOnce();
+    });
+
     it("keeps fixed sampled target facades and existing clones current, with a binding refresh before retirement", () => {
         const engine = makeEngine();
         const result = createResizableRenderTargetTexture(
@@ -93,6 +191,36 @@ describe("createSurfaceRenderTargetTexture", () => {
         expect(old!.destroy).toHaveBeenCalledOnce();
         disposeRenderTarget(first);
         disposeRenderTarget(sibling);
+    });
+
+    it("rejects a foreign engine before changing a built plain target", () => {
+        const owner = makeEngine();
+        const foreign = makeEngine();
+        const descriptor = { format: "rgba8unorm", dFormat: "depth32float", samples: 1, size: { width: 8, height: 4 } } as const;
+        const target = createRenderTarget(descriptor);
+        buildRenderTarget(target, owner);
+        const color = target._colorTexture;
+        const depth = target._depthTexture;
+
+        expect(() => resizeRenderTarget(target, 16, 8, foreign)).toThrow("does not own");
+        expect(target._descriptor).toBe(descriptor);
+        expect(target._colorTexture).toBe(color);
+        expect(target._depthTexture).toBe(depth);
+        expect(foreign._device.createTexture).not.toHaveBeenCalled();
+        expect(color!.destroy).not.toHaveBeenCalled();
+        expect(depth!.destroy).not.toHaveBeenCalled();
+    });
+
+    it("resizes an unbuilt fixed-size mipmapped target and samples its depth through the receiver", () => {
+        const engine = makeEngine();
+        const target = createMipMappedRenderTarget({ format: "rgba8unorm", dFormat: "depth32float", samples: 1, size: { width: 8, height: 4 } });
+        resizeRenderTarget(target, 16, 8, engine);
+        expect(engine._device.createTexture).not.toHaveBeenCalled();
+        buildRenderTarget(target, engine);
+        expect(engine._device.createTexture).toHaveBeenCalledWith(expect.objectContaining({ format: "rgba8unorm", size: { width: 16, height: 8 }, mipLevelCount: 5 }));
+        const depth = withSampledDepthTexture(target);
+        expect(depth._engine).toBe(engine);
+        expect(depth.texture).toBe(target._depthTexture);
     });
 
     it("tracks scaled live surface dimensions with floor rounding and a one-pixel minimum", () => {

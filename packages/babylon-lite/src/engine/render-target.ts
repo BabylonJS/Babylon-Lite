@@ -72,8 +72,10 @@ type DirectRenderTargetDescriptor = Omit<RenderTargetDescriptor, "size"> & {
 
 /** Allocated GPU state for a render target. */
 export interface RenderTarget {
-    /** @internal Engine owning the current attachments once built. */
+    /** @internal Engine owning the current attachments once built or wrapped. */
     _engine?: EngineContext;
+    /** @internal Eager attachment factory permits fixed-size reallocation. */
+    _resizable?: "sampled" | "mipmapped";
     /** @internal */
     _descriptor: RenderTargetDescriptor;
     /** @internal Resolve the descriptor's current allocation dimensions. */
@@ -151,12 +153,12 @@ export function createRenderTarget(descriptor: RenderTargetDescriptor): RenderTa
  *  color texture is allocated whenever the descriptor has a `format`; depth
  *  is allocated whenever it has a `depthStencilFormat`. */
 export function buildRenderTarget(rt: RenderTarget, engine: EngineContext): void {
+    rt._engine = engine;
     if (rt._eager) {
         rt._syncEager?.(engine);
         return;
     }
     disposeRenderTarget(rt);
-    rt._engine = engine;
 
     const desc = rt._descriptor;
     const size = (rt._resolveSize ?? resolveDirectRenderTargetSize)(desc);

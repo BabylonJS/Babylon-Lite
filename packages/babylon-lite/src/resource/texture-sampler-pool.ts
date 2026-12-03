@@ -8,6 +8,7 @@ export type TextureSamplerDescriptor = Omit<GPUSamplerDescriptor, "compare" | "l
 };
 
 let samplerCaches: WeakMap<GPUDevice, Map<string, GPUSampler>> | null = null;
+let evictedSamplerKeys: WeakMap<GPUSampler, string> | undefined;
 
 const defaultFilter = "nearest";
 const defaultAddressMode = "clamp-to-edge";
@@ -44,9 +45,16 @@ export function getOrCreateSampler(engine: EngineContext, descriptor: GPUSampler
     return sampler;
 }
 
-/** Clear sampler cache for one device. */
+/** Clear sampler reuse for one device without invalidating existing samplers. */
 export function clearSamplerCache(engine: EngineContext): void {
-    samplerCaches?.delete(engine._device);
+    const cache = samplerCaches?.get(engine._device);
+    if (cache) {
+        const keys = (evictedSamplerKeys ??= new WeakMap());
+        for (const [key, sampler] of cache) {
+            keys.set(sampler, key);
+        }
+        samplerCaches!.delete(engine._device);
+    }
 }
 
 /** @internal Read the existing cache without recording sampler ownership on creation. */
@@ -54,19 +62,23 @@ export function _getPooledSamplerEntries(engine: EngineContext): ReadonlyMap<str
     return samplerCaches?.get(engine._device);
 }
 
-/** @internal Recover ordinary sampler settings from this pool's canonical descriptor key without retaining another cache. */
-export function getTextureSamplerDescriptor(engine: EngineContext, sampler: GPUSampler): TextureSamplerDescriptor | undefined {
-    const cache = samplerCaches?.get(engine._device);
-    if (cache) {
-        const fields = Object.keys(textureSamplerDefaults) as (keyof typeof textureSamplerDefaults)[];
-        for (const [key, value] of cache) {
-            if (value === sampler) {
-                const values = key.split(":").slice(-fields.length);
-                return Object.fromEntries(
-                    fields.map((field, i) => [field, typeof textureSamplerDefaults[field] === "number" ? Number(values[i]) : values[i]])
-                ) as TextureSamplerDescriptor;
+/** @internal Recover ordinary sampler settings from a live or evicted pool entry. */
+export function getTextureSamplerDescriptor(engine: EngineContext, sampler: GPUSampler, device = engine._device): TextureSamplerDescriptor | undefined {
+    let key = evictedSamplerKeys?.get(sampler);
+    if (!key) {
+        const cache = samplerCaches?.get(device);
+        if (cache) {
+            for (const [entryKey, value] of cache) {
+                if (value === sampler) {
+                    key = entryKey;
+                    break;
+                }
             }
         }
     }
-    return undefined;
+    if (key) {
+        const fields = Object.keys(textureSamplerDefaults) as (keyof typeof textureSamplerDefaults)[];
+        const values = key.split(":").slice(-fields.length);
+        return Object.fromEntries(fields.map((field, i) => [field, typeof textureSamplerDefaults[field] === "number" ? Number(values[i]) : values[i]])) as TextureSamplerDescriptor;
+    }
 }

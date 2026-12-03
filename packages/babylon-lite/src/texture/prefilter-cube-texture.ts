@@ -1,4 +1,5 @@
 /** GGX prefiltering of a loaded cube texture, for roughness-dependent environment reflections. */
+import { releaseGPUTexture } from "../resource/gpu-texture-release.js";
 import type { EngineContext } from "../engine/engine.js";
 import { TU } from "../engine/gpu-flags.js";
 import { F32 } from "../engine/typed-arrays.js";
@@ -168,5 +169,5 @@ export function prefilterCubeTexture(
 /** Release the GPU memory of a cube returned by {@link prefilterCubeTexture}, once nothing renders with it (e.g. after
  *  replacing an SSR task's `environment`). Never pass a `loadCubeTexture` result: those are cached and shared. */
 export function disposePrefilteredCubeTexture(cube: CubeTexture): void {
-    cube._texture.destroy();
+    releaseGPUTexture(cube._texture);
 }

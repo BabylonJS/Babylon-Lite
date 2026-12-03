@@ -39,6 +39,7 @@ import { rebuildMaterial } from "../../../packages/babylon-lite/src/material/mat
 import type { MeshRebuilder, MeshRebuildResources, Renderable } from "../../../packages/babylon-lite/src/render/renderable";
 import { createSurfaceRenderTargetTexture } from "../../../packages/babylon-lite/src/texture/rtt-surface";
 import { disposeRenderTargetTexture } from "../../../packages/babylon-lite/src/texture/rtt";
+import { withSampledDepthTexture } from "../../../packages/babylon-lite/src/texture/rtt-depth";
 
 _installMeshBlendingGeometrySupport();
 function makeMockEngine(): EngineContext {
@@ -329,6 +330,9 @@ describe("GeometryRendererTask", () => {
         expect(depthRt._width).toBe(32);
         expect(depthRt._height).toBe(24);
         expect(internal._signature._depthCompare).toBe("greater-equal");
+        const sampled = withSampledDepthTexture(depthRt);
+        expect(sampled._engine).toBe(engine);
+        expect(sampled.texture).toBe(internal._mrt._depthTexture);
     });
 
     it("propagates an explicit target depth convention to owned geometry depth", () => {

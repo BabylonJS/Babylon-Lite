@@ -166,6 +166,7 @@ export function ensureCsmShadowTaskState(
     for (let i = 0; i < n; i++) {
         const layerView = sg._depthTexture.createView({ dimension: "2d", baseArrayLayer: i, arrayLayerCount: 1 });
         const rt: RenderTarget = {
+            _engine: engine,
             _descriptor: {
                 size: { width: cfg._mapSize, height: cfg._mapSize },
                 dFormat: "depth32float",

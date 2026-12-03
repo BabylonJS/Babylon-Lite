@@ -92,14 +92,6 @@ export async function readTexturePixelsRGBA8(
     const options = inputOptions === undefined ? {} : inputOptions;
     const source = nativeTexture(texture);
     const info = getTextureReadbackInfo(texture);
-    if (
-        (source.dimension !== "2d" && source.dimension !== "3d") ||
-        source.sampleCount !== 1 ||
-        !(source.usage & TU.TEXTURE_BINDING) ||
-        /depth|stencil|uint|sint/.test(source.format)
-    ) {
-        throw new Error(`readTexturePixelsRGBA8: unsupported texture (${source.dimension}, ${source.format}, samples=${source.sampleCount}, usage=${source.usage})`);
-    }
     const mip = index(options.mipLevel ?? 0, info.mipLevelCount, "mipLevel");
     const width = Math.max(1, Math.floor(info.width / 2 ** mip));
     const height = Math.max(1, Math.floor(info.height / 2 ** mip));
@@ -110,8 +102,25 @@ export async function readTexturePixelsRGBA8(
         }
     }
     const depth = info.kind === "3d" ? Math.max(1, Math.floor(info.depthOrArrayLayers / 2 ** mip)) : info.depthOrArrayLayers;
-    const selected = index(options.face ?? options.layer ?? options.slice ?? 0, info.kind === "cube" ? 6 : depth, "face/layer/slice");
-    const volume = info.kind === "3d";
+    const layer = index(options.face ?? options.layer ?? options.slice ?? 0, info.kind === "cube" ? 6 : depth, "face/layer/slice");
+    return _readTextureSubresourceRGBA8(engine, source, { mip, layer, width, height, flipY: options.flipY });
+}
+
+/** @internal Convert and stage only the caller-validated rectangle on the selected subresource. */
+export async function _readTextureSubresourceRGBA8(
+    engine: EngineContext,
+    source: GPUTexture,
+    { mip, layer, width, height, x = 0, y = 0, flipY }: { mip: number; layer: number; width: number; height: number; x?: number; y?: number; flipY?: boolean }
+): Promise<TextureReadbackResult> {
+    if (
+        (source.dimension !== "2d" && source.dimension !== "3d") ||
+        source.sampleCount !== 1 ||
+        !(source.usage & TU.TEXTURE_BINDING) ||
+        /depth|stencil|uint|sint/.test(source.format)
+    ) {
+        throw new Error(`readTexturePixelsRGBA8: unsupported texture (${source.dimension}, ${source.format}, samples=${source.sampleCount}, usage=${source.usage})`);
+    }
+    const volume = source.dimension === "3d";
     const format = source.format.endsWith("-srgb") ? "rgba8unorm-srgb" : "rgba8unorm";
     const device = engine._device;
     let output: GPUTexture | undefined;
@@ -130,11 +139,12 @@ export async function readTexturePixelsRGBA8(
                 dimension: volume ? "3d" : "2d",
                 baseMipLevel: mip,
                 mipLevelCount: 1,
-                ...(volume ? {} : { baseArrayLayer: selected, arrayLayerCount: 1 }),
+                ...(volume ? {} : { baseArrayLayer: layer, arrayLayerCount: 1 }),
             });
             const layout = device.createBindGroupLayout({
                 entries: [{ binding: 0, visibility: SS.FRAGMENT, texture: { sampleType: "unfilterable-float", viewDimension: volume ? "3d" : "2d" } }],
             });
+            const coords = x || y ? `vec2i(p.xy) + vec2i(${x}, ${y})` : "vec2i(p.xy)";
             const shader = device.createShaderModule({
                 code: `
 @group(0) @binding(0) var source: texture_${volume ? "3d" : "2d"}<f32>;
@@ -143,7 +153,7 @@ let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
 return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
 }
 @fragment fn fragment(@builtin(position) p: vec4f) -> @location(0) vec4f {
-return textureLoad(source, ${volume ? `vec3i(vec2i(p.xy), ${selected})` : "vec2i(p.xy)"}, 0);
+return textureLoad(source, ${volume ? `vec3i(${coords}, ${layer})` : coords}, 0);
 }`,
             });
             const pipeline = device.createRenderPipeline({
@@ -172,7 +182,7 @@ return textureLoad(source, ${volume ? `vec3i(vec2i(p.xy), ${selected})` : "vec2i
         if (error) {
             throw new Error(`readTexturePixelsRGBA8: ${error.message}`);
         }
-        if (options.flipY) {
+        if (flipY) {
             const rowBytes = width * 4;
             const row = new Uint8Array(rowBytes);
             for (let y = 0; y < Math.floor(height / 2); y++) {

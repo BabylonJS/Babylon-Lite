@@ -42,8 +42,9 @@ function presentRenderTarget(surface: SurfaceContext, rt: RenderTarget): Present
 
 `resizeRenderTarget` is the Lite counterpart of lite-gl `resizeRenderTarget`. It changes explicit
 device-pixel dimensions, not surface-relative descriptors or borrowed texture subresources.
-Unbuilt owned targets allocate at the new size on their first build. Pass the owning engine to
-resize an already-built ordinary target. Built targets allocate a
+Unbuilt owned targets, including mipmapped targets, allocate at the new size on their first build.
+Pass the owning engine to resize an already-built ordinary target. A foreign engine is rejected
+before any allocation or descriptor change. Built targets allocate a
 replacement color/depth pair through the normal build path, preserve the target identity, and
 discard previous contents. Create sampled targets that need explicit resizing with
 `createResizableRenderTargetTexture`: it installs attachment-generation backing before exposing
@@ -51,14 +52,16 @@ the color and optional depth facades (and clones), and remembers the owning engi
 fixed-size factory remains unchanged and carries no resize machinery. Use `onRenderTargetTextureResize` to
 refresh bindings for sampled targets, or rebuild the consuming frame graph and materials after
 resize and before the next draw (await asynchronous material rebuilds). Native views already captured by custom tasks are immutable.
+On device replacement, resize subscribers see the new views and per-facade pooled samplers together.
 Change sizes between frames; a new frame graph build re-records the passes that cache attachments.
 
 `readRenderTargetPixels` is the async counterpart of lite-gl `readRenderTargetPixels`. It reads
 only already-submitted work from the built, single-sample color attachment (including a selected
 array layer or mip). Defaults are top-left origin and the remaining width/height from that origin.
 Unlike WebGL's typed source-format and bottom-up readback, Lite returns tightly packed top-down
-RGBA8; floats clamp to `[0,1]`, with no tone mapping. Uses the existing texture readback conversion
-pass and copies the requested rows out of the selected subresource. Resolve MSAA first.
+RGBA8; floats clamp to `[0,1]`, with no tone mapping. The conversion pass adds the requested
+origin to its texture loads, and only the rectangle is converted and copied into the 256-byte
+row-aligned staging buffer. Resolve MSAA first.
 
 `presentRenderTarget(surface, rt)` is the frame-graph version of lite-gl `presentRenderTarget`.
 Add the returned task after the producers in a scene or standalone graph for that same surface.

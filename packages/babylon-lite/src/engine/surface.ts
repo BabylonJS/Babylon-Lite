@@ -216,6 +216,7 @@ export function _buildSurface(engine: EngineContext, canvas: RenderCanvas, optio
     // its textures each frame from `context.getCurrentTexture()`.
     const scRT = _createDirectRenderTarget({ lbl: "swapchain", format: renderFormat, samples: 1, size: { width: 0, height: 0 } });
     scRT._eager = true;
+    scRT._engine = engine;
     return {
         engine,
         canvas,
@@ -251,7 +252,8 @@ export function _refreshScRT(surface: SurfaceContext): void {
 /** Resize this surface's swapchain backing store to match the canvas client size. When
  *  the size changes, asks every rendering context registered on this surface to rebuild
  *  its canvas-sized GPU resources via the optional `_resize` hook. If the canvas has
- *  not been laid out yet, preserves its explicit backing-store size.
+ *  not been laid out yet, preserves its explicit backing-store size. Positive
+ *  layout dimensions produce at least one backing pixel per axis.
  *
  *  Only DOM canvases are auto-sized from layout here. An `OffscreenCanvas` has no
  *  layout box, so its size must be pushed in externally via {@link setSurfaceSize}
@@ -272,8 +274,8 @@ export function resizeSurface(surface: SurfaceContext): void {
     if (applyHardwareScaling) {
         scale = applyHardwareScaling(surface, scale);
     }
-    const w = (clientWidth * scale) | 0;
-    const h = (clientHeight * scale) | 0;
+    const w = Math.max(1, (clientWidth * scale) | 0);
+    const h = Math.max(1, (clientHeight * scale) | 0);
     setSurfaceSize(surface, w, h);
 }
 

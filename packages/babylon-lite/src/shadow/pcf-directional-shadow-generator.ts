@@ -67,6 +67,7 @@ export function createPcfDirectionalShadowGenerator(engine: EngineContext, _ligh
     };
 
     const sg: ShadowGenerator = {
+        _engine: engine,
         _shadowType: "pcf" as const,
         _light,
         _depthTexture: device.createTexture({

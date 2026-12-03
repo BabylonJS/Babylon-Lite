@@ -6,7 +6,8 @@ import type { Texture2D } from "./texture-2d.js";
 /** Whether a Lite texture is initialized and still live, like lite-gl's `isTextureReady`.
  * URL loaders resolve to an already-ready texture; HTML textures can be pending or fail.
  * This is not a GPU fence. To release ownership, use Lite's `releaseTexture` in place of
- * lite-gl's `disposeTexture`. An allocation stops being ready after its last owner releases it.
+ * lite-gl's `disposeTexture`. An allocation stops being ready after its last owner releases it
+ * or after its dedicated disposer, such as `disposePrefilteredCubeTexture`, destroys it.
  * This checks facade lifetime, not the owning device's status.
  */
 export function isTextureReady(texture: Texture2D | CubeTexture): boolean {

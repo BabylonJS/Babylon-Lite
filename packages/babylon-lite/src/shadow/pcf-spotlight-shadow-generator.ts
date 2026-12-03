@@ -99,6 +99,7 @@ export function createPcfSpotlightShadowGenerator(engine: EngineContext, _light:
     };
 
     const sg: ShadowGenerator = {
+        _engine: engine,
         _shadowType: "pcf",
         _light,
         _depthTexture,

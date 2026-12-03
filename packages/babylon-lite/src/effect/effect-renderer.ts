@@ -173,7 +173,6 @@ interface EffectRendererInternal extends EffectRenderer {
     _renderPassDescriptor: GPURenderPassDescriptor;
     _colorAttachment: GPURenderPassColorAttachment;
     _pipeline: GPURenderPipeline | null;
-    _bindGroup: GPUBindGroup | null;
     _disposed: boolean;
 }
 
@@ -229,7 +228,8 @@ export function setEffectUniforms(wrapper: EffectWrapper, data: ArrayBuffer | Ar
 }
 
 /**
- * Bind a texture to one of the effect's texture slots, marking the bind group dirty so it is rebuilt.
+ * Bind a texture to one of the effect's texture slots, marking the bind group dirty
+ * so it is rebuilt for the next task or direct renderer draw.
  * @param wrapper - The effect wrapper to update.
  * @param bindingNameOrIndex - The texture binding's name or numeric index.
  * @param texture - The texture to bind.
@@ -398,7 +398,6 @@ export function createEffectRenderer(surface: SurfaceContext, effect: EffectWrap
         _renderPassDescriptor: renderPassDescriptor,
         _colorAttachment: colorAttachment,
         _pipeline: null,
-        _bindGroup: null,
         _disposed: false,
         _update(): void {
             update?.(eng._currentDelta);
@@ -417,14 +416,15 @@ export function createEffectRenderer(surface: SurfaceContext, effect: EffectWrap
             if (!pipeline) {
                 throw new Error(`EffectRenderer "${er.name}" recorded before registerEffectRenderer().`);
             }
+            const bindGroup = getEffectBindGroup(ew);
             const pass = encoder.beginRenderPass(er._renderPassDescriptor);
             if (_applyPixelScissor && er._pixelScissor && !_applyPixelScissor(pass, er._pixelScissor, rt._width, rt._height)) {
                 pass.end();
                 return 0;
             }
             pass.setPipeline(pipeline);
-            if (er._bindGroup) {
-                pass.setBindGroup(0, er._bindGroup);
+            if (bindGroup) {
+                pass.setBindGroup(0, bindGroup);
             }
             pass.draw(3);
             pass.end();
@@ -585,8 +585,8 @@ function bindingLayoutEntry(layout: EffectBindingLayout): GPUBindGroupLayoutEntr
 }
 
 function getEffectBindGroup(wrapper: EffectWrapperInternal): GPUBindGroup | null {
-    const bindings = wrapper.options.bindings ?? [];
-    if (bindings.length === 0) {
+    const bindings = wrapper.options.bindings;
+    if (!bindings?.length) {
         return null;
     }
     if (!wrapper._bindGroupDirty && wrapper._bindGroup) {
@@ -607,7 +607,7 @@ function getEffectBindGroup(wrapper: EffectWrapperInternal): GPUBindGroup | null
 
 function prepareEffectRenderer(er: EffectRendererInternal): void {
     er._pipeline ??= getEffectPipeline(er._effect, er._targetSignature);
-    er._bindGroup = getEffectBindGroup(er._effect);
+    getEffectBindGroup(er._effect);
 }
 
 function bindGroupEntry(wrapper: EffectWrapperInternal, layout: EffectBindingLayout): GPUBindGroupEntry {

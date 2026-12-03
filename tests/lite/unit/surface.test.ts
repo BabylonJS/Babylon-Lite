@@ -167,6 +167,19 @@ describe("surface sizing convenience APIs", () => {
         }
         expect(getHardwareScalingLevel(surface)).toBe(2);
     });
+
+    it("clamps a positive subpixel axis without resizing a truly empty layout", () => {
+        vi.stubGlobal("devicePixelRatio", 1);
+        const canvas = makeMockCanvas({ clientWidth: 32, clientHeight: 1 });
+        const surface = createSurface(makeMockEngine(), canvas);
+
+        setHardwareScalingLevel(surface, 2);
+        expect([canvas.width, canvas.height]).toEqual([16, 1]);
+
+        surface._h = 0;
+        setHardwareScalingLevel(surface, 4);
+        expect([canvas.width, canvas.height]).toEqual([16, 1]);
+    });
 });
 
 describe("createSurface / disposeSurface", () => {

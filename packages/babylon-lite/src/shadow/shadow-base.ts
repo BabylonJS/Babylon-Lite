@@ -172,6 +172,7 @@ export function createShadowParamsUBO(engine: EngineContext, bias: number, depth
 export function createShadowRenderTarget(sg: ShadowGenerator, colorTexture: GPUTexture | null = null, depthTexture: GPUTexture = sg._depthTexture): RenderTarget {
     const mapSize = sg._config._mapSize;
     return {
+        _engine: sg._engine,
         _descriptor: {
             size: { width: mapSize, height: mapSize },
             format: colorTexture ? "rgba16float" : undefined,

@@ -492,6 +492,7 @@ export function createEsmDirectionalShadowGenerator(engine: EngineContext, _ligh
     const _depthSampler = blurSampler;
 
     const sg: ShadowGenerator = {
+        _engine: engine,
         _shadowType: "esm",
         _light,
         _depthTexture,

@@ -197,7 +197,8 @@ when the feature is not available.
 `isTextureReady` matches lite-gl `isTextureReady`: a URL loader returns a handle only after its
 promise resolves, HTML texture handles remain unready until their first upload, and releasing
 the last texture reference makes the handle unready. Replace lite-gl `disposeTexture` with
-`releaseTexture` in Lite. The check covers facade lifetime, not device loss or GPU completion.
+`releaseTexture` in Lite. Dedicated disposers, such as `disposePrefilteredCubeTexture`, also make
+the destroyed facade report not ready. The check covers facade lifetime, not device loss or GPU completion.
 
 `updateTextureSampling` combines lite-gl `updateTextureSamplingMode` and `updateTextureWrapMode`.
 `TextureSamplingOptions` accepts `minFilter`, `magFilter`, `mipmapFilter`, `addressModeU/V/W`,
@@ -210,13 +211,17 @@ are immutable and have no reverse map to their texture references. New groups an
 already invalidated for another reason read the replacement automatically. For a cached group:
 
 - Effects: call `setEffectTexture(effect, binding, texture)` even if that binding already uses the
-  same facade. The effect rebuilds its group on the next draw.
+  same facade. Both direct effect renderers and effect tasks rebuild the group on the next draw.
 - Shader materials: call `setShaderTexture(material, name, texture)` for each affected slot.
   The setter detects the new sampler and marks affected groups for refresh on their next draw,
   without a full material build.
 - Other scene materials: call `rebuildMaterial(scene, material)` and await it if asynchronous.
   Repeat per owning scene. For custom bindings or explicit samplers, rebuild the binding or change
   its explicit sampler; setting a facade sampler does not override an explicitly selected sampler.
+
+On device replacement, replaceable render-target facades and clones retain their own pooled
+sampler settings, even if the reuse cache was cleared. Other recovered textures restore
+their creation-time settings.
 
 Automatic invalidation for arbitrary cached groups would require tracking consumers at bind time
 or checking versions during draws, imposing work on applications that never change sampling.

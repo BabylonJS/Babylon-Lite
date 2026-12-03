@@ -250,6 +250,7 @@ let ssaoDiffuseVisibility=textureSampleLevel(ssaoVisibilityTexture,ssaoVisibilit
             }
             replace({
                 texture: output,
+                _engine: engine,
                 view: target._colorView!,
                 sampler: getNearestSampler(engine),
                 width: sampling.width,

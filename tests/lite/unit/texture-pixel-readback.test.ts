@@ -23,14 +23,17 @@ function fixture(overrides: Partial<GPUTexture> = {}) {
     const texture = { texture: source, width: 999, height: 999, invertY: true } as unknown as Texture2D;
     const pass = { setPipeline: vi.fn(), setBindGroup: vi.fn(), draw: vi.fn(), end: vi.fn() };
     const encoder = { beginRenderPass: vi.fn(() => pass), copyTextureToBuffer: vi.fn(), finish: vi.fn(() => ({})) };
+    let sourceX = 0;
+    let sourceY = 0;
     const staging = {
         mapAsync: vi.fn(async () => {}),
         getMappedRange: vi.fn(() => {
-            const bytes = new Uint8Array(768);
-            for (let row = 0; row < 3; row++) {
+            const pitch = Math.ceil((output.width * 4) / 256) * 256;
+            const bytes = new Uint8Array(pitch * output.height);
+            for (let row = 0; row < output.height; row++) {
                 bytes.set(
-                    Uint8Array.from({ length: Math.max(8, output.width * 4) }, (_, i) => row * 8 + i + 1),
-                    row * 256
+                    Uint8Array.from({ length: output.width * 4 }, (_, i) => (row + sourceY) * 8 + sourceX * 4 + i + 1),
+                    row * pitch
                 );
             }
             return bytes.buffer;
@@ -47,7 +50,12 @@ function fixture(overrides: Partial<GPUTexture> = {}) {
             return output;
         }),
         createBuffer: vi.fn(() => staging),
-        createShaderModule: vi.fn(() => ({})),
+        createShaderModule: vi.fn(({ code }: GPUShaderModuleDescriptor) => {
+            const offset = /p\.xy\) \+ vec2i\((\d+), (\d+)\)/.exec(code);
+            sourceX = Number(offset?.[1] ?? 0);
+            sourceY = Number(offset?.[2] ?? 0);
+            return {};
+        }),
         createBindGroupLayout: vi.fn(() => ({})),
         createPipelineLayout: vi.fn(() => ({})),
         createRenderPipeline: vi.fn(() => ({})),
@@ -72,6 +80,17 @@ describe("texture pixel readback", () => {
         expect(f.source.createView).toHaveBeenCalledWith({ dimension: "2d", baseMipLevel: 1, mipLevelCount: 1, baseArrayLayer: 2, arrayLayerCount: 1 });
         await expect(readRenderTargetPixels(rt, f.engine, { x: 3, width: 2 })).rejects.toThrow("width");
         expect(f.device.createTexture).toHaveBeenCalledTimes(1);
+    });
+
+    it("converts and stages just one padded row for a 1x1 read from a large target", async () => {
+        const f = fixture({ width: 2048, height: 2048 });
+        const rt = createRenderTarget({ size: { width: 2048, height: 2048 }, samples: 1, format: "rgba8unorm" });
+        rt._colorTexture = f.texture.texture;
+
+        await expect(readRenderTargetPixels(rt, f.engine, { x: 25, y: 9, width: 1, height: 1 })).resolves.toEqual(Uint8Array.of(173, 174, 175, 176));
+        expect(f.device.createTexture).toHaveBeenCalledWith(expect.objectContaining({ size: [1, 1] }));
+        expect(f.device.createBuffer).toHaveBeenCalledWith(expect.objectContaining({ size: 256 }));
+        expect(f.encoder.copyTextureToBuffer).toHaveBeenCalledWith({ texture: f.output }, { buffer: f.staging, bytesPerRow: 256, rowsPerImage: 1 }, [1, 1]);
     });
 
     it("reports native allocation metadata, including opaque cubes and single-layer arrays", () => {

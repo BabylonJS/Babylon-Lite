@@ -28,10 +28,11 @@ export interface TextureSamplingOptions {
  * and custom LOD samplers are not supported. Released textures are ignored.
  *
  * New or already-dirty bind groups use the replacement on their next build. For an existing
- * cached group, call `setEffectTexture` (rebuilds at the next draw), `setShaderTexture` (refreshes
+ * cached group, call `setEffectTexture` (rebuilds at the next task or direct renderer draw), `setShaderTexture` (refreshes
  * affected shader groups), or await `rebuildMaterial` for other scene materials. Explicit sampler
  * bindings, other facades, and clones are unchanged.
- * A device recovery restores the original creation settings.
+ * A device recovery restores the original creation settings, except on replaceable render
+ * target facades, which preserve their individual settings across device replacement.
  */
 export function updateTextureSampling(texture: Texture2D, options: TextureSamplingOptions, engine: EngineContext): void {
     if (_getTextureReferenceCount(texture.texture) === 0) {

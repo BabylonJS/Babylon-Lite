@@ -377,6 +377,8 @@ describe("PBR SSAO scope and ownership", () => {
         f.task.outputTexture._colorView = output.view;
         f.task._onOutputChanged!(gpu, f.task.outputTexture);
         expect(sampled(ao).texture).toBe(output.texture);
+        expect(sampled(ao)._engine).toBe(f.engine);
+        expect(f.task.outputTexture._engine).toBe(f.engine);
         expect(ao._bindingVersion!()).toBe(2);
         expect(() => ao._prepareDraw!({ _camera: f.camera, targetWidth: 256, targetHeight: 192 })).not.toThrow();
         expect(sampled(ao).texture).toBe(output.texture);

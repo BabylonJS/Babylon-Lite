@@ -167,7 +167,7 @@ export function getOrCreateShaderPipeline(
     // instancing existed. The dynamically-imported thin-instance module is the
     // only caller that passes non-default values, so no instancing logic runs
     // for non-instanced scenes.
-    const stencil = material.stencil && _stencilResolver ? _stencilResolver(material.stencil) : null;
+    const stencil = _resolveShaderPipelineStencil(material);
     const alphaToCoverageResolver = _getAlphaToCoverageResolver();
     const alphaToCoverage = sig._sampleCount > 1 && !!alphaToCoverageResolver?.(material);
     if (alphaToCoverage) {
@@ -177,11 +177,8 @@ export function getOrCreateShaderPipeline(
     const cache = (material as ShaderMaterialPipelineState)._shaderPipelineCache;
     const wantsFragment = !!sig._colorFormat || material.depthOnlyFragment;
     const label = material.name ?? "shader";
-    let key = `${targetSignatureKey(sig)}${variantKey}`;
+    let key = _simpleShaderPipelineKey(sig, variantKey, stencil);
     if (!cache) {
-        if (stencil) {
-            key += `:${stencil._key}`;
-        }
         const cached = bindings.pipelines.get(key);
         if (cached) {
             return cached;
@@ -272,6 +269,16 @@ export function getOrCreateShaderPipeline(
 }
 
 /** @internal Resolve only the variant suffix needed for pre-module async deduplication. */
+/** @internal Resolve the optional stencil state used by pipeline preparation and draws. */
+export function _resolveShaderPipelineStencil(material: ShaderMaterial): ResolvedStencil | null {
+    return material.stencil && _stencilResolver ? _stencilResolver(material.stencil) : null;
+}
+
+/** @internal Build the per-material pipeline key when no cross-material cache is installed. */
+export function _simpleShaderPipelineKey(sig: RenderTargetSignature, variantKey: string, stencil: ResolvedStencil | null): string {
+    return `${targetSignatureKey(sig)}${variantKey}${stencil ? `:${stencil._key}` : ""}`;
+}
+
 export function _resolveShaderPipelineVariantKey(sig: RenderTargetSignature, material: ShaderMaterial, variantKey: string): string {
     const alphaToCoverageResolver = _getAlphaToCoverageResolver();
     return sig._sampleCount > 1 && !!alphaToCoverageResolver?.(material) ? `${variantKey}:a2c` : variantKey;

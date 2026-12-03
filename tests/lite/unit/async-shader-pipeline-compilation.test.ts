@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
+import { createEngine, type EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
+import type { DeviceContext } from "../../../packages/babylon-lite/src/engine/device";
 import { createRenderTarget, type RenderTargetSignature } from "../../../packages/babylon-lite/src/engine/render-target";
 import { addMeshToTask, createRenderTask, type RenderTask } from "../../../packages/babylon-lite/src/frame-graph/render-task";
 import { disposeGpuResourceRetirements } from "../../../packages/babylon-lite/src/engine/gpu-resource-retirement";
 import { setShadowTaskCasterMeshes } from "../../../packages/babylon-lite/src/frame-graph/shadow-inputs";
+import { enableMaterialStencil } from "../../../packages/babylon-lite/src/material/enable-material-stencil";
 import {
     _prepareAsyncShaderPipelinesForScene,
     _registerAsyncShaderPipelineRecipe,
@@ -447,6 +449,37 @@ describe("async ShaderMaterial pipeline compilation", () => {
         const second = makeEngine();
         await prepareShaderMaterialPipelineForTask(targetTask(second.engine), makeMaterial(), "mesh");
         expect(second.createRenderPipelineAsync).toHaveBeenCalledOnce();
+    });
+
+    it("prepares a receiver-first pipeline for the actual primary swapchain target", async () => {
+        const fixture = makeEngine();
+        const device = { _device: fixture.engine._device } as DeviceContext;
+        const texture = { width: 4, height: 4, createView: () => ({}) };
+        const context = { configure: vi.fn(), getCurrentTexture: () => texture };
+        const canvas = { width: 4, height: 4, getContext: () => context } as unknown as OffscreenCanvas;
+        const engine = await createEngine(canvas, { device, format: "bgra8unorm" });
+
+        await prepareShaderMaterialPipeline(makeMaterial(), "mesh", engine.scRT);
+        expect(fixture.createRenderPipelineAsync).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ fragment: expect.objectContaining({ targets: [{ format: "bgra8unorm" }] }) })
+        );
+    });
+
+    it("prepares and reuses a new async pipeline when front-face stencil changes", async () => {
+        const { engine, createRenderPipeline, createRenderPipelineAsync, createShaderModule } = makeEngine();
+        const material = makeMaterial();
+        const stencilSignature = { ...signature, _depthStencilFormat: "depth24plus-stencil8" } as const;
+        const task = { ...targetTask(engine), _targetSignature: stencilSignature };
+        await prepareShaderMaterialPipeline(material, "mesh", task);
+
+        enableMaterialStencil();
+        material.stencil = { stencilFront: { compare: "equal", passOp: "replace" } };
+        await Promise.all([prepareShaderMaterialPipeline(material, "mesh", task), prepareShaderMaterialPipeline(material, "mesh", task)]);
+        expect(createRenderPipelineAsync).toHaveBeenCalledTimes(2);
+        expect(createRenderPipelineAsync.mock.lastCall?.[0].depthStencil?.stencilFront).toMatchObject({ compare: "equal", passOp: "replace" });
+        expect(createShaderModule).toHaveBeenCalledTimes(4);
+        getOrCreateShaderPipeline(engine, stencilSignature, material, getOrCreateShaderPipelineBindings(engine, material));
+        expect(createRenderPipeline).not.toHaveBeenCalled();
     });
 
     it.each([false, true])("matches the actual thin-instance renderable layout when color is %s", async (hasColor) => {

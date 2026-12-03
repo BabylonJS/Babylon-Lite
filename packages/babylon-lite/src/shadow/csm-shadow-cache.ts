@@ -292,7 +292,7 @@ export function ensureCsmShadowCacheState(
         const staticTask = createRenderTask(
             {
                 name: `csm${cascade}-static`,
-                rt: createLayerTarget(cacheTexture, cascade, cfg._mapSize),
+                rt: createLayerTarget(engine, cacheTexture, cascade, cfg._mapSize),
                 clr: true,
                 cam: camera,
                 autoMirror: false,
@@ -304,7 +304,7 @@ export function ensureCsmShadowCacheState(
         const dynamicTask = createRenderTask(
             {
                 name: `csm${cascade}`,
-                rt: createLayerTarget(sg._depthTexture, cascade, cfg._mapSize),
+                rt: createLayerTarget(engine, sg._depthTexture, cascade, cfg._mapSize),
                 clr: false,
                 depthClear: false,
                 cam: camera,
@@ -691,8 +691,9 @@ function cascadesLeavingCoverage(state: CsmCachedTaskState, camera: Camera, aspe
     return out.length ? out : null;
 }
 
-function createLayerTarget(texture: GPUTexture, cascade: number, mapSize: number): RenderTarget {
+function createLayerTarget(engine: EngineContext, texture: GPUTexture, cascade: number, mapSize: number): RenderTarget {
     return {
+        _engine: engine,
         _descriptor: {
             size: { width: mapSize, height: mapSize },
             dFormat: "depth32float",

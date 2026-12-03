@@ -1,5 +1,6 @@
 import type { EngineContext } from "./engine.js";
 import { resizeEngine, startEngine, stopEngine } from "./engine.js";
+import { _captureRenderLoopRestart } from "./engine-render-loop.js";
 import { _getAdapterOptions } from "./device.js";
 import { disposeGpuResourceRetirements } from "./gpu-resource-retirement.js";
 import { TU } from "./gpu-flags.js";
@@ -33,6 +34,7 @@ export async function runDeviceLostRecovery(engine: EngineContext, state: Device
     }
 
     const wasRunning = engine._renderFn !== null;
+    const restartRenderLoop = _captureRenderLoopRestart(engine);
     stopEngine(engine);
     assertEveryActiveContextKindIsRecoverable(engine, handlers);
     // Run every outstanding retirement NOW, before any handler rebuilds anything. They must not be
@@ -104,7 +106,7 @@ export async function runDeviceLostRecovery(engine: EngineContext, state: Device
     }
 
     if (wasRunning) {
-        await runRecoveryStep("restarting rendering", () => startEngine(engine));
+        await runRecoveryStep("restarting rendering", restartRenderLoop ?? (() => startEngine(engine)));
     }
 }
 

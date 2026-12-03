@@ -166,7 +166,7 @@ export function disposeUniformEffectWrapper(wrapper: UniformEffectWrapper): void
 - a lazy per-wrapper pipeline cache keyed by `targetSignatureKey(RenderTargetSignature)`;
 - uniform slots keyed by binding number/name;
 - texture slots keyed by binding number/name;
-- one cached bind group rebuilt when uniforms/textures change.
+- one cached bind group refreshed at draw recording for both tasks and direct renderers after `setEffectTexture`, including when the same facade gets a new sampler or target view.
 
 No module-level `Map`, `WeakMap`, or `Set` allocation is used. Pipeline caches live on wrappers and are created lazily.
 
@@ -277,6 +277,7 @@ scissor (if set), or full-target rendering.
 The setter retains the rectangle and installs the optional render-pass hook. Each pass
 reads the current rectangle and attachment extent, so resizing and in-place rectangle edits
 need no re-recording. Without the setter the hook and pixel logic are stripped.
+
 7. `disposeEffectWrapper(wrapper)` when done.
 
 ### Uniform-only frame-graph path (`createUniformEffectRenderTask`)

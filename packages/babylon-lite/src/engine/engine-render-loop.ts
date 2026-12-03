@@ -14,7 +14,11 @@ function dispatch(engine: EngineContext, deltaMs: number): void {
     const callbacks = loops!.get(engine)?.callbacks;
     if (callbacks) {
         for (const cb of callbacks) {
-            cb(deltaMs);
+            try {
+                cb(deltaMs);
+            } catch (error) {
+                console.error("runRenderLoop: callback threw.", error);
+            }
         }
     }
 }
@@ -27,10 +31,28 @@ function adopt(engine: EngineContext): Promise<void> | undefined {
     }
 }
 
+/** @internal Capture callback-loop ownership before device recovery stops the current rAF. */
+export function _captureRenderLoopRestart(engine: EngineContext): (() => Promise<void> | undefined) | undefined {
+    const state = loops?.get(engine);
+    const active = state?.started;
+    if (!state || !active?.render || active.render !== engine._renderFn) {
+        return;
+    }
+    return () => {
+        if (engine._renderFn || (active.owned && !state.callbacks.length)) {
+            return;
+        }
+        const firstFrame = startEngine(engine);
+        state.started = { render: engine._renderFn, firstFrame, owned: active.owned };
+        return firstFrame;
+    };
+}
+
 /**
  * Run `cb` once before each engine frame, with the frame delta in milliseconds.
  * Registers by identity and starts the rAF loop if stopped. Returns immediately;
  * `await startEngine(engine)` also takes explicit ownership of that loop.
+ * A throwing callback is reported without interrupting the remaining callbacks or frame.
  */
 export function runRenderLoop(engine: EngineContext, cb: (deltaMs: number) => void): void {
     if (!loops) {
@@ -55,6 +77,7 @@ export function runRenderLoop(engine: EngineContext, cb: (deltaMs: number) => vo
 /**
  * Unregister `cb`, or all callbacks if omitted. When none remain, stop the
  * scheduled loop only if it was started by `runRenderLoop` and not later adopted.
+ * Device-loss recovery preserves that ownership.
  */
 export function stopRenderLoop(engine: EngineContext, cb?: (deltaMs: number) => void): void {
     const state = loops?.get(engine);
