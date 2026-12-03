@@ -210,39 +210,39 @@ This page maps the feature gap between **Babylon Lite** and **Babylon.js (BJS)**
 
 ## glTF 2.0 Extensions (Khronos + vendor)
 
-| Feature                             | Lite | BJS | Notes                                                                                          |
-| ----------------------------------- | :--: | :-: | ---------------------------------------------------------------------------------------------- |
-| KHR_materials_pbrSpecularGlossiness |  ✅  | ✅  | Archived ext — mapped to metallic-roughness (Scene 6)                                          |
-| KHR_materials_variants              |  ✅  | ✅  | Scene 27 — runtime variant selection                                                           |
-| KHR_materials_unlit                 |  ✅  | ✅  | Scene 32 — base color output, no lighting                                                      |
-| KHR_materials_clearcoat             |  ✅  | ✅  | Scene 28 — glTF loader auto-wires clearcoat + roughness + normal textures                      |
-| KHR_materials_sheen                 |  ✅  | ✅  | Scene 29 — glTF loader with BJS-spec albedo scaling                                            |
-| KHR_materials_anisotropy            |  ✅  | ✅  | glTF loader auto-wires strength + rotation (manual API: Scene 23)                              |
-| KHR_materials_volume                |  ✅  | ✅  | glTF loader auto-wires attenuation + thickness (Scene 30); manual API Scene 26                 |
-| KHR_materials_transmission          |  ✅  | ✅  | Frame-graph scene-texture transmission (Scenes 30/33/112)                                      |
-| KHR_materials_ior                   |  ✅  | ✅  | Index of refraction override (Scene 30)                                                        |
-| KHR_materials_specular              |  ✅  | ✅  | Dielectric specular intensity/color (Scene 30)                                                 |
-| KHR_materials_iridescence           |  ✅  | ✅  | glTF loader auto-wires factor/IOR/thickness and packed texture channels (Scene 178)            |
-| KHR_materials_emissive_strength     |  ✅  | ✅  | HDR emissive multiplier (Scene 31)                                                             |
-| KHR_materials_dispersion            |  ✅  | ✅  | Scene 212 — wavelength-dependent (chromatic) refraction on volumetric glass                    |
-| KHR_lights_punctual                 |  ✅  | ✅  | Scene 33 — point / spot / directional lights from glTF                                         |
-| KHR_texture_transform               |  ✅  | ✅  | Material-wide UV offset / scale / rotate resolved at load (Scene 29)                           |
-| KHR_texture_basisu                  |  ✅  | ✅  | Scene 112 — FlightHelmetKTX from BabylonJS/Assets                                              |
-| KHR_draco_mesh_compression          |  ✅  | ✅  | Draco-compressed mesh geometry (Scene 30)                                                      |
-| KHR_mesh_quantization               |  ✅  | ✅  | Scene 211 — 8/16-bit quantized vertex attributes dequantized at load                           |
-| KHR_animation_pointer               |  ✅  | ✅  | Scene 34 — animate arbitrary JSON pointers (e.g. node visibility)                              |
-| KHR_node_visibility                 |  ✅  | ✅  | Scene 34 — per-node visibility flag                                                            |
-| KHR_audio / KHR_audio_emitter       |  —   | ✅  | Positional / ambient audio                                                                     |
-| KHR_xmp_json_ld                     |  ✅  | ✅  | Scene 210 — XMP JSON-LD metadata parsed and exposed                                            |
-| EXT_mesh_gpu_instancing             |  ✅  | ✅  | Scene 35 — per-node instance transforms (TRS accessors → thin instances)                       |
-| EXT_meshopt_compression             |  ✅  | ✅  | Scene 211 — meshoptimizer bitstream decode (BrainStem skinned + animated)                      |
-| EXT_texture_webp                    |  ✅  | ✅  | Scene 37 — EXT_texture_webp source selection with browser-native decode                        |
-| EXT_texture_avif                    |  —   | ✅  | AVIF texture source                                                                            |
-| EXT_lights_image_based              |  ⚡  | ✅  | loadGltf + addToScene apply the asset's image-based lighting (Scene 265); Y-axis rotation only |
-| MSFT_lod                            |  —   | ✅  | Discrete level-of-detail                                                                       |
-| MSFT_minecraftMesh                  |  —   | ✅  | Minecraft-style voxel meshes                                                                   |
-| MSFT_audio_emitter                  |  —   | ✅  | Legacy positional audio                                                                        |
-| ExtrasAsMetadata                    |  ✅  | ✅  | Promote glTF `extras` to `metadata.gltf.extras`                                                |
+| Feature                             | Lite | BJS | Notes                                                                                                                                                        |
+| ----------------------------------- | :--: | :-: | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| KHR_materials_pbrSpecularGlossiness |  ✅  | ✅  | Archived ext — mapped to metallic-roughness (Scene 6)                                                                                                        |
+| KHR_materials_variants              |  ✅  | ✅  | Scene 27 — runtime variant selection                                                                                                                         |
+| KHR_materials_unlit                 |  ✅  | ✅  | Scene 32 — base color output, no lighting                                                                                                                    |
+| KHR_materials_clearcoat             |  ✅  | ✅  | Scene 28 — glTF loader auto-wires clearcoat + roughness + normal textures                                                                                    |
+| KHR_materials_sheen                 |  ✅  | ✅  | Scene 29 — glTF loader with BJS-spec albedo scaling                                                                                                          |
+| KHR_materials_anisotropy            |  ✅  | ✅  | glTF loader auto-wires strength + rotation (manual API: Scene 23)                                                                                            |
+| KHR_materials_volume                |  ✅  | ✅  | glTF loader auto-wires attenuation + thickness (Scene 30); manual API Scene 26                                                                               |
+| KHR_materials_transmission          |  ✅  | ✅  | Frame-graph scene-texture transmission (Scenes 30/33/112)                                                                                                    |
+| KHR_materials_ior                   |  ✅  | ✅  | Index of refraction override (Scene 30)                                                                                                                      |
+| KHR_materials_specular              |  ✅  | ✅  | Dielectric specular intensity/color (Scene 30)                                                                                                               |
+| KHR_materials_iridescence           |  ✅  | ✅  | glTF loader auto-wires factor/IOR/thickness and packed texture channels (Scene 178)                                                                          |
+| KHR_materials_emissive_strength     |  ✅  | ✅  | HDR emissive multiplier (Scene 31)                                                                                                                           |
+| KHR_materials_dispersion            |  ✅  | ✅  | Scene 212 — wavelength-dependent (chromatic) refraction on volumetric glass                                                                                  |
+| KHR_lights_punctual                 |  ✅  | ✅  | Scene 33 — point / spot / directional lights from glTF                                                                                                       |
+| KHR_texture_transform               |  ✅  | ✅  | Material-wide UV offset / scale / rotate resolved at load (Scene 29)                                                                                         |
+| KHR_texture_basisu                  |  ✅  | ✅  | Scene 112 — FlightHelmetKTX from BabylonJS/Assets                                                                                                            |
+| KHR_draco_mesh_compression          |  ✅  | ✅  | Draco-compressed mesh geometry (Scene 30)                                                                                                                    |
+| KHR_mesh_quantization               |  ✅  | ✅  | Scene 211 — 8/16-bit quantized vertex attributes dequantized at load                                                                                         |
+| KHR_animation_pointer               |  ✅  | ✅  | Scene 34 — animate arbitrary JSON pointers (e.g. node visibility)                                                                                            |
+| KHR_node_visibility                 |  ✅  | ✅  | Scene 34 — per-node visibility flag                                                                                                                          |
+| KHR_audio / KHR_audio_emitter       |  —   | ✅  | Positional / ambient audio                                                                                                                                   |
+| KHR_xmp_json_ld                     |  ✅  | ✅  | Scene 210 — XMP JSON-LD metadata parsed and exposed                                                                                                          |
+| EXT_mesh_gpu_instancing             |  ✅  | ✅  | Scene 35 — per-node instance transforms (TRS accessors → thin instances)                                                                                     |
+| EXT_meshopt_compression             |  ✅  | ✅  | Scene 211 — meshoptimizer bitstream decode (BrainStem skinned + animated)                                                                                    |
+| EXT_texture_webp                    |  ✅  | ✅  | Scene 37 — EXT_texture_webp source selection with browser-native decode                                                                                      |
+| EXT_texture_avif                    |  —   | ✅  | AVIF texture source                                                                                                                                          |
+| EXT_lights_image_based              |  ⚡  | ✅  | loadGltf + addToScene apply the asset's image-based lighting (Scene 265). Y-axis rotation only; right-handed builds still use the left-handed rotation sign. |
+| MSFT_lod                            |  —   | ✅  | Discrete level-of-detail                                                                                                                                     |
+| MSFT_minecraftMesh                  |  —   | ✅  | Minecraft-style voxel meshes                                                                                                                                 |
+| MSFT_audio_emitter                  |  —   | ✅  | Legacy positional audio                                                                                                                                      |
+| ExtrasAsMetadata                    |  ✅  | ✅  | Promote glTF `extras` to `metadata.gltf.extras`                                                                                                              |
 
 ---
 
