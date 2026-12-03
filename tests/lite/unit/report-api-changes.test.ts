@@ -636,3 +636,53 @@ describe("API report optional config member classifier", () => {
         expect(breakingApiLines(apiDiff(removed, added))).toEqual([removed]);
     });
 });
+
+describe("API report required-to-optional input classifier", () => {
+    const functionReport = apiReport(
+        "// @public",
+        "export function loadEnvironment(",
+        "    scene: SceneContext,",
+        "    url: string,",
+        "    options?: {",
+        "        brdfUrl?: string;",
+        "        signal?: AbortSignal;",
+        "    }",
+        "): Promise<EnvironmentLoadResult>;",
+        "",
+        "// @public",
+        "export interface ProceduralSkyEnvironmentLoadOptions {",
+        "    readonly brdfUrl?: string;",
+        "}"
+    );
+
+    it("treats the CI-reported optional brdfUrl and options lines as additive", () => {
+        expect(breakingApiLines(apiDiff("options: {", "options?: {"), functionReport)).toEqual([]);
+        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"), functionReport)).toEqual([]);
+        expect(breakingApiLines(apiDiff("readonly brdfUrl: string;", "readonly brdfUrl?: string;"), functionReport)).toEqual([]);
+    });
+
+    it("flags the same relaxation in output or nested positions as breaking", () => {
+        const outputReport = apiReport("// @public", "export interface EnvironmentTask {", "    brdfUrl?: string;", "}");
+        const nestedReport = apiReport(
+            "// @public",
+            "export function load(",
+            "    options?: {",
+            "        nested: {",
+            "            brdfUrl?: string;",
+            "        };",
+            "    }",
+            "): void;"
+        );
+        const mixedReport = [functionReport, apiReport("// @public", "export class Loader {", "    brdfUrl?: string;", "}")].join("\n");
+
+        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"), outputReport)).toEqual(["brdfUrl: string;"]);
+        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"), nestedReport)).toEqual(["brdfUrl: string;"]);
+        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"), mixedReport)).toEqual(["brdfUrl: string;"]);
+        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"))).toEqual(["brdfUrl: string;"]);
+    });
+
+    it("flags optional-to-required or type changes as breaking", () => {
+        expect(breakingApiLines(apiDiff("brdfUrl?: string;", "brdfUrl: string;"), functionReport)).toEqual(["brdfUrl?: string;"]);
+        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: number;"), functionReport)).toEqual(["brdfUrl: string;"]);
+    });
+});

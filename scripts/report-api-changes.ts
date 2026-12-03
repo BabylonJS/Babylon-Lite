@@ -587,6 +587,81 @@ function isNonBreakingOptionalConfigMemberWidening(removedLine: string, addedLin
     return interfaces.length > 0 && interfaces.every((name) => INPUT_INTERFACE_NAME.test(name));
 }
 
+const REQUIRED_MEMBER_PATTERN = /^((?:readonly )?)([A-Za-z_$][\w$]*): (.+)$/;
+const FUNCTION_PARAMETERS_HEADER = /^export (?:declare )?function [A-Za-z_$][\w$]*(?:<.*>)?\($/;
+const OBJECT_PARAMETER_OPENER = /^[A-Za-z_$][\w$]*\??: \{$/;
+
+function braceDelta(content: string): number {
+    let delta = 0;
+    for (const character of content) {
+        if (character === "{") {
+            delta += 1;
+        } else if (character === "}") {
+            delta -= 1;
+        }
+    }
+    return delta;
+}
+
+/**
+ * True when `memberLine` occurs in a full `.api.md` report and every occurrence is an input position: a direct member of
+ * an `…Config`/`…Options` interface, a parameter of a multiline exported function, or a direct member of such a
+ * parameter's inline object type. Any other occurrence (classes, other interfaces, nested or returned types) fails closed.
+ */
+function isInputOnlyApiLine(report: string, memberLine: string): boolean {
+    let occurrences = 0;
+    let parameters = false;
+    let inputInterface: boolean | undefined;
+    let depth = 0;
+    let inputObject = false;
+    for (const line of report.split(/\r?\n/)) {
+        const content = normalizeApiLine(line);
+        if (content === memberLine) {
+            occurrences += 1;
+            const input = parameters ? depth === 0 || (depth === 1 && inputObject) : inputInterface === true && depth === 1;
+            if (!input) {
+                return false;
+            }
+        }
+        if (parameters) {
+            if (line.startsWith(")")) {
+                parameters = false;
+                continue;
+            }
+            if (depth === 0) {
+                inputObject = OBJECT_PARAMETER_OPENER.test(content);
+            }
+            depth += braceDelta(content);
+        } else if (inputInterface !== undefined) {
+            depth += braceDelta(content);
+            if (depth <= 0) {
+                inputInterface = undefined;
+            }
+        } else if (FUNCTION_PARAMETERS_HEADER.test(content)) {
+            parameters = true;
+            depth = 0;
+        } else {
+            const header = INTERFACE_HEADER_PATTERN.exec(content);
+            if (header) {
+                depth = braceDelta(content);
+                inputInterface = depth > 0 ? INPUT_INTERFACE_NAME.test(header[1]!) : undefined;
+            }
+        }
+    }
+    return occurrences > 0;
+}
+
+/**
+ * Treat a required input that only becomes optional as non-breaking — e.g. `brdfUrl: string;` → `brdfUrl?: string;`
+ * in an `…Options` interface or a function's inline options object, or `options: {` → `options?: {` on an exported
+ * function. Every value callers passed before is still accepted. Reads of non-input types can now see `undefined`, so
+ * {@link isInputOnlyApiLine} must confirm every occurrence is an input; without the full report it stays breaking.
+ */
+function isNonBreakingRequiredInputRelaxation(removedLine: string, addedLine: string, currentReport: string): boolean {
+    const removed = REQUIRED_MEMBER_PATTERN.exec(removedLine);
+    return !!removed && `${removed[1]}${removed[2]}?: ${removed[3]}` === addedLine && isInputOnlyApiLine(currentReport, addedLine);
+}
+
 /** Split a single parameter declaration into its optional flag, runtime position, and type.
  *  Ordinary parameter names are not part of the call contract, but TypeScript's special `this`
  *  parameter is not a runtime argument and must remain distinct. Returns `undefined` for rest
@@ -943,7 +1018,8 @@ export function breakingApiLines(diff: string, currentReport = ""): string[] {
                     (addedLine) =>
                         isNonBreakingUndocumentedCommentLayoutChange(removedLine, addedLine) ||
                         isNonBreakingReadonlyMemberRelaxation(removedLine, addedLine) ||
-                        isNonBreakingOptionalConfigMemberWidening(removedLine, addedLine, currentReport)
+                        isNonBreakingOptionalConfigMemberWidening(removedLine, addedLine, currentReport) ||
+                        isNonBreakingRequiredInputRelaxation(removedLine, addedLine, currentReport)
                 ) &&
                 !isNonBreakingMultilineOptionalParameterExpansion(removedLine, hunk.addedLines) &&
                 !addedLines.some(
