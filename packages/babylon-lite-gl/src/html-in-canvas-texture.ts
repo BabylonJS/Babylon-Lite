@@ -673,9 +673,12 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
         if (region.width === 0) {
             const size = canvas.getElementImageDefaultSize!(source);
             const element = region.source as HTMLElement;
-            const scale = rect && isElement(element) ? size.width / (element.offsetWidth || size.width) : 1;
-            region.width = Math.max(1, Math.ceil(rect ? rect.width * scale : size.width));
-            region.height = Math.max(1, Math.ceil(rect ? rect.height * scale : size.height));
+            // The canvas grid can scale each axis differently from CSS pixels.
+            const scaled = rect && isElement(element);
+            const scaleX = scaled ? size.width / (element.offsetWidth || size.width) : 1;
+            const scaleY = scaled ? size.height / (element.offsetHeight || size.height) : 1;
+            region.width = Math.max(1, Math.ceil(rect ? rect.width * scaleX : size.width));
+            region.height = Math.max(1, Math.ceil(rect ? rect.height * scaleY : size.height));
             // An oversized element allocates nothing and fails the bounds check below.
             const max = engine.caps.maxTextureSize;
             if (tex._single && tex.width === 0 && region.width <= max && region.height <= max) {
@@ -736,8 +739,11 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
             }
         }
     }
-    region._wait?.resolve();
-    region._wait = null;
+    // A callback during the hand-back may have moved the region; its waiters then wait for the new upload.
+    if (region.isReady) {
+        region._wait?.resolve();
+        region._wait = null;
+    }
     return true;
 }
 

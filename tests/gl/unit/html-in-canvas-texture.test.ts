@@ -26,6 +26,7 @@ class FakeNode {
     inert = false;
     visible = true;
     offsetWidth = 10;
+    offsetHeight = 5;
     attributes = new Map<string, string>();
     ownerDocument = { createComment: () => Object.assign(new FakeNode("#comment"), { nodeType: 8 }) };
     /** Stand-in for a custom element's `connectedCallback`. */
@@ -542,6 +543,32 @@ describe("lite-gl: HTML-in-Canvas readiness", () => {
         await whenHtmlInCanvasTextureReady(atlas, replacement);
     });
 
+    it("keeps a waiter pending when the captureOnce hand-back moves the region", async () => {
+        const h = setup();
+        const parent = new FakeNode("parent");
+        const el = element("el", parent);
+        const atlas = createHtmlInCanvasAtlas(h.engine, 64, 64, { captureOnce: true });
+        const region = setHtmlInCanvasAtlasElement(atlas, el, 0, 0);
+        let moved: Promise<void> | undefined;
+        (el as unknown as FakeNode).connected = (to) => {
+            if (to === parent) {
+                (el as unknown as FakeNode).connected = undefined;
+                setHtmlInCanvasAtlasElement(atlas, el, 16, 0);
+                moved = whenHtmlInCanvasTextureReady(atlas, el);
+            }
+        };
+        h.paint();
+        let settled = false;
+        void moved!.then(() => (settled = true));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(settled).toBe(false);
+        expect(region.isReady).toBe(false);
+        h.paint();
+        await moved;
+        expect(region.isReady).toBe(true);
+        expect(h.uploads().at(-1)!.slice(2, 4)).toEqual([16, 0]);
+    });
+
     it("stops attaching when an attribute callback removes the region", async () => {
         const h = setup();
         const parent = new FakeNode("parent");
@@ -1007,6 +1034,18 @@ describe("lite-gl: HTML-in-Canvas atlas", () => {
         await whenHtmlInCanvasTextureReady(atlas);
         expect(h.uploads()[0]![5]).toEqual({ sx: -2, sy: -2, swidth: 14, sheight: 9, width: 28, height: 18 });
         expect(h.mock.count("generateMipmap")).toBe(1);
+    });
+
+    it("scales source rects per axis", async () => {
+        const h = setup();
+        const el = element();
+        (el as unknown as FakeNode).offsetHeight = 10;
+        h.sizes.set(el, { width: 20, height: 10 });
+        const atlas = createHtmlInCanvasAtlas(h.engine, 20, 10);
+        const region = setHtmlInCanvasAtlasElement(atlas, el, 0, 0, { sourceRect: { x: 0, y: 0, width: 10, height: 10 } });
+        h.paint();
+        await whenHtmlInCanvasTextureReady(atlas);
+        expect([region.width, region.height]).toEqual([20, 10]);
     });
 
     it("uploads ElementImage snapshots immediately and replays them on restore", async () => {

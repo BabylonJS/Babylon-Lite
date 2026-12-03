@@ -213,7 +213,8 @@ is ever produced.
 Size resolution: `getElementImageDefaultSize(source)` returns canvas grid
 pixels (CSS px × `canvas.width / clientWidth`, independent of
 `devicePixelRatio`). With a `sourceRect` the size is
-`ceil(rect × default.width / element.offsetWidth)`. Sizes are `max(1, ceil(…))`.
+`ceil(rect.width × default.width / element.offsetWidth)` by
+`ceil(rect.height × default.height / element.offsetHeight)`, scaling each axis separately. Sizes are `max(1, ceil(…))`.
 An atlas region that does not fit rejects `"out-of-bounds"`.
 `setHtmlInCanvasAtlasElement` throws `RangeError` before any region is added or
 changed unless `x` / `y` are non-negative integers and an explicit size is
@@ -255,7 +256,8 @@ upload(tex, region):
               captureOnce → keep captureElementImage(element), then mark unhosted and unhost
                             (capture unavailable or throwing → stay hosted and tracked;
                              restore throwing → references already released, error logged);
-              resolve waiter
+              resolve waiter only if still ready (a hand-back callback that moved
+              the region leaves its waiter pending for the new upload)
   on InvalidStateError for a live element:
       canvas or element fails checkVisibility({ visibilityProperty: true }) → reject "not-rendered"
       else ++attempts ≥ 8 → reject "retry-exhausted"
