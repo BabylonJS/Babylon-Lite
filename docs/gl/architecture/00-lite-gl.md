@@ -74,9 +74,10 @@ The sections below exhaustively describe the core surface. Optional, separately 
 
 ### 3.0 Naming & API-shape conventions
 
-These rules keep `@babylonjs/lite-gl` legible to anyone who knows
-`@babylonjs/lite` (the WebGPU core), while staying unambiguous when both
-packages are imported together.
+`@babylonjs/lite-gl` mirrors `@babylonjs/lite` (the WebGPU core) where the
+concepts are portable. The direction is intentional: GL applications should
+have a path to Lite, but GL does not need to implement every Lite feature, and
+Lite does not take on GL-only state or handles. The packages stay independent.
 
 1. **`GL` type prefix (mandatory).** Every exported _type_ is prefixed `GL`:
    `GLEngineContext`, `GLEngineOptions`, `GLEngineCaps`, `GLEffect`,
@@ -87,8 +88,8 @@ packages are imported together.
 
 2. **Mirror lite's shape when possible.** Same functional style (free functions
    over an opaque handle — never classes), the same root nouns and verbs as
-   lite-core, and the engine handle is always the **first** parameter, named
-   `engine`. Lifecycle verbs track lite one-for-one:
+   lite-core, and when an engine is needed explicitly, it is the **first**
+   parameter, named `engine`. Lifecycle verbs track lite one-for-one:
 
     | lite-core (`@babylonjs/lite`)          | lite-gl (`@babylonjs/lite-gl`)         |
     | -------------------------------------- | -------------------------------------- |
@@ -127,9 +128,9 @@ packages are imported together.
 3. **Documented divergences (backend-driven, not inconsistencies).**
     - `createGLEngine` is **synchronous** — WebGL2 context acquisition is sync,
       whereas lite's `createEngine` is `async` (WebGPU device request).
-    - Uniforms are set **per-call** (`setEffectFloat/2/3/4`, `setEffectColor3/4`,
-      `setEffectInt`) rather than via lite's UBO-block `setEffectUniforms` —
-      WebGL2 has no equivalent ergonomic UBO path for these tiny effects.
+    - GL named uniform setters write to an active GLSL program. Lite also has
+      named setters, but they take a wrapper and use declared fields in WGSL
+      uniform buffers. Lite can also take packed bytes via `setEffectUniforms`.
     - **No `RenderingContext` / frame-graph / registration layer.** lite's
       `EffectRenderer` is a registerable rendering context; lite-gl instead
       exposes the lower-level `applyEffectWrapper(wrapper)` + `drawEffect(engine)`
@@ -174,6 +175,10 @@ Any **new** export MUST follow rules 1–2 and 4 (GL-prefixed type, receiver rul
 `engine` first only when not derivable from a resource —, lite-matching verb, explicit named re-export from the barrel)
 unless a backend difference forces a documented divergence under rule 3; rule 5
 governs whether a new feature should be an export at all.
+Record each new root value export in the [parity manifest](../../../tests/gl/unit/lite-gl-parity-manifest.json)
+and consider a portable Lite counterpart. The [cross-barrel unit test](../../../tests/gl/unit/lite-gl-parity.test.ts)
+enforces export coverage and counterpart names via `pnpm test:unit:gl`; the manifest documents semantic decisions for review.
+See [Porting from Lite-GL to Lite](../../lite/porting-from-lite-gl.md).
 
 ### 3.1 Context
 
@@ -2004,6 +2009,11 @@ Texture lifecycle: `createRawTexture` / `loadTexture2D` returns immediately; for
 
 ## 8. Babylon.js equivalence map
 
+This table maps Babylon.js `ThinEngine` to Lite-GL. For the one-way mirror
+from Lite-GL to Lite, use the [root value-export manifest](../../../tests/gl/unit/lite-gl-parity-manifest.json),
+checked by the [cross-barrel unit test](../../../tests/gl/unit/lite-gl-parity.test.ts), and the
+[Lite-GL → Lite porting guide](../../lite/porting-from-lite-gl.md).
+
 | Babylon.js (`ThinEngine` surface)                                | lite-gl                                                                                              |
 | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `new ThinEngine(canvas, antialias, opts)`                        | `createGLEngine(canvas, opts)`                                                                       |
@@ -2020,7 +2030,7 @@ Texture lifecycle: `createRawTexture` / `loadTexture2D` returns immediately; for
 | `new EffectWrapper({ engine, vertexShader, fragmentShader, … })` | `createEffectWrapper(engine, { fragmentSource, vertexSource?, uniformNames?, samplerNames? })`       |
 | `effect.executeWhenCompiled(cb)`                                 | `executeWhenCompiled(effect, cb)`                                                                    |
 | `effect.isReady()`                                               | `isEffectReady(effect)`                                                                              |
-| `effect.setFloat/2/3/4/Color3(name, …)`                          | `setEffectFloat/2/3/4(engine, effect, name, …)` / `setEffectColor3(effect, name, c)`                 |
+| `effect.setFloat/2/3/4/Color3(name, …)`                          | `setEffectFloat/2/3/4(effect, name, …)` / `setEffectColor3(effect, name, c)`                         |
 | `effect.setTexture(name, thinTexture)`                           | `setEffectTexture(effect, name, glTexture)`                                                          |
 | `new EffectRenderer(engine)`                                     | (no equivalent — quad is a context-owned lazy resource)                                              |
 | `effectRenderer.setViewport()`                                   | `setViewport(engine)`                                                                                |

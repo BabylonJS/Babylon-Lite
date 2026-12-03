@@ -38,6 +38,21 @@ We don't copy Babylon.js code — we understand the math and write the minimum c
 
 That means you get **Babylon.js-quality visuals with Lite's footprint and speed**.
 
+## The lite-gl counterpart
+
+[`@babylonjs/lite-gl`](../gl/architecture/00-lite-gl.md) is a separate WebGL2 package for lightweight effects, sprites, and text. It mirrors Lite's function-based API where the concepts are portable, so an application can move **from Lite-GL to Lite**. It is not a fallback for Lite, and it does not aim to mirror every WebGPU feature.
+
+Lite provides these conveniences to ease that move:
+
+- Render size, canvas and hardware-scaling helpers, plus `runRenderLoop` / `stopRenderLoop`.
+- Effect-wrapper readiness and compilation diagnostics, plus named `setEffect*` uniform setters.
+- Texture readiness, live sampler changes with `updateTextureSampling`, typed pixel uploads, and opt-in `enableTexture3DMipmaps`.
+- `resizeRenderTarget`, `readRenderTargetPixels`, and `presentRenderTarget`.
+- `setEffectScissor`, separate `stencilFront` / `stencilBack` material settings, and `isTextRendererReady`.
+- Resource-first overloads for updates such as `updateDynamicTexture`, `updateTexture2DFromPixels`, `updateStorageBuffer`, and mesh geometry updates.
+
+See the [Lite-GL → Lite porting guide](porting-from-lite-gl.md) for call-site changes and the [API parity manifest](../../tests/gl/unit/lite-gl-parity-manifest.json) for every Lite-GL root value export, including intentional gaps.
+
 ---
 
 ## The numbers

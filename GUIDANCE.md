@@ -69,6 +69,7 @@
 - **Never add a package subpath export.** When downstream code needs a public value or type, explicitly re-export it by name from `packages/babylon-lite/src/index.ts` and import it from `babylon-lite` (workspace consumers) or `@babylonjs/lite` (published consumers).
 - Root re-exports remain tree-shakable because the package is side-effect-free; alternate package entry points are not required for optional features.
 - `tests/lite/build/public-api-types.test.ts` enforces the root-only export map for both source and emitted package metadata. Do not weaken or bypass that assertion.
+- When adding a `@babylonjs/lite-gl` root value export, update the [API parity manifest](tests/gl/unit/lite-gl-parity-manifest.json) and consider a portable Lite counterpart.
 
 ### 4c. Materials Own Shaders (Critical)
 

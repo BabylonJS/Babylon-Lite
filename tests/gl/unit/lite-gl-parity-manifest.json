@@ -1,0 +1,509 @@
+[
+    {
+        "gl": "createGLEngine",
+        "lite": "createEngine",
+        "kind": "renamed",
+        "note": "Await device acquisition and translate WebGL context attributes to Lite device/surface options."
+    },
+    { "gl": "createHostOwnedGLEngine", "lite": null, "kind": "n/a", "note": "Host-managed WebGL context loss and replay are not part of Lite's device ownership model." },
+    { "gl": "disposeGLEngine", "lite": "disposeEngine", "kind": "renamed" },
+    {
+        "gl": "resizeGLEngine",
+        "lite": "resizeEngine",
+        "kind": "renamed",
+        "note": "Lite resizes all DOM surfaces using their capped DPR and scaling level; resizeSurface targets one."
+    },
+    {
+        "gl": "setGLEngineSize",
+        "lite": "setEngineSize",
+        "kind": "renamed",
+        "note": "Lite takes raw backing pixels and does not divide by hardware scaling; setSurfaceSize targets an auxiliary surface."
+    },
+    { "gl": "wipeGLStateCache", "lite": null, "kind": "n/a", "note": "Lite does not share or invalidate a mutable WebGL context-state cache." },
+    { "gl": "getRenderWidth", "lite": "getRenderWidth", "kind": "same" },
+    { "gl": "getRenderHeight", "lite": "getRenderHeight", "kind": "same" },
+    { "gl": "getTextureCount", "lite": null, "kind": "missing", "note": "Lite does not expose a live sampled-texture count." },
+    { "gl": "getCurrentRenderTarget", "lite": null, "kind": "n/a", "note": "A task or renderer owns its output; there is no globally bound framebuffer to query." },
+    { "gl": "getHardwareScalingLevel", "lite": "getHardwareScalingLevel", "kind": "same" },
+    {
+        "gl": "setHardwareScalingLevel",
+        "lite": "setHardwareScalingLevel",
+        "kind": "drift",
+        "note": "Lite scales a surface's capped DPR, leaves explicit pixel sizes alone, and throws for an invalid level; GL ignores invalid levels."
+    },
+    { "gl": "getRenderingCanvas", "lite": "getRenderingCanvas", "kind": "same" },
+    {
+        "gl": "onContextLost",
+        "lite": "onEngineDeviceLost",
+        "kind": "renamed",
+        "note": "Subscribes to WebGPU device loss rather than DOM context loss and returns an unsubscribe function."
+    },
+    {
+        "gl": "offContextLost",
+        "lite": "onEngineDeviceLost",
+        "kind": "renamed",
+        "note": "Call the unsubscribe function returned by onEngineDeviceLost, not a separate public off function."
+    },
+    {
+        "gl": "onContextRestored",
+        "lite": "enableDeviceLostSceneRecovery",
+        "kind": "option",
+        "note": "Set DeviceLostRecoveryCallbacks.onRecovered on opt-in scene, sprite, or text recovery, not a GL context event."
+    },
+    {
+        "gl": "offContextRestored",
+        "lite": null,
+        "kind": "n/a",
+        "note": "There is no browser context-restored subscription to remove; disabling Lite recovery removes the registration itself."
+    },
+    { "gl": "setFramebufferValidation", "lite": null, "kind": "n/a", "note": "No WebGL framebuffer-completeness validation toggle in WebGPU." },
+    { "gl": "getAlphaToCoverage", "lite": "getAlphaToCoverage", "kind": "drift", "note": "Reads the request on a supported material or renderable, not the engine." },
+    {
+        "gl": "getCurrentSampleCount",
+        "lite": null,
+        "kind": "n/a",
+        "note": "No bound framebuffer to query; use the known RenderTargetDescriptor.samples or SurfaceContext.msaaSamples."
+    },
+    {
+        "gl": "setAlphaToCoverage",
+        "lite": "setAlphaToCoverage",
+        "kind": "drift",
+        "note": "Configures the pipeline of a supported material or renderable instead of engine-global state."
+    },
+    { "gl": "runRenderLoop", "lite": "runRenderLoop", "kind": "drift", "note": "Lite runs callbacks before its own surface rendering; GL callbacks drive the draws." },
+    { "gl": "stopRenderLoop", "lite": "stopRenderLoop", "kind": "drift", "note": "Lite removes callbacks but keeps the rAF loop alive if startEngine owns it." },
+    { "gl": "beginFrame", "lite": null, "kind": "n/a", "note": "Lite owns the frame as a whole; use renderFrame for manual driving instead of GL frame hooks." },
+    { "gl": "endFrame", "lite": null, "kind": "n/a", "note": "Lite records and submits in renderFrame; there is no public matching end hook." },
+    { "gl": "captureGPUFrameTime", "lite": "setGpuTimingEnabled", "kind": "renamed", "note": "Uses WebGPU timestamp queries when supported." },
+    {
+        "gl": "getGPUFrameTimeCounter",
+        "lite": null,
+        "kind": "missing",
+        "note": "Lite exposes the latest completed engine.gpuFrameTimeMs sample, not GL's rolling statistics in nanoseconds."
+    },
+    {
+        "gl": "createEffect",
+        "lite": "createEffectWrapper",
+        "kind": "renamed",
+        "note": "For fullscreen WGSL; use createRenderShader for custom draws. Neither is a standalone GLSL program."
+    },
+    { "gl": "useEffect", "lite": null, "kind": "n/a", "note": "The draw or task selects a pipeline; there is no global current shader program." },
+    { "gl": "isEffectReady", "lite": "isEffectWrapperReady", "kind": "renamed", "note": "Checks WGSL module compilation, not a target-specific pipeline." },
+    { "gl": "getEffectCompilationError", "lite": "getEffectWrapperCompilationError", "kind": "renamed", "note": "Reports known WGSL module diagnostics." },
+    {
+        "gl": "executeWhenCompiled",
+        "lite": "whenEffectWrapperReady",
+        "kind": "renamed",
+        "note": "Await WGSL module compilation instead of registering a callback with a GLEffect argument."
+    },
+    { "gl": "disposeEffect", "lite": "disposeEffectWrapper", "kind": "renamed", "note": "Dispose the wrapper that owns the fullscreen effect." },
+    {
+        "gl": "setEffectFloat",
+        "lite": "setEffectFloat",
+        "kind": "drift",
+        "note": "Writes a declared WGSL f32 field on the wrapper, not an active GLSL program; invalid fields throw."
+    },
+    {
+        "gl": "setEffectFloat2",
+        "lite": "setEffectFloat2",
+        "kind": "drift",
+        "note": "Writes a declared WGSL vec2f field on the wrapper, not an active GLSL program; invalid fields throw."
+    },
+    {
+        "gl": "setEffectFloat3",
+        "lite": "setEffectFloat3",
+        "kind": "drift",
+        "note": "Writes a declared WGSL vec3f field on the wrapper, not an active GLSL program; invalid fields throw."
+    },
+    {
+        "gl": "setEffectFloat4",
+        "lite": "setEffectFloat4",
+        "kind": "drift",
+        "note": "Writes a declared WGSL vec4f field on the wrapper, not an active GLSL program; invalid fields throw."
+    },
+    { "gl": "setEffectColor3", "lite": "setEffectColor3", "kind": "drift", "note": "Writes a declared WGSL vec3f field on the wrapper; invalid fields throw." },
+    { "gl": "setEffectColor4", "lite": "setEffectColor4", "kind": "drift", "note": "Writes a declared WGSL vec4f field on the wrapper; invalid fields throw." },
+    { "gl": "setEffectVector2", "lite": "setEffectVector2", "kind": "drift", "note": "Writes a declared WGSL vec2f field on the wrapper; invalid fields throw." },
+    { "gl": "setEffectDirectColor4", "lite": "setEffectColor4", "kind": "renamed", "note": "Use the same RGBA object on a wrapper with a declared vec4f field." },
+    { "gl": "setEffectInt", "lite": "setEffectInt", "kind": "drift", "note": "Writes a declared WGSL i32 or u32 field on the wrapper; invalid fields throw." },
+    {
+        "gl": "setEffectTexture",
+        "lite": "setEffectTexture",
+        "kind": "drift",
+        "note": "Stores a non-null wrapper binding by name or index and throws if unknown; GL binds by sampler name, accepts null, and warns in development."
+    },
+    { "gl": "setEffectMatrix", "lite": "setEffectMatrix", "kind": "drift", "note": "Writes a declared WGSL mat4x4f field on the wrapper; invalid fields throw." },
+    {
+        "gl": "setEffectMatrix3x3",
+        "lite": "setEffectMatrix3x3",
+        "kind": "drift",
+        "note": "Writes a declared WGSL mat3x3f field on the wrapper with WGSL padding; invalid fields throw."
+    },
+    {
+        "gl": "setEffectFloatArray",
+        "lite": "setEffectFloatArray",
+        "kind": "drift",
+        "note": "Writes a declared fixed-length WGSL f32 array field on the wrapper with WGSL stride; invalid fields throw."
+    },
+    {
+        "gl": "setEffectFloatArray2",
+        "lite": "setEffectFloatArray2",
+        "kind": "drift",
+        "note": "Writes a declared fixed-length WGSL vec2f array field on the wrapper with WGSL stride; invalid fields throw."
+    },
+    {
+        "gl": "setEffectFloatArray3",
+        "lite": "setEffectFloatArray3",
+        "kind": "drift",
+        "note": "Writes a declared fixed-length WGSL vec3f array field on the wrapper with WGSL stride; invalid fields throw."
+    },
+    {
+        "gl": "setEffectFloatArray4",
+        "lite": "setEffectFloatArray4",
+        "kind": "drift",
+        "note": "Writes a declared fixed-length WGSL vec4f array field on the wrapper; invalid fields throw."
+    },
+    {
+        "gl": "setEffectIntArray",
+        "lite": "setEffectIntArray",
+        "kind": "drift",
+        "note": "Writes a declared fixed-length WGSL i32 or u32 array field on the wrapper with WGSL stride; invalid fields throw."
+    },
+    {
+        "gl": "waitForEffect",
+        "lite": "whenEffectWrapperReady",
+        "kind": "renamed",
+        "note": "Resolves void after WGSL module compilation; GL's timeout/poll options do not carry over."
+    },
+    { "gl": "createEffectWrapper", "lite": "createEffectWrapper", "kind": "drift", "note": "Lite takes WGSL and declared bind-group entries; GL takes GLSL plus lists of names." },
+    {
+        "gl": "applyEffectWrapper",
+        "lite": "createEffectRenderTask",
+        "kind": "option",
+        "note": "Select the wrapper in EffectRenderTaskConfig.effect or pass it to createEffectRenderer; no separate program bind."
+    },
+    {
+        "gl": "drawEffect",
+        "lite": "createEffectRenderer",
+        "kind": "renamed",
+        "note": "Register the renderer on the chosen surface, or schedule createEffectRenderTask; no immediate draw."
+    },
+    {
+        "gl": "setViewport",
+        "lite": null,
+        "kind": "option",
+        "note": "Use Camera.viewport for scene draws or EffectRenderTask.scissor to clip a fullscreen effect, both normalized; neither sets global viewport state."
+    },
+    { "gl": "disposeEffectWrapper", "lite": "disposeEffectWrapper", "kind": "same" },
+    {
+        "gl": "createRawTexture",
+        "lite": "createTypedTexture2DFromPixels",
+        "kind": "renamed",
+        "note": "Choose a supported typed format; the simpler createTexture2DFromPixels handles RGBA8 bytes."
+    },
+    {
+        "gl": "createFloatTexture",
+        "lite": "createTypedTexture2DFromPixels",
+        "kind": "renamed",
+        "note": "Choose a supported float format and matching typed data, or use createRenderTexture2D for a renderable allocation."
+    },
+    {
+        "gl": "generateTextureMipMaps",
+        "lite": "createGenerateMipMapsTask",
+        "kind": "renamed",
+        "note": "Schedule generation for a compatible allocation with an existing mip chain."
+    },
+    {
+        "gl": "loadTexture2D",
+        "lite": "loadTexture2D",
+        "kind": "drift",
+        "note": "Await Lite's upload; GL returns a placeholder immediately. Lite flips, repeats and generates mips by default, unlike GL."
+    },
+    { "gl": "bindTexture", "lite": null, "kind": "n/a", "note": "Set a declared effect or material texture binding instead of binding a global texture unit." },
+    { "gl": "unbindTexture", "lite": null, "kind": "n/a", "note": "There is no global texture unit to clear." },
+    { "gl": "disposeTexture", "lite": "releaseTexture", "kind": "renamed", "note": "Releases one ownership reference; HTML-in-Canvas textures use disposeHtmlTexture." },
+    {
+        "gl": "updateRawTexture",
+        "lite": "updateTypedTexture2DFromPixels",
+        "kind": "renamed",
+        "note": "Upload a rectangle to a matching typed allocation; use updateTexture2DFromPixels for the simpler RGBA8 path."
+    },
+    {
+        "gl": "updateTextureSamplingMode",
+        "lite": "updateTextureSampling",
+        "kind": "renamed",
+        "note": "Set minFilter, magFilter and mipmapFilter separately, pass the owning engine, and refresh cached bind groups."
+    },
+    {
+        "gl": "updateTextureSamplingPreset",
+        "lite": "updateTextureSampling",
+        "kind": "renamed",
+        "note": "Translate the preset into explicit filters. Updating a sampler does not create mip levels."
+    },
+    {
+        "gl": "updateTextureWrapMode",
+        "lite": "updateTextureSampling",
+        "kind": "renamed",
+        "note": "Set addressModeU and addressModeV on a pooled sampler, then refresh cached bind groups."
+    },
+    { "gl": "createTextureFromHandle", "lite": null, "kind": "n/a", "note": "Lite does not wrap native WebGLTexture handles." },
+    {
+        "gl": "getSamplingModeFilters",
+        "lite": "updateTextureSampling",
+        "kind": "option",
+        "note": "Provide TextureSamplingOptions.minFilter, magFilter and mipmapFilter explicitly; no GL preset to decode."
+    },
+    {
+        "gl": "isTextureReady",
+        "lite": "isTextureReady",
+        "kind": "drift",
+        "note": "Lite checks facade lifetime and readiness (including pending HTML), not device status; GL also checks context loss/disposal."
+    },
+    {
+        "gl": "GLSamplingMode",
+        "lite": "updateTextureSampling",
+        "kind": "option",
+        "note": "Use separate filter fields in TextureSamplingOptions, not a combined numeric GL preset."
+    },
+    { "gl": "createTextureFromSource", "lite": "createTexture2DFromExternalImage", "kind": "renamed", "note": "Lite asynchronously copies supported external-image sources." },
+    {
+        "gl": "createTexture3DFromPixels",
+        "lite": "createTexture3DFromPixels",
+        "kind": "same",
+        "note": "Same RGBA8 layout and default linear/clamp behavior; translate option enum values."
+    },
+    { "gl": "bindTexture3D", "lite": null, "kind": "n/a", "note": "Declare a 3D resource binding, not a texture-unit target." },
+    { "gl": "unbindTexture3D", "lite": null, "kind": "n/a", "note": "There is no global 3D binding to clear." },
+    { "gl": "setEffectTexture3D", "lite": "setEffectTexture", "kind": "renamed", "note": "Use a wrapper texture binding with viewDimension: \"3d\"." },
+    {
+        "gl": "generateTexture3DMipMaps",
+        "lite": "createTexture3DFromPixels",
+        "kind": "option",
+        "note": "Set PixelsTexture3DOptions.generateMipmaps after enableTexture3DMipmaps(); chains are allocated at creation, not retrofitted."
+    },
+    {
+        "gl": "updateTexture3DSamplingMode",
+        "lite": "updateTextureSampling",
+        "kind": "renamed",
+        "note": "A Lite 3D texture also uses a pooled sampler; set explicit min/mag/mipmap filters."
+    },
+    { "gl": "updateTexture3DWrapMode", "lite": "updateTextureSampling", "kind": "renamed", "note": "Set addressModeU, addressModeV and addressModeW on the 3D texture sampler." },
+    { "gl": "disposeTexture3D", "lite": "releaseTexture", "kind": "renamed", "note": "Releases one ownership reference to the volume texture." },
+    {
+        "gl": "createDynamicTexture",
+        "lite": "createDynamicTexture",
+        "kind": "drift",
+        "note": "Lite allocates fixed-size storage and supports mipMaps/srgb; GL can resize on upload and stores creation-time upload flags."
+    },
+    {
+        "gl": "updateDynamicTexture",
+        "lite": "updateDynamicTexture",
+        "kind": "drift",
+        "note": "Lite defaults each update to invertY true and premultiplyAlpha false, and keeps the allocation size; GL inherits creation flags and resizes to the source."
+    },
+    {
+        "gl": "clearDynamicTextureSource",
+        "lite": null,
+        "kind": "missing",
+        "note": "There is no public per-texture operation to forget a dynamic source captured for opt-in device recovery."
+    },
+    {
+        "gl": "createRenderTarget",
+        "lite": "createRenderTarget",
+        "kind": "drift",
+        "note": "Lite takes a descriptor with fixed or surface-based sizing and deferred attachments; GL takes an engine, width, height, and options."
+    },
+    { "gl": "createFloatRenderTarget", "lite": "createRenderTarget", "kind": "option", "note": "Choose an HDR RenderTargetDescriptor.format such as rgba16float." },
+    {
+        "gl": "bindRenderTarget",
+        "lite": "createEffectRenderTask",
+        "kind": "option",
+        "note": "Set EffectRenderTaskConfig.target or RenderDrawTaskConfig.target instead of binding a global framebuffer."
+    },
+    { "gl": "restoreDefaultFramebuffer", "lite": null, "kind": "n/a", "note": "Select a surface destination in the next pass; there is no global framebuffer to restore." },
+    {
+        "gl": "presentRenderTarget",
+        "lite": "presentRenderTarget",
+        "kind": "drift",
+        "note": "Lite returns a blit task for an explicit surface; GL blits to the canvas immediately."
+    },
+    {
+        "gl": "generateRenderTargetMipMaps",
+        "lite": "createGenerateMipMapsTask",
+        "kind": "renamed",
+        "note": "Allocate with createMipMappedRenderTarget and schedule a mip-generation task after writes."
+    },
+    {
+        "gl": "resizeRenderTarget",
+        "lite": "resizeRenderTarget",
+        "kind": "drift",
+        "note": "Lite resizes owned fixed targets, may require the engine, and may require rebuilding view consumers."
+    },
+    {
+        "gl": "readRenderTargetPixels",
+        "lite": "readRenderTargetPixels",
+        "kind": "drift",
+        "note": "Lite takes the owning engine and returns top-down RGBA8 asynchronously; GL reads synchronously with a selectable format and attachment-defined type."
+    },
+    {
+        "gl": "readRenderTargetPixelsToBuffer",
+        "lite": null,
+        "kind": "n/a",
+        "note": "WebGPU has no GL pixel-pack buffer binding; use async readback without passing native GPU handles."
+    },
+    { "gl": "disposeRenderTarget", "lite": "disposeRenderTarget", "kind": "same" },
+    { "gl": "createVertexBuffer", "lite": "createStorageBuffer", "kind": "option", "note": "Set StorageBufferOptions.vertex for vertex usage." },
+    { "gl": "updateVertexBuffer", "lite": "updateStorageBuffer", "kind": "renamed", "note": "Update the vertex-enabled buffer at a byte offset." },
+    { "gl": "createIndexBuffer", "lite": "createStorageBuffer", "kind": "option", "note": "Set StorageBufferOptions.index for index usage and set indexFormat on the draw." },
+    { "gl": "disposeBuffer", "lite": "disposeStorageBuffer", "kind": "renamed", "note": "Releases the buffer created with vertex or index usage." },
+    { "gl": "bindIndexBuffer", "lite": "createRenderDraw", "kind": "option", "note": "Set RenderDrawOptions.indexBuffer and indexFormat for the draw." },
+    {
+        "gl": "bindAttributes",
+        "lite": "createRenderDraw",
+        "kind": "option",
+        "note": "Set RenderShaderOptions.vertexBuffers for layouts and RenderDrawOptions.vertexBuffers for allocations."
+    },
+    { "gl": "bindAttributesCached", "lite": null, "kind": "n/a", "note": "Reuse Lite draw and layout objects; no global attribute binding cache to manage." },
+    { "gl": "disableAttributeByIndex", "lite": null, "kind": "n/a", "note": "Attributes are part of the vertex layout, not global enable bits." },
+    { "gl": "unbindAllAttributes", "lite": null, "kind": "n/a", "note": "There is no persistent attribute binding to clear." },
+    { "gl": "unbindInstanceAttributes", "lite": null, "kind": "n/a", "note": "Instancing belongs to the layout and draw, not global attribute state." },
+    {
+        "gl": "drawIndexed",
+        "lite": "createRenderDraw",
+        "kind": "renamed",
+        "note": "Create an indexed draw and schedule it with createRenderDrawTask instead of issuing it immediately."
+    },
+    { "gl": "createMeshVao", "lite": null, "kind": "n/a", "note": "Lite describes vertex layout and draw inputs separately; no VAO object." },
+    { "gl": "bindMeshVao", "lite": null, "kind": "n/a", "note": "There is no VAO binding." },
+    { "gl": "drawMesh", "lite": "createRenderDraw", "kind": "renamed", "note": "Describe buffers/layout and schedule an indexed render draw; no immediate VAO draw." },
+    { "gl": "disposeMeshVao", "lite": null, "kind": "n/a", "note": "Release the resources the draw uses; there is no VAO object." },
+    { "gl": "GLBlendMode", "lite": "createRenderShader", "kind": "option", "note": "Translate presets into RenderShaderOptions.target.blend or EffectWrapperOptions.blend." },
+    { "gl": "GLBlendEquation", "lite": "createRenderShader", "kind": "option", "note": "Use RenderShaderOptions.target.blend color.operation and alpha.operation." },
+    {
+        "gl": "setBlendMode",
+        "lite": "createRenderShader",
+        "kind": "option",
+        "note": "Express the preset as factors and operations in RenderShaderOptions.target.blend or EffectWrapperOptions.blend."
+    },
+    { "gl": "setBlendState", "lite": "createRenderShader", "kind": "option", "note": "Set RenderShaderOptions.target.blend or EffectWrapperOptions.blend on the pipeline." },
+    { "gl": "disableBlend", "lite": "createRenderShader", "kind": "option", "note": "Use a pipeline without RenderShaderOptions.target.blend or EffectWrapperOptions.blend." },
+    {
+        "gl": "setDepthState",
+        "lite": "createRenderShader",
+        "kind": "option",
+        "note": "Use RenderShaderOptions.depth (depthWriteEnabled, depthCompare) and the target's dFormat; Lite defaults to reverse-Z."
+    },
+    { "gl": "setCullState", "lite": "createRenderShader", "kind": "option", "note": "Set RenderShaderOptions.primitive.cullMode and frontFace." },
+    {
+        "gl": "setStencilState",
+        "lite": "enableMaterialStencil",
+        "kind": "option",
+        "note": "Configure Material.stencil and a stencil-capable RenderTargetDescriptor.dFormat, not global stencil state."
+    },
+    { "gl": "setStencilOpSeparate", "lite": "enableMaterialStencil", "kind": "option", "note": "Set StencilState.stencilFront and stencilBack on the material." },
+    { "gl": "setColorMask", "lite": "createRenderShader", "kind": "option", "note": "Set RenderShaderOptions.target.writeMask per pipeline color target." },
+    {
+        "gl": "clearEngine",
+        "lite": "createClearTextureTask",
+        "kind": "renamed",
+        "note": "Schedule a clear of explicit color/depth/stencil attachments, rather than clearing the current framebuffer immediately."
+    },
+    {
+        "gl": "generateRenderTargetStencil",
+        "lite": "createRenderTarget",
+        "kind": "option",
+        "note": "Choose a stencil-capable RenderTargetDescriptor.dFormat at creation instead of attaching a GL renderbuffer later."
+    },
+    {
+        "gl": "setScissor",
+        "lite": "setEffectScissor",
+        "kind": "renamed",
+        "note": "Keeps bottom-left pixel coordinates but clips only the selected fullscreen effect's draw, not its clear."
+    },
+    {
+        "gl": "disableScissor",
+        "lite": "setEffectScissor",
+        "kind": "renamed",
+        "note": "Pass null to remove an effect's pixel override; clear a task's normalized scissor separately if set."
+    },
+    {
+        "gl": "createSpriteRenderer",
+        "lite": "createSpriteRenderer",
+        "kind": "drift",
+        "note": "Lite targets a surface and takes atlas layers; GL targets the engine with a single-texture batch."
+    },
+    {
+        "gl": "renderSprites",
+        "lite": "registerSpriteRenderer",
+        "kind": "renamed",
+        "note": "Register an atlas-layer renderer with the surface instead of drawing an immediate batch."
+    },
+    {
+        "gl": "setSpriteRendererTexture",
+        "lite": "createSprite2DLayer",
+        "kind": "renamed",
+        "note": "Choose an atlas for a layer instead of swapping the renderer's single texture in place."
+    },
+    { "gl": "disposeSpriteRenderer", "lite": "disposeSpriteRenderer", "kind": "same" },
+    {
+        "gl": "createHtmlElementTexture",
+        "lite": "createHtmlTexture",
+        "kind": "renamed",
+        "note": "Lite uses HTML-in-Canvas for DOM capture; for a canvas/image/video pixel source use createTexture2DFromExternalImage instead."
+    },
+    {
+        "gl": "updateHtmlElementTexture",
+        "lite": "updateHtmlTexture",
+        "kind": "renamed",
+        "note": "Refresh Lite DOM capture with an optional invertY boolean, not GL's texture upload options."
+    },
+    { "gl": "loadFont", "lite": "loadFont", "kind": "same" },
+    { "gl": "createFontFromBuffer", "lite": "createFontFromBuffer", "kind": "same" },
+    { "gl": "extractGlyphCurves", "lite": "extractGlyphCurves", "kind": "same" },
+    { "gl": "cubicToQuadratics", "lite": "cubicToQuadratics", "kind": "same" },
+    { "gl": "createGlyphStorage", "lite": "createGlyphStorage", "kind": "same" },
+    { "gl": "updateGlyphStorage", "lite": "updateGlyphStorage", "kind": "same" },
+    { "gl": "disposeGlyphStorage", "lite": "disposeGlyphStorage", "kind": "same" },
+    { "gl": "createTextData", "lite": "createTextData", "kind": "same" },
+    { "gl": "updateTextData", "lite": "updateTextData", "kind": "same" },
+    { "gl": "disposeTextData", "lite": "disposeTextData", "kind": "same" },
+    { "gl": "createDefaultTextData", "lite": "createDefaultTextData", "kind": "same" },
+    { "gl": "updateDefaultTextData", "lite": "updateDefaultTextData", "kind": "same" },
+    { "gl": "disposeDefaultTextData", "lite": "disposeDefaultTextData", "kind": "same" },
+    { "gl": "createTextLayer", "lite": "createTextLayer", "kind": "same" },
+    { "gl": "setTextLayerPosition", "lite": "setTextLayerPosition", "kind": "same" },
+    {
+        "gl": "createTextRenderer",
+        "lite": "createTextRenderer",
+        "kind": "drift",
+        "note": "Lite creates a rendering context for a surface and requires alpha in a supplied clearValue; GL takes the engine."
+    },
+    {
+        "gl": "renderText",
+        "lite": "registerTextRenderer",
+        "kind": "renamed",
+        "note": "Schedule surface rendering rather than issuing an immediate draw and returning a draw count."
+    },
+    {
+        "gl": "isTextRendererReady",
+        "lite": "isTextRendererReady",
+        "kind": "drift",
+        "note": "Lite checks prepared resources for visible glyph layers; GL checks the required linked shader variants."
+    },
+    { "gl": "addTextRendererLayer", "lite": "addTextRendererLayer", "kind": "same" },
+    { "gl": "removeTextRendererLayer", "lite": "removeTextRendererLayer", "kind": "same" },
+    {
+        "gl": "registerTextRenderer",
+        "lite": "registerTextRenderer",
+        "kind": "drift",
+        "note": "Lite registers a surface rendering context without starting its loop; GL installs a runRenderLoop callback."
+    },
+    {
+        "gl": "unregisterTextRenderer",
+        "lite": "unregisterTextRenderer",
+        "kind": "drift",
+        "note": "Lite unregisters the surface context; GL removes its draw callback and may stop its loop."
+    },
+    { "gl": "disposeTextRenderer", "lite": "disposeTextRenderer", "kind": "same" },
+    { "gl": "setFontWeightOffset", "lite": "setFontWeightOffset", "kind": "same" }
+]
