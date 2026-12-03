@@ -56,6 +56,11 @@ await loadDdsEnvironment(scene, "studio.dds", { brdfUrl: "/custom.png" });
 const sky = { sunDirection: [0, 1, 0] as const, luminance: 1, turbidity: 10, rayleigh: 2, mieCoefficient: 0.005, mieDirectionalG: 0.8 };
 await loadProceduralSkyEnvironment(scene, sky);
 await loadProceduralSkyEnvironment(scene, { ...sky, brdfUrl: "/custom.png" });
+const invalidSky = { ...sky, brdfUrl: 123 };
+// @ts-expect-error A supplied BRDF URL must be a string, including on variables.
+await loadProceduralSkyEnvironment(scene, invalidSky);
+const readBrdfUrl = (options: Parameters<typeof loadProceduralSkyEnvironment>[1]): string => options.brdfUrl;
+readBrdfUrl({ ...sky, brdfUrl: "/custom.png" });
 // @ts-expect-error Atmospheric parameters are still required.
 await loadProceduralSkyEnvironment(scene, {});
 `

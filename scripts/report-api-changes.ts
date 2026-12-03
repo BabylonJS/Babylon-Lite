@@ -6,6 +6,7 @@ import { tmpdir } from "os";
 import { dirname, resolve } from "path";
 import { Extractor, ExtractorConfig, ExtractorLogLevel } from "@microsoft/api-extractor";
 import { format as prettierFormat, resolveConfig as resolvePrettierConfig, type Options as PrettierOptions } from "prettier";
+import ts from "typescript";
 
 type PullRequestInfo = {
     title: string;
@@ -23,8 +24,6 @@ type ChangedApiHunk = {
     addedLines: string[];
     /** Same-position replacement for each removed line within its contiguous change block, when the block's counts match. */
     replacementLines: (string | undefined)[];
-    /** Multiline signatures added inside one contiguous change block, joined into single lines. */
-    joinedSignatures: string[];
 };
 
 const PACKAGE_NAME = "@babylonjs/lite";
@@ -245,7 +244,6 @@ function collectChangedApiHunks(diff: string): ChangedApiHunk[] {
     const closeBlock = (): void => {
         const matched = blockRemoved.length === blockAdded.length;
         currentHunk?.replacementLines.push(...blockRemoved.map((_, index) => (matched ? blockAdded[index] : undefined)));
-        currentHunk?.joinedSignatures.push(...joinAddedMultilineSignatures(blockAdded));
         blockRemoved = [];
         blockAdded = [];
     };
@@ -253,7 +251,7 @@ function collectChangedApiHunks(diff: string): ChangedApiHunk[] {
     for (const line of diff.split(/\r?\n/)) {
         if (line.startsWith("@@")) {
             closeBlock();
-            currentHunk = { removedLines: [], addedLines: [], replacementLines: [], joinedSignatures: [] };
+            currentHunk = { removedLines: [], addedLines: [], replacementLines: [] };
             hunks.push(currentHunk);
             continue;
         }
@@ -616,33 +614,24 @@ const REQUIRED_MEMBER_PATTERN = /^((?:readonly )?)([A-Za-z_$][\w$]*): (.+)$/;
 const FUNCTION_PARAMETERS_HEADER = /^export (?:declare )?function [A-Za-z_$][\w$]*(?:<.*>)?\($/;
 const OBJECT_PARAMETER_OPENER = /^[A-Za-z_$][\w$]*\??: \{$/;
 
-function braceDelta(content: string): number {
-    let delta = 0;
-    for (const character of content) {
-        if (character === "{") {
-            delta += 1;
-        } else if (character === "}") {
-            delta -= 1;
-        }
-    }
-    return delta;
-}
-
 /**
  * True when `memberLine` occurs in a full `.api.md` report and every occurrence is a proven input position: a parameter
- * of a multiline exported function, or a direct member of such a parameter's inline object type. Named types can also be
- * returned or read by callers, so any other occurrence (interfaces, classes, nested or returned types) fails closed.
+ * of a multiline exported function, or a direct member of such a parameter's inline object type. Callback parameters,
+ * named types and other nested or returned types can be read by callers, so those positions fail closed.
  */
 function isInputOnlyApiLine(report: string, memberLine: string): boolean {
+    const scanner = ts.createScanner(ts.ScriptTarget.Latest, false);
     let occurrences = 0;
     let parameters = false;
     let depth = 0;
+    let parentheses = 0;
     let inputObject = false;
+    let unproven = false;
     for (const line of report.split(/\r?\n/)) {
         const content = normalizeApiLine(line);
         if (content === memberLine) {
             occurrences += 1;
-            if (!parameters || !(depth === 0 || (depth === 1 && inputObject))) {
+            if (!parameters || unproven || parentheses !== 0 || !(depth === 0 || (depth === 1 && inputObject))) {
                 return false;
             }
         }
@@ -651,13 +640,31 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
                 parameters = false;
                 continue;
             }
-            if (depth === 0) {
+            if (depth === 0 && parentheses === 0) {
                 inputObject = OBJECT_PARAMETER_OPENER.test(content);
             }
-            depth += braceDelta(content);
+            scanner.setText(content);
+            for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+                if (token === ts.SyntaxKind.OpenBraceToken) {
+                    depth += 1;
+                } else if (token === ts.SyntaxKind.CloseBraceToken) {
+                    depth -= 1;
+                } else if (token === ts.SyntaxKind.OpenParenToken) {
+                    parentheses += 1;
+                } else if (token === ts.SyntaxKind.CloseParenToken) {
+                    parentheses -= 1;
+                } else if (token === ts.SyntaxKind.TemplateHead || token === ts.SyntaxKind.Unknown) {
+                    unproven = true;
+                }
+                if (scanner.isUnterminated() || depth < 0 || parentheses < 0) {
+                    unproven = true;
+                }
+            }
         } else if (FUNCTION_PARAMETERS_HEADER.test(content)) {
             parameters = true;
             depth = 0;
+            parentheses = 0;
+            unproven = false;
         }
     }
     return occurrences > 0;
@@ -1017,37 +1024,9 @@ function isNonBreakingTypedArrayGenericWidening(removedLine: string, addedLine: 
  * classifier resolve `extends` chains — the base types usually pre-date the PR and so
  * never appear in the diff. Omitting it only makes the gate stricter.
  */
-/**
- * Join each multiline signature added within one change block into one line, so the single-line
- * signature rules still apply when API Extractor wraps a longer declaration. Only flat
- * parameter lists qualify: inline object parameters (`{`) are left alone.
- */
-function joinAddedMultilineSignatures(addedLines: string[]): string[] {
-    const joined: string[] = [];
-    for (let start = 0; start < addedLines.length; start += 1) {
-        const header = addedLines[start]!;
-        if (!/^export (?:declare )?function [A-Za-z_$][\w$]*(?:<.*>)?\($/.test(header)) {
-            continue;
-        }
-        const parameters: string[] = [];
-        for (let index = start + 1; index < addedLines.length; index += 1) {
-            const line = addedLines[index]!;
-            if (line.startsWith(")")) {
-                joined.push(`${header}${parameters.join(", ")}${line}`);
-                break;
-            }
-            if (line.includes("{")) {
-                break;
-            }
-            parameters.push(line.replace(/,$/, ""));
-        }
-    }
-    return joined;
-}
-
 export function breakingApiLines(diff: string, currentReport = ""): string[] {
     const hunks = collectChangedApiHunks(diff);
-    const addedLines = hunks.flatMap((hunk) => [...hunk.addedLines, ...hunk.joinedSignatures]);
+    const addedLines = hunks.flatMap((hunk) => hunk.addedLines);
     const declarations = collectInterfaceDeclarations(currentReport);
     const aliases = collectSimpleUnionAliases(currentReport);
 

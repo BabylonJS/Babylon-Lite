@@ -238,14 +238,17 @@ export interface ProceduralSkyEnvironment {
 export function computeProceduralSkySunColor(options: ProceduralSkyEnvironmentOptions): [number, number, number];
 export function loadProceduralSkyEnvironment(
     scene: SceneContext,
-    options: ProceduralSkyEnvironmentOptions | ProceduralSkyEnvironmentLoadOptions
+    options: Omit<ProceduralSkyEnvironmentLoadOptions, "brdfUrl"> & { readonly brdfUrl?: string }
 ): Promise<ProceduralSkyEnvironment>;
+export function loadProceduralSkyEnvironment(scene: SceneContext, options: ProceduralSkyEnvironmentLoadOptions): Promise<ProceduralSkyEnvironment>;
 export function updateProceduralSkyEnvironment(environment: ProceduralSkyEnvironment, options: ProceduralSkyEnvironmentOptions): Promise<boolean>;
 ```
 
 This opt-in loader creates the scene's initial environment before registration and loads only the
 bundled BRDF LUT for plain `ProceduralSkyEnvironmentOptions` (or the `brdfUrl` override in
-`ProceduralSkyEnvironmentLoadOptions`, whose required field stays readable as a string); it rejects existing environments and registered scenes rather than
+`ProceduralSkyEnvironmentLoadOptions`). A supplied `brdfUrl` must be a string, and the original
+override overload remains last to preserve `Parameters<typeof loadProceduralSkyEnvironment>` inference.
+The loader rejects existing environments and registered scenes rather than
 silently replacing bound cube views. It renders Babylon.js `SkyMaterial` atmospheric radiance into
 a 128×128 six-face `rgba16float` reflection-probe cube, generates ordinary face mipmaps, sets
 `lodGenerationScale = 0`, and computes the probe spherical polynomial with the same cubemap

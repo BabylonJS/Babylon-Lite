@@ -720,6 +720,47 @@ describe("API report required-to-optional input classifier", () => {
         expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"))).toEqual(["brdfUrl: string;"]);
     });
 
+    it("flags optional properties inside a wrapped callback parameter", () => {
+        const report = apiReport(
+            "// @public",
+            "export function listen(",
+            "    listener: (",
+            "        details: {",
+            "            token?: string;",
+            "        }",
+            "    ) => void,",
+            "    options?: {",
+            "        brdfUrl?: string;",
+            "    }",
+            "): void;"
+        );
+
+        expect(breakingApiLines(apiDiff("token: string;", "token?: string;"), report)).toEqual(["token: string;"]);
+        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"), report)).toEqual([]);
+    });
+
+    it("flags wrapped callback parameters when string literals contain parentheses", () => {
+        const report = apiReport("// @public", "export function listen(", "    listener: (", '        quote: ")",', "        token?: string", "    ) => void", "): void;");
+
+        expect(breakingApiLines(apiDiff("token: string", "token?: string"), report)).toEqual(["token: string"]);
+    });
+
+    it("does not mistake braces in string literals for the end of a nested object", () => {
+        const report = apiReport(
+            "// @public",
+            "export function load(",
+            "    options: {",
+            "        nested: {",
+            '            marker: "}";',
+            "            url?: string;",
+            "        };",
+            "    }",
+            "): void;"
+        );
+
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report)).toEqual(["url: string;"]);
+    });
+
     it("flags optional-to-required or type changes as breaking", () => {
         expect(breakingApiLines(apiDiff("brdfUrl?: string;", "brdfUrl: string;"), functionReport)).toEqual(["brdfUrl?: string;"]);
         expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: number;"), functionReport)).toEqual(["brdfUrl: string;"]);
@@ -741,12 +782,37 @@ describe("API report wrapped signature classifier", () => {
             "+): Promise<Sky>;",
         ].join("\n");
 
-    it("accepts a union-widened parameter when API Extractor wraps the signature", () => {
-        expect(breakingApiLines(wrappedDiff("SkyOptions | SkyLoadOptions"))).toEqual([]);
+    it("reports wrapped union widening conservatively when overload order is unknown", () => {
+        expect(breakingApiLines(wrappedDiff("SkyOptions | SkyLoadOptions"))).toEqual(["export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;"]);
     });
 
     it("still flags a wrapped signature that replaces the parameter type", () => {
         expect(breakingApiLines(wrappedDiff("SkyOptions"))).toEqual(["export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;"]);
+    });
+
+    it("flags a wrapped widened overload moved after a broad overload", () => {
+        const removed = 'export function classify(value: "x"): "specific";';
+        const diff = [
+            "diff --git a/target.api.md b/current.api.md",
+            "--- a/target.api.md",
+            "+++ b/current.api.md",
+            "@@",
+            `-${removed}`,
+            " export function classify(value: string): string;",
+            "+export function classify(",
+            '+    value: "x" | "y"',
+            '+): "specific";',
+        ].join("\n");
+        const report = apiReport(
+            "// @public",
+            "export function classify(value: string): string;",
+            "// @public",
+            "export function classify(",
+            '    value: "x" | "y"',
+            '): "specific";'
+        );
+
+        expect(breakingApiLines(diff, report)).toEqual([removed]);
     });
 });
 

@@ -473,11 +473,17 @@ function assertEnvironmentActive(environment: ProceduralSkyEnvironment): void {
  * Pass {@link ProceduralSkyEnvironmentOptions} to use the bundled BRDF lookup texture, or
  * {@link ProceduralSkyEnvironmentLoadOptions} to override it with `brdfUrl`.
  */
+export function loadProceduralSkyEnvironment(
+    scene: SceneContext,
+    options: Omit<ProceduralSkyEnvironmentLoadOptions, "brdfUrl"> & { readonly brdfUrl?: string }
+): Promise<ProceduralSkyEnvironment>;
+/** Create a procedural sky environment with an explicit BRDF lookup texture override. */
+export function loadProceduralSkyEnvironment(scene: SceneContext, options: ProceduralSkyEnvironmentLoadOptions): Promise<ProceduralSkyEnvironment>;
 export async function loadProceduralSkyEnvironment(
     scene: SceneContext,
-    options: ProceduralSkyEnvironmentOptions | ProceduralSkyEnvironmentLoadOptions
+    options: Omit<ProceduralSkyEnvironmentLoadOptions, "brdfUrl"> & { readonly brdfUrl?: string }
 ): Promise<ProceduralSkyEnvironment> {
-    const { brdfUrl, _yield }: Partial<ProceduralSkyEnvironmentLoadOptions> = options;
+    const { brdfUrl, _yield } = options;
     if (scene._z) {
         throw new Error("loadProceduralSkyEnvironment cannot load into a disposed scene.");
     }
