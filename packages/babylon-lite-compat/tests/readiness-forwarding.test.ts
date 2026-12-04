@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const lite = vi.hoisted(() => ({
     isShadowGeneratorReady: vi.fn(() => false),
+    setShadowTaskCasterMeshes: vi.fn(),
     whenShadowGeneratorReady: vi.fn(() => Promise.resolve()),
     whenSceneBuildsComplete: vi.fn(() => Promise.resolve()),
 }));
@@ -9,6 +10,7 @@ const lite = vi.hoisted(() => ({
 vi.mock("babylon-lite", async (importOriginal) => ({
     ...(await importOriginal<typeof import("babylon-lite")>()),
     isShadowGeneratorReady: lite.isShadowGeneratorReady,
+    setShadowTaskCasterMeshes: lite.setShadowTaskCasterMeshes,
     whenShadowGeneratorReady: lite.whenShadowGeneratorReady,
     whenSceneBuildsComplete: lite.whenSceneBuildsComplete,
 }));
@@ -16,6 +18,7 @@ vi.mock("babylon-lite", async (importOriginal) => ({
 import { Scene } from "../src/scene/scene";
 import { ShadowGenerator } from "../src/shadows/shadow-generator";
 import type { Light } from "../src/lights/lights";
+import type { AbstractMesh } from "../src/meshes/meshes";
 
 function realUnbuiltGenerator(started: boolean): ShadowGenerator {
     const scene = {
@@ -55,13 +58,20 @@ describe("readiness forwarding", () => {
         }
     });
 
-    it("reports a newly queued caster set as not ready", () => {
-        const generator = Object.create(ShadowGenerator.prototype) as ShadowGenerator;
+    it("reports a caster added through the public API as not ready before synchronization", async () => {
+        const generator = realUnbuiltGenerator(true);
         generator._liteGen = {} as NonNullable<ShadowGenerator["_liteGen"]>;
-        (generator as unknown as { _casterSyncDirty: boolean })._casterSyncDirty = true;
+        const caster = {
+            _lite: { _gpu: {} },
+            getChildMeshes: vi.fn(() => []),
+            onDisposeObservable: { add: vi.fn(), remove: vi.fn() },
+        } as unknown as AbstractMesh;
         lite.isShadowGeneratorReady.mockReturnValue(true);
 
+        generator.addShadowCaster(caster, false);
         expect(generator.isReady()).toBe(false);
+        await Promise.resolve();
+        expect(lite.setShadowTaskCasterMeshes).toHaveBeenCalledOnce();
     });
 
     it("forwards scene readiness to Lite's runtime build queue", async () => {

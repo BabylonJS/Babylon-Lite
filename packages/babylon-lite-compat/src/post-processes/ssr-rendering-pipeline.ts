@@ -618,6 +618,7 @@ export class SSRRenderingPipeline {
                     minReflectance: this._reflectivityThreshold,
                     roughnessBlur: 0,
                     environment: resolved.environment,
+                    environmentRotationY: this._environmentTexture?.rotationY ?? 0,
                 },
                 engine,
                 scene
@@ -703,6 +704,9 @@ export class SSRRenderingPipeline {
         for (const task of this._tasks) {
             task.executionEnabled = active;
         }
+        if (this._reflections) {
+            this._reflections.environmentRotationY = this._environmentTexture?.rotationY ?? 0;
+        }
     }
 
     private async _resolveEnvironment(texture: CompatEnvironmentTexture | null): Promise<ResolvedEnvironment> {
@@ -738,6 +742,7 @@ export class SSRRenderingPipeline {
             return;
         }
         this._reflections.environment = resolved.environment;
+        this._reflections.environmentRotationY = texture?.rotationY ?? 0;
         this._disposeOwnedEnvironment();
         this._ownedEnvironment = resolved.owned;
     }

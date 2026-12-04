@@ -13,7 +13,17 @@ const lite = vi.hoisted(() => {
         geometryEnvironmentSpecularTexture: {},
     };
     const depth = task("depth");
-    const reflections = { ...task("reflections"), maxDistance: 0, maxSteps: 0, thickness: 0, minReflectance: 0, roughnessBlur: 0, edgeFade: 0, environment: null as unknown };
+    const reflections = {
+        ...task("reflections"),
+        maxDistance: 0,
+        maxSteps: 0,
+        thickness: 0,
+        minReflectance: 0,
+        roughnessBlur: 0,
+        edgeFade: 0,
+        environment: null as unknown,
+        environmentRotationY: 0,
+    };
     const composite = { ...task("composite"), outputTexture: {}, strength: 0 };
     const image = task("image");
     const surface = {};
@@ -56,7 +66,9 @@ vi.mock("babylon-lite", async (importOriginal) => ({
     createGeometryRendererTask: vi.fn(() => lite.geometry),
     createDepthPyramid: vi.fn(() => ({})),
     createDepthPyramidTask: vi.fn(() => lite.depth),
-    createScreenSpaceReflectionTask: vi.fn((config: { environment: unknown }) => Object.assign(lite.reflections, { environment: config.environment })),
+    createScreenSpaceReflectionTask: vi.fn((config: { environment: unknown; environmentRotationY?: number }) =>
+        Object.assign(lite.reflections, { environment: config.environment, environmentRotationY: config.environmentRotationY ?? 0 })
+    ),
     createScreenSpaceReflectionCompositeTask: vi.fn(() => lite.composite),
     createCoverageAwareImageProcessingTask: vi.fn(() => lite.image),
     disposePrefilteredCubeTexture: lite.disposePrefilteredCubeTexture,
@@ -392,6 +404,29 @@ describe("SSRRenderingPipeline", () => {
 
         await expect(startup[0]!()).rejects.toThrow(/pipeline-local SSR fallback/);
         expect(lite.original.executionEnabled).toBe(true);
+    });
+
+    it.each([
+        ["HDR", new HDRCubeTexture("environment.hdr")],
+        ["cache-busted ENV", new CubeTexture("environment.env?cache=1#revision")],
+    ])("reuses the scene-owned %s environment and forwards its rotation", async (_kind, environment) => {
+        const { scene, startup, flush } = fakeScene();
+        const loadedEnvironment = {};
+        environment.rotationY = 0.75;
+        scene.environmentTexture = environment;
+        scene._lite._envTextures = loadedEnvironment as never;
+        (scene._hasLoadedEnvironment as ReturnType<typeof vi.fn>).mockReturnValue(true);
+        const pipeline = new SSRRenderingPipeline("ssr", scene);
+        pipeline.environmentTexture = environment;
+
+        await startup[0]!();
+
+        expect(lite.reflections.environment).toBe(loadedEnvironment);
+        expect(lite.reflections.environmentRotationY).toBe(0.75);
+        expect(lite.loadCubeTexture).not.toHaveBeenCalled();
+        environment.rotationY = 1.25;
+        flush();
+        expect(lite.reflections.environmentRotationY).toBe(1.25);
     });
 
     it("updates and releases pipeline-owned fallback environments by revision", async () => {
