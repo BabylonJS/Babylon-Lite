@@ -886,10 +886,31 @@ describe("API report wrapped signature classifier", () => {
         expect(singleWrappedChange(removed, ["export function group(", "    scene: SceneContext,", "    ...values: [number] | string[]", "): void;"])).toEqual([removed]);
     });
 
+    it("keeps an Array rest breaking when the report shadows Array", () => {
+        const removed = "export function group(scene: SceneContext): void;";
+        const addedLines = ["export function group(", "    scene: SceneContext,", "    ...values: Array<number | string>", "): void;"];
+        const diff = [
+            "diff --git a/target.api.md b/current.api.md",
+            "--- a/target.api.md",
+            "+++ b/current.api.md",
+            "@@",
+            `-${removed}`,
+            ...addedLines.map((line) => `+${line}`),
+        ].join("\n");
+        const report = apiReport("type Array<T> = [value: T];", "// @public", ...addedLines);
+        expect(breakingApiLines(diff, report, apiReport("type Array<T> = [value: T];", "// @public", removed))).toEqual([removed]);
+    });
+
     it("keeps a union narrowing breaking when a nested template literal contains a pipe", () => {
         const removed = 'export type Key = `x${`a|b`}` | "c";';
         const diff = apiDiff(removed, 'export type Key = `x${`a|z`}` | `y${`q|b`}` | "c";');
         expect(breakingApiLines(diff)).toEqual([removed]);
+    });
+
+    it("keeps a template union widening breaking when the alias can be returned", () => {
+        const removed = 'export type EventName = `on${string}` | "load";';
+        const report = apiReport("// @public", 'export type EventName = `on${string}` | "load" | "error";', "export function currentEvent(): EventName;");
+        expect(breakingApiLines(apiDiff(removed, 'export type EventName = `on${string}` | "load" | "error";'), report)).toEqual([removed]);
     });
 
     it("still splits unions when a quoted string contains a placeholder", () => {
@@ -899,6 +920,12 @@ describe("API report wrapped signature classifier", () => {
     it("flags a required input relaxation when the return type reads the parameter", () => {
         const report = apiReport("// @public", "export function f(", "    options: {", "        url?: string;", "    }", "): typeof options;");
         expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report)).toEqual(["url: string;"]);
+    });
+
+    it("accepts a required input relaxation when a return template has no type query", () => {
+        const report = (returnType: string) => apiReport("// @public", "export function f(", "    options: {", "        url?: string;", "    }", `): ${returnType};`);
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report("`resolved:${string}`"))).toEqual([]);
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report("`resolved:${typeof options.url}`"))).toEqual(["url: string;"]);
     });
 
     it("accepts a required input relaxation when the return type only quotes typeof", () => {
