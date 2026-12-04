@@ -400,19 +400,25 @@ function containsTypeNode(node: ts.Node, test: (node: ts.Node) => boolean): bool
     return test(node) || ts.forEachChild(node, (child) => containsTypeNode(child, test) || undefined) === true;
 }
 
-const ARRAY_NAME_DECLARATION = /^(?:export )?(?:declare )?(?:type|interface|class|enum|namespace|function|const|let|var) (?:Readonly)?Array\b|\bas (?:Readonly)?Array\b/;
+const ARRAY_NAME_DECLARATION = /^(?:export )?(?:declare )?(?:type|interface|class|enum|namespace|function|const|let|var) ((?:Readonly)?Array)\b|\bas ((?:Readonly)?Array)\b/g;
 
-/** True when a report declares its own `Array` or `ReadonlyArray`, so those names may not be the built-in array types. */
-function declaresArrayName(report: string): boolean {
-    return report.split(/\r?\n/).some((line) => ARRAY_NAME_DECLARATION.test(normalizeApiLine(line)));
+/** `Array` and `ReadonlyArray` names a report declares itself, anywhere in any scope; those names may not be the built-in types. */
+function declaredArrayNames(report: string): Set<string> {
+    const names = new Set<string>();
+    for (const line of report.split(/\r?\n/)) {
+        for (const match of normalizeApiLine(line).matchAll(ARRAY_NAME_DECLARATION)) {
+            names.add(match[1] ?? match[2]!);
+        }
+    }
+    return names;
 }
 
 /**
  * A rest parameter only accepts zero arguments when its outermost type node is an array (`T[]`, `T[][]`, `Array<A | B>`);
  * tuple, generic, union and conditional rest types may require some, so they fail closed. `Array<T>` and
- * `ReadonlyArray<T>` only count when `builtInArrayNames` confirms that the report does not shadow those names.
+ * `ReadonlyArray<T>` only count when that exact name is not in `shadowedArrayNames`.
  */
-function isZeroArityRestType(type: string, builtInArrayNames: boolean): boolean {
+function isZeroArityRestType(type: string, shadowedArrayNames: ReadonlySet<string>): boolean {
     let node = parseTypeNode(type)?.node;
     if (node && ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.ReadonlyKeyword) {
         node = node.type;
@@ -422,20 +428,20 @@ function isZeroArityRestType(type: string, builtInArrayNames: boolean): boolean 
     }
     return (
         ts.isArrayTypeNode(node) ||
-        (builtInArrayNames &&
-            ts.isTypeReferenceNode(node) &&
+        (ts.isTypeReferenceNode(node) &&
             ts.isIdentifier(node.typeName) &&
             /^(?:Readonly)?Array$/.test(node.typeName.text) &&
+            !shadowedArrayNames.has(node.typeName.text) &&
             node.typeArguments?.length === 1)
     );
 }
 
-function isOptionalParameter(parameter: string, builtInArrayNames: boolean): boolean {
+function isOptionalParameter(parameter: string, shadowedArrayNames: ReadonlySet<string>): boolean {
     const rest = REST_PARAMETER.exec(parameter);
-    return rest ? isZeroArityRestType(rest[1]!, builtInArrayNames) : /^[A-Za-z_$][\w$]*\s*\?:/.test(parameter);
+    return rest ? isZeroArityRestType(rest[1]!, shadowedArrayNames) : /^[A-Za-z_$][\w$]*\s*\?:/.test(parameter);
 }
 
-function isNonBreakingOptionalParameterExpansion(removedLine: string, addedLine: string, builtInArrayNames: boolean): boolean {
+function isNonBreakingOptionalParameterExpansion(removedLine: string, addedLine: string, shadowedArrayNames: ReadonlySet<string>): boolean {
     const removedSignature = parseCallableSignature(removedLine);
     const addedSignature = parseCallableSignature(addedLine);
 
@@ -457,7 +463,7 @@ function isNonBreakingOptionalParameterExpansion(removedLine: string, addedLine:
         }
     }
 
-    return addedSignature.parameters.slice(removedSignature.parameters.length).every((parameter) => isOptionalParameter(parameter, builtInArrayNames));
+    return addedSignature.parameters.slice(removedSignature.parameters.length).every((parameter) => isOptionalParameter(parameter, shadowedArrayNames));
 }
 
 const API_EXTRACTOR_UNDOCUMENTED_SUFFIX = /\s+\/\/ \(undocumented\)$/;
@@ -472,14 +478,14 @@ function isNonBreakingUndocumentedCommentLayoutChange(removedLine: string, added
     return removedLine.replace(API_EXTRACTOR_UNDOCUMENTED_SUFFIX, "") === addedLine.replace(API_EXTRACTOR_UNDOCUMENTED_SUFFIX, "");
 }
 
-function isNonBreakingMultilineOptionalParameterExpansion(removedLine: string, addedLines: string[], builtInArrayNames: boolean): boolean {
+function isNonBreakingMultilineOptionalParameterExpansion(removedLine: string, addedLines: string[], shadowedArrayNames: ReadonlySet<string>): boolean {
     const continuedParameterIndex = addedLines.indexOf(`${removedLine},`);
     if (continuedParameterIndex === -1) {
         return false;
     }
 
     const appendedParameter = addedLines[continuedParameterIndex + 1];
-    return appendedParameter !== undefined && isOptionalParameter(appendedParameter, builtInArrayNames);
+    return appendedParameter !== undefined && isOptionalParameter(appendedParameter, shadowedArrayNames);
 }
 
 const READONLY_MEMBER_PREFIX = /^((?:(?:public|protected|static) )*)readonly /;
@@ -543,13 +549,16 @@ function isNonBreakingConstLiteralWidening(removedLine: string, addedLine: strin
 
 const TYPE_ALIAS_PATTERN = /^export (?:declare )?type ([A-Za-z_$][\w$]*) = (.+);$/;
 
-/**
- * Top-level union members of a type, parsed by TypeScript. An unparsable type, or one containing a template literal type,
- * stays one whole member: template members can overlap or be returned to callers, so their widening stays breaking.
- */
+/** True when a type contains a template literal type, or cannot be parsed. */
+function mayContainTemplateLiteral(type: string): boolean {
+    const parsed = parseTypeNode(type);
+    return !parsed || containsTypeNode(parsed.node, ts.isTemplateLiteralTypeNode);
+}
+
+/** Top-level union members of a type, parsed by TypeScript. An unparsable type stays one whole member. */
 function splitUnionMembers(rhs: string): string[] {
     const parsed = parseTypeNode(rhs);
-    if (!parsed || containsTypeNode(parsed.node, ts.isTemplateLiteralTypeNode)) {
+    if (!parsed) {
         return [rhs.trim()];
     }
     return ts.isUnionTypeNode(parsed.node) ? parsed.node.types.map((member) => member.getText(parsed.source)) : [parsed.node.getText(parsed.source)];
@@ -596,6 +605,10 @@ function isNonBreakingUnionWidening(removedLine: string, addedLine: string): boo
     const removed = TYPE_ALIAS_PATTERN.exec(removedLine);
     const added = TYPE_ALIAS_PATTERN.exec(addedLine);
     if (!removed || !added || removed[1] !== added[1]) {
+        return false;
+    }
+    // An exported alias can be returned to callers, and template members can overlap, so template-union widening stays breaking.
+    if (mayContainTemplateLiteral(removed[2]!) || mayContainTemplateLiteral(added[2]!)) {
         return false;
     }
     const removedMembers = splitUnionMembers(removed[2]!);
@@ -681,8 +694,19 @@ function returnTypeMayReadInput(content: string): boolean {
     if (match[1] === undefined) {
         return false;
     }
-    const parsed = parseTypeNode(match[1]);
-    return !parsed || containsTypeNode(parsed.node, ts.isTypeQueryNode);
+    const parsed = parseReturnTypeNode(match[1]);
+    return !parsed || containsTypeNode(parsed, ts.isTypeQueryNode);
+}
+
+/** Parse a return annotation in a function return position, so type predicates (`options is T`) parse too. */
+function parseReturnTypeNode(text: string): ts.TypeNode | undefined {
+    const trimmed = text.trim();
+    const source = ts.createSourceFile("return.ts", `declare function f(): ${trimmed};`, ts.ScriptTarget.Latest, true);
+    const statement = source.statements[0];
+    if (source.statements.length !== 1 || !statement || !ts.isFunctionDeclaration(statement) || statement.type?.getText(source) !== trimmed) {
+        return undefined;
+    }
+    return statement.type;
 }
 const OBJECT_PARAMETER_OPENER = /^[A-Za-z_$][\w$]*\??: \{$/;
 
@@ -1170,7 +1194,7 @@ export function breakingApiLines(diff: string, currentReport = "", targetReport 
     const joinedSignatures = hunks.flatMap((hunk) => hunk.joinedSignatures).filter((signature) => singleDeclaration(signature));
     const declarations = collectInterfaceDeclarations(currentReport);
     const aliases = collectSimpleUnionAliases(currentReport);
-    const builtInArrayNames = !declaresArrayName(currentReport) && !declaresArrayName(targetReport);
+    const shadowedArrayNames = new Set([...declaredArrayNames(currentReport), ...declaredArrayNames(targetReport)]);
 
     return hunks.flatMap((hunk) =>
         hunk.removedLines.filter(
@@ -1182,10 +1206,10 @@ export function breakingApiLines(diff: string, currentReport = "", targetReport 
                         isNonBreakingReadonlyMemberRelaxation(removedLine, addedLine) ||
                         isNonBreakingOptionalConfigMemberWidening(removedLine, addedLine, currentReport)
                 ) &&
-                !isNonBreakingMultilineOptionalParameterExpansion(removedLine, hunk.addedLines, builtInArrayNames) &&
+                !isNonBreakingMultilineOptionalParameterExpansion(removedLine, hunk.addedLines, shadowedArrayNames) &&
                 ![...addedLines, ...joinedSignatures.filter((signature) => singleDeclaration(signature) === singleDeclaration(removedLine))].some(
                     (addedLine) =>
-                        isNonBreakingOptionalParameterExpansion(removedLine, addedLine, builtInArrayNames) ||
+                        isNonBreakingOptionalParameterExpansion(removedLine, addedLine, shadowedArrayNames) ||
                         isNonBreakingParameterWidening(removedLine, addedLine, declarations, aliases) ||
                         isNonBreakingVoidToUnsubscribe(removedLine, addedLine) ||
                         isNonBreakingConstLiteralWidening(removedLine, addedLine) ||

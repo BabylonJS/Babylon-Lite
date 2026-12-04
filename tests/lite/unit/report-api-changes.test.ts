@@ -901,6 +901,34 @@ describe("API report wrapped signature classifier", () => {
         expect(breakingApiLines(diff, report, apiReport("type Array<T> = [value: T];", "// @public", removed))).toEqual([removed]);
     });
 
+    it("accepts a built-in Array rest when the report only shadows ReadonlyArray", () => {
+        const removed = "export function group(scene: SceneContext): void;";
+        const addedLines = ["export function group(", "    scene: SceneContext,", "    ...values: Array<number | string>", "): void;"];
+        const diff = [
+            "diff --git a/target.api.md b/current.api.md",
+            "--- a/target.api.md",
+            "+++ b/current.api.md",
+            "@@",
+            `-${removed}`,
+            ...addedLines.map((line) => `+${line}`),
+        ].join("\n");
+        const shadow = "type ReadonlyArray<T> = [value: T];";
+        expect(breakingApiLines(diff, apiReport(shadow, "// @public", ...addedLines), apiReport(shadow, "// @public", removed))).toEqual([]);
+        const readonlyDiff = diff.replace("Array<number | string>", "ReadonlyArray<number | string>");
+        const readonlyLines = addedLines.map((line) => line.replace("Array<", "ReadonlyArray<"));
+        expect(breakingApiLines(readonlyDiff, apiReport(shadow, "// @public", ...readonlyLines), apiReport(shadow, "// @public", removed))).toEqual([removed]);
+    });
+
+    it("accepts a parameter widening to a template union", () => {
+        expect(breakingApiLines(apiDiff('export function setEvent(event: "load"): void;', 'export function setEvent(event: "load" | `on${string}`): void;'))).toEqual([]);
+    });
+
+    it("accepts a required input relaxation when the return type is a type predicate", () => {
+        const report = (returnType: string) => apiReport("// @public", "export function isReady(", "    options: {", "        url?: string;", "    }", `): ${returnType};`);
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report("options is ReadyOptions"))).toEqual([]);
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report("options is typeof options"))).toEqual(["url: string;"]);
+    });
+
     it("keeps a union narrowing breaking when a nested template literal contains a pipe", () => {
         const removed = 'export type Key = `x${`a|b`}` | "c";';
         const diff = apiDiff(removed, 'export type Key = `x${`a|z`}` | `y${`q|b`}` | "c";');
