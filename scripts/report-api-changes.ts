@@ -402,24 +402,56 @@ function containsTypeNode(node: ts.Node, test: (node: ts.Node) => boolean): bool
 
 const ARRAY_NAME_DECLARATION = /^(?:export )?(?:declare )?(?:type|interface|class|enum|namespace|function|const|let|var) ((?:Readonly)?Array)\b|\bas ((?:Readonly)?Array)\b/g;
 
+/** True when TypeScript parsed `source` without syntax errors; unknown parser state counts as an error. */
+function parsedCleanly(source: ts.SourceFile): boolean {
+    return (source as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics?.length === 0;
+}
+
+/**
+ * Local `Array`/`ReadonlyArray` bindings of one import statement, read from its parsed import clause. When the statement does
+ * not parse as a single import, any `Array` word in it counts, so uncertain bindings fail closed.
+ */
+function importedArrayNames(statementText: string): string[] {
+    const source = ts.createSourceFile("import.ts", statementText, ts.ScriptTarget.Latest, true);
+    const statement = source.statements[0];
+    if (source.statements.length !== 1 || !statement || !parsedCleanly(source) || !(ts.isImportDeclaration(statement) || ts.isImportEqualsDeclaration(statement))) {
+        return [...statementText.matchAll(/\b(?:Readonly)?Array\b/g)].map((match) => match[0]);
+    }
+    const locals: string[] = [];
+    if (ts.isImportEqualsDeclaration(statement)) {
+        locals.push(statement.name.text);
+    } else if (statement.importClause) {
+        const { name, namedBindings } = statement.importClause;
+        if (name) {
+            locals.push(name.text);
+        }
+        if (namedBindings && ts.isNamespaceImport(namedBindings)) {
+            locals.push(namedBindings.name.text);
+        } else if (namedBindings) {
+            locals.push(...namedBindings.elements.map((element) => element.name.text));
+        }
+    }
+    return locals.filter((local) => /^(?:Readonly)?Array$/.test(local));
+}
+
 /**
  * `Array` and `ReadonlyArray` names a report declares or imports itself, anywhere in any scope; those names may not be the
- * built-in types. Any such name in an import clause counts, even an aliased source name, so uncertain bindings fail closed.
+ * built-in types. Imports count by their local binding names.
  */
 function declaredArrayNames(report: string): Set<string> {
     const names = new Set<string>();
-    let importClause: string | undefined;
+    let importStatement: string | undefined;
     for (const line of report.split(/\r?\n/)) {
         const content = normalizeApiLine(line);
-        if (importClause !== undefined || /^import\b/.test(content)) {
-            importClause = `${importClause ?? ""} ${content}`;
-            if (!/\bfrom\b|;$/.test(content)) {
+        if (importStatement !== undefined || /^import\b/.test(content)) {
+            importStatement = `${importStatement ?? ""}\n${content}`;
+            if (!/;$|\bfrom\s+(?:"[^"]*"|'[^']*')$/.test(content)) {
                 continue;
             }
-            for (const match of importClause.split(/\bfrom\b/)[0]!.matchAll(/\b(?:Readonly)?Array\b/g)) {
-                names.add(match[0]);
+            for (const name of importedArrayNames(importStatement)) {
+                names.add(name);
             }
-            importClause = undefined;
+            importStatement = undefined;
             continue;
         }
         for (const match of content.matchAll(ARRAY_NAME_DECLARATION)) {
@@ -728,6 +760,18 @@ function parseReturnTypeNode(text: string): ts.TypeNode | undefined {
     }
     return statement.type;
 }
+/**
+ * True unless a parameter list parses cleanly and none of its parameter types contains a type query (`typeof options`).
+ * A `typeof` property key such as `{ typeof: string }` is not a query, so it does not read a sibling parameter.
+ */
+function parametersMayReadInput(parameterLines: readonly string[]): boolean {
+    const source = ts.createSourceFile("parameters.ts", `declare function f(\n${parameterLines.join("\n")}\n): void;`, ts.ScriptTarget.Latest, true);
+    const statement = source.statements[0];
+    if (source.statements.length !== 1 || !statement || !parsedCleanly(source) || !ts.isFunctionDeclaration(statement)) {
+        return true;
+    }
+    return statement.parameters.some((parameter) => !parameter.type || containsTypeNode(parameter.type, ts.isTypeQueryNode));
+}
 const OBJECT_PARAMETER_OPENER = /^[A-Za-z_$][\w$]*\??: \{$/;
 
 /**
@@ -746,6 +790,7 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
     let inputObject = false;
     let unproven = false;
     let parameterTypeQuery = false;
+    let parameterLines: string[] = [];
     let functionName: string | undefined;
     let matchedInFunction = false;
     const inputFunctionNames = new Set<string>();
@@ -765,7 +810,7 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
             if (line.startsWith(")")) {
                 // A return type or sibling parameter that reads a parameter (`typeof options`), or a return that wraps onto
                 // more lines, can expose the input.
-                if (matchedInFunction && (parameterTypeQuery || returnTypeMayReadInput(content))) {
+                if (matchedInFunction && ((parameterTypeQuery && parametersMayReadInput(parameterLines)) || returnTypeMayReadInput(content))) {
                     return false;
                 }
                 parameters = false;
@@ -774,6 +819,7 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
             if (depth === 0 && parentheses === 0 && angleDepth === 0 && squareDepth === 0) {
                 inputObject = OBJECT_PARAMETER_OPENER.test(content);
             }
+            parameterLines.push(content);
             scanner.setText(content);
             for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
                 if (token === ts.SyntaxKind.OpenBraceToken) {
@@ -813,6 +859,7 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
             squareDepth = 0;
             unproven = false;
             parameterTypeQuery = false;
+            parameterLines = [];
             matchedInFunction = false;
             functionName = functionHeader[1]!;
         }

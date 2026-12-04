@@ -956,6 +956,8 @@ describe("API report wrapped signature classifier", () => {
         ].join("\n");
         const imports = ['import { Array } from "fixed-tuples";', "type ReadonlyArray<T> = [value: T];"];
         expect(breakingApiLines(diff, apiReport(...imports, "// @public", ...addedLines), apiReport(...imports, "// @public", removed))).toEqual([removed]);
+        const aliased = ['import { from as Array } from "fixed-tuples";', "type ReadonlyArray<T> = [value: T];"];
+        expect(breakingApiLines(diff, apiReport(...aliased, "// @public", ...addedLines), apiReport(...aliased, "// @public", removed))).toEqual([removed]);
     });
 
     it("accepts a required input relaxation when the return type is a type predicate", () => {
@@ -975,6 +977,18 @@ describe("API report wrapped signature classifier", () => {
             "): options is ReadyOptions;"
         );
         expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report)).toEqual(["url: string;"]);
+        const keyed = apiReport(
+            "// @public",
+            "export function isReady(",
+            "    options: {",
+            "        url?: string;",
+            "    },",
+            "    filter: {",
+            "        typeof: string;",
+            "    }",
+            "): options is ReadyOptions;"
+        );
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), keyed)).toEqual([]);
     });
 
     it("keeps a union narrowing breaking when a nested template literal contains a pipe", () => {
