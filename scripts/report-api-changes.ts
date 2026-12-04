@@ -384,32 +384,33 @@ function parseCallableSignature(line: string): CallableSignature | undefined {
 
 const REST_PARAMETER = /^\.\.\.[A-Za-z_$][\w$]*: (.+)$/;
 
-/**
- * A rest parameter only accepts zero arguments when its outermost type is an array (`T[]`, `T[][]`, `Array<T>`); tuple,
- * generic, union and conditional rest types may require some, so types with top-level operators fail closed.
- */
-function isZeroArityRestType(type: string): boolean {
-    const unmodified = type.replace(/^readonly /, "");
-    if (/ [|&?] |=>/.test(unmodified)) {
-        return false;
+/** Parse one type with TypeScript; `undefined` when the text is not exactly one complete type. */
+function parseTypeNode(text: string): { node: ts.TypeNode; source: ts.SourceFile } | undefined {
+    const trimmed = text.trim();
+    const source = ts.createSourceFile("type.ts", `type T = ${trimmed};`, ts.ScriptTarget.Latest, true);
+    const statement = source.statements[0];
+    if (source.statements.length !== 1 || !statement || !ts.isTypeAliasDeclaration(statement) || statement.type.getText(source) !== trimmed) {
+        return undefined;
     }
-    if (/^(?:Readonly)?Array<.*>$/.test(unmodified)) {
-        return true;
-    }
-    // `T[]`: the element before the trailing `[]` must be one balanced type, not the end of a tuple such as `[a: T[]]`.
-    return unmodified.endsWith("[]") && isBalancedType(unmodified.slice(0, -2));
+    return { node: statement.type, source };
 }
 
-function isBalancedType(type: string): boolean {
-    let depth = 0;
-    for (const ch of type) {
-        if (ch === "<" || ch === "(" || ch === "[" || ch === "{") {
-            depth += 1;
-        } else if ((ch === ">" || ch === ")" || ch === "]" || ch === "}") && --depth < 0) {
-            return false;
-        }
+/**
+ * A rest parameter only accepts zero arguments when its outermost type node is an array (`T[]`, `T[][]`, `Array<A | B>`);
+ * tuple, generic, union and conditional rest types may require some, so they fail closed.
+ */
+function isZeroArityRestType(type: string): boolean {
+    let node = parseTypeNode(type)?.node;
+    if (node && ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.ReadonlyKeyword) {
+        node = node.type;
     }
-    return type.length > 0 && depth === 0;
+    if (!node) {
+        return false;
+    }
+    return (
+        ts.isArrayTypeNode(node) ||
+        (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName) && /^(?:Readonly)?Array$/.test(node.typeName.text) && node.typeArguments?.length === 1)
+    );
 }
 
 function isOptionalParameter(parameter: string): boolean {
@@ -527,36 +528,13 @@ const TYPE_ALIAS_PATTERN = /^export (?:declare )?type ([A-Za-z_$][\w$]*) = (.+);
 
 /** Split a union type's right-hand side into its top-level members (by ` | `), ignoring `|`
  *  nested inside `<>`, `()`, `[]`, `{}` or string literals so e.g. `Array<A | B> | C` splits into two members. */
+/** Top-level union members of a type, parsed by TypeScript; an unparsable type stays one whole member. */
 function splitUnionMembers(rhs: string): string[] {
-    // Template literal types can nest inside interpolations; keep them whole rather than guess member boundaries.
-    if (rhs.includes("${")) {
+    const parsed = parseTypeNode(rhs);
+    if (!parsed) {
         return [rhs.trim()];
     }
-    const members: string[] = [];
-    let depth = 0;
-    let start = 0;
-    let quote: string | undefined;
-    for (let i = 0; i < rhs.length; i += 1) {
-        const ch = rhs[i]!;
-        if (quote) {
-            if (ch === "\\") {
-                i += 1;
-            } else if (ch === quote) {
-                quote = undefined;
-            }
-        } else if (ch === '"' || ch === "'" || ch === "`") {
-            quote = ch;
-        } else if (ch === "<" || ch === "(" || ch === "[" || ch === "{") {
-            depth += 1;
-        } else if (ch === ">" || ch === ")" || ch === "]" || ch === "}") {
-            depth -= 1;
-        } else if (ch === "|" && depth === 0) {
-            members.push(rhs.slice(start, i).trim());
-            start = i + 1;
-        }
-    }
-    members.push(rhs.slice(start).trim());
-    return members.filter((m) => m.length > 0);
+    return ts.isUnionTypeNode(parsed.node) ? parsed.node.types.map((member) => member.getText(parsed.source)) : [parsed.node.getText(parsed.source)];
 }
 
 function collectSimpleUnionAliases(report: string): Map<string, Set<string>> {
@@ -674,6 +652,16 @@ function countFunctionDeclarations(report: string): Map<string, number> {
     }
     return counts;
 }
+/** True when a closing signature line has a `typeof` type query or a template whose tokens the plain scanner cannot classify. */
+function returnTypeMayReadInput(scanner: ts.Scanner, content: string): boolean {
+    scanner.setText(content);
+    for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+        if (token === ts.SyntaxKind.TypeOfKeyword || token === ts.SyntaxKind.TemplateHead || token === ts.SyntaxKind.Unknown || scanner.isUnterminated()) {
+            return true;
+        }
+    }
+    return false;
+}
 const OBJECT_PARAMETER_OPENER = /^[A-Za-z_$][\w$]*\??: \{$/;
 
 /**
@@ -709,7 +697,7 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
         if (parameters) {
             if (line.startsWith(")")) {
                 // A return type that reads a parameter (`): typeof options;`) or wraps onto more lines can expose the input.
-                if (matchedInFunction && (/\btypeof\b/.test(content) || !content.endsWith(";"))) {
+                if (matchedInFunction && (!content.endsWith(";") || returnTypeMayReadInput(scanner, content))) {
                     return false;
                 }
                 parameters = false;

@@ -882,6 +882,8 @@ describe("API report wrapped signature classifier", () => {
         expect(singleWrappedChange(removed, ["export function group(", "    scene: SceneContext,", "    ...groups: string[][]", "): void;"])).toEqual([]);
         expect(singleWrappedChange(removed, ["export function group(", "    scene: SceneContext,", "    ...groups: [name: string][]", "): void;"])).toEqual([]);
         expect(singleWrappedChange(removed, ["export function group(", "    scene: SceneContext,", "    ...groups: [names: string[]]", "): void;"])).toEqual([removed]);
+        expect(singleWrappedChange(removed, ["export function group(", "    scene: SceneContext,", "    ...values: Array<number | string>", "): void;"])).toEqual([]);
+        expect(singleWrappedChange(removed, ["export function group(", "    scene: SceneContext,", "    ...values: [number] | string[]", "): void;"])).toEqual([removed]);
     });
 
     it("keeps a union narrowing breaking when a nested template literal contains a pipe", () => {
@@ -890,9 +892,18 @@ describe("API report wrapped signature classifier", () => {
         expect(breakingApiLines(diff)).toEqual([removed]);
     });
 
+    it("still splits unions when a quoted string contains a placeholder", () => {
+        expect(breakingApiLines(apiDiff('export type Label = "${name}" | "none";', 'export type Label = "${name}" | "none" | "default";'))).toEqual([]);
+    });
+
     it("flags a required input relaxation when the return type reads the parameter", () => {
         const report = apiReport("// @public", "export function f(", "    options: {", "        url?: string;", "    }", "): typeof options;");
         expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report)).toEqual(["url: string;"]);
+    });
+
+    it("accepts a required input relaxation when the return type only quotes typeof", () => {
+        const report = apiReport("// @public", "export function f(", "    options: {", "        url?: string;", "    }", '): "typeof" | "instanceof";');
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report)).toEqual([]);
     });
 
     it("flags a wrapped generic signature whose widening can change inference", () => {
