@@ -268,6 +268,7 @@ export class Scene extends AbstractScene {
     private _loadedEnvironmentTexture: CubeTexture | HDRCubeTexture | null = null;
     private _environmentLoadTexture: CubeTexture | HDRCubeTexture | null = null;
     private _environmentLoadPromise: Promise<void> | null = null;
+    private _environmentLoadRevision = 0;
     /** @internal Active compat SSR owner of the scene output. */
     public _ssrOutputOwner: object | null = null;
     /** Environment lighting rotation last forwarded to Lite. */
@@ -1156,12 +1157,13 @@ export class Scene extends AbstractScene {
         }
         const previousLoad = this._environmentLoadPromise;
         const load = this._loadEnvironmentRequest(texture, envUrl, previousLoad);
+        const loadRevision = ++this._environmentLoadRevision;
         this._environmentLoadTexture = texture;
         this._environmentLoadPromise = load;
         try {
             await load;
         } finally {
-            if (this._environmentLoadPromise === load) {
+            if (this._environmentLoadRevision === loadRevision) {
                 this._environmentLoadPromise = null;
                 this._environmentLoadTexture = null;
             }

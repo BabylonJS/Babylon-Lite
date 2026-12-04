@@ -127,6 +127,40 @@ describe("compat scene environment", () => {
         expect(scene._hasLoadedEnvironment(b)).toBe(true);
     });
 
+    it("keeps the current request registered when an older load of the same texture finishes", async () => {
+        const scene = new Scene(new NullEngine());
+        const a = { url: "https://example.com/a.env" } as never;
+        const b = { url: "https://example.com/b.env" } as never;
+        let releaseA!: () => void;
+        let releaseB!: () => void;
+        loadEnvironmentMock
+            .mockImplementationOnce(() => new Promise<void>((resolve) => (releaseA = resolve)))
+            .mockImplementationOnce(() => new Promise<void>((resolve) => (releaseB = resolve)))
+            .mockResolvedValueOnce();
+
+        scene.environmentTexture = a;
+        const firstA = scene._loadPendingEnvironment();
+        await vi.waitFor(() => expect(releaseA).toBeTypeOf("function"));
+        scene.environmentTexture = b;
+        const loadB = scene._loadPendingEnvironment();
+        scene.environmentTexture = a;
+        const latestA = scene._loadPendingEnvironment();
+
+        releaseA();
+        await firstA;
+        await vi.waitFor(() => expect(releaseB).toBeTypeOf("function"));
+
+        const repeatedA = scene._loadPendingEnvironment();
+        expect(loadEnvironmentMock).toHaveBeenCalledTimes(2);
+
+        releaseB();
+        await loadB;
+        await latestA;
+        await repeatedA;
+
+        expect(loadEnvironmentMock.mock.calls.map((call) => call[1])).toEqual(["https://example.com/a.env", "https://example.com/b.env", "https://example.com/a.env"]);
+    });
+
     // A procedural texture (`RawTexture`, `DynamicTexture`) has no source URL, and its empty
     // `name` would otherwise resolve to a fetch of the page itself.
     it("falls back to the built-in LUT, with a warning, for a texture with no source URL", async () => {
