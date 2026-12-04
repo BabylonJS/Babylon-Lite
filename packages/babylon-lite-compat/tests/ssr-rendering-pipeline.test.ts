@@ -26,7 +26,9 @@ const lite = vi.hoisted(() => {
     };
     const composite = { ...task("composite"), outputTexture: {}, strength: 0 };
     const image = task("image");
+    const glow = Object.assign(task("glow"), { outputTexture: null as unknown, resolveTexture: null as unknown, includedOnlyMeshes: new Set(), excludedMeshes: new Set() });
     const surface = {};
+    Object.assign(original, { config: { rt: surface, rst: undefined } });
     const tasks = [original] as Array<ReturnType<typeof task> & Record<string, unknown>>;
     return {
         original,
@@ -36,6 +38,7 @@ const lite = vi.hoisted(() => {
         reflections,
         composite,
         image,
+        glow,
         surface,
         tasks,
         addTask: vi.fn((_scene: unknown, added: (typeof tasks)[number]) => tasks.push(added)),
@@ -50,6 +53,13 @@ const lite = vi.hoisted(() => {
         disposePrefilteredCubeTexture: vi.fn(),
         loadCubeTexture: vi.fn(async () => ({})),
         prefilterCubeTexture: vi.fn(() => ({})),
+        createGlowPostProcessTask: vi.fn((config: { targetTexture: unknown; resolveTexture?: unknown }) =>
+            Object.assign(glow, { outputTexture: config.targetTexture, resolveTexture: config.resolveTexture })
+        ),
+        addTaskAfter: vi.fn((_scene: unknown, added: (typeof tasks)[number], anchor: (typeof tasks)[number]) => {
+            const index = tasks.indexOf(anchor);
+            tasks.splice(index + 1, 0, added);
+        }),
     };
 });
 
@@ -74,10 +84,14 @@ vi.mock("babylon-lite", async (importOriginal) => ({
     disposePrefilteredCubeTexture: lite.disposePrefilteredCubeTexture,
     loadCubeTexture: lite.loadCubeTexture,
     prefilterCubeTexture: lite.prefilterCubeTexture,
+    createGlowPostProcessTask: lite.createGlowPostProcessTask,
+    addTaskAfter: lite.addTaskAfter,
 }));
 
 import { SSRRenderingPipeline, SSRRenderingPipelineParse } from "../src/post-processes/ssr-rendering-pipeline";
 import { PostProcessRenderPipelineManager } from "../src/post-processes/post-process-render-pipeline-manager";
+import { GlowLayer } from "../src/layers/glow-layer";
+import { createPbrMaterial, setPbrTransmission } from "babylon-lite";
 import type { Camera } from "../src/cameras/cameras";
 import type { Scene } from "../src/scene/scene";
 import { CubeTexture, HDRCubeTexture } from "../src/textures/textures";
@@ -111,6 +125,8 @@ function fakeScene(started = false): {
         cameras: [camera],
         fogMode: 0,
         environmentTexture: null,
+        _ssrOutputOwner: null,
+        onDisposeObservable: { add: vi.fn(), remove: vi.fn() },
         _lite: {
             defaultRenderTask: lite.original,
             clearColor: { r: 0.2, g: 0.2, b: 0.3, a: 1 },
@@ -138,6 +154,7 @@ describe("SSRRenderingPipeline", () => {
         vi.clearAllMocks();
         lite.tasks.splice(0, lite.tasks.length, lite.original);
         lite.original.executionEnabled = true;
+        delete (lite.original as typeof lite.original & { _config?: unknown })._config;
         lite.geometry.executionEnabled = true;
     });
 
@@ -198,7 +215,15 @@ describe("SSRRenderingPipeline", () => {
         expect(() => SSRRenderingPipelineParse({ _name: "parsed", thickness: "wide" }, scene)).toThrow(/finite number/);
         expect(() => SSRRenderingPipelineParse({ _name: "parsed", reflectivityThreshold: 2 }, scene)).toThrow(/between 0 and 1/);
         expect(() => SSRRenderingPipelineParse({ _name: "parsed", maxSteps: 0 }, scene)).toThrow(/positive integer/);
+        expect(() => SSRRenderingPipelineParse({ _name: "parsed", maxDistance: 0 }, scene)).toThrow(/must be positive/);
+        expect(() => SSRRenderingPipelineParse({ _name: "parsed", thickness: 0 }, scene)).toThrow(/must be positive/);
         expect(addPipeline).not.toHaveBeenCalled();
+    });
+
+    it("omits the unsupported environment wrapper from serialized settings", () => {
+        const pipeline = new SSRRenderingPipeline("ssr", fakeScene().scene);
+        pipeline.environmentTexture = new CubeTexture("environment.env");
+        expect(pipeline.serialize()).not.toHaveProperty("environmentTexture");
     });
 
     it("allows manager observers to dispose before startup work is queued", () => {
@@ -271,6 +296,23 @@ describe("SSRRenderingPipeline", () => {
         expect(lite.original.executionEnabled).toBe(false);
     });
 
+    it("keeps the original producer when disposed while replacement preparation is held", async () => {
+        const { scene, startup } = fakeScene(true);
+        let release!: () => void;
+        lite.geometry._preload.mockImplementationOnce(() => new Promise<void>((resolve) => (release = resolve)));
+        const pipeline = new SSRRenderingPipeline("ssr", scene);
+
+        const initialization = startup[0]!();
+        await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+        pipeline.dispose();
+        release();
+        await initialization;
+
+        expect(lite.tasks).toEqual([lite.original]);
+        expect(lite.original.executionEnabled).toBe(true);
+        expect(lite.addTask).not.toHaveBeenCalled();
+    });
+
     it("applies control changes made while replacement tasks preload", async () => {
         const { scene, startup } = fakeScene(true);
         let release!: () => void;
@@ -335,6 +377,31 @@ describe("SSRRenderingPipeline", () => {
         expect(lite.original.executionEnabled).toBe(true);
     });
 
+    it("rejects a working GlowLayer without changing its graph", async () => {
+        const { scene, startup } = fakeScene(true);
+        const glow = new GlowLayer("glow", scene);
+        await startup[0]!();
+        expect(lite.tasks).toEqual([lite.original, lite.glow]);
+
+        new SSRRenderingPipeline("ssr", scene);
+        await expect(startup[1]!()).rejects.toThrow(/already owns the scene output/);
+        expect(lite.tasks).toEqual([lite.original, lite.glow]);
+        expect(lite.original.executionEnabled).toBe(true);
+        glow.dispose();
+    });
+
+    it("checks transmission after pre-start materials have been registered", async () => {
+        const { scene, startup } = fakeScene();
+        const glass = createPbrMaterial();
+        setPbrTransmission(glass, { intensity: 1 });
+        expect(glass._transmissive).toBe(true);
+        new SSRRenderingPipeline("ssr", scene);
+
+        Object.assign(lite.original, { _config: { transmission: {} } });
+        await expect(startup[0]!()).rejects.toThrow(/transmission-owned forward producer/);
+        expect(lite.original.executionEnabled).toBe(true);
+    });
+
     it("rejects camera changes made while replacement tasks preload", async () => {
         const { scene, startup } = fakeScene(true);
         let release!: () => void;
@@ -347,6 +414,17 @@ describe("SSRRenderingPipeline", () => {
         release();
 
         await expect(initialization).rejects.toThrow(/camera attachment changed/);
+    });
+
+    it("allows the recorded camera to detach and reattach", async () => {
+        const { scene, startup } = fakeScene();
+        const pipeline = new SSRRenderingPipeline("ssr", scene);
+        await startup[0]!();
+        const camera = pipeline.cameras[0]!;
+
+        pipeline.removeCamera(camera);
+        expect(() => pipeline.addCamera(camera)).not.toThrow();
+        expect(pipeline.cameras).toEqual([camera]);
     });
 
     it("falls back to the original producer while disabled, detached, inactive, or fogged", async () => {
@@ -397,6 +475,15 @@ describe("SSRRenderingPipeline", () => {
         expect(() => new SSRRenderingPipeline("ssr", scene)).toThrow(/already registered/);
     });
 
+    it("reserves one SSR output owner per scene regardless of pipeline name", () => {
+        const { scene } = fakeScene();
+        const first = new SSRRenderingPipeline("first", scene);
+        expect(() => new SSRRenderingPipeline("second", scene)).toThrow(/cannot share a scene output/);
+        expect(scene._ssrOutputOwner).toBe(first);
+        first.dispose();
+        expect(() => new SSRRenderingPipeline("second", scene)).not.toThrow();
+    });
+
     it("rejects a pipeline-local .env fallback instead of treating it as six cube faces", async () => {
         const { scene, startup } = fakeScene();
         const pipeline = new SSRRenderingPipeline("ssr", scene);
@@ -409,6 +496,7 @@ describe("SSRRenderingPipeline", () => {
     it.each([
         ["HDR", new HDRCubeTexture("environment.hdr")],
         ["cache-busted ENV", new CubeTexture("environment.env?cache=1#revision")],
+        ["cache-busted DDS", new CubeTexture("environment.dds?cache=1#revision")],
     ])("reuses the scene-owned %s environment and forwards its rotation", async (_kind, environment) => {
         const { scene, startup, flush } = fakeScene();
         const loadedEnvironment = {};
@@ -441,5 +529,29 @@ describe("SSRRenderingPipeline", () => {
 
         expect(lite.reflections.environment).toBe(lite.prefilterCubeTexture.mock.results[1]!.value);
         expect(lite.disposePrefilteredCubeTexture).toHaveBeenCalledWith(first);
+    });
+
+    it("keeps the installed cubemap rotation while a replacement loads or fails", async () => {
+        const { scene, startup, flush } = fakeScene(true);
+        const firstTexture = new CubeTexture("/sky/day");
+        firstTexture.rotationY = 0.25;
+        const pipeline = new SSRRenderingPipeline("ssr", scene);
+        pipeline.environmentTexture = firstTexture;
+        await startup[0]!();
+
+        const replacement = new CubeTexture("/sky/night");
+        replacement.rotationY = 1.5;
+        let reject!: (reason: Error) => void;
+        lite.loadCubeTexture.mockImplementationOnce(() => new Promise((_, fail) => (reject = fail)));
+        pipeline.environmentTexture = replacement;
+        const replacing = startup[1]!();
+        await vi.waitFor(() => expect(reject).toBeTypeOf("function"));
+        flush();
+        expect(lite.reflections.environmentRotationY).toBe(0.25);
+
+        reject(new Error("replacement failed"));
+        await expect(replacing).rejects.toThrow("replacement failed");
+        flush();
+        expect(lite.reflections.environmentRotationY).toBe(0.25);
     });
 });

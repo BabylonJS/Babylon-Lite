@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { loadEnvironmentMock } = vi.hoisted(() => ({
-    loadEnvironmentMock: vi.fn<() => Promise<void>>(),
+const { loadEnvironmentMock, loadDdsEnvironmentMock } = vi.hoisted(() => ({
+    loadEnvironmentMock: vi.fn<(_scene: unknown, url: string, _options: unknown) => Promise<void>>(),
+    loadDdsEnvironmentMock: vi.fn<(_scene: unknown, url: string, _options: unknown) => Promise<void>>(),
 }));
 
 vi.mock("babylon-lite", async (importActual) => {
@@ -9,6 +10,7 @@ vi.mock("babylon-lite", async (importActual) => {
     return {
         ...actual,
         loadEnvironment: loadEnvironmentMock,
+        loadDdsEnvironment: loadDdsEnvironmentMock,
     };
 });
 
@@ -20,6 +22,8 @@ describe("compat scene environment", () => {
     beforeEach(() => {
         loadEnvironmentMock.mockReset();
         loadEnvironmentMock.mockResolvedValue();
+        loadDdsEnvironmentMock.mockReset();
+        loadDdsEnvironmentMock.mockResolvedValue();
     });
 
     // Babylon.js resolves the BRDF LUT from an embedded Base64 texture, so ported apps
@@ -87,6 +91,40 @@ describe("compat scene environment", () => {
         expect(warn).toHaveBeenCalledWith(expect.stringContaining("cannot read DDS"));
         expect(loadEnvironmentMock).toHaveBeenCalledWith(scene._lite, expect.any(String), expect.objectContaining({ brdfUrl: BRDF_LUT_DATA_URL }));
         warn.mockRestore();
+    });
+
+    it("routes a scene environment DDS through its normalized pathname", async () => {
+        const scene = new Scene(new NullEngine());
+        scene.environmentTexture = { url: "https://cdn.example.com/sky.dds?v=2#ibl" } as never;
+
+        await scene._loadPendingEnvironment();
+
+        expect(loadDdsEnvironmentMock).toHaveBeenCalledWith(scene._lite, "https://cdn.example.com/sky.dds?v=2#ibl", expect.any(Object));
+        expect(loadEnvironmentMock).not.toHaveBeenCalled();
+    });
+
+    it("serializes overlapping environment loads so the latest texture owns the installed resources", async () => {
+        const scene = new Scene(new NullEngine());
+        const a = { url: "https://example.com/a.env" } as never;
+        const b = { url: "https://example.com/b.env" } as never;
+        let releaseA!: () => void;
+        loadEnvironmentMock.mockImplementationOnce(() => new Promise<void>((resolve) => (releaseA = resolve))).mockResolvedValueOnce();
+
+        scene.environmentTexture = a;
+        const loadA = scene._loadPendingEnvironment();
+        await vi.waitFor(() => expect(releaseA).toBeTypeOf("function"));
+        scene.environmentTexture = b;
+        const loadB = scene._loadPendingEnvironment();
+
+        expect(loadEnvironmentMock).toHaveBeenCalledTimes(1);
+        releaseA();
+        await loadA;
+        await loadB;
+
+        expect(loadEnvironmentMock.mock.calls.map((call) => call[1])).toEqual(["https://example.com/a.env", "https://example.com/b.env"]);
+        expect(scene._hasLoadedEnvironment(a)).toBe(false);
+        Object.assign(scene._lite, { _envTextures: {} });
+        expect(scene._hasLoadedEnvironment(b)).toBe(true);
     });
 
     // A procedural texture (`RawTexture`, `DynamicTexture`) has no source URL, and its empty

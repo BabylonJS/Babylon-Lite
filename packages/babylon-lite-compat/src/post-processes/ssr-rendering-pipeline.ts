@@ -58,6 +58,7 @@ export class SSRRenderingPipeline {
     private _originalTask: Task | null = null;
     private _colorTarget: RenderTargetTextureResult | null = null;
     private _ownedEnvironment: LiteCubeTexture | null = null;
+    private _installedEnvironmentTexture: CompatEnvironmentTexture | null = null;
     private _environmentRevision = 0;
     private readonly _disposeBeforeRenderFlush: () => void;
     private _disposed = false;
@@ -93,6 +94,7 @@ export class SSRRenderingPipeline {
     private _generateOutputInGammaSpace = true;
     private _debug = false;
     private readonly _warned = new Set<string>();
+    private _recordedCamera: Camera | null = null;
 
     public constructor(name: string, scene: Scene, cameras?: Camera[], forceGeometryBuffer = false, textureType = 0, useScreenspaceDepth = false) {
         this._name = name;
@@ -106,19 +108,26 @@ export class SSRRenderingPipeline {
         }
         const attached = cameras ?? scene.cameras;
         this._attachCameras(attached);
+        if (scene._ssrOutputOwner) {
+            throw new Error("SSRRenderingPipeline cannot share a scene output with another SSR pipeline.");
+        }
+        scene._ssrOutputOwner = this;
         this._disposeBeforeRenderFlush = scene._registerBeforeRenderFlush(() => this._syncExecution());
         try {
             manager.addPipeline(this);
         } catch (error) {
             this._disposeBeforeRenderFlush();
             manager.removePipeline(this._name, this);
+            if (scene._ssrOutputOwner === this) {
+                scene._ssrOutputOwner = null;
+            }
             throw error;
         }
         if (this._disposed) {
             return;
         }
         const engine = scene.getEngine();
-        engine._registerStartupWork(() => this._initialize(engine._startupComplete));
+        engine._registerLateWork(() => this._initialize(true));
     }
 
     public get isSupported(): boolean {
@@ -442,7 +451,6 @@ export class SSRRenderingPipeline {
             blurDispersionStrength: this.blurDispersionStrength,
             blurDownsample: this.blurDownsample,
             enableSmoothReflections: this.enableSmoothReflections,
-            environmentTexture: this.environmentTexture,
             environmentTextureIsProbe: this.environmentTextureIsProbe,
             attenuateScreenBorders: this.attenuateScreenBorders,
             attenuateIntersectionDistance: this.attenuateIntersectionDistance,
@@ -468,12 +476,13 @@ export class SSRRenderingPipeline {
         if (this.cameras.length + additions.length > 1) {
             unsupported("SSRRenderingPipeline cameras", "Lite's native SSR frame-graph path supports one fullscreen camera per scene.");
         }
-        if (this._initialized && additions.some((camera) => camera !== this.cameras[0])) {
+        if (this._initialized && additions.some((camera) => camera !== this._recordedCamera)) {
             unsupported(
                 "SSRRenderingPipeline camera replacement",
                 "Lite records the SSR and geometry tasks against one camera; changing that camera requires rebuilding the owned frame-graph chain."
             );
         }
+        this._recordedCamera ??= additions[0] ?? null;
         this.cameras.push(...additions);
         this._syncExecution();
     }
@@ -529,6 +538,9 @@ export class SSRRenderingPipeline {
         this._reflections = null;
         this._composite = null;
         this.cameras.length = 0;
+        if (this._scene._ssrOutputOwner === this) {
+            this._scene._ssrOutputOwner = null;
+        }
         this._scene.postProcessRenderPipelineManager.removePipeline(this._name, this);
     }
 
@@ -539,7 +551,7 @@ export class SSRRenderingPipeline {
         if (this._forceGeometryBuffer || this._useScreenspaceDepth || this._textureType !== 0) {
             this._warnUnsupported("constructor options", `${this._forceGeometryBuffer}/${this._textureType}/${this._useScreenspaceDepth}`);
         }
-        const camera = this.cameras[0];
+        const camera = this._recordedCamera;
         if (!camera) {
             throw new Error("SSRRenderingPipeline requires exactly one attached camera.");
         }
@@ -594,7 +606,8 @@ export class SSRRenderingPipeline {
             const depth = createDepthPyramidTask(engine, scene, { name: `${this._name}-depth`, pyramid, source: () => geometry.geometryDepthTexture });
             pendingTasks.push(geometry, depth);
             const environmentRevision = this._environmentRevision;
-            const resolved = await this._resolveEnvironment(this._environmentTexture);
+            const environmentTexture = this._environmentTexture;
+            const resolved = await this._resolveEnvironment(environmentTexture);
             ownedEnvironment = resolved.owned;
             if (this._disposed || environmentRevision !== this._environmentRevision) {
                 disposePending();
@@ -618,7 +631,7 @@ export class SSRRenderingPipeline {
                     minReflectance: this._reflectivityThreshold,
                     roughnessBlur: 0,
                     environment: resolved.environment,
-                    environmentRotationY: this._environmentTexture?.rotationY ?? 0,
+                    environmentRotationY: environmentTexture?.rotationY ?? 0,
                 },
                 engine,
                 scene
@@ -672,6 +685,7 @@ export class SSRRenderingPipeline {
                     this._tasks.push(...pendingTasks);
                     this._colorTarget = colorTarget;
                     this._ownedEnvironment = ownedEnvironment;
+                    this._installedEnvironmentTexture = environmentTexture;
                     this._reflections = reflections;
                     this._composite = composite;
                     this._initialized = true;
@@ -705,7 +719,7 @@ export class SSRRenderingPipeline {
             task.executionEnabled = active;
         }
         if (this._reflections) {
-            this._reflections.environmentRotationY = this._environmentTexture?.rotationY ?? 0;
+            this._reflections.environmentRotationY = this._installedEnvironmentTexture?.rotationY ?? 0;
         }
     }
 
@@ -745,6 +759,7 @@ export class SSRRenderingPipeline {
         this._reflections.environmentRotationY = texture?.rotationY ?? 0;
         this._disposeOwnedEnvironment();
         this._ownedEnvironment = resolved.owned;
+        this._installedEnvironmentTexture = texture;
     }
 
     private _disposeOwnedEnvironment(): void {
@@ -754,7 +769,7 @@ export class SSRRenderingPipeline {
         }
     }
     private _validateInstallState(original: Task, camera: Camera): void {
-        if (this.cameras.length !== 1 || this.cameras[0] !== camera) {
+        if (this.cameras.length !== 1 || this.cameras[0] !== camera || this._recordedCamera !== camera) {
             throw new Error("SSRRenderingPipeline camera attachment changed while its replacement chain was preparing.");
         }
         const scene = this._scene._lite;
@@ -832,19 +847,18 @@ export function SSRRenderingPipelineParse(source: Record<string, unknown>, scene
             throw new TypeError(`SSRRenderingPipelineParse.${key} must be a finite number.`);
         }
     }
-    const nonnegativeSettings = [
-        "maxDistance",
-        "thickness",
-        "strength",
-        "reflectionSpecularFalloffExponent",
-        "roughnessFactor",
-        "reflectivityThreshold",
-        "blurDispersionStrength",
-    ] as const;
+    const nonnegativeSettings = ["strength", "reflectionSpecularFalloffExponent", "roughnessFactor", "reflectivityThreshold", "blurDispersionStrength"] as const;
     for (const key of nonnegativeSettings) {
         const value = source[key];
         if (typeof value === "number" && value < 0) {
             throw new RangeError(`SSRRenderingPipelineParse.${key} must be nonnegative.`);
+        }
+    }
+    const positiveSettings = ["maxDistance", "thickness"] as const;
+    for (const key of positiveSettings) {
+        const value = source[key];
+        if (typeof value === "number" && value <= 0) {
+            throw new RangeError(`SSRRenderingPipelineParse.${key} must be positive.`);
         }
     }
     const unitSettings = ["roughnessFactor", "reflectivityThreshold"] as const;
