@@ -635,6 +635,13 @@ describe("API report optional config member classifier", () => {
         expect(breakingApiLines(apiDiff(removed, narrowed), configReport("FooConfig", narrowed))).toEqual([removed]);
         expect(breakingApiLines(apiDiff(removed, added))).toEqual([removed]);
     });
+
+    it("flags a template member added to an optional config member", () => {
+        const event = 'event?: "load";';
+        const widened = 'event?: "load" | `on${string}`;';
+        const report = apiReport("// @public", "export function getDefaults(): LoaderOptions;", "export interface LoaderOptions {", `    ${widened}`, "}");
+        expect(breakingApiLines(apiDiff(event, widened), report)).toEqual([event]);
+    });
 });
 
 describe("API report required-to-optional input classifier", () => {
@@ -920,13 +927,54 @@ describe("API report wrapped signature classifier", () => {
     });
 
     it("accepts a parameter widening to a template union", () => {
-        expect(breakingApiLines(apiDiff('export function setEvent(event: "load"): void;', 'export function setEvent(event: "load" | `on${string}`): void;'))).toEqual([]);
+        const removed = 'export function setEvent(event: "load"): void;';
+        const added = 'export function setEvent(event: "load" | `on${string}`): void;';
+        expect(breakingApiLines(apiDiff(removed, added), apiReport(added), apiReport(removed))).toEqual([]);
+    });
+
+    it("keeps template parameter widening breaking for callable types and unproven functions", () => {
+        const handler = 'export type Handler = (event: "load") => void;';
+        const widenedHandler = 'export type Handler = (event: "load" | `on${string}`) => void;';
+        expect(breakingApiLines(apiDiff(handler, widenedHandler), apiReport(widenedHandler), apiReport(handler))).toEqual([handler]);
+        const removed = 'export function setEvent(event: "load"): void;';
+        expect(breakingApiLines(apiDiff(removed, 'export function setEvent(event: "load" | `on${string}`): void;'))).toEqual([removed]);
+        const reading = 'export function setEvent(event: "load"): typeof event;';
+        const widenedReading = 'export function setEvent(event: "load" | `on${string}`): typeof event;';
+        expect(breakingApiLines(apiDiff(reading, widenedReading), apiReport(widenedReading), apiReport(reading))).toEqual([reading]);
+    });
+
+    it("rejects a sibling Array import before trusting an Array rest", () => {
+        const removed = "export function group(scene: SceneContext): void;";
+        const addedLines = ["export function group(", "    scene: SceneContext,", "    ...values: Array<number>", "): void;"];
+        const diff = [
+            "diff --git a/target.api.md b/current.api.md",
+            "--- a/target.api.md",
+            "+++ b/current.api.md",
+            "@@",
+            `-${removed}`,
+            ...addedLines.map((line) => `+${line}`),
+        ].join("\n");
+        const imports = ['import { Array } from "fixed-tuples";', "type ReadonlyArray<T> = [value: T];"];
+        expect(breakingApiLines(diff, apiReport(...imports, "// @public", ...addedLines), apiReport(...imports, "// @public", removed))).toEqual([removed]);
     });
 
     it("accepts a required input relaxation when the return type is a type predicate", () => {
         const report = (returnType: string) => apiReport("// @public", "export function isReady(", "    options: {", "        url?: string;", "    }", `): ${returnType};`);
         expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report("options is ReadyOptions"))).toEqual([]);
         expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report("options is typeof options"))).toEqual(["url: string;"]);
+    });
+
+    it("flags a required input relaxation when a sibling parameter reads the input", () => {
+        const report = apiReport(
+            "// @public",
+            "export function isReady(",
+            "    options: {",
+            "        url?: string;",
+            "    },",
+            "    validate: (value: typeof options) => void",
+            "): options is ReadyOptions;"
+        );
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report)).toEqual(["url: string;"]);
     });
 
     it("keeps a union narrowing breaking when a nested template literal contains a pipe", () => {

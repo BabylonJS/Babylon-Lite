@@ -402,11 +402,27 @@ function containsTypeNode(node: ts.Node, test: (node: ts.Node) => boolean): bool
 
 const ARRAY_NAME_DECLARATION = /^(?:export )?(?:declare )?(?:type|interface|class|enum|namespace|function|const|let|var) ((?:Readonly)?Array)\b|\bas ((?:Readonly)?Array)\b/g;
 
-/** `Array` and `ReadonlyArray` names a report declares itself, anywhere in any scope; those names may not be the built-in types. */
+/**
+ * `Array` and `ReadonlyArray` names a report declares or imports itself, anywhere in any scope; those names may not be the
+ * built-in types. Any such name in an import clause counts, even an aliased source name, so uncertain bindings fail closed.
+ */
 function declaredArrayNames(report: string): Set<string> {
     const names = new Set<string>();
+    let importClause: string | undefined;
     for (const line of report.split(/\r?\n/)) {
-        for (const match of normalizeApiLine(line).matchAll(ARRAY_NAME_DECLARATION)) {
+        const content = normalizeApiLine(line);
+        if (importClause !== undefined || /^import\b/.test(content)) {
+            importClause = `${importClause ?? ""} ${content}`;
+            if (!/\bfrom\b|;$/.test(content)) {
+                continue;
+            }
+            for (const match of importClause.split(/\bfrom\b/)[0]!.matchAll(/\b(?:Readonly)?Array\b/g)) {
+                names.add(match[0]);
+            }
+            importClause = undefined;
+            continue;
+        }
+        for (const match of content.matchAll(ARRAY_NAME_DECLARATION)) {
             names.add(match[1] ?? match[2]!);
         }
     }
@@ -657,6 +673,10 @@ function isNonBreakingOptionalConfigMemberWidening(removedLine: string, addedLin
     if (!removed || !added || removed[1] !== added[1]) {
         return false;
     }
+    // A config interface can also be returned (`getDefaults(): LoaderOptions`), and template members can overlap.
+    if (mayContainTemplateLiteral(removed[2]!) || mayContainTemplateLiteral(added[2]!)) {
+        return false;
+    }
     const removedMembers = splitUnionMembers(removed[2]!);
     const addedMembers = new Set(splitUnionMembers(added[2]!));
     if (addedMembers.size <= removedMembers.length || !removedMembers.every((member) => addedMembers.has(member))) {
@@ -725,6 +745,7 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
     let squareDepth = 0;
     let inputObject = false;
     let unproven = false;
+    let parameterTypeQuery = false;
     let functionName: string | undefined;
     let matchedInFunction = false;
     const inputFunctionNames = new Set<string>();
@@ -742,8 +763,9 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
         }
         if (parameters) {
             if (line.startsWith(")")) {
-                // A return type that reads a parameter (`): typeof options;`) or wraps onto more lines can expose the input.
-                if (matchedInFunction && returnTypeMayReadInput(content)) {
+                // A return type or sibling parameter that reads a parameter (`typeof options`), or a return that wraps onto
+                // more lines, can expose the input.
+                if (matchedInFunction && (parameterTypeQuery || returnTypeMayReadInput(content))) {
                     return false;
                 }
                 parameters = false;
@@ -770,6 +792,8 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
                     squareDepth += 1;
                 } else if (token === ts.SyntaxKind.CloseBracketToken) {
                     squareDepth -= 1;
+                } else if (token === ts.SyntaxKind.TypeOfKeyword) {
+                    parameterTypeQuery = true;
                 } else if (token === ts.SyntaxKind.TemplateHead || token === ts.SyntaxKind.Unknown) {
                     unproven = true;
                 }
@@ -788,6 +812,7 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
             angleDepth = 0;
             squareDepth = 0;
             unproven = false;
+            parameterTypeQuery = false;
             matchedInFunction = false;
             functionName = functionHeader[1]!;
         }
@@ -1025,8 +1050,18 @@ function isPlainExportedFunctionPrefix(prefix: string): boolean {
  *
  * A parameter whose interface type gains only optional members is also accepted, via
  * {@link isNonBreakingInterfaceSubstitution}, when the interface index is available.
+ *
+ * Template literal members (`on${string}`) can overlap old members, and widening a callback type's parameter breaks
+ * existing callbacks, so template widening needs `soleFunction`: a plain, non-generic exported function with one
+ * declaration in both reports, whose return type cannot read its inputs.
  */
-function isNonBreakingParameterWidening(removedLine: string, addedLine: string, declarations: Map<string, InterfaceDeclaration>, aliases: Map<string, Set<string>>): boolean {
+function isNonBreakingParameterWidening(
+    removedLine: string,
+    addedLine: string,
+    declarations: Map<string, InterfaceDeclaration>,
+    aliases: Map<string, Set<string>>,
+    soleFunction = false
+): boolean {
     const removedSignature = parseCallableSignature(removedLine);
     const addedSignature = parseCallableSignature(addedLine);
     if (!removedSignature || !addedSignature) {
@@ -1040,6 +1075,7 @@ function isNonBreakingParameterWidening(removedLine: string, addedLine: string, 
     }
     const canResolveAlias = isPlainExportedFunctionPrefix(removedSignature.prefix);
     const canResolveInterface = !removedSignature.prefix.includes("<");
+    const canWidenTemplate = soleFunction && canResolveAlias && !returnTypeMayReadInput(`)${removedSignature.suffix}`);
     let widenedAtLeastOne = false;
     for (let index = 0; index < removedSignature.parameters.length; index += 1) {
         const removedParam = splitParameterType(removedSignature.parameters[index]!);
@@ -1049,6 +1085,9 @@ function isNonBreakingParameterWidening(removedLine: string, addedLine: string, 
         }
         if (removedParam.type === addedParam.type) {
             continue;
+        }
+        if (!canWidenTemplate && (mayContainTemplateLiteral(removedParam.type) || mayContainTemplateLiteral(addedParam.type))) {
+            return false;
         }
         const addedMembers = new Set(splitUnionMembers(addedParam.type));
         if (
@@ -1210,7 +1249,7 @@ export function breakingApiLines(diff: string, currentReport = "", targetReport 
                 ![...addedLines, ...joinedSignatures.filter((signature) => singleDeclaration(signature) === singleDeclaration(removedLine))].some(
                     (addedLine) =>
                         isNonBreakingOptionalParameterExpansion(removedLine, addedLine, shadowedArrayNames) ||
-                        isNonBreakingParameterWidening(removedLine, addedLine, declarations, aliases) ||
+                        isNonBreakingParameterWidening(removedLine, addedLine, declarations, aliases, singleDeclaration(removedLine) !== undefined) ||
                         isNonBreakingVoidToUnsubscribe(removedLine, addedLine) ||
                         isNonBreakingConstLiteralWidening(removedLine, addedLine) ||
                         isNonBreakingUnionWidening(removedLine, addedLine) ||
