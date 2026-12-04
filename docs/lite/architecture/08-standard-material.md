@@ -186,7 +186,7 @@ export function createStandardNoColorMaterialView(source: StandardMaterialProps)
 ### Vertex Colors (`enable-standard-vertex-colors.ts`)
 
 ```typescript
-import { enableStandardVertexColors } from "babylon-lite";
+import { enableStandardVertexColors } from "@babylonjs/lite";
 
 /**
  * Enable RGBA mesh vertex colors for StandardMaterial.

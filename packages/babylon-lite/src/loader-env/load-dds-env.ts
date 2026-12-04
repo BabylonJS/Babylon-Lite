@@ -199,7 +199,16 @@ function computeSH(raw: Uint8Array, width: number, mipCount: number): Float32Arr
  * Uploads ALL mip levels (prefiltered data) and computes spherical harmonics
  * from mip 0 face data for irradiance lighting.
  */
-export async function loadDdsEnvironment(scene: SceneContext, url: string, options: { brdfUrl: string; skipSkybox?: boolean; skipGround?: boolean }): Promise<EnvironmentTextures> {
+export async function loadDdsEnvironment(
+    scene: SceneContext,
+    url: string,
+    options: {
+        /** Required URL of an RGBD-encoded BRDF LUT PNG, such as {@link https://liteplayground.babylonjs.com/brdf-lut.png | Lite's hosted LUT}. */
+        brdfUrl: string;
+        skipSkybox?: boolean;
+        skipGround?: boolean;
+    }
+): Promise<EnvironmentTextures> {
     const engine = scene.surface.engine;
     const device = engine._device;
 

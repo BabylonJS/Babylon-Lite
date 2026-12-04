@@ -1355,7 +1355,7 @@ main.ts (e.g. scene1.ts)
   ├─→ loadGltf(engine, url)          → Fetches glTF/GLB, parses, uploads to GPU
   │     Returns AssetContainer          addToScene(scene, container) registers deferred builders
   │
-  ├─→ loadEnvironment(scene, url)    → Fetches .env, generates BRDF LUT, uploads cubemap
+  ├─→ loadEnvironment(scene, url, { brdfUrl }) → Fetches .env and pre-baked BRDF LUT, uploads cubemap
   │     Sets scene._envTextures         Registers deferred builder → buildBackgroundRenderables()
   │
   ├─→ createDefaultCamera(scene)     → Reads mesh bounds → auto-frames
@@ -1383,7 +1383,7 @@ main.ts (e.g. scene1.ts)
 | `new Engine(canvas)`                 | `createEngine(canvas)`                                    | Async, returns Promise                    |
 | `new Scene(engine)`                  | `createSceneContext(engine)`                              | Flat struct, no observables               |
 | `SceneLoader.Append(url)`            | `addToScene(scene, await loadGltf(engine, url))`          | glTF/GLB with scoped extension modules    |
-| `scene.createDefaultEnvironment()`   | `loadEnvironment(scene, url)`                             | Explicit URL                              |
+| `scene.createDefaultEnvironment()`   | `loadEnvironment(scene, url, { brdfUrl })`                | Environment and [BRDF LUT](https://liteplayground.babylonjs.com/brdf-lut.png) URLs |
 | `scene.createDefaultCameraOrLight()` | `createDefaultCamera(scene)` + `createHemisphericLight()` | Separate functions                        |
 | `new HemisphericLight(...)`          | `createHemisphericLight(dir, intensity)`                  | Returns plain data                        |
 | `new ArcRotateCamera(...)`           | `createDefaultCamera(scene)`                              | Auto-frames, returns data                 |

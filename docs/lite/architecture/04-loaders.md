@@ -176,6 +176,10 @@ export async function loadEnvironment(
 ): Promise<EnvironmentTextures>;
 ```
 
+The `.env` and DDS loaders both require an RGBD-encoded BRDF LUT PNG in `options.brdfUrl`.
+Use [Lite's hosted LUT](https://liteplayground.babylonjs.com/brdf-lut.png) or serve a local copy.
+`loadDdsEnvironment(scene, url, { brdfUrl })` takes the same LUT, separate from the DDS cubemap.
+
 ### `procedural-sky-environment.ts`
 
 ```typescript
@@ -202,7 +206,8 @@ export function updateProceduralSkyEnvironment(environment: ProceduralSkyEnviron
 ```
 
 This opt-in loader creates the scene's initial environment before registration and loads only the
-BRDF LUT supplied by `brdfUrl`; it rejects existing environments and registered scenes rather than
+RGBD BRDF LUT PNG supplied by the required `brdfUrl` (use the same hosted LUT or local copy as above);
+it rejects existing environments and registered scenes rather than
 silently replacing bound cube views. It renders Babylon.js `SkyMaterial` atmospheric radiance into
 a 128×128 six-face `rgba16float` reflection-probe cube, generates ordinary face mipmaps, sets
 `lodGenerationScale = 0`, and computes the probe spherical polynomial with the same cubemap

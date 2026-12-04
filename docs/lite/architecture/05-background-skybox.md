@@ -60,6 +60,7 @@ The texture URL is **not hardcoded in the engine**. Client code passes it via `l
 
 ```typescript
 await loadEnvironment(scene, envUrl, {
+    brdfUrl: "https://liteplayground.babylonjs.com/brdf-lut.png",
     groundTextureUrl: "https://assets.babylonjs.com/core/environments/backgroundGround.png",
 });
 ```

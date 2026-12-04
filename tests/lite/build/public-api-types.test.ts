@@ -1,7 +1,11 @@
 import { spawnSync } from "child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { createRequire } from "module";
+import { tmpdir } from "os";
 import { resolve } from "path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { parseFeatureComparison } from "../../../scripts/gen-feature-comparison.js";
+import { checkLiteDocs } from "./lite-docs.js";
 
 const ROOT = resolve(__dirname, "../../..");
 const PACKAGE_DIR = resolve(ROOT, "packages/babylon-lite");
@@ -33,6 +37,87 @@ beforeAll(() => {
         }
     }
 }, 300_000);
+
+it("keeps Lite documentation examples and feature availability aligned with the built package", () => {
+    const { snippets, diagnostics, featureMismatches } = checkLiteDocs(ROOT, DTS_PATH);
+    expect(snippets).toBeGreaterThan(0);
+    expect(diagnostics).toBe("");
+    expect(featureMismatches).toEqual([]);
+    expect(readFileSync(DTS_PATH, "utf8")).not.toMatch(/\bfrom ["']babylon-lite["']/);
+});
+
+describe("keeps Lite documentation checks reliable", () => {
+    it("checks column-one fences and rejects workspace-only imports, without checking quoted or list examples", () => {
+        const dir = mkdtempSync(resolve(tmpdir(), "lite-docs-"));
+        try {
+            const docPath = resolve(dir, "sample.md");
+            writeFileSync(
+                docPath,
+                [
+                    "> ```ts",
+                    "> this is not standalone TypeScript",
+                    "> ```",
+                    "",
+                    "- List item",
+                    "",
+                    "  ```ts",
+                    "  this is also not standalone TypeScript",
+                    "  ```",
+                    "",
+                    "```ts",
+                    'import { enableStandardVertexColors } from "babylon-lite";',
+                    "```",
+                    "",
+                    "```ts",
+                    'import { createNullEngine } from "@babylonjs/lite";',
+                    'import HavokPhysics from "@babylonjs/havok";',
+                    "```",
+                    "",
+                    "  ```ts",
+                    "  this indented example must not be compiled",
+                    "```",
+                    "",
+                    "```ts",
+                    'const count: number = "wrong type";',
+                    "```",
+                    "",
+                    "- Note:",
+                    "",
+                    "  ```ts",
+                    "  this list example must not be compiled",
+                    "    ```",
+                    "",
+                    "```ts",
+                    'const total: number = "wrong type";',
+                    "```",
+                ].join("\n")
+            );
+            const { snippets, diagnostics } = checkLiteDocs(ROOT, DTS_PATH, dir);
+            expect(snippets).toBe(3);
+            expect(diagnostics.split("\n")).toEqual([
+                `${docPath}:12: use @babylonjs/lite instead of the workspace-only import "babylon-lite".`,
+                `${docPath}:25:7: TS2322: Type 'string' is not assignable to type 'number'.`,
+                `${docPath}:35:7: TS2322: Type 'string' is not assignable to type 'number'.`,
+            ]);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("reads alternate HTML attribute quoting and reports malformed feature annotations by name", () => {
+        const comparison = (attrs: string) => `<tbody>
+<tr class="feat-cat"><td>Lighting</td></tr>
+<tr ${attrs}><td>Area Lights</td><td>—</td><td>✅</td><td></td></tr>
+</tbody>`;
+        expect(parseFeatureComparison(comparison(`DATA-LITE-EXPORTS = 'createRectAreaLight enableRectAreaLights'`))[0]?.rows[0]?.liteExports).toEqual([
+            "createRectAreaLight",
+            "enableRectAreaLights",
+        ]);
+        for (const attrs of ["data-lite-exports", `data-lite-exports=' '`, `data-lite-exports="createRectAreaLight`]) {
+            expect(() => parseFeatureComparison(comparison(attrs))).toThrow('Invalid data-lite-exports on feature "Area Lights"');
+        }
+    });
+});
 
 describe("build/index.d.ts", () => {
     it("exposes reusable volumetric fog through the root without GPU handles or attached methods", () => {
@@ -2119,11 +2204,14 @@ void complete;
 
     it("ships both bundled MIT license texts", () => {
         const notice = readFileSync(resolve(BUILD_DIR, "NOTICE.txt"), "utf8");
-        const { dependencies } = JSON.parse(readFileSync(SOURCE_PACKAGE_JSON_PATH, "utf8")) as {
-            dependencies: Record<string, string>;
-        };
-        for (const name of ["navcat", "mathcat"]) {
-            const version = dependencies[name];
+        const navcatPackagePath = realpathSync(resolve(PACKAGE_DIR, "node_modules/navcat/package.json"));
+        const navcatRequire = createRequire(navcatPackagePath);
+        const navcat = JSON.parse(readFileSync(navcatPackagePath, "utf8")) as { version: string };
+        const mathcat = JSON.parse(readFileSync(navcatRequire.resolve("mathcat/package.json"), "utf8")) as { version: string };
+        for (const [name, { version }] of [
+            ["navcat", navcat],
+            ["mathcat", mathcat],
+        ] as const) {
             const start = notice.indexOf(`${name} ${version}`);
             expect(start).toBeGreaterThanOrEqual(0);
             expect(notice.slice(start)).toContain("Copyright © 2025 Isaac Mason");

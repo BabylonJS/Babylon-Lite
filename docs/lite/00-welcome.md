@@ -80,6 +80,7 @@ import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Scene } from "@babylonjs/core/scene";
 import "@babylonjs/loaders/glTF";
 
+const canvas = document.getElementById("renderCanvas") as HTMLCanvasElement;
 const engine = new WebGPUEngine(canvas, { antialias: true, adaptToDeviceRatio: true });
 await engine.initAsync();
 const scene = new Scene(engine);
@@ -111,12 +112,14 @@ import {
     startEngine,
 } from "@babylonjs/lite";
 
+const canvas = document.getElementById("renderCanvas") as HTMLCanvasElement;
 const engine = await createEngine(canvas);
 const scene = createSceneContext(engine);
 
 addToScene(scene, createHemisphericLight([0, 1, 0], 1.0));
 addToScene(scene, await loadGltf(engine, "https://playground.babylonjs.com/scenes/BoomBox.glb"));
 await loadEnvironment(scene, "https://assets.babylonjs.com/core/environments/environmentSpecular.env", {
+    brdfUrl: "https://liteplayground.babylonjs.com/brdf-lut.png",
     groundTextureUrl: "https://assets.babylonjs.com/core/environments/backgroundGround.png",
     skyboxUrl: "https://assets.babylonjs.com/core/environments/backgroundSkybox.dds",
     skyboxSize: 1000,

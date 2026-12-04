@@ -47,6 +47,7 @@ export async function loadEnvironment(
         skyboxUrl?: string;
         /** Skybox size matching BJS createDefaultEnvironment skyboxSize option (default 20). */
         skyboxSize?: number;
+        /** Required URL of an RGBD-encoded BRDF LUT PNG, such as {@link https://liteplayground.babylonjs.com/brdf-lut.png | Lite's hosted LUT}. */
         brdfUrl: string;
     }
 ): Promise<EnvironmentTextures> {

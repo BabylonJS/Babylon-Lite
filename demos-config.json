@@ -3,7 +3,7 @@
         "slug": "volumetric-fog",
         "name": "Volumetric Fog",
         "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/d6d73ba841e1c37d9439a2dc5903c6209ad2ceaf/textures/lite/demo-volumetric-fog.jpg",
-        "description": "Froxel volumetric fog showcase with a scene selector. Gothic cloister (Playground WLGEJB#45): shadowed sun shafts under a sunrise skybox, with live controls for the medium, shaft styling, environment ambient, self-shadowing, an analytic far field, a wind gust, per-point color, emission and the 3D texture resolution. Fog volumes: a global ground haze, a scrolling 3D-noise cloud with distance fade, an outlined blend zone and Standard-material pillars. Pine forest: the Poly Haven forest cropped around its ruins, loaded from the Babylon.js Assets repository, with CSM cascades and moonlit shafts. Stained-glass church: sun light cookies through ten stained-glass windows, with optional screen-space GI, bloom and dust motes, also loaded from the Babylon.js Assets repository.",
+        "description": "Froxel-based volumetric fog on WebGPU compute: shadowed light shafts from PCF and cascaded shadow maps, height fog, local fog volumes with 3D-noise density, temporal reprojection, fog self-shadowing, colored and emissive fog, and stained-glass light cookies.",
         "tags": ["fog", "lighting", "showcase"],
         "mobile": false
     },
