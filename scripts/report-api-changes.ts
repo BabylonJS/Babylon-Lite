@@ -382,11 +382,39 @@ function parseCallableSignature(line: string): CallableSignature | undefined {
     };
 }
 
-/** A rest parameter only accepts zero arguments when its type is an array; tuple or generic rest types may require some. */
-const ZERO_ARITY_REST_PARAMETER = /^\.\.\.[A-Za-z_$][\w$]*: (?:(?:readonly )?[^[\]]*\[\]|(?:Readonly)?Array<.*>)$/;
+const REST_PARAMETER = /^\.\.\.[A-Za-z_$][\w$]*: (.+)$/;
+
+/**
+ * A rest parameter only accepts zero arguments when its outermost type is an array (`T[]`, `T[][]`, `Array<T>`); tuple,
+ * generic, union and conditional rest types may require some, so types with top-level operators fail closed.
+ */
+function isZeroArityRestType(type: string): boolean {
+    const unmodified = type.replace(/^readonly /, "");
+    if (/ [|&?] |=>/.test(unmodified)) {
+        return false;
+    }
+    if (/^(?:Readonly)?Array<.*>$/.test(unmodified)) {
+        return true;
+    }
+    // `T[]`: the element before the trailing `[]` must be one balanced type, not the end of a tuple such as `[a: T[]]`.
+    return unmodified.endsWith("[]") && isBalancedType(unmodified.slice(0, -2));
+}
+
+function isBalancedType(type: string): boolean {
+    let depth = 0;
+    for (const ch of type) {
+        if (ch === "<" || ch === "(" || ch === "[" || ch === "{") {
+            depth += 1;
+        } else if ((ch === ">" || ch === ")" || ch === "]" || ch === "}") && --depth < 0) {
+            return false;
+        }
+    }
+    return type.length > 0 && depth === 0;
+}
 
 function isOptionalParameter(parameter: string): boolean {
-    return ZERO_ARITY_REST_PARAMETER.test(parameter) || /^[A-Za-z_$][\w$]*\s*\?:/.test(parameter);
+    const rest = REST_PARAMETER.exec(parameter);
+    return rest ? isZeroArityRestType(rest[1]!) : /^[A-Za-z_$][\w$]*\s*\?:/.test(parameter);
 }
 
 function isNonBreakingOptionalParameterExpansion(removedLine: string, addedLine: string): boolean {
@@ -500,6 +528,10 @@ const TYPE_ALIAS_PATTERN = /^export (?:declare )?type ([A-Za-z_$][\w$]*) = (.+);
 /** Split a union type's right-hand side into its top-level members (by ` | `), ignoring `|`
  *  nested inside `<>`, `()`, `[]`, `{}` or string literals so e.g. `Array<A | B> | C` splits into two members. */
 function splitUnionMembers(rhs: string): string[] {
+    // Template literal types can nest inside interpolations; keep them whole rather than guess member boundaries.
+    if (rhs.includes("${")) {
+        return [rhs.trim()];
+    }
     const members: string[] = [];
     let depth = 0;
     let start = 0;
@@ -660,6 +692,7 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
     let inputObject = false;
     let unproven = false;
     let functionName: string | undefined;
+    let matchedInFunction = false;
     const inputFunctionNames = new Set<string>();
     for (const line of report.split(/\r?\n/)) {
         const content = normalizeApiLine(line);
@@ -671,9 +704,14 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
             if (functionName) {
                 inputFunctionNames.add(functionName);
             }
+            matchedInFunction = true;
         }
         if (parameters) {
             if (line.startsWith(")")) {
+                // A return type that reads a parameter (`): typeof options;`) or wraps onto more lines can expose the input.
+                if (matchedInFunction && (/\btypeof\b/.test(content) || !content.endsWith(";"))) {
+                    return false;
+                }
                 parameters = false;
                 continue;
             }
@@ -716,6 +754,7 @@ function isInputOnlyApiLine(report: string, memberLine: string): boolean {
             angleDepth = 0;
             squareDepth = 0;
             unproven = false;
+            matchedInFunction = false;
             functionName = functionHeader[1]!;
         }
     }

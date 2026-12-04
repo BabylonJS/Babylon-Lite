@@ -877,6 +877,24 @@ describe("API report wrapped signature classifier", () => {
         ).toEqual([]);
     });
 
+    it("keeps multidimensional array rests optional", () => {
+        const removed = "export function group(scene: SceneContext): void;";
+        expect(singleWrappedChange(removed, ["export function group(", "    scene: SceneContext,", "    ...groups: string[][]", "): void;"])).toEqual([]);
+        expect(singleWrappedChange(removed, ["export function group(", "    scene: SceneContext,", "    ...groups: [name: string][]", "): void;"])).toEqual([]);
+        expect(singleWrappedChange(removed, ["export function group(", "    scene: SceneContext,", "    ...groups: [names: string[]]", "): void;"])).toEqual([removed]);
+    });
+
+    it("keeps a union narrowing breaking when a nested template literal contains a pipe", () => {
+        const removed = 'export type Key = `x${`a|b`}` | "c";';
+        const diff = apiDiff(removed, 'export type Key = `x${`a|z`}` | `y${`q|b`}` | "c";');
+        expect(breakingApiLines(diff)).toEqual([removed]);
+    });
+
+    it("flags a required input relaxation when the return type reads the parameter", () => {
+        const report = apiReport("// @public", "export function f(", "    options: {", "        url?: string;", "    }", "): typeof options;");
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report)).toEqual(["url: string;"]);
+    });
+
     it("flags a wrapped generic signature whose widening can change inference", () => {
         const removed = "export function identity<T>(value: T, label: string): T;";
         expect(singleWrappedChange(removed, ["export function identity<T>(", "    value: T | unknown,", "    label: string", "): T;"])).toEqual([removed]);
