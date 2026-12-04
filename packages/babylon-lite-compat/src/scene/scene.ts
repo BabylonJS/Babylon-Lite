@@ -1213,8 +1213,9 @@ export class Scene extends AbstractScene {
         // Babylon.js `CubeTexture.CreateFromPrefilteredData` accepts both `.env`
         // and `.dds` prefiltered environments. Babylon Lite splits these into two
         // loaders: `loadEnvironment` (`.env`) and `loadDdsEnvironment` (`.dds`).
+        let loadedResources: NonNullable<SceneContext["_envTextures"]>;
         if (texture?._envLoaderKind === "hdr") {
-            await loadHdrEnvironment(this._lite, envUrl, {
+            loadedResources = await loadHdrEnvironment(this._lite, envUrl, {
                 // Forward the BJS `HDRCubeTexture` `size` as Lite's cubemap `faceSize`
                 // so callers that request e.g. 512 are honoured (Lite otherwise defaults
                 // to 256). Only `HDRCubeTexture` carries `_envLoaderKind === "hdr"`.
@@ -1224,13 +1225,13 @@ export class Scene extends AbstractScene {
                 skipGround: !opts?.createGround,
             });
         } else if (new URL(envUrl, "https://lite.invalid/").pathname.toLowerCase().endsWith(".dds")) {
-            await loadDdsEnvironment(this._lite, envUrl, {
+            loadedResources = await loadDdsEnvironment(this._lite, envUrl, {
                 brdfUrl: await this._resolveBrdfUrl(brdfTexture),
                 skipSkybox: !opts?.createSkybox,
                 skipGround: !opts?.createGround,
             });
         } else {
-            await loadEnvironment(this._lite, envUrl, {
+            loadedResources = await loadEnvironment(this._lite, envUrl, {
                 brdfUrl: await this._resolveBrdfUrl(brdfTexture),
                 skyboxUrl,
                 skipSkybox: !opts?.createSkybox,
@@ -1253,7 +1254,7 @@ export class Scene extends AbstractScene {
         }
         if (this._envTexture === texture && this._environmentConfigRevision === configRevision) {
             this._loadedEnvironmentTexture = texture;
-            this._loadedEnvironmentResources = this._lite._envTextures;
+            this._loadedEnvironmentResources = loadedResources;
             this._loadedEnvironmentConfigRevision = configRevision;
             this._environmentLoaded = true;
         }

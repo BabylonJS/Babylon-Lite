@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { EnvironmentTextures, SceneContext } from "babylon-lite";
 
 const { loadEnvironmentMock, loadDdsEnvironmentMock } = vi.hoisted(() => ({
-    loadEnvironmentMock: vi.fn<(_scene: unknown, url: string, _options: unknown) => Promise<void>>(),
-    loadDdsEnvironmentMock: vi.fn<(_scene: unknown, url: string, _options: unknown) => Promise<void>>(),
+    loadEnvironmentMock: vi.fn<(_scene: unknown, url: string, _options: unknown) => Promise<EnvironmentTextures>>(),
+    loadDdsEnvironmentMock: vi.fn<(_scene: unknown, url: string, _options: unknown) => Promise<EnvironmentTextures>>(),
 }));
 
 vi.mock("babylon-lite", async (importActual) => {
@@ -21,9 +22,17 @@ import { BRDF_LUT_DATA_URL } from "../src/scene/brdf-lut-data";
 describe("compat scene environment", () => {
     beforeEach(() => {
         loadEnvironmentMock.mockReset();
-        loadEnvironmentMock.mockResolvedValue();
+        loadEnvironmentMock.mockImplementation(async (scene) => {
+            const resources = ((scene as SceneContext)._envTextures ?? {}) as EnvironmentTextures;
+            (scene as SceneContext)._envTextures = resources;
+            return resources;
+        });
         loadDdsEnvironmentMock.mockReset();
-        loadDdsEnvironmentMock.mockResolvedValue();
+        loadDdsEnvironmentMock.mockImplementation(async (scene) => {
+            const resources = ((scene as SceneContext)._envTextures ?? {}) as EnvironmentTextures;
+            (scene as SceneContext)._envTextures = resources;
+            return resources;
+        });
     });
 
     // Babylon.js resolves the BRDF LUT from an embedded Base64 texture, so ported apps
@@ -35,6 +44,7 @@ describe("compat scene environment", () => {
         const resources = {};
         loadEnvironmentMock.mockImplementationOnce(async () => {
             Object.assign(scene._lite, { _envTextures: resources });
+            return resources as EnvironmentTextures;
         });
 
         await scene._loadPendingEnvironment();
@@ -119,15 +129,16 @@ describe("compat scene environment", () => {
         loadEnvironmentMock
             .mockImplementationOnce(
                 () =>
-                    new Promise<void>((resolve) => {
+                    new Promise<EnvironmentTextures>((resolve) => {
                         releaseA = () => {
                             Object.assign(scene._lite, { _envTextures: resourcesA });
-                            resolve();
+                            resolve(resourcesA as unknown as EnvironmentTextures);
                         };
                     })
             )
             .mockImplementationOnce(async () => {
                 Object.assign(scene._lite, { _envTextures: resourcesB });
+                return resourcesB as unknown as EnvironmentTextures;
             });
 
         scene.environmentTexture = a;
@@ -156,28 +167,35 @@ describe("compat scene environment", () => {
         const resourcesA2 = { name: "a2" };
         let releaseA!: () => void;
         let releaseB!: () => void;
+        let releaseA2!: () => void;
         loadEnvironmentMock
             .mockImplementationOnce(
                 () =>
-                    new Promise<void>((resolve) => {
+                    new Promise<EnvironmentTextures>((resolve) => {
                         releaseA = () => {
                             Object.assign(scene._lite, { _envTextures: resourcesA1 });
-                            resolve();
+                            resolve(resourcesA1 as unknown as EnvironmentTextures);
                         };
                     })
             )
             .mockImplementationOnce(
                 () =>
-                    new Promise<void>((resolve) => {
+                    new Promise<EnvironmentTextures>((resolve) => {
                         releaseB = () => {
                             Object.assign(scene._lite, { _envTextures: resourcesB });
-                            resolve();
+                            resolve(resourcesB as unknown as EnvironmentTextures);
                         };
                     })
             )
-            .mockImplementationOnce(async () => {
-                Object.assign(scene._lite, { _envTextures: resourcesA2 });
-            });
+            .mockImplementationOnce(
+                () =>
+                    new Promise<EnvironmentTextures>((resolve) => {
+                        releaseA2 = () => {
+                            Object.assign(scene._lite, { _envTextures: resourcesA2 });
+                            resolve(resourcesA2 as unknown as EnvironmentTextures);
+                        };
+                    })
+            );
 
         scene.environmentTexture = a;
         const firstA = scene._loadPendingEnvironment();
@@ -198,12 +216,33 @@ describe("compat scene environment", () => {
         releaseB();
         await loadB;
         expect(scene._hasLoadedEnvironment(a)).toBe(false);
+        await vi.waitFor(() => expect(releaseA2).toBeTypeOf("function"));
+        expect(scene._lite._envTextures).toBe(resourcesB);
+        expect(scene._hasLoadedEnvironment(a)).toBe(false);
+        releaseA2();
         await latestA;
         await repeatedA;
 
         expect(loadEnvironmentMock.mock.calls.map((call) => call[1])).toEqual(["https://example.com/a.env", "https://example.com/b.env", "https://example.com/a.env"]);
         expect(scene._hasLoadedEnvironment(a)).toBe(true);
         expect(scene._lite._envTextures).toBe(resourcesA2);
+    });
+
+    it("does not attribute resources replaced by another native writer to the completed request", async () => {
+        const scene = new Scene(new NullEngine());
+        const environment = { url: "https://example.com/a.env" } as never;
+        const loadedByRequest = { name: "request" };
+        const installedByOtherWriter = { name: "other" };
+        loadEnvironmentMock.mockImplementationOnce(async () => {
+            Object.assign(scene._lite, { _envTextures: installedByOtherWriter });
+            return loadedByRequest as unknown as EnvironmentTextures;
+        });
+
+        scene.environmentTexture = environment;
+        await scene._loadPendingEnvironment();
+
+        expect(scene._lite._envTextures).toBe(installedByOtherWriter);
+        expect(scene._hasLoadedEnvironment(environment)).toBe(false);
     });
 
     it("does not coalesce a pending load across a BRDF override", async () => {
@@ -213,11 +252,11 @@ describe("compat scene environment", () => {
         loadEnvironmentMock
             .mockImplementationOnce(
                 () =>
-                    new Promise<void>((resolve) => {
-                        release = resolve;
+                    new Promise<EnvironmentTextures>((resolve) => {
+                        release = () => resolve({} as EnvironmentTextures);
                     })
             )
-            .mockResolvedValueOnce();
+            .mockResolvedValueOnce({} as EnvironmentTextures);
         scene.environmentTexture = environment;
         const first = scene._loadPendingEnvironment();
         await vi.waitFor(() => expect(release).toBeTypeOf("function"));

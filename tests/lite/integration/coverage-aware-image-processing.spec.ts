@@ -119,57 +119,121 @@ test("SSR present preserves depth-covered alpha and composites accumulated sourc
     expect(pixels.slice(8, 12)).toEqual([34, 59, 136, 153]);
 });
 
-test("SSR presentation preserves the background behind an alpha-blended PBR draw", async ({ page }) => {
+test("the compat SSR chain preserves clear and blended coverage at the same pixels as direct rendering", async ({ page }) => {
     await page.goto(`http://localhost:${process.env.LAB_TEST_PORT ?? 5179}/`);
     await page.evaluate(async (entry) => {
         const lite = (await import(entry)) as typeof import("../../../packages/babylon-lite/src/index.js");
-        const render = async (id: string, coverageAware: boolean): Promise<void> => {
+        const render = async (id: string, ssr: boolean): Promise<void> => {
             const canvas = document.createElement("canvas");
             canvas.id = id;
-            canvas.width = canvas.height = 32;
+            canvas.width = canvas.height = 64;
             document.body.append(canvas);
             const engine = await lite.createEngine(canvas, { msaaSamples: 1 });
-            const scene = lite.createSceneContext(engine, { defaultRenderTask: !coverageAware });
-            scene.clearColor = { r: 0, g: 0.9, b: 1, a: 1 };
+            const scene = lite.createSceneContext(engine, { defaultRenderTask: !ssr });
+            scene.clearColor = { r: 0, g: 0, b: 0, a: 1 };
+            scene.imageProcessing.contrast = 0.5;
             const camera = lite.createFreeCamera({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
             camera.nearPlane = 0.1;
             camera.farPlane = 10;
             scene.camera = camera;
-            const box = lite.createBox(engine, 2);
-            box.position.z = 3;
-            const material = lite.createPbrMaterial({ baseColorFactor: [0.25, 0.04, 0.01, 0.5], alphaBlend: true });
-            lite.setPbrUnlit(material);
-            box.material = material;
-            lite.addToScene(scene, box);
-            if (coverageAware) {
+            const transparent = lite.createBox(engine, 1);
+            transparent.position.x = -0.25;
+            transparent.position.z = 3;
+            const transparentMaterial = lite.createPbrMaterial({ baseColorFactor: [0.25, 0.04, 0.01, 0.5], alphaBlend: true });
+            lite.setPbrUnlit(transparentMaterial);
+            transparent.material = transparentMaterial;
+            lite.addToScene(scene, transparent);
+            const opaque = lite.createBox(engine, 0.7);
+            opaque.position.x = 0.55;
+            opaque.position.z = 4;
+            const opaqueMaterial = lite.createPbrMaterial({ baseColorFactor: [0.02, 0.2, 0.7, 1] });
+            lite.setPbrUnlit(opaqueMaterial);
+            opaque.material = opaqueMaterial;
+            lite.addToScene(scene, opaque);
+            if (ssr) {
                 const color = lite.createSurfaceRenderTargetTexture(engine, { format: "rgba16float", samples: 1, size: engine }).rt;
                 const geometry = lite.createGeometryRendererTask(
                     {
                         samples: 1,
                         targetTexture: color,
                         targetTextureClearColor: { r: 0, g: 0, b: 0, a: 0 },
-                        textureDescriptions: [{ type: lite.GeometryTextureType.VIEW_NORMAL }, lite.createEnvironmentSpecularTextureDescription()],
+                        textureDescriptions: [
+                            { type: lite.GeometryTextureType.VIEW_NORMAL },
+                            { type: lite.GeometryTextureType.REFLECTIVITY },
+                            lite.createEnvironmentSpecularTextureDescription(),
+                        ],
+                    },
+                    engine,
+                    scene
+                );
+                if (!geometry.geometryViewNormalTexture || !geometry.geometryReflectivityTexture || !geometry.geometryEnvironmentSpecularTexture) {
+                    throw new Error(
+                        `Missing geometry outputs: ${JSON.stringify({
+                            normal: !!geometry.geometryViewNormalTexture,
+                            reflectivity: !!geometry.geometryReflectivityTexture,
+                            environment: !!geometry.geometryEnvironmentSpecularTexture,
+                        })}`
+                    );
+                }
+                const pyramid = lite.createDepthPyramid(engine, { width: 1, height: 1, reduce: "nearestFarthest" });
+                const depth = lite.createDepthPyramidTask(engine, scene, { pyramid, source: () => geometry.geometryDepthTexture });
+                const reflections = lite.createScreenSpaceReflectionTask(
+                    {
+                        sourceTexture: color,
+                        depthPyramid: pyramid,
+                        normalTexture: geometry.geometryViewNormalTexture,
+                        reflectivityTexture: geometry.geometryReflectivityTexture,
+                        camera,
+                        maxDistance: 1000,
+                        maxSteps: 512,
+                        thickness: 0.5,
+                        edgeFade: 0.05,
+                        minReflectance: 0.04,
+                        roughnessBlur: 0,
+                        environment: null,
+                    },
+                    engine,
+                    scene
+                );
+                const composite = lite.createScreenSpaceReflectionCompositeTask(
+                    {
+                        reflections,
+                        specularTexture: geometry.geometryEnvironmentSpecularTexture,
+                        colorTexture: color,
+                        strength: 1,
                     },
                     engine,
                     scene
                 );
                 lite.addTask(scene, geometry);
-                lite.addTask(scene, lite.createCoverageAwareImageProcessingTask({ source: color, coverageDepth: geometry.geometryDepthTexture }, engine, scene));
+                lite.addTask(scene, depth);
+                lite.addTask(scene, reflections);
+                lite.addTask(scene, composite);
+                lite.addTask(scene, lite.createCoverageAwareImageProcessingTask({ source: composite.outputTexture, coverageDepth: geometry.geometryDepthTexture }, engine, scene));
             }
             await lite.registerScene(scene);
             lite.renderFrame(engine, 0);
             await engine._device.queue.onSubmittedWorkDone();
         };
         await render("direct", false);
-        await render("coverage", true);
+        await render("ssr", true);
     }, ENTRY);
 
-    const center = async (selector: string): Promise<number[]> => {
+    const samples = async (selector: string): Promise<number[][]> => {
         const png = PNG.sync.read(await page.locator(selector).screenshot());
-        const offset = (Math.floor(png.height / 2) * png.width + Math.floor(png.width / 2)) * 4;
-        return Array.from(png.data.slice(offset, offset + 4));
+        return [
+            [6, 6],
+            [26, 32],
+            [36, 32],
+        ].map(([x, y]) => {
+            const offset = (y! * png.width + x!) * 4;
+            return Array.from(png.data.slice(offset, offset + 4));
+        });
     };
-    const direct = await center("#direct");
-    const coverage = await center("#coverage");
-    expect(Math.max(...coverage.map((value, index) => Math.abs(value - direct[index]!))), JSON.stringify({ direct, coverage })).toBeLessThanOrEqual(20);
+    const direct = await samples("#direct");
+    const ssr = await samples("#ssr");
+    for (let i = 0; i < direct.length; i++) {
+        expect(Math.max(...ssr[i]!.map((value, channel) => Math.abs(value - direct[i]![channel]!))), JSON.stringify({ direct, ssr, sample: i })).toBeLessThanOrEqual(20);
+    }
+    expect(direct[0]).toEqual([0, 0, 0, 255]);
 });

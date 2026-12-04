@@ -74,7 +74,7 @@ export function createCoverageAwareImageProcessingTask(config: CoverageAwareImag
             const layout = device.createBindGroupLayout({
                 entries: [
                     { binding: 0, visibility: SS.FRAGMENT, buffer: { type: "uniform" } },
-                    { binding: 1, visibility: SS.FRAGMENT, texture: { sampleType: "float" } },
+                    { binding: 1, visibility: SS.FRAGMENT, texture: { sampleType: "unfilterable-float" } },
                     { binding: 2, visibility: SS.FRAGMENT, texture: { sampleType: "depth" } },
                 ],
             });
@@ -108,7 +108,7 @@ return vec4f(max(c,vec3f(0)),r.a);}
                         entries: [
                             { binding: 0, resource: { buffer: params } },
                             { binding: 1, resource: color.createView() },
-                            { binding: 2, resource: depth.createView() },
+                            { binding: 2, resource: depth.createView({ aspect: "depth-only" }) },
                         ],
                     }),
                 };

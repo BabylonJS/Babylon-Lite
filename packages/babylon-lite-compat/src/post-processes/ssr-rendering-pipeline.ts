@@ -713,6 +713,7 @@ export class SSRRenderingPipeline {
         } catch (error) {
             disposePending();
             original.executionEnabled = true;
+            this.dispose();
             throw error;
         }
     }

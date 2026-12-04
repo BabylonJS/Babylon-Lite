@@ -57,6 +57,8 @@ const lite = vi.hoisted(() => {
         createGlowPostProcessTask: vi.fn((config: { targetTexture: unknown; resolveTexture?: unknown }) =>
             Object.assign(glow, { outputTexture: config.targetTexture, resolveTexture: config.resolveTexture })
         ),
+        registerScene: vi.fn(async () => {}),
+        startEngine: vi.fn(async () => {}),
         addTaskAfter: vi.fn((_scene: unknown, added: (typeof tasks)[number], anchor: (typeof tasks)[number]) => {
             const index = tasks.indexOf(anchor);
             tasks.splice(index + 1, 0, added);
@@ -86,15 +88,19 @@ vi.mock("babylon-lite", async (importOriginal) => ({
     loadCubeTexture: lite.loadCubeTexture,
     prefilterCubeTexture: lite.prefilterCubeTexture,
     createGlowPostProcessTask: lite.createGlowPostProcessTask,
+    registerScene: lite.registerScene,
+    startEngine: lite.startEngine,
     addTaskAfter: lite.addTaskAfter,
 }));
 
 import { SSRRenderingPipeline, SSRRenderingPipelineParse } from "../src/post-processes/ssr-rendering-pipeline";
 import { PostProcessRenderPipelineManager } from "../src/post-processes/post-process-render-pipeline-manager";
 import { GlowLayer } from "../src/layers/glow-layer";
-import { createPbrMaterial, setPbrTransmission } from "babylon-lite";
+import { createPbrMaterial, createSceneContext, enableSceneTransmission, setPbrTransmission } from "babylon-lite";
+import type { EngineContext, Mesh, SurfaceContext, Task } from "babylon-lite";
 import type { Camera } from "../src/cameras/cameras";
-import type { Scene } from "../src/scene/scene";
+import { Scene } from "../src/scene/scene";
+import { WebGPUEngine } from "../src/engine/engine";
 import { CubeTexture, HDRCubeTexture } from "../src/textures/textures";
 
 function fakeScene(started = false): {
@@ -295,6 +301,63 @@ describe("SSRRenderingPipeline", () => {
         expect(lite.buildFrameGraphTask).toHaveBeenCalledTimes(5);
     });
 
+    it("starts a supported scene with the SSR producer owning the first submitted frame", async () => {
+        const nativeEngineState = {
+            canvas: { width: 4, height: 4 },
+            format: "bgra8unorm",
+            msaaSamples: 1,
+            _device: { createBuffer: vi.fn(() => ({ destroy: vi.fn() })) },
+            scRT: {
+                _descriptor: { format: "bgra8unorm", samples: 1, size: { width: 4, height: 4 } },
+                _colorTexture: null,
+                _colorView: {},
+                _depthTexture: null,
+                _depthView: null,
+                _width: 4,
+                _height: 4,
+            },
+            _animFrameId: null,
+        };
+        const nativeEngine = Object.assign(nativeEngineState, { engine: nativeEngineState }) as unknown as EngineContext & SurfaceContext;
+        const engine = Object.create(WebGPUEngine.prototype) as WebGPUEngine;
+        Object.assign(engine, {
+            _canvas: { addEventListener: vi.fn(), removeEventListener: vi.fn() },
+            _lite: nativeEngine,
+            _initialized: true,
+            _disposed: false,
+            _headless: false,
+            _startupComplete: false,
+            _startPromise: null,
+            _startupWork: [],
+            _postRegistrationWork: [],
+            _lateWork: [],
+            _acceptingStartupWork: true,
+            _acceptingPostRegistrationWork: true,
+            _scenes: [],
+            _loopCallbacks: [],
+            _sceneMutationPauseCount: 0,
+            _shouldResumeAfterSceneMutation: false,
+            _renderLoopStopRevision: 0,
+            _sceneMutationPauseRevision: 0,
+        });
+        const scene = new Scene(engine);
+        const camera = { _lite: {} } as Camera;
+        scene.cameras.push(camera);
+        scene.activeCamera = camera;
+        Object.assign(scene._lite, { defaultRenderTask: lite.original });
+        lite.tasks.splice(0, lite.tasks.length, lite.original);
+        new SSRRenderingPipeline("ssr", scene);
+        lite.startEngine.mockImplementationOnce(async () => {
+            expect(lite.original.executionEnabled).toBe(false);
+            expect(lite.geometry.executionEnabled).toBe(true);
+        });
+
+        await (engine as unknown as { _start(): Promise<void> })._start();
+
+        expect(lite.registerScene).toHaveBeenCalledWith(scene._lite);
+        expect(lite.startEngine).toHaveBeenCalledWith(nativeEngine);
+    });
+
     it("records every task when constructed after engine startup", async () => {
         const { scene, startup } = fakeScene(true);
         new SSRRenderingPipeline("ssr", scene);
@@ -415,6 +478,22 @@ describe("SSRRenderingPipeline", () => {
         expect(() => new SSRRenderingPipeline("replacement", scene)).not.toThrow();
     });
 
+    it("releases output ownership when asynchronous fallback preparation fails", async () => {
+        const { scene, startup } = fakeScene();
+        lite.loadCubeTexture.mockRejectedValueOnce(new Error("fallback failed"));
+        const failed = new SSRRenderingPipeline("failed", scene);
+        failed.environmentTexture = new CubeTexture("/sky/failure");
+
+        await expect(startup[0]!()).rejects.toThrow("fallback failed");
+        expect(scene._ssrOutputOwner).toBeNull();
+        expect(scene.postProcessRenderPipelineManager._getPipeline("failed")).toBeUndefined();
+
+        const replacement = new SSRRenderingPipeline("replacement", scene);
+        await expect(startup[1]!()).resolves.toBeUndefined();
+        expect(scene._ssrOutputOwner).toBe(replacement);
+        expect(lite.original.executionEnabled).toBe(false);
+    });
+
     it("rejects a working GlowLayer without changing its graph", async () => {
         const { scene, startup } = fakeScene(true);
         const glow = new GlowLayer("glow", scene);
@@ -428,18 +507,43 @@ describe("SSRRenderingPipeline", () => {
         glow.dispose();
     });
 
-    it("checks transmission after pre-start materials have been registered", async () => {
-        const { scene, startup } = fakeScene();
+    it("checks native transmission after a pre-start transmissive scene is registered", async () => {
+        const { scene, startup, engine } = fakeScene();
+        const nativeEngineState = {
+            canvas: { width: 4, height: 4 },
+            format: "bgra8unorm",
+            msaaSamples: 1,
+            _device: { createBuffer: vi.fn(() => ({ destroy: vi.fn() })) },
+            scRT: {
+                _descriptor: { format: "bgra8unorm", samples: 1, size: { width: 4, height: 4 } },
+                _colorTexture: null,
+                _colorView: {},
+                _depthTexture: null,
+                _depthView: null,
+                _width: 4,
+                _height: 4,
+            },
+        };
+        const nativeEngine = Object.assign(nativeEngineState, { engine: nativeEngineState }) as unknown as EngineContext & SurfaceContext;
+        const nativeScene = createSceneContext(nativeEngine);
         const glass = createPbrMaterial();
         setPbrTransmission(glass, { intensity: 1 });
         expect(glass._transmissive).toBe(true);
-        scene._lite.meshes.push({ material: glass } as never);
+        nativeScene.meshes.push({ material: glass } as Mesh);
+        enableSceneTransmission(nativeScene, nativeEngine);
+        Object.assign(scene, { _lite: nativeScene });
+        Object.assign(engine, { _lite: nativeEngine });
+        (lite.tasks as unknown as Task[]).splice(0, lite.tasks.length, ...nativeScene._frameGraph._tasks);
+        const original = nativeScene.defaultRenderTask!;
+        const transmissionPresent = nativeScene._frameGraph._tasks.find((task) => task.name === "transmission-image-processing");
+        expect(typeof (original as typeof original & { _executeWithTransmission?: unknown })._executeWithTransmission).toBe("function");
+        expect(transmissionPresent).toBeDefined();
         new SSRRenderingPipeline("ssr", scene);
 
-        Object.assign(lite.original, { _renderables: scene._lite.meshes, _executeWithTransmission: vi.fn() });
         await expect(startup[0]!()).rejects.toThrow(/transmission-owned forward producer/);
-        expect(lite.tasks).toContain(lite.original);
-        expect(lite.original.executionEnabled).toBe(true);
+        expect(lite.tasks).toContain(original);
+        expect(lite.tasks).toContain(transmissionPresent);
+        expect(original.executionEnabled).not.toBe(false);
     });
 
     it("rejects camera changes made while replacement tasks preload", async () => {

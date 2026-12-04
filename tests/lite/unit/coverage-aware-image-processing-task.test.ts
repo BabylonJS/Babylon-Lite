@@ -84,4 +84,43 @@ describe("createCoverageAwareImageProcessingTask", () => {
         expect(() => createCoverageAwareImageProcessingTask({ source: target(1, 2), coverageDepth: target(1, 2) }, engine, scene).record()).toThrow(/same physical dimensions/);
         expect(device.createBindGroupLayout).not.toHaveBeenCalled();
     });
+
+    it("binds unfilterable float color and a depth-only view", () => {
+        const colorTexture = { createView: vi.fn(() => ({ color: true })) };
+        const depthTexture = { createView: vi.fn(() => ({ depth: true })) };
+        const device = {
+            createBindGroupLayout: vi.fn(() => ({})),
+            createShaderModule: vi.fn(() => ({})),
+            createPipelineLayout: vi.fn(() => ({})),
+            createRenderPipeline: vi.fn(() => ({})),
+            createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+            createBindGroup: vi.fn(() => ({})),
+        };
+        const engine = {
+            _device: device,
+            scRT: { _descriptor: { format: "bgra8unorm", samples: 1 }, _colorView: {}, _width: 4, _height: 4 },
+            format: "bgra8unorm",
+        } as unknown as EngineContext;
+        const source = {
+            _descriptor: { format: "rgba32float", samples: 1 },
+            _colorTexture: colorTexture,
+            _colorView: {},
+            _width: 4,
+            _height: 4,
+        } as unknown as RenderTarget;
+        const coverageDepth = {
+            _descriptor: { dFormat: "depth24plus-stencil8", samples: 1 },
+            _depthTexture: depthTexture,
+            _depthView: {},
+            _width: 4,
+            _height: 4,
+        } as unknown as RenderTarget;
+
+        createCoverageAwareImageProcessingTask({ source, coverageDepth }, engine, {} as SceneContext).record();
+
+        expect(device.createBindGroupLayout).toHaveBeenCalledWith({
+            entries: expect.arrayContaining([expect.objectContaining({ binding: 1, texture: { sampleType: "unfilterable-float" } })]),
+        });
+        expect(depthTexture.createView).toHaveBeenCalledWith({ aspect: "depth-only" });
+    });
 });
