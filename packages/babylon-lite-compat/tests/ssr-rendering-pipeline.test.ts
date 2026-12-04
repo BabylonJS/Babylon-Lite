@@ -138,6 +138,7 @@ function fakeScene(started = false): {
         fogMode: 0,
         environmentTexture: null,
         _ssrOutputOwner: null,
+        _glowOutputOwners: new Set(),
         onDisposeObservable: { add: vi.fn(), remove: vi.fn() },
         _lite: {
             defaultRenderTask: lite.original,
@@ -299,6 +300,19 @@ describe("SSRRenderingPipeline", () => {
 
         expect(lite.original.executionEnabled).toBe(false);
         expect(lite.buildFrameGraphTask).toHaveBeenCalledTimes(5);
+    });
+
+    it("defers disabled fallback preparation until after the first frame", async () => {
+        const { scene, startup } = fakeScene();
+        const pipeline = new SSRRenderingPipeline("ssr", scene);
+        pipeline.environmentTexture = new CubeTexture("/sky/day");
+        pipeline.isEnabled = false;
+
+        await startup[0]!();
+
+        expect(lite.loadCubeTexture).not.toHaveBeenCalled();
+        expect(lite.original.executionEnabled).toBe(true);
+        expect(startup).toHaveLength(2);
     });
 
     it("starts a supported scene with the SSR producer owning the first submitted frame", async () => {
@@ -494,14 +508,23 @@ describe("SSRRenderingPipeline", () => {
         expect(lite.original.executionEnabled).toBe(false);
     });
 
+    it("rejects a pending GlowLayer before either output graph is installed", () => {
+        const { scene, startup } = fakeScene();
+        const glow = new GlowLayer("glow", scene);
+
+        expect(() => new SSRRenderingPipeline("ssr", scene)).toThrow(/share a scene output/);
+        expect(startup).toHaveLength(1);
+        expect(lite.tasks).toEqual([lite.original]);
+        glow.dispose();
+    });
+
     it("rejects a working GlowLayer without changing its graph", async () => {
         const { scene, startup } = fakeScene(true);
         const glow = new GlowLayer("glow", scene);
         await startup[0]!();
         expect(lite.tasks).toEqual([lite.original, lite.glow]);
 
-        new SSRRenderingPipeline("ssr", scene);
-        await expect(startup[1]!()).rejects.toThrow(/already owns the scene output/);
+        expect(() => new SSRRenderingPipeline("ssr", scene)).toThrow(/share a scene output/);
         expect(lite.tasks).toEqual([lite.original, lite.glow]);
         expect(lite.original.executionEnabled).toBe(true);
         glow.dispose();

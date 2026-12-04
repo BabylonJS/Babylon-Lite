@@ -62,6 +62,7 @@ export class GlowLayer {
     private _colorSelector: GlowLayerColorSelector | null = null;
     private _textureSelector: GlowLayerTextureSelector | null = null;
     private _selectedTexture: Texture2D | null = null;
+    private readonly _reservesSceneOutput: boolean;
 
     public constructor(
         public name: string,
@@ -89,6 +90,10 @@ export class GlowLayer {
         }
         this._scene = owner;
         this._options = { ...options };
+        this._reservesSceneOutput = !options.targetTexture;
+        if (this._reservesSceneOutput && owner._ssrOutputOwner) {
+            throw new Error("GlowLayer cannot share the scene output with SSRRenderingPipeline.");
+        }
         this._camera = options.camera ?? null;
         this._excludeByDefault = options.excludeByDefault ?? false;
         this.blurKernelSize = options.blurKernelSize ?? 32;
@@ -97,6 +102,9 @@ export class GlowLayer {
         if (!this.isSupported) {
             Logger.Error("GlowLayer is not supported by the headless engine.");
             return;
+        }
+        if (this._reservesSceneOutput) {
+            owner._glowOutputOwners.add(this);
         }
         owner.getEngine()._registerLateWork(() => this._initialize());
     }
@@ -220,6 +228,9 @@ export class GlowLayer {
         }
         this._disposed = true;
         this._scene.onDisposeObservable.remove(this._disposeObserver);
+        if (this._reservesSceneOutput) {
+            this._scene._glowOutputOwners.delete(this);
+        }
         this._unfollow?.();
         this._unfollow = null;
         const task = this._task;
@@ -377,6 +388,7 @@ export class GlowLayer {
         } catch (error) {
             removeTask(scene, task);
             task.dispose();
+            this.dispose();
             throw error;
         }
     }

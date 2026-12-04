@@ -38,6 +38,7 @@ interface TestEngine {
     _lateWork: Array<() => Promise<void>>;
     _acceptingPostRegistrationWork: boolean;
     _scenes: object[];
+    _loopCallbacks: Array<() => void>;
     _lite: EngineContext;
     _initialized: boolean;
     _disposed: boolean;
@@ -52,6 +53,7 @@ interface TestEngine {
     _registerPostRegistrationWork(work: () => Promise<void>): void;
     _pauseForSceneMutation(): void;
     _resumeAfterSceneMutation(): Promise<void>;
+    runRenderLoop(callback: () => void): void;
     stopRenderLoop(): void;
     dispose(): void;
 }
@@ -70,6 +72,7 @@ function makeEngine(): TestEngine {
     engine._lateWork = [];
     engine._acceptingPostRegistrationWork = true;
     engine._scenes = [];
+    engine._loopCallbacks = [];
     engine._lite = {} as EngineContext;
     engine._initialized = false;
     engine._disposed = false;
@@ -244,6 +247,29 @@ describe("compat engine startup ordering", () => {
         await engine._start();
 
         expect(order).toEqual(["registered-graph", "first-frame"]);
+    });
+
+    it("does not start native or scene-less loops after disposal during held registered-graph work", async () => {
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const requestFrame = vi.fn(() => 1);
+        vi.stubGlobal("requestAnimationFrame", requestFrame);
+        const engine = makeEngine();
+        engine._initialized = true;
+        engine._registerPostRegistrationWork(() => held);
+
+        engine.runRenderLoop(vi.fn());
+        await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+        engine.dispose();
+        release();
+        await engine._startPromise;
+        await Promise.resolve();
+
+        expect(startEngineMock).not.toHaveBeenCalled();
+        expect(requestFrame).not.toHaveBeenCalled();
+        vi.unstubAllGlobals();
     });
 
     it("drains first-frame material-plugin requests before startup is marked complete", async () => {

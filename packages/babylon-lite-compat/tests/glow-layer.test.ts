@@ -50,6 +50,8 @@ function fixture(headless = false) {
         _materials: [],
         _loadedMaterialCache: new Map(),
         _beforeRenderFlushCallbacks: flushes,
+        _ssrOutputOwner: null,
+        _glowOutputOwners: new Set(),
         onDisposeObservable: new Observable<Scene>(),
     });
     const mesh = (material: StandardMaterial | PBRMaterial | NodeMaterial = new StandardMaterial("surface", scene), isLed = false): Mesh => {

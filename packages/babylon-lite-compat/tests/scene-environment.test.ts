@@ -158,6 +158,30 @@ describe("compat scene environment", () => {
         expect(scene._lite._envTextures).toBe(resourcesB);
     });
 
+    it("coalesces repeated assignments of the same pending environment", async () => {
+        const scene = new Scene(new NullEngine());
+        const environment = { url: "https://example.com/a.env" } as never;
+        let release!: () => void;
+        loadEnvironmentMock.mockImplementationOnce(
+            () =>
+                new Promise<EnvironmentTextures>((resolve) => {
+                    release = () => resolve({} as EnvironmentTextures);
+                })
+        );
+
+        scene.environmentTexture = environment;
+        const first = scene._loadPendingEnvironment();
+        await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+        scene.environmentTexture = environment;
+        const repeated = scene._loadPendingEnvironment();
+
+        expect(loadEnvironmentMock).toHaveBeenCalledTimes(1);
+        release();
+        await first;
+        await repeated;
+        expect(loadEnvironmentMock).toHaveBeenCalledTimes(1);
+    });
+
     it("keeps the current request registered when an older load of the same texture finishes", async () => {
         const scene = new Scene(new NullEngine());
         const a = { url: "https://example.com/a.env" } as never;

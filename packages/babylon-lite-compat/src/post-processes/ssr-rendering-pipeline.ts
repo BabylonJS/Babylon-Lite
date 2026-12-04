@@ -108,8 +108,8 @@ export class SSRRenderingPipeline {
         }
         const attached = cameras ?? scene.cameras;
         this._attachCameras(attached);
-        if (scene._ssrOutputOwner) {
-            throw new Error("SSRRenderingPipeline cannot share a scene output with another SSR pipeline.");
+        if (scene._ssrOutputOwner || scene._glowOutputOwners.size > 0) {
+            throw new Error("SSRRenderingPipeline cannot share a scene output with another SSR pipeline or GlowLayer.");
         }
         scene._ssrOutputOwner = this;
         this._disposeBeforeRenderFlush = scene._registerBeforeRenderFlush(() => this._syncExecution());
@@ -130,7 +130,7 @@ export class SSRRenderingPipeline {
         if (engine._startupComplete) {
             engine._registerLateWork(() => this._initialize(true));
         } else {
-            engine._registerPostRegistrationWork(() => this._initialize(true));
+            engine._registerPostRegistrationWork(() => this._initializeBeforeFirstFrame());
         }
     }
 
@@ -545,6 +545,14 @@ export class SSRRenderingPipeline {
             this._scene._ssrOutputOwner = null;
         }
         this._scene.postProcessRenderPipelineManager.removePipeline(this._name, this);
+    }
+
+    private async _initializeBeforeFirstFrame(): Promise<void> {
+        if (!this._isEnabled) {
+            this._scene.getEngine()._registerLateWork(() => this._initialize(true));
+            return;
+        }
+        await this._initialize(true);
     }
 
     private async _initialize(liveGraph: boolean): Promise<void> {

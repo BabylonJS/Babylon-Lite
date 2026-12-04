@@ -275,6 +275,8 @@ export class Scene extends AbstractScene {
     private _loadedEnvironmentConfigRevision = -1;
     /** @internal Active compat SSR owner of the scene output. */
     public _ssrOutputOwner: object | null = null;
+    /** @internal Glow layers pending or using the default scene output. */
+    public readonly _glowOutputOwners = new Set<object>();
     /** Environment lighting rotation last forwarded to Lite. */
     private _envRotation = 0;
     private _brdfTexture: BaseTexture | null = null;
@@ -1022,6 +1024,10 @@ export class Scene extends AbstractScene {
         return this._envTexture;
     }
     public set environmentTexture(value: CubeTexture | HDRCubeTexture | null) {
+        if (this._envTexture === value) {
+            this._syncEnvironmentRotation();
+            return;
+        }
         this._envTexture = value;
         this._invalidateEnvironmentLoad();
         this._syncEnvironmentRotation();
@@ -1056,6 +1062,9 @@ export class Scene extends AbstractScene {
         return this._brdfTexture;
     }
     public set environmentBRDFTexture(value: BaseTexture | null) {
+        if (this._brdfTexture === value) {
+            return;
+        }
         this._brdfTexture = value;
         this._invalidateEnvironmentLoad();
     }

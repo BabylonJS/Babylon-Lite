@@ -569,7 +569,7 @@ export abstract class AbstractEngine {
             // animation that mutates `cellIndex` each tick) actually advances.
             // Babylon Lite's own render loop draws the registered sprite renderer;
             // we just need to push the updated sprite data before each frame.
-            if (this._scenes.length === 0 && this._rafId === null && typeof requestAnimationFrame === "function") {
+            if (!this._disposed && this._scenes.length === 0 && this._rafId === null && typeof requestAnimationFrame === "function") {
                 const tick = (): void => {
                     for (const cb of this._loopCallbacks) {
                         cb();
@@ -734,6 +734,9 @@ export abstract class AbstractEngine {
             await Promise.all(work.map(runLateWork));
         }
         this._acceptingPostRegistrationWork = false;
+        if (this._disposed) {
+            return;
+        }
         // Start the main render loop before utility-layer registration. Utility
         // layers are overlays and can join on a subsequent frame; awaiting them
         // here would deadlock any registration path that depends on the first frame.
