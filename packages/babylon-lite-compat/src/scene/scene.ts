@@ -266,6 +266,7 @@ export class Scene extends AbstractScene {
     private _envTexture: CubeTexture | HDRCubeTexture | null = null;
     private _environmentLoaded = false;
     private _loadedEnvironmentTexture: CubeTexture | HDRCubeTexture | null = null;
+    private _loadedEnvironmentResources: SceneContext["_envTextures"] = undefined;
     private _environmentLoadTexture: CubeTexture | HDRCubeTexture | null = null;
     private _environmentLoadPromise: Promise<void> | null = null;
     private _environmentLoadRevision = 0;
@@ -1142,7 +1143,12 @@ export class Scene extends AbstractScene {
      */
     public async _loadPendingEnvironment(): Promise<void> {
         const texture = this._envTexture;
-        if (this._environmentLoaded && this._loadedEnvironmentTexture === texture) {
+        if (
+            this._environmentLoaded &&
+            this._loadedEnvironmentTexture === texture &&
+            this._loadedEnvironmentResources !== undefined &&
+            this._loadedEnvironmentResources === this._lite._envTextures
+        ) {
             return;
         }
         // Babylon.js `createDefaultEnvironment` lights the scene from a built-in
@@ -1234,13 +1240,19 @@ export class Scene extends AbstractScene {
         }
         if (this._envTexture === texture) {
             this._loadedEnvironmentTexture = texture;
+            this._loadedEnvironmentResources = this._lite._envTextures;
             this._environmentLoaded = true;
         }
     }
 
     /** @internal Whether the native scene environment belongs to this exact compat texture. */
     public _hasLoadedEnvironment(texture: CubeTexture | HDRCubeTexture): boolean {
-        return this._environmentLoaded && this._loadedEnvironmentTexture === texture && this._lite._envTextures !== undefined;
+        return (
+            this._environmentLoaded &&
+            this._loadedEnvironmentTexture === texture &&
+            this._loadedEnvironmentResources !== undefined &&
+            this._loadedEnvironmentResources === this._lite._envTextures
+        );
     }
 
     /** Create and activate a default arc-rotate camera framing the scene. */

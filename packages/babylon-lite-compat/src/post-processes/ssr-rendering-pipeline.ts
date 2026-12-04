@@ -782,7 +782,8 @@ export class SSRRenderingPipeline {
             const candidate = task as Task & { outputTexture?: unknown; resolveTexture?: unknown; targetTexture?: unknown };
             return "_renderables" in task || candidate.outputTexture === surface || candidate.resolveTexture === surface || candidate.targetTexture === surface;
         });
-        const hasTransmission = !!(original as { _config?: { transmission?: unknown } })._config?.transmission;
+        const transmissionOwner = original as { _config?: { transmission?: unknown }; _executeWithTransmission?: unknown };
+        const hasTransmission = !!transmissionOwner._config?.transmission || typeof transmissionOwner._executeWithTransmission === "function";
         if (!tasks.includes(original) || conflictingTask || hasTransmission) {
             unsupported(
                 "SSRRenderingPipeline frame graph",

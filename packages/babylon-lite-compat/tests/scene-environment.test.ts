@@ -32,7 +32,12 @@ describe("compat scene environment", () => {
     it("uses the embedded BRDF LUT rather than fetching a URL", async () => {
         const scene = new Scene(new NullEngine());
         scene.createDefaultEnvironment({ createSkybox: false, createGround: false });
+        const resources = {};
+        loadEnvironmentMock.mockImplementationOnce(async () => {
+            Object.assign(scene._lite, { _envTextures: resources });
+        });
 
+        await scene._loadPendingEnvironment();
         await scene._loadPendingEnvironment();
 
         expect(loadEnvironmentMock).toHaveBeenCalledWith(
@@ -40,6 +45,7 @@ describe("compat scene environment", () => {
             "https://assets.babylonjs.com/environments/environmentSpecular.env",
             expect.objectContaining({ brdfUrl: BRDF_LUT_DATA_URL })
         );
+        expect(loadEnvironmentMock).toHaveBeenCalledTimes(1);
     });
 
     it("uses the embedded BRDF LUT when only environmentTexture is assigned", async () => {
@@ -107,8 +113,22 @@ describe("compat scene environment", () => {
         const scene = new Scene(new NullEngine());
         const a = { url: "https://example.com/a.env" } as never;
         const b = { url: "https://example.com/b.env" } as never;
+        const resourcesA = { name: "a" };
+        const resourcesB = { name: "b" };
         let releaseA!: () => void;
-        loadEnvironmentMock.mockImplementationOnce(() => new Promise<void>((resolve) => (releaseA = resolve))).mockResolvedValueOnce();
+        loadEnvironmentMock
+            .mockImplementationOnce(
+                () =>
+                    new Promise<void>((resolve) => {
+                        releaseA = () => {
+                            Object.assign(scene._lite, { _envTextures: resourcesA });
+                            resolve();
+                        };
+                    })
+            )
+            .mockImplementationOnce(async () => {
+                Object.assign(scene._lite, { _envTextures: resourcesB });
+            });
 
         scene.environmentTexture = a;
         const loadA = scene._loadPendingEnvironment();
@@ -123,20 +143,41 @@ describe("compat scene environment", () => {
 
         expect(loadEnvironmentMock.mock.calls.map((call) => call[1])).toEqual(["https://example.com/a.env", "https://example.com/b.env"]);
         expect(scene._hasLoadedEnvironment(a)).toBe(false);
-        Object.assign(scene._lite, { _envTextures: {} });
         expect(scene._hasLoadedEnvironment(b)).toBe(true);
+        expect(scene._lite._envTextures).toBe(resourcesB);
     });
 
     it("keeps the current request registered when an older load of the same texture finishes", async () => {
         const scene = new Scene(new NullEngine());
         const a = { url: "https://example.com/a.env" } as never;
         const b = { url: "https://example.com/b.env" } as never;
+        const resourcesA1 = { name: "a1" };
+        const resourcesB = { name: "b" };
+        const resourcesA2 = { name: "a2" };
         let releaseA!: () => void;
         let releaseB!: () => void;
         loadEnvironmentMock
-            .mockImplementationOnce(() => new Promise<void>((resolve) => (releaseA = resolve)))
-            .mockImplementationOnce(() => new Promise<void>((resolve) => (releaseB = resolve)))
-            .mockResolvedValueOnce();
+            .mockImplementationOnce(
+                () =>
+                    new Promise<void>((resolve) => {
+                        releaseA = () => {
+                            Object.assign(scene._lite, { _envTextures: resourcesA1 });
+                            resolve();
+                        };
+                    })
+            )
+            .mockImplementationOnce(
+                () =>
+                    new Promise<void>((resolve) => {
+                        releaseB = () => {
+                            Object.assign(scene._lite, { _envTextures: resourcesB });
+                            resolve();
+                        };
+                    })
+            )
+            .mockImplementationOnce(async () => {
+                Object.assign(scene._lite, { _envTextures: resourcesA2 });
+            });
 
         scene.environmentTexture = a;
         const firstA = scene._loadPendingEnvironment();
@@ -149,16 +190,20 @@ describe("compat scene environment", () => {
         releaseA();
         await firstA;
         await vi.waitFor(() => expect(releaseB).toBeTypeOf("function"));
+        expect(scene._hasLoadedEnvironment(a)).toBe(true);
 
         const repeatedA = scene._loadPendingEnvironment();
         expect(loadEnvironmentMock).toHaveBeenCalledTimes(2);
 
         releaseB();
         await loadB;
+        expect(scene._hasLoadedEnvironment(a)).toBe(false);
         await latestA;
         await repeatedA;
 
         expect(loadEnvironmentMock.mock.calls.map((call) => call[1])).toEqual(["https://example.com/a.env", "https://example.com/b.env", "https://example.com/a.env"]);
+        expect(scene._hasLoadedEnvironment(a)).toBe(true);
+        expect(scene._lite._envTextures).toBe(resourcesA2);
     });
 
     // A procedural texture (`RawTexture`, `DynamicTexture`) has no source URL, and its empty

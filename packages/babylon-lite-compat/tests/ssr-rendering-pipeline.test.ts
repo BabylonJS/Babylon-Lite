@@ -108,6 +108,10 @@ function fakeScene(started = false): {
     const startup: Array<() => Promise<void>> = [];
     let beforeRender: (() => void) | undefined;
     const addPipeline = vi.fn();
+    const pipelines = new Map<string, unknown>();
+    addPipeline.mockImplementation((pipeline: { name: string }) => {
+        pipelines.set(pipeline.name, pipeline);
+    });
     const disposeBeforeRender = vi.fn(() => {
         beforeRender = undefined;
     });
@@ -132,6 +136,7 @@ function fakeScene(started = false): {
             clearColor: { r: 0.2, g: 0.2, b: 0.3, a: 1 },
             imageProcessing: { exposure: 1, contrast: 1, toneMappingEnabled: false },
             _envTextures: undefined,
+            meshes: [],
         },
         getEngine: () => engine,
         _registerBeforeRenderFlush: vi.fn((callback: () => void) => {
@@ -141,9 +146,13 @@ function fakeScene(started = false): {
         _hasLoadedEnvironment: vi.fn(() => false),
         _loadPendingEnvironment: vi.fn(async () => {}),
         postProcessRenderPipelineManager: {
-            _getPipeline: vi.fn(() => undefined),
+            _getPipeline: vi.fn((name: string) => pipelines.get(name)),
             addPipeline,
-            removePipeline: vi.fn(),
+            removePipeline: vi.fn((name: string, pipeline: unknown) => {
+                if (pipelines.get(name) === pipeline) {
+                    pipelines.delete(name);
+                }
+            }),
         },
     } as unknown as Scene;
     return { scene, startup, engine, flush: () => beforeRender?.(), addPipeline, disposeBeforeRender };
@@ -155,6 +164,7 @@ describe("SSRRenderingPipeline", () => {
         lite.tasks.splice(0, lite.tasks.length, lite.original);
         lite.original.executionEnabled = true;
         delete (lite.original as typeof lite.original & { _config?: unknown })._config;
+        delete (lite.original as typeof lite.original & { _executeWithTransmission?: unknown })._executeWithTransmission;
         lite.geometry.executionEnabled = true;
     });
 
@@ -395,10 +405,12 @@ describe("SSRRenderingPipeline", () => {
         const glass = createPbrMaterial();
         setPbrTransmission(glass, { intensity: 1 });
         expect(glass._transmissive).toBe(true);
+        scene._lite.meshes.push({ material: glass } as never);
         new SSRRenderingPipeline("ssr", scene);
 
-        Object.assign(lite.original, { _config: { transmission: {} } });
+        Object.assign(lite.original, { _renderables: scene._lite.meshes, _executeWithTransmission: vi.fn() });
         await expect(startup[0]!()).rejects.toThrow(/transmission-owned forward producer/);
+        expect(lite.tasks).toContain(lite.original);
         expect(lite.original.executionEnabled).toBe(true);
     });
 
@@ -475,11 +487,16 @@ describe("SSRRenderingPipeline", () => {
         expect(() => new SSRRenderingPipeline("ssr", scene)).toThrow(/already registered/);
     });
 
-    it("reserves one SSR output owner per scene regardless of pipeline name", () => {
-        const { scene } = fakeScene();
+    it("reserves one installed SSR output owner per scene regardless of pipeline name", async () => {
+        const { scene, startup } = fakeScene();
         const first = new SSRRenderingPipeline("first", scene);
+        await startup[0]!();
+        const installedTasks = [...lite.tasks];
         expect(() => new SSRRenderingPipeline("second", scene)).toThrow(/cannot share a scene output/);
         expect(scene._ssrOutputOwner).toBe(first);
+        expect(scene.postProcessRenderPipelineManager._getPipeline("first")).toBe(first);
+        expect(scene.postProcessRenderPipelineManager._getPipeline("second")).toBeUndefined();
+        expect(lite.tasks).toEqual(installedTasks);
         first.dispose();
         expect(() => new SSRRenderingPipeline("second", scene)).not.toThrow();
     });
