@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import type * as SsrFixture from "./fixtures/screen-space-reflections-webgpu.js";
 import { ENVIRONMENT, PREFILTER_FACES, STRIPE_A, STRIPE_B, type SsrCompositeGpuCase, type SsrGpuCase } from "./fixtures/screen-space-reflections-webgpu.js";
 import { BUILD_LIB_DIR, ensureLibBuilt } from "./bundler-harness.js";
+import { getChromiumLaunchOptions } from "./chromium-launch-options.js";
 
 declare global {
     interface Window {
@@ -38,16 +39,7 @@ beforeAll(async () => {
         ],
     });
     const code = bundled.outputFiles[0]!.text;
-    browser = await chromium.launch({
-        channel: process.env.CI ? undefined : "chrome",
-        headless: true,
-        args: [
-            "--enable-unsafe-webgpu",
-            ...(process.env.CI
-                ? ["--enable-features=Vulkan", "--use-vulkan=swiftshader", "--use-angle=swiftshader", "--disable-vulkan-fallback-to-gl-for-testing", "--ignore-gpu-blocklist"]
-                : []),
-        ],
-    });
+    browser = await chromium.launch(getChromiumLaunchOptions());
     page = await browser.newPage();
     await page.route(`${ORIGIN}/**`, async (route) => {
         await route.fulfill(

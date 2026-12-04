@@ -17,8 +17,8 @@
  *
  * @example
  * ```ts
- * import { createHtmlTexture, disposeHtmlTexture, whenHtmlTextureReady } from "babylon-lite";
- * import { createStandardMaterial, setStandardEmissiveTexture } from "babylon-lite";
+ * import { createHtmlTexture, disposeHtmlTexture, whenHtmlTextureReady } from "@babylonjs/lite";
+ * import { createStandardMaterial, setStandardEmissiveTexture } from "@babylonjs/lite";
  *
  * const panel = document.createElement("div");
  * panel.style.cssText = "width:512px;height:512px;background:#1e293b;color:#fff;font:24px sans-serif;padding:24px";

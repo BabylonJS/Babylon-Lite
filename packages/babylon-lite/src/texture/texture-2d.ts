@@ -69,7 +69,10 @@ export type Texture2DRecoverySource =
       }
     | {
           kind: "pixels";
-          data: Uint8Array;
+          /** Packed RGBA8 mirror of the texture. `null` while the texture is still all zeros (created
+           *  without data and never written), so an empty atlas page retains no CPU copy until its first
+           *  regional write allocates one. */
+          data: Uint8Array | null;
           width: number;
           height: number;
           options: PixelsTexture2DOptions;

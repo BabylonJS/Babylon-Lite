@@ -41,11 +41,14 @@ Babylon Lite looks familiar to Babylon.js, but it is built on a few deliberate r
 Cameras, lights, meshes, and materials are **plain state objects** — no methods, no hidden references. You create them with factory functions:
 
 ```typescript
+import { createHemisphericLight } from "@babylonjs/lite";
+
 const light = createHemisphericLight([0, 1, 0], 1.0); // just returns data
 ```
 
 Behavior lives in **standalone functions** that take the object as their first argument:
 
+<!-- docs-check:skip Uses the app's existing scene, light, and camera. -->
 ```typescript
 addToScene(scene, light);
 getViewMatrix(camera);
@@ -57,6 +60,7 @@ This is what makes Lite **tree-shakable**: a function you never call is stripped
 
 A light doesn't know about the scene. A mesh doesn't know about the scene. **Only the scene knows its contents.** You build components as standalone data, then hand them to the scene:
 
+<!-- docs-check:skip Continues with the app's existing scene. -->
 ```typescript
 const light = createHemisphericLight([0, 1, 0], 1.0);
 addToScene(scene, light); // the scene now owns it

@@ -80,6 +80,7 @@ import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Scene } from "@babylonjs/core/scene";
 import "@babylonjs/loaders/glTF";
 
+const canvas = document.getElementById("renderCanvas") as HTMLCanvasElement;
 const engine = new WebGPUEngine(canvas, { antialias: true, adaptToDeviceRatio: true });
 await engine.initAsync();
 const scene = new Scene(engine);
@@ -111,6 +112,7 @@ import {
     startEngine,
 } from "@babylonjs/lite";
 
+const canvas = document.getElementById("renderCanvas") as HTMLCanvasElement;
 const engine = await createEngine(canvas);
 const scene = createSceneContext(engine);
 

@@ -42,6 +42,7 @@ interface FeatureRow {
     bjs: string;
     notes: string;
     highlight: boolean;
+    liteExports: string[];
 }
 
 interface Category {
@@ -69,7 +70,23 @@ function escapeCell(text: string): string {
     return text.replace(/\|/g, "\\|");
 }
 
-function parseHtml(html: string): Category[] {
+function parseLiteExports(attrs: string, feature: string): string[] {
+    const attributes = attrs.matchAll(/(?:^|\s)([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|[^\s"'=<>`]+))?/g);
+    let names: string[] | undefined;
+    for (const [, name, doubleQuoted, singleQuoted] of attributes) {
+        if (name?.toLowerCase() !== "data-lite-exports") {
+            continue;
+        }
+        const value = (doubleQuoted ?? singleQuoted)?.trim();
+        if (names || !value || !/^[\w$]+(?:\s+[\w$]+)*$/.test(value)) {
+            throw new Error(`Invalid data-lite-exports on feature "${feature}": expected one quoted list of export names.`);
+        }
+        names = value.split(/\s+/);
+    }
+    return names ?? [];
+}
+
+export function parseFeatureComparison(html: string): Category[] {
     const tbodyMatch = html.match(/<tbody>([\s\S]*?)<\/tbody>/i);
     if (!tbodyMatch) {
         throw new Error(`Could not find <tbody> in ${HTML_PATH}`);
@@ -106,6 +123,7 @@ function parseHtml(html: string): Category[] {
             bjs: cells[2] ?? "",
             notes: cells[3] ?? "",
             highlight: /\bfeat-highlight\b/.test(attrs),
+            liteExports: parseLiteExports(attrs, cells[0] ?? ""),
         });
     }
 
@@ -157,7 +175,7 @@ export async function syncFeatureDoc(check = false): Promise<SyncResult> {
     // on Windows would make `--check` disagree with Linux CI.
     const doc = readFileSync(DOC_PATH, "utf-8").replace(/\r\n/g, "\n");
 
-    const categories = parseHtml(html);
+    const categories = parseFeatureComparison(html);
     const generated = renderMarkdown(categories);
     const spliced = spliceDoc(doc, generated);
     const features = categories.reduce((n, c) => n + c.rows.length, 0);
