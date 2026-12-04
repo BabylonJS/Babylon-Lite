@@ -127,7 +127,11 @@ export class SSRRenderingPipeline {
             return;
         }
         const engine = scene.getEngine();
-        engine._registerLateWork(() => this._initialize(true));
+        if (engine._startupComplete) {
+            engine._registerLateWork(() => this._initialize(true));
+        } else {
+            engine._registerPostRegistrationWork(() => this._initialize(true));
+        }
     }
 
     public get isSupported(): boolean {
@@ -482,7 +486,6 @@ export class SSRRenderingPipeline {
                 "Lite records the SSR and geometry tasks against one camera; changing that camera requires rebuilding the owned frame-graph chain."
             );
         }
-        this._recordedCamera ??= additions[0] ?? null;
         this.cameras.push(...additions);
         this._syncExecution();
     }
@@ -551,16 +554,23 @@ export class SSRRenderingPipeline {
         if (this._forceGeometryBuffer || this._useScreenspaceDepth || this._textureType !== 0) {
             this._warnUnsupported("constructor options", `${this._forceGeometryBuffer}/${this._textureType}/${this._useScreenspaceDepth}`);
         }
-        const camera = this._recordedCamera;
+        const camera = this.cameras[0];
         if (!camera) {
+            this.dispose();
             throw new Error("SSRRenderingPipeline requires exactly one attached camera.");
         }
         const scene = this._scene._lite;
         const original = scene.defaultRenderTask;
         if (!original) {
+            this.dispose();
             throw new Error("SSRRenderingPipeline requires the scene's default render task.");
         }
-        this._validateInstallState(original, camera);
+        try {
+            this._validateInstallState(original, camera);
+        } catch (error) {
+            this.dispose();
+            throw error;
+        }
         this._originalTask = original;
 
         const engineWrapper = this._scene.getEngine();
@@ -688,11 +698,13 @@ export class SSRRenderingPipeline {
                     this._installedEnvironmentTexture = environmentTexture;
                     this._reflections = reflections;
                     this._composite = composite;
+                    this._recordedCamera = camera;
                     this._initialized = true;
                     this._syncExecution();
                 } catch (error) {
                     disposePending();
                     original.executionEnabled = true;
+                    this.dispose();
                     throw error;
                 }
             } finally {
@@ -769,7 +781,7 @@ export class SSRRenderingPipeline {
         }
     }
     private _validateInstallState(original: Task, camera: Camera): void {
-        if (this.cameras.length !== 1 || this.cameras[0] !== camera || this._recordedCamera !== camera) {
+        if (this.cameras.length !== 1 || this.cameras[0] !== camera || (this._initialized && this._recordedCamera !== camera)) {
             throw new Error("SSRRenderingPipeline camera attachment changed while its replacement chain was preparing.");
         }
         const scene = this._scene._lite;

@@ -232,6 +232,8 @@ export abstract class AbstractEngine {
     public _startupComplete = false;
     /** @internal Whether startup work can still join the pre-registration drain. */
     private _acceptingStartupWork = true;
+    /** @internal Whether work can still join the post-registration, pre-first-frame drain. */
+    private _acceptingPostRegistrationWork = true;
     private _startPromise: Promise<void> | null = null;
 
     /** @internal Whether scene registration and the first engine start have completed. */
@@ -283,6 +285,9 @@ export abstract class AbstractEngine {
 
     /** @internal Deferred startup work (thunks) awaited before the engine starts — e.g. sprite-atlas loads. */
     private readonly _startupWork: Array<() => Promise<void>> = [];
+
+    /** @internal Best-effort work run after scene registration but before the first frame. */
+    private readonly _postRegistrationWork: Array<() => Promise<void>> = [];
 
     /**
      * @internal Deferred work awaited after the main engine renders its first frame
@@ -488,6 +493,15 @@ export abstract class AbstractEngine {
             return;
         }
         this._startupWork.push(work);
+    }
+
+    /** @internal Register best-effort work that needs the registered scene graph before the first frame. */
+    public _registerPostRegistrationWork(work: () => Promise<void>): void {
+        if (!this._acceptingPostRegistrationWork) {
+            this._registerLateWork(work);
+            return;
+        }
+        this._postRegistrationWork.push(work);
     }
 
     /** @internal Register work that must run after the main scene is rendering. */
@@ -715,6 +729,11 @@ export abstract class AbstractEngine {
                 await registerScene(scene._lite);
             }
         }
+        while (this._postRegistrationWork.length > 0) {
+            const work = this._postRegistrationWork.splice(0);
+            await Promise.all(work.map(runLateWork));
+        }
+        this._acceptingPostRegistrationWork = false;
         // Start the main render loop before utility-layer registration. Utility
         // layers are overlays and can join on a subsequent frame; awaiting them
         // here would deadlock any registration path that depends on the first frame.

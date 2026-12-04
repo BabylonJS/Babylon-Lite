@@ -190,7 +190,7 @@ describe("compat scene environment", () => {
         releaseA();
         await firstA;
         await vi.waitFor(() => expect(releaseB).toBeTypeOf("function"));
-        expect(scene._hasLoadedEnvironment(a)).toBe(true);
+        expect(scene._hasLoadedEnvironment(a)).toBe(false);
 
         const repeatedA = scene._loadPendingEnvironment();
         expect(loadEnvironmentMock).toHaveBeenCalledTimes(2);
@@ -204,6 +204,34 @@ describe("compat scene environment", () => {
         expect(loadEnvironmentMock.mock.calls.map((call) => call[1])).toEqual(["https://example.com/a.env", "https://example.com/b.env", "https://example.com/a.env"]);
         expect(scene._hasLoadedEnvironment(a)).toBe(true);
         expect(scene._lite._envTextures).toBe(resourcesA2);
+    });
+
+    it("does not coalesce a pending load across a BRDF override", async () => {
+        const scene = new Scene(new NullEngine());
+        const environment = { url: "https://example.com/a.env" } as never;
+        let release!: () => void;
+        loadEnvironmentMock
+            .mockImplementationOnce(
+                () =>
+                    new Promise<void>((resolve) => {
+                        release = resolve;
+                    })
+            )
+            .mockResolvedValueOnce();
+        scene.environmentTexture = environment;
+        const first = scene._loadPendingEnvironment();
+        await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+
+        scene.environmentBRDFTexture = { name: "https://example.com/new-brdf.png" } as never;
+        const second = scene._loadPendingEnvironment();
+        expect(loadEnvironmentMock).toHaveBeenCalledTimes(1);
+        release();
+        await first;
+        await second;
+
+        expect(loadEnvironmentMock).toHaveBeenCalledTimes(2);
+        expect(loadEnvironmentMock.mock.calls[0]![2]).toEqual(expect.objectContaining({ brdfUrl: BRDF_LUT_DATA_URL }));
+        expect(loadEnvironmentMock.mock.calls[1]![2]).toEqual(expect.objectContaining({ brdfUrl: "https://example.com/new-brdf.png" }));
     });
 
     // A procedural texture (`RawTexture`, `DynamicTexture`) has no source URL, and its empty

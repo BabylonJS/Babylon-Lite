@@ -53,6 +53,7 @@ const lite = vi.hoisted(() => {
         disposePrefilteredCubeTexture: vi.fn(),
         loadCubeTexture: vi.fn(async () => ({})),
         prefilterCubeTexture: vi.fn(() => ({})),
+        createGeometryRendererTask: vi.fn(() => geometry),
         createGlowPostProcessTask: vi.fn((config: { targetTexture: unknown; resolveTexture?: unknown }) =>
             Object.assign(glow, { outputTexture: config.targetTexture, resolveTexture: config.resolveTexture })
         ),
@@ -73,7 +74,7 @@ vi.mock("babylon-lite", async (importOriginal) => ({
     createSurfaceRenderTargetTexture: vi.fn(() => lite.target),
     disposeRenderTargetTexture: lite.disposeRenderTargetTexture,
     createEnvironmentSpecularTextureDescription: vi.fn(() => ({ type: 12 })),
-    createGeometryRendererTask: vi.fn(() => lite.geometry),
+    createGeometryRendererTask: lite.createGeometryRendererTask,
     createDepthPyramid: vi.fn(() => ({})),
     createDepthPyramidTask: vi.fn(() => lite.depth),
     createScreenSpaceReflectionTask: vi.fn((config: { environment: unknown; environmentRotationY?: number }) =>
@@ -120,6 +121,7 @@ function fakeScene(started = false): {
         _startupComplete: started,
         _lite: { scRT: lite.surface },
         _registerStartupWork: vi.fn((work: () => Promise<void>) => startup.push(work)),
+        _registerPostRegistrationWork: vi.fn((work: () => Promise<void>) => startup.push(work)),
         _registerLateWork: vi.fn((work: () => Promise<void>) => startup.push(work)),
         _pauseForSceneMutation: vi.fn(),
         _resumeAfterSceneMutation: vi.fn(async () => {}),
@@ -280,6 +282,19 @@ describe("SSRRenderingPipeline", () => {
         expect(lite.original.executionEnabled).toBe(true);
     });
 
+    it("installs a preconfigured pipeline after registration and before the first frame", async () => {
+        const { scene, startup } = fakeScene();
+        const engine = scene.getEngine();
+        new SSRRenderingPipeline("ssr", scene);
+
+        expect(engine._registerPostRegistrationWork).toHaveBeenCalledOnce();
+        expect(engine._registerLateWork).not.toHaveBeenCalled();
+        await startup[0]!();
+
+        expect(lite.original.executionEnabled).toBe(false);
+        expect(lite.buildFrameGraphTask).toHaveBeenCalledTimes(5);
+    });
+
     it("records every task when constructed after engine startup", async () => {
         const { scene, startup } = fakeScene(true);
         new SSRRenderingPipeline("ssr", scene);
@@ -387,6 +402,19 @@ describe("SSRRenderingPipeline", () => {
         expect(lite.original.executionEnabled).toBe(true);
     });
 
+    it("releases output ownership when installation fails", async () => {
+        const { scene, startup } = fakeScene();
+        lite.tasks.push({ ...lite.geometry, name: "conflict", outputTexture: lite.surface });
+        new SSRRenderingPipeline("failed", scene);
+
+        await expect(startup[0]!()).rejects.toThrow(/already owns the scene output/);
+        expect(scene._ssrOutputOwner).toBeNull();
+        expect(scene.postProcessRenderPipelineManager._getPipeline("failed")).toBeUndefined();
+
+        lite.tasks.splice(1, 1);
+        expect(() => new SSRRenderingPipeline("replacement", scene)).not.toThrow();
+    });
+
     it("rejects a working GlowLayer without changing its graph", async () => {
         const { scene, startup } = fakeScene(true);
         const glow = new GlowLayer("glow", scene);
@@ -437,6 +465,24 @@ describe("SSRRenderingPipeline", () => {
         pipeline.removeCamera(camera);
         expect(() => pipeline.addCamera(camera)).not.toThrow();
         expect(pipeline.cameras).toEqual([camera]);
+    });
+
+    it("records the camera attached when pre-start installation begins", async () => {
+        const { scene, startup } = fakeScene();
+        const cameraA = scene.cameras[0]!;
+        const cameraB = { _lite: {} } as unknown as Camera;
+        const pipeline = new SSRRenderingPipeline("ssr", scene);
+        pipeline.removeCamera(cameraA);
+        pipeline.addCamera(cameraB);
+        scene.activeCamera = cameraB;
+
+        await expect(startup[0]!()).resolves.toBeUndefined();
+        expect(lite.createGeometryRendererTask).toHaveBeenCalledWith(
+            expect.objectContaining({ camera: (cameraB as unknown as { _lite: unknown })._lite }),
+            expect.anything(),
+            expect.anything()
+        );
+        expect(pipeline.cameras).toEqual([cameraB]);
     });
 
     it("falls back to the original producer while disabled, detached, inactive, or fogged", async () => {

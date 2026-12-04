@@ -270,6 +270,9 @@ export class Scene extends AbstractScene {
     private _environmentLoadTexture: CubeTexture | HDRCubeTexture | null = null;
     private _environmentLoadPromise: Promise<void> | null = null;
     private _environmentLoadRevision = 0;
+    private _environmentConfigRevision = 0;
+    private _environmentLoadConfigRevision = -1;
+    private _loadedEnvironmentConfigRevision = -1;
     /** @internal Active compat SSR owner of the scene output. */
     public _ssrOutputOwner: object | null = null;
     /** Environment lighting rotation last forwarded to Lite. */
@@ -1020,7 +1023,7 @@ export class Scene extends AbstractScene {
     }
     public set environmentTexture(value: CubeTexture | HDRCubeTexture | null) {
         this._envTexture = value;
-        this._environmentLoaded = false;
+        this._invalidateEnvironmentLoad();
         this._syncEnvironmentRotation();
     }
 
@@ -1054,15 +1057,14 @@ export class Scene extends AbstractScene {
     }
     public set environmentBRDFTexture(value: BaseTexture | null) {
         this._brdfTexture = value;
-        this._environmentLoaded = false;
+        this._invalidateEnvironmentLoad();
     }
 
     /**
      * Resolve the BRDF LUT URL for the environment loaders: an app-supplied
      * `environmentBRDFTexture`, else the embedded Babylon.js-style default.
      */
-    private async _resolveBrdfUrl(): Promise<string> {
-        const override = this._brdfTexture;
+    private async _resolveBrdfUrl(override = this._brdfTexture): Promise<string> {
         if (!override) {
             return await getBrdfLutUrl();
         }
@@ -1105,7 +1107,7 @@ export class Scene extends AbstractScene {
             // Babylon.js EnvironmentHelper sets up image processing by default.
             applyImageProcessing: options.setupImageProcessing !== false,
         };
-        this._environmentLoaded = false;
+        this._invalidateEnvironmentLoad();
         return { dispose(): void {} };
     }
 
@@ -1132,7 +1134,7 @@ export class Scene extends AbstractScene {
             skyboxFromEnv: true,
             ...(scale !== undefined ? { skyboxSize: scale } : {}),
         };
-        this._environmentLoaded = false;
+        this._invalidateEnvironmentLoad();
         return { dispose(): void {} };
     }
 
@@ -1143,9 +1145,11 @@ export class Scene extends AbstractScene {
      */
     public async _loadPendingEnvironment(): Promise<void> {
         const texture = this._envTexture;
+        const configRevision = this._environmentConfigRevision;
         if (
             this._environmentLoaded &&
             this._loadedEnvironmentTexture === texture &&
+            this._loadedEnvironmentConfigRevision === configRevision &&
             this._loadedEnvironmentResources !== undefined &&
             this._loadedEnvironmentResources === this._lite._envTextures
         ) {
@@ -1158,13 +1162,15 @@ export class Scene extends AbstractScene {
         if (!envUrl) {
             return;
         }
-        if (this._environmentLoadPromise && this._environmentLoadTexture === texture) {
+        if (this._environmentLoadPromise && this._environmentLoadTexture === texture && this._environmentLoadConfigRevision === configRevision) {
             return this._environmentLoadPromise;
         }
         const previousLoad = this._environmentLoadPromise;
-        const load = this._loadEnvironmentRequest(texture, envUrl, previousLoad);
+        const options = this._defaultEnvOptions ? { ...this._defaultEnvOptions } : null;
+        const load = this._loadEnvironmentRequest(texture, envUrl, previousLoad, options, this._brdfTexture, configRevision);
         const loadRevision = ++this._environmentLoadRevision;
         this._environmentLoadTexture = texture;
+        this._environmentLoadConfigRevision = configRevision;
         this._environmentLoadPromise = load;
         try {
             await load;
@@ -1172,11 +1178,19 @@ export class Scene extends AbstractScene {
             if (this._environmentLoadRevision === loadRevision) {
                 this._environmentLoadPromise = null;
                 this._environmentLoadTexture = null;
+                this._environmentLoadConfigRevision = -1;
             }
         }
     }
 
-    private async _loadEnvironmentRequest(texture: CubeTexture | HDRCubeTexture | null, envUrl: string, previousLoad: Promise<void> | null): Promise<void> {
+    private async _loadEnvironmentRequest(
+        texture: CubeTexture | HDRCubeTexture | null,
+        envUrl: string,
+        previousLoad: Promise<void> | null,
+        opts: DefaultEnvironmentOptions | null,
+        brdfTexture: BaseTexture | null,
+        configRevision: number
+    ): Promise<void> {
         if (previousLoad) {
             try {
                 await previousLoad;
@@ -1184,7 +1198,6 @@ export class Scene extends AbstractScene {
                 // A newer assignment must still get a chance to load after an older request fails.
             }
         }
-        const opts = this._defaultEnvOptions;
         const skyboxUrl = opts?.skyboxFromEnv ? envUrl : opts?.createSkybox ? DEFAULT_SKYBOX_URL : undefined;
         // Babylon.js `scene.environmentTexture = …` / `CubeTexture.CreateFromPrefilteredData`
         // does NOT change image processing — tone mapping stays at the scene's current
@@ -1212,13 +1225,13 @@ export class Scene extends AbstractScene {
             });
         } else if (new URL(envUrl, "https://lite.invalid/").pathname.toLowerCase().endsWith(".dds")) {
             await loadDdsEnvironment(this._lite, envUrl, {
-                brdfUrl: await this._resolveBrdfUrl(),
+                brdfUrl: await this._resolveBrdfUrl(brdfTexture),
                 skipSkybox: !opts?.createSkybox,
                 skipGround: !opts?.createGround,
             });
         } else {
             await loadEnvironment(this._lite, envUrl, {
-                brdfUrl: await this._resolveBrdfUrl(),
+                brdfUrl: await this._resolveBrdfUrl(brdfTexture),
                 skyboxUrl,
                 skipSkybox: !opts?.createSkybox,
                 groundTextureUrl: opts?.createGround ? DEFAULT_GROUND_URL : undefined,
@@ -1238,11 +1251,17 @@ export class Scene extends AbstractScene {
             ip.exposure = opts.cameraExposure ?? 0.8;
             ip.contrast = opts.cameraContrast ?? 1.2;
         }
-        if (this._envTexture === texture) {
+        if (this._envTexture === texture && this._environmentConfigRevision === configRevision) {
             this._loadedEnvironmentTexture = texture;
             this._loadedEnvironmentResources = this._lite._envTextures;
+            this._loadedEnvironmentConfigRevision = configRevision;
             this._environmentLoaded = true;
         }
+    }
+
+    private _invalidateEnvironmentLoad(): void {
+        this._environmentLoaded = false;
+        this._environmentConfigRevision++;
     }
 
     /** @internal Whether the native scene environment belongs to this exact compat texture. */
@@ -1250,6 +1269,7 @@ export class Scene extends AbstractScene {
         return (
             this._environmentLoaded &&
             this._loadedEnvironmentTexture === texture &&
+            this._loadedEnvironmentConfigRevision === this._environmentConfigRevision &&
             this._loadedEnvironmentResources !== undefined &&
             this._loadedEnvironmentResources === this._lite._envTextures
         );

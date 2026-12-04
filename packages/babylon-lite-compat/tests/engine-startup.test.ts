@@ -34,7 +34,9 @@ interface TestEngine {
     _startupComplete: boolean;
     _startPromise: Promise<void> | null;
     _startupWork: Array<() => Promise<void>>;
+    _postRegistrationWork: Array<() => Promise<void>>;
     _lateWork: Array<() => Promise<void>>;
+    _acceptingPostRegistrationWork: boolean;
     _scenes: object[];
     _lite: EngineContext;
     _initialized: boolean;
@@ -47,6 +49,7 @@ interface TestEngine {
     _sceneMutationPauseRevision: number;
     _start(): Promise<void>;
     _registerLateWork(work: () => Promise<void>): void;
+    _registerPostRegistrationWork(work: () => Promise<void>): void;
     _pauseForSceneMutation(): void;
     _resumeAfterSceneMutation(): Promise<void>;
     stopRenderLoop(): void;
@@ -63,7 +66,9 @@ function makeEngine(): TestEngine {
     engine._startupComplete = false;
     engine._startPromise = null;
     engine._startupWork = [];
+    engine._postRegistrationWork = [];
     engine._lateWork = [];
+    engine._acceptingPostRegistrationWork = true;
     engine._scenes = [];
     engine._lite = {} as EngineContext;
     engine._initialized = false;
@@ -224,6 +229,21 @@ describe("compat engine startup ordering", () => {
         await engine._start();
 
         expect(order).toEqual(["engine", "utility"]);
+    });
+
+    it("runs registered-graph work before the first frame", async () => {
+        const order: string[] = [];
+        startEngineMock.mockImplementation(async () => {
+            order.push("first-frame");
+        });
+        const engine = makeEngine();
+        engine._registerPostRegistrationWork(async () => {
+            order.push("registered-graph");
+        });
+
+        await engine._start();
+
+        expect(order).toEqual(["registered-graph", "first-frame"]);
     });
 
     it("drains first-frame material-plugin requests before startup is marked complete", async () => {
