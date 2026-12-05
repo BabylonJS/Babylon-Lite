@@ -106,9 +106,9 @@ export interface ProceduralSkyEnvironmentOptions {
     readonly mieDirectionalG: number;
 }
 
-/** Initial procedural-sky parameters plus the BRDF lookup texture URL. */
+/** Initial procedural-sky parameters plus a BRDF lookup texture override. */
 export interface ProceduralSkyEnvironmentLoadOptions extends ProceduralSkyEnvironmentOptions {
-    /** Required URL of an RGBD-encoded BRDF LUT PNG, such as {@link https://liteplayground.babylonjs.com/brdf-lut.png | Lite's hosted LUT}. */
+    /** URL of the BRDF lookup texture used by PBR environment lighting, overriding the bundled pre-baked PNG. */
     readonly brdfUrl: string;
     /** @internal Test hook for deterministic asynchronous chunk scheduling. */
     readonly _yield?: () => Promise<void>;
@@ -468,8 +468,22 @@ function assertEnvironmentActive(environment: ProceduralSkyEnvironment): void {
     }
 }
 
-/** Create, publish, and own a procedural PBR environment for an unregistered scene without an existing environment. */
-export async function loadProceduralSkyEnvironment(scene: SceneContext, options: ProceduralSkyEnvironmentLoadOptions): Promise<ProceduralSkyEnvironment> {
+/**
+ * Create, publish, and own a procedural PBR environment for an unregistered scene without an existing environment.
+ * Pass {@link ProceduralSkyEnvironmentOptions} to use the bundled BRDF lookup texture, or
+ * {@link ProceduralSkyEnvironmentLoadOptions} to override it with `brdfUrl`.
+ */
+export function loadProceduralSkyEnvironment(
+    scene: SceneContext,
+    options: Omit<ProceduralSkyEnvironmentLoadOptions, "brdfUrl"> & { readonly brdfUrl?: string }
+): Promise<ProceduralSkyEnvironment>;
+/** Create a procedural sky environment with an explicit BRDF lookup texture override. */
+export function loadProceduralSkyEnvironment(scene: SceneContext, options: ProceduralSkyEnvironmentLoadOptions): Promise<ProceduralSkyEnvironment>;
+export async function loadProceduralSkyEnvironment(
+    scene: SceneContext,
+    options: Omit<ProceduralSkyEnvironmentLoadOptions, "brdfUrl"> & { readonly brdfUrl?: string }
+): Promise<ProceduralSkyEnvironment> {
+    const { brdfUrl, _yield } = options;
     if (scene._z) {
         throw new Error("loadProceduralSkyEnvironment cannot load into a disposed scene.");
     }
@@ -543,7 +557,7 @@ export async function loadProceduralSkyEnvironment(scene: SceneContext, options:
     };
     scene._disposables.push(dispose);
     try {
-        const imageReady = loadBrdfImage(options.brdfUrl).then((image) => {
+        const imageReady = loadBrdfImage(brdfUrl).then((image) => {
             if (!isPending()) {
                 image.close();
                 assertPending();
@@ -551,7 +565,7 @@ export async function loadProceduralSkyEnvironment(scene: SceneContext, options:
             brdfImage = image;
             return image;
         });
-        const [irradiance, image] = await Promise.all([_computeProceduralSkyIrradiance(options, options._yield ?? createYieldTask(), isPending), imageReady]);
+        const [irradiance, image] = await Promise.all([_computeProceduralSkyIrradiance(options, _yield ?? createYieldTask(), isPending), imageReady]);
         assertPending();
         if (!irradiance) {
             throw new Error("Procedural sky environment initialization was cancelled.");
@@ -599,7 +613,7 @@ export async function loadProceduralSkyEnvironment(scene: SceneContext, options:
             _textures: textures,
             _disposed: false,
             _revision: 0,
-            _yield: options._yield,
+            _yield,
         };
         assertPending();
         submitSkyCube(environment, options);

@@ -2,7 +2,7 @@ import { F32 } from "../engine/typed-arrays.js";
 import type { SceneContext } from "../scene/scene.js";
 import { acquireGPUTexture } from "../resource/gpu-texture-acquire.js";
 import { releaseGPUTexture } from "../resource/gpu-texture-release.js";
-import { assembleEnvironmentTextures, loadBrdfImage } from "./env-helpers.js";
+import { assembleEnvironmentTextures, decodeEnvFaces, joinOwned, loadBrdfImage } from "./env-helpers.js";
 import { parseEnvFile } from "./env-parse.js";
 import { computeSceneSize } from "../material/pbr/scene-size.js";
 import { registerEnvSceneUniforms } from "../scene/scene-ubo-extras.js";
@@ -47,21 +47,29 @@ export async function loadEnvironment(
         skyboxUrl?: string;
         /** Skybox size matching BJS createDefaultEnvironment skyboxSize option (default 20). */
         skyboxSize?: number;
-        /** Required URL of an RGBD-encoded BRDF LUT PNG, such as {@link https://liteplayground.babylonjs.com/brdf-lut.png | Lite's hosted LUT}. */
-        brdfUrl: string;
-    }
+        /** Override the bundled pre-baked BRDF lookup PNG. */
+        brdfUrl?: string;
+    } = {}
 ): Promise<EnvironmentTextures> {
     const engine = scene.surface.engine;
 
-    // Fetch .env and BRDF PNG in parallel
-    const envPromise = fetch(url).then((r) => r.arrayBuffer());
-    const brdfPromise = loadBrdfImage(options.brdfUrl);
+    const brdfUrl = options.brdfUrl;
 
-    const envBuffer = await envPromise;
-    const { faceBlobs, irradianceSH, width, mipCount } = parseEnvFile(envBuffer);
-
-    // Decode all face images in parallel (raw RGBD bytes — no color space conversion)
-    const faceImages = await Promise.all(faceBlobs.map((blob) => createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" })));
+    // Parse the .env and decode its faces while the BRDF LUT loads independently; join only
+    // before GPU upload so neither branch delays the other's CPU preparation or error report.
+    const envPromise = fetch(url)
+        .then((r) => r.arrayBuffer())
+        .then(async (buffer) => {
+            // Keep only what upload needs, so the compressed face blobs are not retained while the LUT loads.
+            const { faceBlobs, irradianceSH, width, mipCount } = parseEnvFile(buffer);
+            return { irradianceSH, width, mipCount, faceImages: await decodeEnvFaces(faceBlobs) };
+        });
+    const [{ irradianceSH, width, mipCount, faceImages }, brdfImage] = await joinOwned(
+        envPromise,
+        loadBrdfImage(brdfUrl),
+        (env) => env.faceImages.forEach((image) => image.close()),
+        (image) => image.close()
+    );
 
     const rgbd = await import("./rgbd-decode.js");
     const specularCube = rgbd.uploadCubemapRGBD(engine, faceImages, width, mipCount);
@@ -69,7 +77,6 @@ export async function loadEnvironment(
         img.close();
     }
 
-    const brdfImage = await brdfPromise;
     const brdfLut = rgbd.decodeBrdfPng(engine, brdfImage);
     brdfImage.close();
 
@@ -112,9 +119,9 @@ export async function loadEnvironment(
     // Background renderables (skybox + ground) — deferred so they run AFTER the user
     // has finished tweaking `scene.imageProcessing.*` (skybox/ground/dds materials
     // snapshot exposure/contrast at build time into their per-mesh UBO).
-    // Only `url` / `brdfUrl` are captured here. Enabled recovery capture stamps background
+    // Only `url` / `brdfUrl` are captured here; an omitted `brdfUrl` recovers with the bundled LUT. Enabled recovery capture stamps background
     // rebuild thunks through each builder's optional seam; recovery rediscovers them by traversal.
-    engine._dlr?.e(scene, url, options.brdfUrl);
+    engine._dlr?.e(scene, url, brdfUrl);
     scene._deferredBuilders.push(async () => {
         const primaryColor = scene.environmentPrimaryColor ?? [0.08697355964132344, 0.08697355964132344, 0.2122208331110881];
         const { groundSize, skyboxSize: autoSkyboxSize, rootPosition } = computeSceneSize(scene, options?.skyboxSize);

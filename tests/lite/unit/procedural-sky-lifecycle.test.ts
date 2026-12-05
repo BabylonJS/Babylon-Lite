@@ -162,6 +162,13 @@ describe("procedural sky scene lifecycle", () => {
         expect(f.device.createTexture).not.toHaveBeenCalled();
     });
 
+    it("allows procedural sky parameters without a BRDF URL", async () => {
+        const f = fixture();
+        await loadProceduralSkyEnvironment(f.scene, { ...options, brdfUrl: undefined });
+        expect(mocks.loadBrdfImage).toHaveBeenCalledWith(undefined);
+        expect(f.scene._envTextures).toBeDefined();
+    });
+
     it("closes a bitmap that arrives after scene disposal", async () => {
         const f = fixture();
         const imageReady = deferred<ImageBitmap>();

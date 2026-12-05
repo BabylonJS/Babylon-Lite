@@ -635,4 +635,423 @@ describe("API report optional config member classifier", () => {
         expect(breakingApiLines(apiDiff(removed, narrowed), configReport("FooConfig", narrowed))).toEqual([removed]);
         expect(breakingApiLines(apiDiff(removed, added))).toEqual([removed]);
     });
+
+    it("flags a template member added to an optional config member", () => {
+        const event = 'event?: "load";';
+        const widened = 'event?: "load" | `on${string}`;';
+        const report = apiReport("// @public", "export function getDefaults(): LoaderOptions;", "export interface LoaderOptions {", `    ${widened}`, "}");
+        expect(breakingApiLines(apiDiff(event, widened), report)).toEqual([event]);
+    });
+});
+
+describe("API report required-to-optional input classifier", () => {
+    const functionReport = apiReport(
+        "// @public",
+        "export function loadEnvironment(",
+        "    scene: SceneContext,",
+        "    url: string,",
+        "    options?: {",
+        "        brdfUrl?: string;",
+        "        signal?: AbortSignal;",
+        "    }",
+        "): Promise<EnvironmentLoadResult>;"
+    );
+    const blockDiff = (...lines: string[]): string => ["diff --git a/target.api.md b/current.api.md", "--- a/target.api.md", "+++ b/current.api.md", "@@", ...lines].join("\n");
+
+    it("treats the CI-reported optional function options lines as additive", () => {
+        const diff = blockDiff(
+            "     url: string,",
+            "-    options: {",
+            "-        brdfUrl: string;",
+            "+    options?: {",
+            "+        brdfUrl?: string;",
+            "         signal?: AbortSignal;"
+        );
+
+        expect(breakingApiLines(diff, functionReport)).toEqual([]);
+    });
+
+    it("does not let one relaxation excuse an unrelated removal in the same hunk", () => {
+        const report = apiReport(
+            "// @public",
+            "export function load(",
+            "    options: {",
+            "        url?: string;",
+            "    }",
+            "): LoadResult;",
+            "",
+            "// @public",
+            "export interface LoadResult {",
+            "}"
+        );
+        const diff = blockDiff(
+            " export function load(",
+            "     options: {",
+            "-        url: string;",
+            "+        url?: string;",
+            "     }",
+            " ): LoadResult;",
+            " export interface LoadResult {",
+            "-    url: string;",
+            " }"
+        );
+
+        expect(breakingApiLines(diff, report)).toEqual(["url: string;"]);
+    });
+
+    it("flags the relaxation on named interfaces, even ones named Options", () => {
+        const namedReport = apiReport(
+            "// @public",
+            "export function getDefaults(): LoaderOptions;",
+            "",
+            "// @public",
+            "export interface LoaderOptions {",
+            "    readonly url?: string;",
+            "}"
+        );
+        const nestedReport = apiReport(
+            "// @public",
+            "export function load(",
+            "    options?: {",
+            "        nested: {",
+            "            url?: string;",
+            "        };",
+            "    }",
+            "): void;"
+        );
+        const mixedReport = [functionReport, apiReport("// @public", "export class Loader {", "    brdfUrl?: string;", "}")].join("\n");
+
+        expect(breakingApiLines(apiDiff("readonly url: string;", "readonly url?: string;"), namedReport)).toEqual(["readonly url: string;"]);
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), nestedReport)).toEqual(["url: string;"]);
+        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"), mixedReport)).toEqual(["brdfUrl: string;"]);
+        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"))).toEqual(["brdfUrl: string;"]);
+    });
+
+    it("flags optional properties inside a wrapped callback parameter", () => {
+        const report = apiReport(
+            "// @public",
+            "export function listen(",
+            "    listener: (",
+            "        details: {",
+            "            token?: string;",
+            "        }",
+            "    ) => void,",
+            "    options?: {",
+            "        brdfUrl?: string;",
+            "    }",
+            "): void;"
+        );
+
+        expect(breakingApiLines(apiDiff("token: string;", "token?: string;"), report)).toEqual(["token: string;"]);
+        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"), report)).toEqual([]);
+    });
+
+    it("flags wrapped callback parameters when string literals contain parentheses", () => {
+        const report = apiReport("// @public", "export function listen(", "    listener: (", '        quote: ")",', "        token?: string", "    ) => void", "): void;");
+
+        expect(breakingApiLines(apiDiff("token: string", "token?: string"), report)).toEqual(["token: string"]);
+    });
+
+    it("does not mistake braces in string literals for the end of a nested object", () => {
+        const report = apiReport(
+            "// @public",
+            "export function load(",
+            "    options: {",
+            "        nested: {",
+            '            marker: "}";',
+            "            url?: string;",
+            "        };",
+            "    }",
+            "): void;"
+        );
+
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report)).toEqual(["url: string;"]);
+    });
+
+    it("flags optional properties nested in generic tuple inputs", () => {
+        const report = apiReport(
+            "// @public",
+            "export function listen(",
+            "    listener: Handler<[",
+            "        details: {",
+            "            token?: string;",
+            "        }",
+            "    ]>,",
+            "    options: {",
+            "        brdfUrl?: string;",
+            "    }",
+            "): void;"
+        );
+
+        expect(breakingApiLines(apiDiff("token: string;", "token?: string;"), report)).toEqual(["token: string;"]);
+        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: string;"), report)).toEqual([]);
+    });
+
+    it("fails closed when optionalizing an input on an overloaded function", () => {
+        const report = apiReport("// @public", "export function load(", "    url?: string", "): Asset;", "// @public", "export function load(): Defaults;");
+
+        expect(breakingApiLines(apiDiff("url: string", "url?: string"), report)).toEqual(["url: string"]);
+    });
+
+    it("counts overloads whose type parameter list wraps", () => {
+        const report = apiReport("// @public", "export function load(", "    url?: string", "): Asset;", "// @public", "export function load<", "    T", ">(): T;");
+
+        expect(breakingApiLines(apiDiff("url: string", "url?: string"), report)).toEqual(["url: string"]);
+    });
+
+    it("flags optional-to-required or type changes as breaking", () => {
+        expect(breakingApiLines(apiDiff("brdfUrl?: string;", "brdfUrl: string;"), functionReport)).toEqual(["brdfUrl?: string;"]);
+        expect(breakingApiLines(apiDiff("brdfUrl: string;", "brdfUrl?: number;"), functionReport)).toEqual(["brdfUrl: string;"]);
+    });
+});
+
+describe("API report wrapped signature classifier", () => {
+    const wrappedDiff = (addedType: string): string =>
+        [
+            "diff --git a/target.api.md b/current.api.md",
+            "--- a/target.api.md",
+            "+++ b/current.api.md",
+            "@@",
+            " // @public",
+            "-export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;",
+            "+export function loadSky(",
+            "+    scene: SceneContext,",
+            `+    options: ${addedType}`,
+            "+): Promise<Sky>;",
+        ].join("\n");
+
+    it("reports wrapped union widening conservatively when overload order is unknown", () => {
+        expect(breakingApiLines(wrappedDiff("SkyOptions | SkyLoadOptions"))).toEqual(["export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;"]);
+    });
+
+    it("accepts wrapped union widening when both reports prove a single declaration", () => {
+        const target = apiReport("// @public", "export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;");
+        const current = apiReport("// @public", "export function loadSky(", "    scene: SceneContext,", "    options: SkyOptions | SkyLoadOptions", "): Promise<Sky>;");
+
+        expect(breakingApiLines(wrappedDiff("SkyOptions | SkyLoadOptions"), current, target)).toEqual([]);
+        expect(breakingApiLines(wrappedDiff("SkyOptions"), current, target)).toEqual(["export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;"]);
+    });
+
+    it("still flags a wrapped signature that replaces the parameter type", () => {
+        expect(breakingApiLines(wrappedDiff("SkyOptions"))).toEqual(["export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;"]);
+    });
+
+    it("flags a wrapped widened overload moved after a broad overload", () => {
+        const removed = 'export function classify(value: "x"): "specific";';
+        const diff = [
+            "diff --git a/target.api.md b/current.api.md",
+            "--- a/target.api.md",
+            "+++ b/current.api.md",
+            "@@",
+            `-${removed}`,
+            " export function classify(value: string): string;",
+            "+export function classify(",
+            '+    value: "x" | "y"',
+            '+): "specific";',
+        ].join("\n");
+        const report = apiReport(
+            "// @public",
+            "export function classify(value: string): string;",
+            "// @public",
+            "export function classify(",
+            '    value: "x" | "y"',
+            '): "specific";'
+        );
+        const target = apiReport("// @public", removed, "// @public", "export function classify(value: string): string;");
+
+        expect(breakingApiLines(diff, report, target)).toEqual([removed]);
+    });
+
+    function singleWrappedChange(removed: string, addedLines: string[]): string[] {
+        const diff = [
+            "diff --git a/target.api.md b/current.api.md",
+            "--- a/target.api.md",
+            "+++ b/current.api.md",
+            "@@",
+            `-${removed}`,
+            ...addedLines.map((line) => `+${line}`),
+        ].join("\n");
+        return breakingApiLines(diff, apiReport("// @public", ...addedLines), apiReport("// @public", removed));
+    }
+
+    it("flags a wrapped signature that appends a required rest tuple", () => {
+        const removed = "export function loadSky(scene: SceneContext, url: string): Promise<Sky>;";
+        expect(
+            singleWrappedChange(removed, ["export function loadSky(", "    scene: SceneContext,", "    url: string,", "    ...args: [signal: AbortSignal]", "): Promise<Sky>;"])
+        ).toEqual([removed]);
+        expect(
+            singleWrappedChange(removed, ["export function loadSky(", "    scene: SceneContext,", "    url: string,", "    ...signals: AbortSignal[]", "): Promise<Sky>;"])
+        ).toEqual([]);
+    });
+
+    it("keeps multidimensional array rests optional", () => {
+        const removed = "export function group(scene: SceneContext): void;";
+        expect(singleWrappedChange(removed, ["export function group(", "    scene: SceneContext,", "    ...groups: string[][]", "): void;"])).toEqual([]);
+        expect(singleWrappedChange(removed, ["export function group(", "    scene: SceneContext,", "    ...groups: [name: string][]", "): void;"])).toEqual([]);
+        expect(singleWrappedChange(removed, ["export function group(", "    scene: SceneContext,", "    ...groups: [names: string[]]", "): void;"])).toEqual([removed]);
+        expect(singleWrappedChange(removed, ["export function group(", "    scene: SceneContext,", "    ...values: Array<number | string>", "): void;"])).toEqual([]);
+        expect(singleWrappedChange(removed, ["export function group(", "    scene: SceneContext,", "    ...values: [number] | string[]", "): void;"])).toEqual([removed]);
+    });
+
+    it("keeps an Array rest breaking when the report shadows Array", () => {
+        const removed = "export function group(scene: SceneContext): void;";
+        const addedLines = ["export function group(", "    scene: SceneContext,", "    ...values: Array<number | string>", "): void;"];
+        const diff = [
+            "diff --git a/target.api.md b/current.api.md",
+            "--- a/target.api.md",
+            "+++ b/current.api.md",
+            "@@",
+            `-${removed}`,
+            ...addedLines.map((line) => `+${line}`),
+        ].join("\n");
+        const report = apiReport("type Array<T> = [value: T];", "// @public", ...addedLines);
+        expect(breakingApiLines(diff, report, apiReport("type Array<T> = [value: T];", "// @public", removed))).toEqual([removed]);
+    });
+
+    it("accepts a built-in Array rest when the report only shadows ReadonlyArray", () => {
+        const removed = "export function group(scene: SceneContext): void;";
+        const addedLines = ["export function group(", "    scene: SceneContext,", "    ...values: Array<number | string>", "): void;"];
+        const diff = [
+            "diff --git a/target.api.md b/current.api.md",
+            "--- a/target.api.md",
+            "+++ b/current.api.md",
+            "@@",
+            `-${removed}`,
+            ...addedLines.map((line) => `+${line}`),
+        ].join("\n");
+        const shadow = "type ReadonlyArray<T> = [value: T];";
+        expect(breakingApiLines(diff, apiReport(shadow, "// @public", ...addedLines), apiReport(shadow, "// @public", removed))).toEqual([]);
+        const readonlyDiff = diff.replace("Array<number | string>", "ReadonlyArray<number | string>");
+        const readonlyLines = addedLines.map((line) => line.replace("Array<", "ReadonlyArray<"));
+        expect(breakingApiLines(readonlyDiff, apiReport(shadow, "// @public", ...readonlyLines), apiReport(shadow, "// @public", removed))).toEqual([removed]);
+    });
+
+    it("accepts a parameter widening to a template union", () => {
+        const removed = 'export function setEvent(event: "load"): void;';
+        const added = 'export function setEvent(event: "load" | `on${string}`): void;';
+        expect(breakingApiLines(apiDiff(removed, added), apiReport(added), apiReport(removed))).toEqual([]);
+    });
+
+    it("keeps template parameter widening breaking for callable types and unproven functions", () => {
+        const handler = 'export type Handler = (event: "load") => void;';
+        const widenedHandler = 'export type Handler = (event: "load" | `on${string}`) => void;';
+        expect(breakingApiLines(apiDiff(handler, widenedHandler), apiReport(widenedHandler), apiReport(handler))).toEqual([handler]);
+        const removed = 'export function setEvent(event: "load"): void;';
+        expect(breakingApiLines(apiDiff(removed, 'export function setEvent(event: "load" | `on${string}`): void;'))).toEqual([removed]);
+        const reading = 'export function setEvent(event: "load"): typeof event;';
+        const widenedReading = 'export function setEvent(event: "load" | `on${string}`): typeof event;';
+        expect(breakingApiLines(apiDiff(reading, widenedReading), apiReport(widenedReading), apiReport(reading))).toEqual([reading]);
+    });
+
+    it("rejects a sibling Array import before trusting an Array rest", () => {
+        const removed = "export function group(scene: SceneContext): void;";
+        const addedLines = ["export function group(", "    scene: SceneContext,", "    ...values: Array<number>", "): void;"];
+        const diff = [
+            "diff --git a/target.api.md b/current.api.md",
+            "--- a/target.api.md",
+            "+++ b/current.api.md",
+            "@@",
+            `-${removed}`,
+            ...addedLines.map((line) => `+${line}`),
+        ].join("\n");
+        const imports = ['import { Array } from "fixed-tuples";', "type ReadonlyArray<T> = [value: T];"];
+        expect(breakingApiLines(diff, apiReport(...imports, "// @public", ...addedLines), apiReport(...imports, "// @public", removed))).toEqual([removed]);
+        const aliased = ['import { from as Array } from "fixed-tuples";', "type ReadonlyArray<T> = [value: T];"];
+        expect(breakingApiLines(diff, apiReport(...aliased, "// @public", ...addedLines), apiReport(...aliased, "// @public", removed))).toEqual([removed]);
+    });
+
+    it("accepts a required input relaxation when the return type is a type predicate", () => {
+        const report = (returnType: string) => apiReport("// @public", "export function isReady(", "    options: {", "        url?: string;", "    }", `): ${returnType};`);
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report("options is ReadyOptions"))).toEqual([]);
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report("options is typeof options"))).toEqual(["url: string;"]);
+    });
+
+    it("flags a required input relaxation when a sibling parameter reads the input", () => {
+        const report = apiReport(
+            "// @public",
+            "export function isReady(",
+            "    options: {",
+            "        url?: string;",
+            "    },",
+            "    validate: (value: typeof options) => void",
+            "): options is ReadyOptions;"
+        );
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report)).toEqual(["url: string;"]);
+        const keyed = apiReport(
+            "// @public",
+            "export function isReady(",
+            "    options: {",
+            "        url?: string;",
+            "    },",
+            "    filter: {",
+            "        typeof: string;",
+            "    }",
+            "): options is ReadyOptions;"
+        );
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), keyed)).toEqual([]);
+    });
+
+    it("keeps a union narrowing breaking when a nested template literal contains a pipe", () => {
+        const removed = 'export type Key = `x${`a|b`}` | "c";';
+        const diff = apiDiff(removed, 'export type Key = `x${`a|z`}` | `y${`q|b`}` | "c";');
+        expect(breakingApiLines(diff)).toEqual([removed]);
+    });
+
+    it("keeps a template union widening breaking when the alias can be returned", () => {
+        const removed = 'export type EventName = `on${string}` | "load";';
+        const report = apiReport("// @public", 'export type EventName = `on${string}` | "load" | "error";', "export function currentEvent(): EventName;");
+        expect(breakingApiLines(apiDiff(removed, 'export type EventName = `on${string}` | "load" | "error";'), report)).toEqual([removed]);
+    });
+
+    it("still splits unions when a quoted string contains a placeholder", () => {
+        expect(breakingApiLines(apiDiff('export type Label = "${name}" | "none";', 'export type Label = "${name}" | "none" | "default";'))).toEqual([]);
+    });
+
+    it("flags a required input relaxation when the return type reads the parameter", () => {
+        const report = apiReport("// @public", "export function f(", "    options: {", "        url?: string;", "    }", "): typeof options;");
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report)).toEqual(["url: string;"]);
+    });
+
+    it("accepts a required input relaxation when a return template has no type query", () => {
+        const report = (returnType: string) => apiReport("// @public", "export function f(", "    options: {", "        url?: string;", "    }", `): ${returnType};`);
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report("`resolved:${string}`"))).toEqual([]);
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report("`resolved:${typeof options.url}`"))).toEqual(["url: string;"]);
+    });
+
+    it("accepts a required input relaxation when the return type only quotes typeof", () => {
+        const report = apiReport("// @public", "export function f(", "    options: {", "        url?: string;", "    }", '): "typeof" | "instanceof";');
+        expect(breakingApiLines(apiDiff("url: string;", "url?: string;"), report)).toEqual([]);
+    });
+
+    it("flags a wrapped generic signature whose widening can change inference", () => {
+        const removed = "export function identity<T>(value: T, label: string): T;";
+        expect(singleWrappedChange(removed, ["export function identity<T>(", "    value: T | unknown,", "    label: string", "): T;"])).toEqual([removed]);
+    });
+
+    it("compares whole string literal union members in a wrapped signature", () => {
+        const removed = 'export function copy(scene: SceneContext, mode: "source|destination"): void;';
+        expect(singleWrappedChange(removed, ["export function copy(", "    scene: SceneContext,", '    mode: "source|intermediate" | "staging|destination"', "): void;"])).toEqual([
+            removed,
+        ]);
+        expect(singleWrappedChange(removed, ["export function copy(", "    scene: SceneContext,", '    mode: "source|destination" | "staging"', "): void;"])).toEqual([]);
+    });
+});
+
+describe("API report wrapped signature block boundaries", () => {
+    it("does not join a wrapped signature across unchanged context lines", () => {
+        const diff = [
+            "diff --git a/target.api.md b/current.api.md",
+            "--- a/target.api.md",
+            "+++ b/current.api.md",
+            "@@",
+            "-export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;",
+            "+export function loadSky(",
+            "+    scene: SceneContext,",
+            "     extra: number,",
+            "+    options: SkyOptions | SkyLoadOptions",
+            "+): Promise<Sky>;",
+        ].join("\n");
+
+        expect(breakingApiLines(diff)).toEqual(["export function loadSky(scene: SceneContext, options: SkyLoadOptions): Promise<Sky>;"]);
+    });
 });

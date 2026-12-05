@@ -143,7 +143,7 @@ That's a full Lite application. Notice the shape: **create → add → register 
 
 Most real projects start by loading a glTF/GLB model and lighting it with an image-based environment. `loadGltf()` returns an **asset container** — plain data describing the loaded hierarchy. You hand that container to `addToScene()`, exactly like any other component.
 
-`loadEnvironment()`, `loadDdsEnvironment()`, and `loadProceduralSkyEnvironment()` all require `brdfUrl`: an RGBD-encoded BRDF lookup-table PNG. Use [Lite's hosted LUT](https://liteplayground.babylonjs.com/brdf-lut.png), or download that file to your app's public assets and pass its served URL (for example, `/brdf-lut.png`). This is a separate file from the environment map.
+Use the same `<canvas id="renderCanvas">` HTML element as in section 3.
 
 ```typescript
 import {
@@ -172,7 +172,6 @@ addToScene(scene, await loadGltf(engine, "https://playground.babylonjs.com/scene
 // Image-based lighting + skybox + ground. loadEnvironment adds its own
 // renderables to the scene internally.
 await loadEnvironment(scene, "https://assets.babylonjs.com/core/environments/environmentSpecular.env", {
-    brdfUrl: "https://liteplayground.babylonjs.com/brdf-lut.png",
     skyboxUrl: "https://assets.babylonjs.com/core/environments/backgroundSkybox.dds",
     skyboxSize: 1000,
 });
@@ -186,6 +185,12 @@ await startEngine(engine);
 ```
 
 This is the BoomBox scene from the **[Welcome](00-welcome.md)** page — the same model, lights, and IBL, in a handful of lines.
+
+Lite includes the pre-baked BRDF lookup texture needed for PBR environment lighting.
+It loads automatically when needed; no separate PNG download or hosting step is
+required. To use your own copy, pass `brdfUrl: "/brdf-lut.png"` in the options and
+serve that file from your application. An invalid custom URL reports an error
+rather than silently falling back to the bundled texture.
 
 ---
 

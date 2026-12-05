@@ -15,6 +15,7 @@
 > - `packages/babylon-lite/src/loader-env/load-env.ts` — Babylon .env environment loader
 > - `packages/babylon-lite/src/loader-env/load-dds-env.ts` — DDS cubemap environment loader
 > - `packages/babylon-lite/src/loader-env/env-helpers.ts` — Shared environment assembly helpers
+> - `packages/babylon-lite/src/loader-env/default-brdf.ts` — Lazy bundled BRDF image decoder
 > - `packages/babylon-lite/src/loader-env/rgbd-decode.ts` — Shared RGBD PNG/cubemap decode (GPU compute)
 > - `packages/babylon-lite/src/loader-hdr/load-hdr.ts` — HDR panorama environment loader
 > - `packages/babylon-lite/src/loader-hdr/hdr-parser.ts` — RGBE CPU parser + SH extraction
@@ -166,19 +167,58 @@ export async function loadEnvironment(
     scene: SceneContext,
     url: string,
     options: {
-        brdfUrl: string; // Required: URL of pre-baked BRDF LUT PNG (RGBD-encoded)
+        brdfUrl?: string; // Optional override of the bundled pre-baked RGBD PNG
         groundTextureUrl?: string; // Optional: URL of ground texture
         skipSkybox?: boolean; // Default: false — skip skybox renderable
         skipGround?: boolean; // Default: false — skip ground plane
         skyboxUrl?: string; // Override skybox texture URL
         skyboxSize?: number; // Default: 1000 — skybox cube half-size
-    }
+    } = {}
 ): Promise<EnvironmentTextures>;
 ```
 
-The `.env` and DDS loaders both require an RGBD-encoded BRDF LUT PNG in `options.brdfUrl`.
-Use [Lite's hosted LUT](https://liteplayground.babylonjs.com/brdf-lut.png) or serve a local copy.
-`loadDdsEnvironment(scene, url, { brdfUrl })` takes the same LUT, separate from the DDS cubemap.
+### Shared BRDF default (`default-brdf.ts`, `env-helpers.ts`)
+
+`.env`, DDS, and procedural-sky environment loaders use the checked-in
+`packages/babylon-lite/assets/brdf-lut.png` when `brdfUrl` is omitted.
+`loadBrdfImage(undefined)` dynamically imports `default-brdf.ts` only when the default is
+requested. That module statically imports the PNG with Vite's `?inline` asset query, so
+the decoder and payload arrive in one lazy chunk without a second sequential request.
+`loadDefaultBrdfBlob(): Promise<Blob>` decodes the base64 payload locally into an
+`image/png` Blob.
+This emits self-contained bytes in the package, not a path applications must copy or
+a dependency on a remote CDN. The default is never passed to `fetch`, so a
+`connect-src 'self'` Content Security Policy cannot block it. The module-granular build
+keeps the default decoder and payload behind that one dynamic import; explicit-URL
+consumers do not load that module. The intentionally single-file browser build inlines
+it. No module-level GPU allocation is required.
+
+`loadBrdfImage(url?: string)` decodes the bundled Blob when `url` is `undefined`;
+otherwise it fetches the override. Both paths preserve raw RGBD channels with
+`premultiplyAlpha: "none"` and `colorSpaceConversion: "none"`. Explicit-URL failures,
+including an empty string, remain errors; they never fall back to the default.
+
+Each loader prepares its inputs independently and joins them just before GPU upload
+with `joinOwned(a, b, releaseA, releaseB)`. The `.env` branch fetches, parses, and
+decodes its faces with `decodeEnvFaces`, keeping only the bitmaps, size, mip count,
+and SH. The DDS branch fetches, parses, and computes SH. The LUT branch
+loads its bitmap. `joinOwned` rejects as soon as either branch fails, keeps the other
+branch's rejection observed, and closes bitmaps a successful branch produces after a
+failure. `decodeEnvFaces` rejects on the first failed face and closes every other face
+bitmap as it settles; device recovery uses the same helper. The DDS loader allocates its cube only
+after both inputs are ready, so a LUT failure leaves no partial GPU texture.
+
+Callers retain bitmap ownership and close it after upload. GPU texture acquisition,
+disposal, and device ownership are unchanged; there is no shared GPU cache.
+The `.env` loader captures the caller's `brdfUrl` (or `undefined`) through the existing
+optional recovery seam, so device recovery repeats the same default or override choice.
+DDS options, like `.env` options, may be omitted. Procedural sky still requires its
+atmospheric parameters but not a BRDF URL. HDR generation is unchanged.
+
+Regression coverage verifies byte-identical default PNG delivery, custom URLs,
+decode options and errors, fetch-free default decoding, delayed and failed LUT joins,
+omitted public options, recovery source capture, emitted
+package behavior, and exclusion of the payload from unrelated consumer bundles.
 
 ### `procedural-sky-environment.ts`
 
@@ -201,13 +241,19 @@ export interface ProceduralSkyEnvironment {
 }
 
 export function computeProceduralSkySunColor(options: ProceduralSkyEnvironmentOptions): [number, number, number];
+export function loadProceduralSkyEnvironment(
+    scene: SceneContext,
+    options: Omit<ProceduralSkyEnvironmentLoadOptions, "brdfUrl"> & { readonly brdfUrl?: string }
+): Promise<ProceduralSkyEnvironment>;
 export function loadProceduralSkyEnvironment(scene: SceneContext, options: ProceduralSkyEnvironmentLoadOptions): Promise<ProceduralSkyEnvironment>;
 export function updateProceduralSkyEnvironment(environment: ProceduralSkyEnvironment, options: ProceduralSkyEnvironmentOptions): Promise<boolean>;
 ```
 
 This opt-in loader creates the scene's initial environment before registration and loads only the
-RGBD BRDF LUT PNG supplied by the required `brdfUrl` (use the same hosted LUT or local copy as above);
-it rejects existing environments and registered scenes rather than
+bundled BRDF LUT for plain `ProceduralSkyEnvironmentOptions` (or the `brdfUrl` override in
+`ProceduralSkyEnvironmentLoadOptions`). A supplied `brdfUrl` must be a string, and the original
+override overload remains last to preserve `Parameters<typeof loadProceduralSkyEnvironment>` inference.
+The loader rejects existing environments and registered scenes rather than
 silently replacing bound cube views. It renders Babylon.js `SkyMaterial` atmospheric radiance into
 a 128×128 six-face `rgba16float` reflection-probe cube, generates ordinary face mipmaps, sets
 `lodGenerationScale = 0`, and computes the probe spherical polynomial with the same cubemap
@@ -639,7 +685,7 @@ uploadCubemapRGBD(device, images, width, mipCount)
   ↓
 GPUTexture (rgba16float cubemap)
   ↓
-fetch(options.brdfUrl) + decodeBrdfPng(device, png) → 256×256 rgba16float BRDF LUT (GPU compute)
+loadBrdfImage(options.brdfUrl) (bundled Blob or override fetch) + decodeBrdfPng(device, png) → 256×256 rgba16float BRDF LUT (GPU compute)
   ↓
 polynomialToPreScaledHarmonics(irradianceSH) → pre-scaled SH for shader
   ↓
@@ -694,7 +740,7 @@ Handles denormalized numbers, overflow (→ infinity), and NaN.
 
 ### BRDF LUT Generation
 
-> **Note on `.env` and DDS loaders**: Environment loaders no longer CPU-compute the BRDF LUT. They decode a pre-baked BRDF LUT from an RGBD-encoded PNG provided via `options.brdfUrl`, using GPU compute in `rgbd-decode.ts`. The CPU algorithm below applies to the **HDR loader** (`hdr-ibl-pipeline.ts`) only.
+> **Note on `.env` and DDS loaders**: Environment loaders decode a bundled pre-baked RGBD PNG (or an explicit `options.brdfUrl` override) using GPU compute in `rgbd-decode.ts`. The integration algorithm below describes the **HDR loader** (`hdr-ibl-pipeline.ts`), which generates its LUT using GPU compute, not the CPU.
 
 GPU compute split-sum integration (256×256, `rgba16float`, HDR path):
 
@@ -910,7 +956,8 @@ output_L1_-1 = raw_L1_-1 × B1m
 | `src/loader-gltf/gltf-feature-camera.ts` | ~110 lines | glTF `camera` node property — perspective/orthographic import, handedness + scale fixup |
 | `src/loader-env/load-env.ts`             | ~470 lines | .env parsing, RGBD decode, BRDF LUT upload, SH conversion                               |
 | `src/loader-env/load-dds-env.ts`         | ~286 lines | DDS cubemap loader, float16 SH extraction, BRDF PNG decode orchestration                |
-| `src/loader-env/env-helpers.ts`          | ~34 lines  | Shared sampler creation, EnvironmentTextures assembly                                   |
+| `src/loader-env/env-helpers.ts`          | —          | Shared BRDF selection, face decode cleanup, input joining, and EnvironmentTextures assembly |
+| `src/loader-env/default-brdf.ts`         | —          | Lazy base64 decode of the bundled BRDF PNG                                               |
 | `src/loader-env/rgbd-decode.ts`          | ~125 lines | Shared GPU compute RGBD PNG/cubemap → rgba16float decode                                |
 | `src/loader-hdr/load-hdr.ts`             | ~102 lines | HDR environment loader orchestrator, deferred background builder                        |
 | `src/loader-hdr/hdr-parser.ts`           | ~218 lines | RGBE CPU parser, RLE scanline decoder, equirect SH computation                          |
