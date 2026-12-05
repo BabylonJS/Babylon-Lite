@@ -119,7 +119,6 @@ const scene = createSceneContext(engine);
 addToScene(scene, createHemisphericLight([0, 1, 0], 1.0));
 addToScene(scene, await loadGltf(engine, "https://playground.babylonjs.com/scenes/BoomBox.glb"));
 await loadEnvironment(scene, "https://assets.babylonjs.com/core/environments/environmentSpecular.env", {
-    brdfUrl: "https://liteplayground.babylonjs.com/brdf-lut.png",
     groundTextureUrl: "https://assets.babylonjs.com/core/environments/backgroundGround.png",
     skyboxUrl: "https://assets.babylonjs.com/core/environments/backgroundSkybox.dds",
     skyboxSize: 1000,

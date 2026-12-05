@@ -200,7 +200,7 @@ function attachRecoveryCapture(engine: EngineContext): void {
             mesh._cpuGpuIndices = gpuIndices;
             mesh._cpuIndexFormat = indexFormat;
         },
-        e(scene: SceneContext, url: string, brdfUrl: string): void {
+        e(scene: SceneContext, url: string, brdfUrl: string | undefined): void {
             if (state._meshCaptureRefs) {
                 scene._envRecoverySource = { kind: "env", url, brdfUrl };
             }

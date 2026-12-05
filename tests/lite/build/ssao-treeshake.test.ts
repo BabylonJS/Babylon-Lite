@@ -4,6 +4,8 @@ import { resolve } from "node:path";
 import { build as buildVite } from "vite";
 import { wgslMinifyPlugin } from "../../../scripts/wgsl-minify-plugin";
 
+const assetLoaders = { ".wgsl": "text", ".wasm": "file", ".png": "dataurl" } as const;
+
 describe("SSAO root-entry opt-in", () => {
     it.each([false, true])("retains orthographic SSAO math only with the camera enabler (%s)", async (orthographic) => {
         const source = `import {createSsaoTask${orthographic ? ",enableOrthographicCamera" : ""}} from ${JSON.stringify(resolve("packages/babylon-lite/src/index.ts"))};
@@ -48,7 +50,7 @@ globalThis.usedExport=[createSsaoTask${orthographic ? ",enableOrthographicCamera
             platform: "browser",
             packages: "external",
             external: ["*?worker&inline"],
-            loader: { ".wgsl": "text", ".wasm": "file" },
+            loader: assetLoaders,
             outdir: ".ao-reference-cache/bundle-check",
             logLevel: "silent",
             minify: true,
@@ -74,7 +76,7 @@ globalThis.usedExport=[createSsaoTask${orthographic ? ",enableOrthographicCamera
                 platform: "browser",
                 packages: "external",
                 external: ["*?worker&inline"],
-                loader: { ".wgsl": "text", ".wasm": "file" },
+                loader: assetLoaders,
                 outdir: ".ao-reference-cache/bundle-check",
                 logLevel: "silent",
                 minify: true,
@@ -103,7 +105,7 @@ globalThis.usedExport=[createSsaoTask${orthographic ? ",enableOrthographicCamera
             platform: "browser",
             packages: "external",
             external: ["*?worker&inline"],
-            loader: { ".wgsl": "text", ".wasm": "file" },
+            loader: assetLoaders,
             outdir: ".ao-reference-cache/bundle-check",
             logLevel: "silent",
             minify: true,
@@ -129,7 +131,7 @@ globalThis.usedExport=[createSsaoTask${orthographic ? ",enableOrthographicCamera
             platform: "browser",
             packages: "external",
             external: ["*?worker&inline"],
-            loader: { ".wgsl": "text", ".wasm": "file" },
+            loader: assetLoaders,
             outdir: ".ao-reference-cache/bundle-check",
             logLevel: "silent",
             minify: true,
@@ -155,7 +157,7 @@ globalThis.usedExport=[createSsaoTask${orthographic ? ",enableOrthographicCamera
             platform: "browser",
             packages: "external",
             external: ["*?worker&inline"],
-            loader: { ".wgsl": "text", ".wasm": "file" },
+            loader: assetLoaders,
             outdir: ".ao-reference-cache/bundle-check",
             logLevel: "silent",
             minify: true,
@@ -179,7 +181,7 @@ globalThis.usedExport=[createSsaoTask${orthographic ? ",enableOrthographicCamera
             platform: "browser",
             packages: "external",
             external: ["*?worker&inline"],
-            loader: { ".wgsl": "text", ".wasm": "file" },
+            loader: assetLoaders,
             outdir: ".ao-reference-cache/bundle-check",
             logLevel: "silent",
             minify: true,
@@ -189,6 +191,7 @@ globalThis.usedExport=[createSsaoTask${orthographic ? ",enableOrthographicCamera
         const code = result.outputFiles[0]!.text;
         expect(code.includes("ssao-history-geometry-0")).toBe(enabled);
         expect(code.includes("Temporal SSAO velocity")).toBe(enabled);
+        expect(code).not.toContain("data:image/png;base64,");
     });
     it.each([false, true])("retains AO implementation only when imported (%s)", async (enabled) => {
         const result = await build({
@@ -204,7 +207,7 @@ globalThis.usedExport=${enabled ? "createSsaoTask" : "createEngine"};`,
             platform: "browser",
             packages: "external",
             external: ["*?worker&inline"],
-            loader: { ".wgsl": "text", ".wasm": "file" },
+            loader: assetLoaders,
             outdir: ".ao-reference-cache/bundle-check",
             logLevel: "silent",
             minify: true,
@@ -233,7 +236,7 @@ globalThis.usedExport=${enabled ? "createSsaoTask" : "createEngine"};`,
             platform: "browser",
             packages: "external",
             external: ["*?worker&inline"],
-            loader: { ".wgsl": "text", ".wasm": "file" },
+            loader: assetLoaders,
             outdir: ".ao-reference-cache/bundle-check",
             logLevel: "silent",
             minify: true,

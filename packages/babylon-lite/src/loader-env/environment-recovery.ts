@@ -3,11 +3,11 @@ import type { SceneContext } from "../scene/scene-core.js";
 import type { EnvironmentTextures } from "./load-env.js";
 import { acquireGPUTexture } from "../resource/gpu-texture-acquire.js";
 import { releaseGPUTexture } from "../resource/gpu-texture-release.js";
-import { assembleEnvironmentTextures, loadBrdfImage } from "./env-helpers.js";
+import { assembleEnvironmentTextures, decodeEnvFaces, loadBrdfImage } from "./env-helpers.js";
 import { parseEnvFile } from "./env-parse.js";
 
 /** @internal Loader metadata captured by `_dlr` only while Scene recovery capture is enabled. */
-export type EnvironmentRecoverySource = { kind: "env"; url: string; brdfUrl: string } | { kind: "hdr"; url: string; faceSize: number };
+export type EnvironmentRecoverySource = { kind: "env"; url: string; brdfUrl?: string } | { kind: "hdr"; url: string; faceSize: number };
 
 /** @internal Rebuild scene environment resources while preserving the EnvironmentTextures identity. */
 export async function rebuildSceneEnvironment(engine: EngineContext, scene: SceneContext): Promise<void> {
@@ -73,7 +73,7 @@ async function reloadEnvironmentTextures(
     brdfPromise.catch(() => {});
     const buffer = await fetchRecoverySource(source.url);
     const { faceBlobs, irradianceSH, width, mipCount } = parseEnvFile(buffer);
-    const faceImages = await Promise.all(faceBlobs.map((blob) => createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" })));
+    const faceImages = await decodeEnvFaces(faceBlobs);
     const rgbd = await import("./rgbd-decode.js");
     const specularCube = rgbd.uploadCubemapRGBD(engine, faceImages, width, mipCount);
     for (const image of faceImages) {

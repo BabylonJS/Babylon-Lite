@@ -197,7 +197,8 @@ and two-finger pinch zoom, and wheel input remains zoom.
 
 `loadEnvironment()` adds its environment data/renderables to the scene internally. `loadGltf()` returns an asset container; pass it to `addToScene()` so transform-node hierarchies, meshes, and animation groups are registered explicitly.
 
-If you use `/brdf-lut.png` as shown here, download [Lite's RGBD BRDF LUT](https://liteplayground.babylonjs.com/brdf-lut.png) and serve it at that path. You can also pass the hosted URL directly.
+The BRDF lookup PNG is bundled and loaded automatically. The `brdfUrl` values below
+demonstrate optional self-hosted overrides; omit them to use the bundled default.
 
 <!-- docs-check:skip Side-by-side alternatives, not one module. -->
 ```typescript
@@ -474,7 +475,7 @@ await loadEnvironment(scene, "environment.env", {
     skyboxUrl: "skybox.dds",
     skyboxSize: 1000,
     groundTextureUrl: "ground.png",
-    brdfUrl: "https://liteplayground.babylonjs.com/brdf-lut.png",
+    brdfUrl: "/brdf-lut.png",
 });
 
 const cam = createDefaultCamera(scene);

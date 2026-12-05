@@ -3,7 +3,9 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSyn
 import { createRequire } from "module";
 import { tmpdir } from "os";
 import { resolve } from "path";
+import { pathToFileURL } from "url";
 import { beforeAll, describe, expect, it } from "vitest";
+import { build as buildVite } from "vite";
 import { parseFeatureComparison } from "../../../scripts/gen-feature-comparison.js";
 import { checkLiteDocs } from "./lite-docs.js";
 
@@ -120,6 +122,125 @@ describe("keeps Lite documentation checks reliable", () => {
 });
 
 describe("build/index.d.ts", () => {
+    it("compiles the getting-started environment example and optional BRDF overrides", () => {
+        const guide = readFileSync(resolve(ROOT, "docs/lite/01-getting-started.md"), "utf8");
+        const section = guide.split("## 4. Loading a model and an environment")[1]!;
+        const snippet = section.match(/```typescript\n([\s\S]*?)```/)![1]!;
+        const probePath = resolve(BUILD_DIR, "environment-default.probe.ts");
+        try {
+            writeFileSync(
+                probePath,
+                snippet.replace('"@babylonjs/lite"', '"./index.js"') +
+                    `
+import { loadDdsEnvironment, loadProceduralSkyEnvironment } from "./index.js";
+await loadEnvironment(scene, "studio.env");
+await loadEnvironment(scene, "studio.env", { brdfUrl: "/custom.png" });
+await loadDdsEnvironment(scene, "studio.dds");
+await loadDdsEnvironment(scene, "studio.dds", { brdfUrl: "/custom.png" });
+const sky = { sunDirection: [0, 1, 0] as const, luminance: 1, turbidity: 10, rayleigh: 2, mieCoefficient: 0.005, mieDirectionalG: 0.8 };
+await loadProceduralSkyEnvironment(scene, sky);
+await loadProceduralSkyEnvironment(scene, { ...sky, brdfUrl: "/custom.png" });
+const invalidSky = { ...sky, brdfUrl: 123 };
+// @ts-expect-error A supplied BRDF URL must be a string, including on variables.
+await loadProceduralSkyEnvironment(scene, invalidSky);
+const readBrdfUrl = (options: Parameters<typeof loadProceduralSkyEnvironment>[1]): string => options.brdfUrl;
+readBrdfUrl({ ...sky, brdfUrl: "/custom.png" });
+// @ts-expect-error Atmospheric parameters are still required.
+await loadProceduralSkyEnvironment(scene, {});
+`
+            );
+            const result = spawnSync(
+                NODE,
+                [
+                    TSC_JS,
+                    "--ignoreConfig",
+                    "--noEmit",
+                    "--strict",
+                    "--target",
+                    "es2022",
+                    "--module",
+                    "esnext",
+                    "--moduleResolution",
+                    "bundler",
+                    "--lib",
+                    "es2022,dom,dom.iterable",
+                    "--types",
+                    "webxr",
+                    probePath,
+                ],
+                { cwd: PACKAGE_DIR, encoding: "utf-8" }
+            );
+            expect(result.status, `${result.stdout ?? ""}${result.stderr ?? ""}`).toBe(0);
+        } finally {
+            rmSync(probePath, { force: true });
+        }
+    });
+
+    it("ships the exact default LUT lazily through downstream Vite builds without retaining it in unrelated consumers", async () => {
+        const png = readFileSync(resolve(PACKAGE_DIR, "assets/brdf-lut.png")).toString("base64");
+        const dataUrl = `data:image/png;base64,${png}`;
+        expect(readFileSync(resolve(BUILD_DIR, "dist/index.js"), "utf8")).toContain(dataUrl);
+        const helperUrl = pathToFileURL(resolve(BUILD_DIR, "lib/loader-env/default-brdf.js")).href;
+        const resolved = spawnSync(
+            NODE,
+            [
+                "--input-type=module",
+                "-e",
+                `import { loadDefaultBrdfBlob } from ${JSON.stringify(helperUrl)}; const blob = await loadDefaultBrdfBlob(); process.stdout.write(blob.type + "," + Buffer.from(await blob.arrayBuffer()).toString("base64"));`,
+            ],
+            { encoding: "utf8" }
+        );
+        expect(resolved.status, resolved.stderr).toBe(0);
+        expect(resolved.stdout).toBe(`image/png,${png}`);
+
+        const probePath = resolve(BUILD_DIR, "brdf-bundle.probe.js");
+        try {
+            for (const usesEnvironment of [false, true]) {
+                writeFileSync(
+                    probePath,
+                    usesEnvironment
+                        ? 'export { loadEnvironment } from "@babylonjs/lite";'
+                        : 'import { createPbrMaterial } from "@babylonjs/lite"; console.log(createPbrMaterial());'
+                );
+                const result = await buildVite({
+                    configFile: false,
+                    root: BUILD_DIR,
+                    logLevel: "silent",
+                    build: {
+                        write: false,
+                        target: "esnext",
+                        minify: false,
+                        rollupOptions: { input: probePath, preserveEntrySignatures: "strict", output: { format: "es" } },
+                    },
+                });
+                if (Array.isArray(result) || !("output" in result)) {
+                    throw new Error("Expected one downstream Vite output");
+                }
+                const chunks = result.output.filter((item) => item.type === "chunk");
+                expect(chunks.some((chunk) => chunk.code.includes(dataUrl))).toBe(usesEnvironment);
+                for (const entry of chunks.filter((chunk) => chunk.isEntry)) {
+                    expect(entry.code).not.toContain(dataUrl);
+                }
+                if (usesEnvironment) {
+                    const payload = chunks.find((chunk) => chunk.code.includes(dataUrl))!;
+                    const eager = new Set<string>();
+                    const pending = chunks.filter((chunk) => chunk.isEntry).map((chunk) => chunk.fileName);
+                    for (let fileName = pending.pop(); fileName !== undefined; fileName = pending.pop()) {
+                        if (!eager.has(fileName)) {
+                            eager.add(fileName);
+                            pending.push(...(chunks.find((chunk) => chunk.fileName === fileName)?.imports ?? []));
+                        }
+                    }
+                    // The payload must sit in the first lazy chunk, loaded directly from eager code rather than behind a second dynamic edge.
+                    expect(chunks.some((chunk) => eager.has(chunk.fileName) && chunk.dynamicImports.includes(payload.fileName))).toBe(true);
+                    expect(payload.code).toContain("loadDefaultBrdfBlob");
+                }
+            }
+        } finally {
+            rmSync(probePath, { force: true });
+        }
+    });
+
     it("exposes reusable volumetric fog through the root without GPU handles or attached methods", () => {
         const probePath = resolve(BUILD_DIR, "volumetric-fog.probe.ts");
         try {

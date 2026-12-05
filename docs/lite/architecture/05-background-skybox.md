@@ -60,7 +60,6 @@ The texture URL is **not hardcoded in the engine**. Client code passes it via `l
 
 ```typescript
 await loadEnvironment(scene, envUrl, {
-    brdfUrl: "https://liteplayground.babylonjs.com/brdf-lut.png",
     groundTextureUrl: "https://assets.babylonjs.com/core/environments/backgroundGround.png",
 });
 ```
@@ -104,13 +103,13 @@ export async function loadEnvironment(
     scene: SceneContext,
     url: string,
     options: {
-        brdfUrl: string;
+        brdfUrl?: string; // Defaults to the bundled pre-baked PNG
         groundTextureUrl?: string;
         skipSkybox?: boolean;
         skipGround?: boolean;
         skyboxUrl?: string;
         skyboxSize?: number;
-    }
+    } = {}
 ): Promise<EnvironmentTextures>;
 ```
 
