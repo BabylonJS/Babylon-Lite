@@ -625,7 +625,7 @@ export class SSRRenderingPipeline {
             pendingTasks.push(geometry, depth);
             const environmentRevision = this._environmentRevision;
             const environmentTexture = this._environmentTexture;
-            const resolved = await this._resolveEnvironment(environmentTexture);
+            const resolved = await this._resolveEnvironment(environmentTexture, environmentRevision);
             ownedEnvironment = resolved.owned;
             if (this._disposed || environmentRevision !== this._environmentRevision) {
                 disposePending();
@@ -744,7 +744,7 @@ export class SSRRenderingPipeline {
         }
     }
 
-    private async _resolveEnvironment(texture: CompatEnvironmentTexture | null): Promise<ResolvedEnvironment> {
+    private async _resolveEnvironment(texture: CompatEnvironmentTexture | null, revision: number): Promise<ResolvedEnvironment> {
         if (!texture) {
             return { environment: null, owned: null };
         }
@@ -755,6 +755,9 @@ export class SSRRenderingPipeline {
                 do {
                     configRevision = this._scene._getEnvironmentConfigRevision();
                     await this._scene._loadPendingEnvironment();
+                    if (this._disposed || revision !== this._environmentRevision) {
+                        return { environment: null, owned: null };
+                    }
                 } while (
                     this._scene.environmentTexture === texture &&
                     !this._scene._hasLoadedEnvironment(texture) &&
@@ -777,7 +780,7 @@ export class SSRRenderingPipeline {
     }
 
     private async _replaceEnvironment(texture: CompatEnvironmentTexture | null, revision: number): Promise<void> {
-        const resolved = await this._resolveEnvironment(texture);
+        const resolved = await this._resolveEnvironment(texture, revision);
         if (this._disposed || revision !== this._environmentRevision || !this._reflections) {
             if (resolved.owned) {
                 disposePrefilteredCubeTexture(resolved.owned);

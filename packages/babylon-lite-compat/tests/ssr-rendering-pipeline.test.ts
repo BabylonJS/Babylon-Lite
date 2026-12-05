@@ -767,6 +767,52 @@ describe("SSRRenderingPipeline", () => {
         expect(pipeline.isReady()).toBe(true);
     });
 
+    it("does not retry a superseded scene environment load after the SSR request is canceled", async () => {
+        const { scene, startup } = fakeScene();
+        const environment = new CubeTexture("environment.env");
+        let release!: () => void;
+        lite.loadEnvironment.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    release = () => resolve({});
+                })
+        );
+        Object.assign(scene, {
+            _envTexture: null,
+            _environmentLoaded: false,
+            _loadedEnvironmentTexture: null,
+            _loadedEnvironmentResources: undefined,
+            _environmentLoadTexture: null,
+            _environmentLoadPromise: null,
+            _environmentLoadRevision: 0,
+            _environmentConfigRevision: 0,
+            _environmentLoadConfigRevision: -1,
+            _loadedEnvironmentConfigRevision: -1,
+            _brdfTexture: null,
+            _brdfTextureSource: null,
+            _defaultEnvOptions: null,
+        });
+        delete (scene as unknown as { environmentTexture?: unknown }).environmentTexture;
+        delete (scene as unknown as { _hasLoadedEnvironment?: unknown })._hasLoadedEnvironment;
+        delete (scene as unknown as { _getEnvironmentConfigRevision?: unknown })._getEnvironmentConfigRevision;
+        delete (scene as unknown as { _loadPendingEnvironment?: unknown })._loadPendingEnvironment;
+        scene._lite._frameGraph = { _tasks: [] } as never;
+        Object.setPrototypeOf(scene, Scene.prototype);
+        scene.environmentTexture = environment;
+        const pipeline = new SSRRenderingPipeline("ssr", scene);
+        pipeline.environmentTexture = environment;
+        const initializing = startup[0]!();
+        await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+
+        scene.environmentBRDFTexture = { name: "updated-brdf.png" } as never;
+        pipeline.dispose();
+        release();
+        await initializing;
+
+        expect(lite.loadEnvironment).toHaveBeenCalledTimes(1);
+        expect(pipeline.isReady()).toBe(false);
+    });
+
     it("updates and releases pipeline-owned fallback environments by revision", async () => {
         const { scene, startup } = fakeScene(true);
         const pipeline = new SSRRenderingPipeline("ssr", scene);
