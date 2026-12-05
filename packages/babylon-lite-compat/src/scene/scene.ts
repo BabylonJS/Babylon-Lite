@@ -39,6 +39,7 @@ import {
     getMeshSkeleton,
     getParticleSystems,
     getMaterialFamily,
+    whenSceneBuildsComplete,
 } from "babylon-lite";
 import type {
     SceneContext,
@@ -263,9 +264,23 @@ export class Scene extends AbstractScene {
     private readonly _pendingAdds: Array<() => void> = [];
     private _started = false;
     private _envTexture: CubeTexture | HDRCubeTexture | null = null;
+    private _environmentLoaded = false;
+    private _loadedEnvironmentTexture: CubeTexture | HDRCubeTexture | null = null;
+    private _loadedEnvironmentResources: SceneContext["_envTextures"] = undefined;
+    private _environmentLoadTexture: CubeTexture | HDRCubeTexture | null = null;
+    private _environmentLoadPromise: Promise<void> | null = null;
+    private _environmentLoadRevision = 0;
+    private _environmentConfigRevision = 0;
+    private _environmentLoadConfigRevision = -1;
+    private _loadedEnvironmentConfigRevision = -1;
+    /** @internal Active compat SSR owner of the scene output. */
+    public _ssrOutputOwner: object | null = null;
+    /** @internal Glow layers pending or using the default scene output. */
+    public readonly _glowOutputOwners = new Set<object>();
     /** Environment lighting rotation last forwarded to Lite. */
     private _envRotation = 0;
     private _brdfTexture: BaseTexture | null = null;
+    private _brdfTextureSource: string | null = null;
     private _defaultEnvOptions: DefaultEnvironmentOptions | null = null;
     private readonly _shadowGenerators: CompatShadowGenerator[] = [];
     private readonly _pendingTextures: Array<Promise<void>> = [];
@@ -1010,7 +1025,12 @@ export class Scene extends AbstractScene {
         return this._envTexture;
     }
     public set environmentTexture(value: CubeTexture | HDRCubeTexture | null) {
+        if (this._envTexture === value) {
+            this._syncEnvironmentRotation();
+            return;
+        }
         this._envTexture = value;
+        this._invalidateEnvironmentLoad();
         this._syncEnvironmentRotation();
     }
 
@@ -1043,22 +1063,31 @@ export class Scene extends AbstractScene {
         return this._brdfTexture;
     }
     public set environmentBRDFTexture(value: BaseTexture | null) {
+        const source = this._getBrdfTextureSource(value);
+        if (this._brdfTexture === value && this._brdfTextureSource === source) {
+            return;
+        }
         this._brdfTexture = value;
+        this._brdfTextureSource = source;
+        this._invalidateEnvironmentLoad();
+    }
+
+    private _getBrdfTextureSource(texture: BaseTexture | null): string | null {
+        return texture ? ((texture as unknown as { url?: string }).url ?? texture.name).trim() : null;
     }
 
     /**
      * Resolve the BRDF LUT URL for the environment loaders: an app-supplied
      * `environmentBRDFTexture`, else the embedded Babylon.js-style default.
      */
-    private async _resolveBrdfUrl(): Promise<string> {
-        const override = this._brdfTexture;
+    private async _resolveBrdfUrl(override = this._brdfTexture): Promise<string> {
         if (!override) {
             return await getBrdfLutUrl();
         }
         // Compat `Texture` records its source URL as `name`; `CubeTexture`-likes expose `url`.
         // Procedural textures (`RawTexture`, `DynamicTexture`) have no source at all and leave
         // `name` empty, which would otherwise resolve to a fetch of the page itself.
-        const url = ((override as unknown as { url?: string }).url ?? override.name).trim();
+        const url = this._getBrdfTextureSource(override)!;
         if (!url) {
             Logger.Warn(
                 `scene.environmentBRDFTexture: the assigned ${override.getClassName()} has no source URL, so the built-in LUT is used instead. ` +
@@ -1094,6 +1123,7 @@ export class Scene extends AbstractScene {
             // Babylon.js EnvironmentHelper sets up image processing by default.
             applyImageProcessing: options.setupImageProcessing !== false,
         };
+        this._invalidateEnvironmentLoad();
         return { dispose(): void {} };
     }
 
@@ -1120,6 +1150,7 @@ export class Scene extends AbstractScene {
             skyboxFromEnv: true,
             ...(scale !== undefined ? { skyboxSize: scale } : {}),
         };
+        this._invalidateEnvironmentLoad();
         return { dispose(): void {} };
     }
 
@@ -1129,14 +1160,60 @@ export class Scene extends AbstractScene {
      * exist when the scene builds.
      */
     public async _loadPendingEnvironment(): Promise<void> {
+        const texture = this._envTexture;
+        const configRevision = this._environmentConfigRevision;
+        if (
+            this._environmentLoaded &&
+            this._loadedEnvironmentTexture === texture &&
+            this._loadedEnvironmentConfigRevision === configRevision &&
+            this._loadedEnvironmentResources !== undefined &&
+            this._loadedEnvironmentResources === this._lite._envTextures
+        ) {
+            return;
+        }
         // Babylon.js `createDefaultEnvironment` lights the scene from a built-in
         // environment even when no `environmentTexture` is assigned; fall back to
         // the default specular env so IBL-only scenes are lit correctly.
-        const envUrl = this._envTexture?.url ?? (this._defaultEnvOptions ? DEFAULT_ENV_URL : undefined);
+        const envUrl = texture?.url ?? (this._defaultEnvOptions ? DEFAULT_ENV_URL : undefined);
         if (!envUrl) {
             return;
         }
-        const opts = this._defaultEnvOptions;
+        if (this._environmentLoadPromise && this._environmentLoadTexture === texture && this._environmentLoadConfigRevision === configRevision) {
+            return this._environmentLoadPromise;
+        }
+        const previousLoad = this._environmentLoadPromise;
+        const options = this._defaultEnvOptions ? { ...this._defaultEnvOptions } : null;
+        const load = this._loadEnvironmentRequest(texture, envUrl, previousLoad, options, this._brdfTexture, configRevision);
+        const loadRevision = ++this._environmentLoadRevision;
+        this._environmentLoadTexture = texture;
+        this._environmentLoadConfigRevision = configRevision;
+        this._environmentLoadPromise = load;
+        try {
+            await load;
+        } finally {
+            if (this._environmentLoadRevision === loadRevision) {
+                this._environmentLoadPromise = null;
+                this._environmentLoadTexture = null;
+                this._environmentLoadConfigRevision = -1;
+            }
+        }
+    }
+
+    private async _loadEnvironmentRequest(
+        texture: CubeTexture | HDRCubeTexture | null,
+        envUrl: string,
+        previousLoad: Promise<void> | null,
+        opts: DefaultEnvironmentOptions | null,
+        brdfTexture: BaseTexture | null,
+        configRevision: number
+    ): Promise<void> {
+        if (previousLoad) {
+            try {
+                await previousLoad;
+            } catch {
+                // A newer assignment must still get a chance to load after an older request fails.
+            }
+        }
         const skyboxUrl = opts?.skyboxFromEnv ? envUrl : opts?.createSkybox ? DEFAULT_SKYBOX_URL : undefined;
         // Babylon.js `scene.environmentTexture = …` / `CubeTexture.CreateFromPrefilteredData`
         // does NOT change image processing — tone mapping stays at the scene's current
@@ -1152,25 +1229,26 @@ export class Scene extends AbstractScene {
         // Babylon.js `CubeTexture.CreateFromPrefilteredData` accepts both `.env`
         // and `.dds` prefiltered environments. Babylon Lite splits these into two
         // loaders: `loadEnvironment` (`.env`) and `loadDdsEnvironment` (`.dds`).
-        if (this._envTexture?._envLoaderKind === "hdr") {
-            await loadHdrEnvironment(this._lite, envUrl, {
+        let loadedResources: NonNullable<SceneContext["_envTextures"]>;
+        if (texture?._envLoaderKind === "hdr") {
+            loadedResources = await loadHdrEnvironment(this._lite, envUrl, {
                 // Forward the BJS `HDRCubeTexture` `size` as Lite's cubemap `faceSize`
                 // so callers that request e.g. 512 are honoured (Lite otherwise defaults
                 // to 256). Only `HDRCubeTexture` carries `_envLoaderKind === "hdr"`.
-                faceSize: (this._envTexture as HDRCubeTexture).size,
+                faceSize: (texture as HDRCubeTexture).size,
                 skyboxSize: opts?.skyboxSize ?? 1000,
                 useCubemapSkybox: !!skyboxUrl,
                 skipGround: !opts?.createGround,
             });
-        } else if (envUrl.toLowerCase().endsWith(".dds")) {
-            await loadDdsEnvironment(this._lite, envUrl, {
-                brdfUrl: await this._resolveBrdfUrl(),
+        } else if (new URL(envUrl, "https://lite.invalid/").pathname.toLowerCase().endsWith(".dds")) {
+            loadedResources = await loadDdsEnvironment(this._lite, envUrl, {
+                brdfUrl: await this._resolveBrdfUrl(brdfTexture),
                 skipSkybox: !opts?.createSkybox,
                 skipGround: !opts?.createGround,
             });
         } else {
-            await loadEnvironment(this._lite, envUrl, {
-                brdfUrl: await this._resolveBrdfUrl(),
+            loadedResources = await loadEnvironment(this._lite, envUrl, {
+                brdfUrl: await this._resolveBrdfUrl(brdfTexture),
                 skyboxUrl,
                 skipSkybox: !opts?.createSkybox,
                 groundTextureUrl: opts?.createGround ? DEFAULT_GROUND_URL : undefined,
@@ -1190,6 +1268,33 @@ export class Scene extends AbstractScene {
             ip.exposure = opts.cameraExposure ?? 0.8;
             ip.contrast = opts.cameraContrast ?? 1.2;
         }
+        if (this._envTexture === texture && this._environmentConfigRevision === configRevision) {
+            this._loadedEnvironmentTexture = texture;
+            this._loadedEnvironmentResources = loadedResources;
+            this._loadedEnvironmentConfigRevision = configRevision;
+            this._environmentLoaded = true;
+        }
+    }
+
+    private _invalidateEnvironmentLoad(): void {
+        this._environmentLoaded = false;
+        this._environmentConfigRevision++;
+    }
+
+    /** @internal Whether the native scene environment belongs to this exact compat texture. */
+    public _hasLoadedEnvironment(texture: CubeTexture | HDRCubeTexture): boolean {
+        return (
+            this._environmentLoaded &&
+            this._loadedEnvironmentTexture === texture &&
+            this._loadedEnvironmentConfigRevision === this._environmentConfigRevision &&
+            this._loadedEnvironmentResources !== undefined &&
+            this._loadedEnvironmentResources === this._lite._envTextures
+        );
+    }
+
+    /** @internal Revision of the inputs that determine the native environment resources. */
+    public _getEnvironmentConfigRevision(): number {
+        return this._environmentConfigRevision;
     }
 
     /** Create and activate a default arc-rotate camera framing the scene. */
@@ -1212,12 +1317,11 @@ export class Scene extends AbstractScene {
     }
 
     /**
-     * Babylon.js readiness gate. Babylon Lite builds its scene synchronously and
-     * defers GPU work into `registerScene`/`startEngine` (driven by the engine's
-     * render loop), so there is nothing to await here — resolve immediately.
+     * Babylon.js readiness gate over Lite's runtime mesh/material build queue.
+     * Render-target readiness and initial scene registration are not represented by Lite's queue.
      */
-    public whenReadyAsync(): Promise<void> {
-        return Promise.resolve();
+    public whenReadyAsync(_checkRenderTargets = false): Promise<void> {
+        return whenSceneBuildsComplete(this._lite);
     }
 
     /** Babylon.js synchronous readiness check — always ready in the compat layer. */

@@ -42,12 +42,24 @@ export class PostProcessRenderPipelineManager {
     public addPipeline(renderPipeline: PostProcessRenderPipeline): void {
         this.removePipeline(renderPipeline._name);
         this._renderPipelines.set(renderPipeline._name, renderPipeline);
-        this._onNewPipelineAddedObservable.notifyObservers(renderPipeline);
+        try {
+            this._onNewPipelineAddedObservable.notifyObservers(renderPipeline);
+        } catch (error) {
+            if (this._renderPipelines.get(renderPipeline._name) === renderPipeline) {
+                this._renderPipelines.delete(renderPipeline._name);
+            }
+            throw error;
+        }
     }
 
-    public removePipeline(renderPipelineName: string): void {
+    /** @internal Return the registered pipeline without changing registry ownership. */
+    public _getPipeline(renderPipelineName: string): PostProcessRenderPipeline | undefined {
+        return this._renderPipelines.get(renderPipelineName);
+    }
+
+    public removePipeline(renderPipelineName: string, expectedPipeline?: PostProcessRenderPipeline): void {
         const pipeline = this._renderPipelines.get(renderPipelineName);
-        if (!pipeline) {
+        if (!pipeline || (expectedPipeline && pipeline !== expectedPipeline)) {
             return;
         }
         this._onPipelineRemovedObservable.notifyObservers(pipeline);

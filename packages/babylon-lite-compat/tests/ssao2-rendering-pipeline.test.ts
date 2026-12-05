@@ -154,6 +154,21 @@ describe("SSAO2RenderingPipeline", () => {
         expect(scene.postProcessRenderPipelineManager.supportedPipelines).toEqual([]);
     });
 
+    it("releases an attached native pipeline when publication throws", () => {
+        const scene = makeScene();
+        const camera = { _lite: {} } as Camera;
+        scene.postProcessRenderPipelineManager.onNewPipelineAddedObservable.add(() => {
+            throw new Error("observer failed");
+        });
+
+        expect(() => new SSAO2RenderingPipeline("ssao", scene, 1, [camera])).toThrow("observer failed");
+        expect(dispose).toHaveBeenCalledWith(createSceneSsaoPipeline.mock.results[0]!.value);
+        expect(scene.postProcessRenderPipelineManager.supportedPipelines).toEqual([]);
+
+        scene.postProcessRenderPipelineManager.onNewPipelineAddedObservable.clear();
+        expect(() => new SSAO2RenderingPipeline("ssao", scene, 1, [camera])).not.toThrow();
+    });
+
     it("keeps an existing same-name pipeline registered when replacement attachment fails", () => {
         const scene = makeScene();
         const camera = { _lite: {} } as Camera;

@@ -27,6 +27,7 @@ import { Scene } from "../src/scene/scene";
 import { BaseTexture } from "../src/textures/textures";
 import type { AbstractEngine } from "../src/engine/engine";
 import type { Camera } from "../src/cameras/cameras";
+import { SSRRenderingPipeline } from "../src/post-processes/ssr-rendering-pipeline";
 
 function fixture(headless = false) {
     const late: (() => Promise<void>)[] = [];
@@ -34,6 +35,7 @@ function fixture(headless = false) {
         _headless: headless,
         _lite: {},
         _registerLateWork: (work: () => Promise<void>) => late.push(work),
+        _registerPostRegistrationWork: (work: () => Promise<void>) => late.push(work),
     });
     const graph = createFrameGraph(engine._lite);
     const target = {} as RenderTarget;
@@ -50,6 +52,8 @@ function fixture(headless = false) {
         _materials: [],
         _loadedMaterialCache: new Map(),
         _beforeRenderFlushCallbacks: flushes,
+        _ssrOutputOwner: null,
+        _glowOutputOwners: new Set(),
         onDisposeObservable: new Observable<Scene>(),
     });
     const mesh = (material: StandardMaterial | PBRMaterial | NodeMaterial = new StandardMaterial("surface", scene), isLed = false): Mesh => {
@@ -262,6 +266,20 @@ describe("GlowLayer adapter", () => {
         expect(hooks.build).not.toHaveBeenCalled();
     });
 
+    it("releases scene output ownership when native task creation fails", async () => {
+        const f = fixture();
+        hooks.create.mockImplementationOnce(() => {
+            throw new Error("unsupported destination");
+        });
+        const glow = new GlowLayer("glow", f.scene, { mainTextureType: 1 });
+
+        await expect(f.late[0]!()).rejects.toThrow("unsupported destination");
+
+        expect(f.scene._glowOutputOwners.size).toBe(0);
+        expect(() => new SSRRenderingPipeline("ssr", f.scene)).not.toThrow();
+        expect(glow.isReady()).toBe(false);
+    });
+
     it("applies property and membership changes made while preparation is pending", async () => {
         const f = fixture();
         const mesh = f.mesh();
@@ -409,12 +427,26 @@ describe("GlowLayer adapter", () => {
     it("reports an inert facade for a headless engine", () => {
         const error = vi.spyOn(Logger, "Error").mockImplementation(() => undefined);
         const f = fixture(true);
+        const ssr = new SSRRenderingPipeline("ssr", f.scene);
+        const registeredWork = f.late.length;
         const glow = new GlowLayer("glow", f.scene);
         expect(glow.isSupported).toBe(false);
         expect(glow.isReady()).toBe(false);
-        expect(f.late).toHaveLength(0);
+        expect(f.late).toHaveLength(registeredWork);
         expect(error).toHaveBeenCalledOnce();
         glow.dispose();
+        ssr.dispose();
         error.mockRestore();
+    });
+
+    it("rejects an SSR output conflict before registering a disposal observer", () => {
+        const f = fixture();
+        const ssr = new SSRRenderingPipeline("ssr", f.scene);
+        const observers = (f.scene.onDisposeObservable as unknown as { _observers: unknown[] })._observers.length;
+
+        expect(() => new GlowLayer("glow", f.scene)).toThrow(/cannot share the scene output/);
+        expect((f.scene.onDisposeObservable as unknown as { _observers: unknown[] })._observers).toHaveLength(observers);
+
+        ssr.dispose();
     });
 });
