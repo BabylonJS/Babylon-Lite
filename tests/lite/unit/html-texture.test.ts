@@ -295,7 +295,7 @@ describe("createHtmlTexture (native path)", () => {
             settled = true;
         });
 
-        expect(() => host.dispatchPaint()).toThrow(failure);
+        host.dispatchPaint();
         await Promise.resolve();
         expect(settled).toBe(false);
 
@@ -306,6 +306,79 @@ describe("createHtmlTexture (native path)", () => {
         await ready;
         expect(settled).toBe(true);
         expect(cap.copyExternalCalls).toBe(1);
+    });
+
+    function missingPaintRecord(): Error {
+        const error = new Error("No cached paint record for element.");
+        error.name = "InvalidStateError";
+        return error;
+    }
+
+    it("retries a missing paint record on later paints even when autoUpdate is false", async () => {
+        const host = makeHost({ withRequestPaint: false });
+        host.requestPaint = (): void => {
+            host.paintRequests++;
+        };
+        const cap = newCap();
+        const engine = makeEngine(host, cap);
+        const queue = engine._device.queue as unknown as { drawElementImageToTexture: () => void };
+        let records = false;
+        queue.drawElementImageToTexture = (): void => {
+            if (!records) {
+                throw missingPaintRecord();
+            }
+            cap.copyExternalCalls++;
+        };
+        const tex = createHtmlTexture(engine, makeElement(), { invertY: false, autoUpdate: false });
+        const ready = whenHtmlTextureReady(tex);
+
+        host.dispatchPaint([]);
+        host.dispatchPaint([]);
+        expect(host.paintRequests).toBe(3);
+        records = true;
+        host.dispatchPaint([]);
+        await ready;
+        expect(cap.copyExternalCalls).toBe(1);
+    });
+
+    it("rejects readiness once missing paint records exhaust the retry bound", async () => {
+        const host = makeHost({ withRequestPaint: false });
+        host.requestPaint = (): void => {
+            host.paintRequests++;
+        };
+        const engine = makeEngine(host, newCap());
+        const queue = engine._device.queue as unknown as { drawElementImageToTexture: () => void };
+        queue.drawElementImageToTexture = (): void => {
+            throw missingPaintRecord();
+        };
+        const tex = createHtmlTexture(engine, makeElement(), { invertY: false, autoUpdate: false });
+        const ready = whenHtmlTextureReady(tex);
+        for (let i = 0; i < 8; i++) {
+            host.dispatchPaint([]);
+        }
+        await expect(ready).rejects.toMatchObject({ name: "InvalidStateError" });
+        expect(host.paintRequests).toBe(8);
+    });
+
+    it("rejects readiness after repeated first-upload failures and reports the error once", async () => {
+        const host = makeHost({ withRequestPaint: false });
+        host.requestPaint = (): void => {
+            host.paintRequests++;
+        };
+        const engine = makeEngine(host, newCap());
+        const queue = engine._device.queue as unknown as { drawElementImageToTexture: () => void };
+        const failure = new Error("native upload failed");
+        queue.drawElementImageToTexture = (): void => {
+            throw failure;
+        };
+        const tex = createHtmlTexture(engine, makeElement(), { invertY: false, autoUpdate: false });
+        const ready = whenHtmlTextureReady(tex);
+        for (let i = 0; i < 7; i++) {
+            host.dispatchPaint([]);
+        }
+        expect(() => host.dispatchPaint([])).toThrow(failure);
+        await expect(ready).rejects.toBe(failure);
+        expect(host.paintRequests).toBe(8);
     });
 
     it("uses the legacy copyElementImageToTexture and layoutSubtree on Chrome 150–154", () => {

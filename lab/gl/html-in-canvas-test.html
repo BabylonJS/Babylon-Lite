@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>LiteGL HTML-in-Canvas texture test</title>
+        <style>
+            body {
+                background: #151a23;
+                color: white;
+                font:
+                    16px system-ui,
+                    sans-serif;
+            }
+            canvas {
+                display: block;
+                width: 128px;
+                height: 64px;
+            }
+            .quad {
+                display: grid;
+                grid-template: 8px 8px / 16px 16px;
+                width: 32px;
+                height: 16px;
+            }
+            .solid {
+                width: 16px;
+                height: 16px;
+            }
+        </style>
+    </head>
+    <body>
+        <h1>HTML-in-Canvas texture test</h1>
+        <canvas id="renderCanvas" width="128" height="64" aria-label="HTML-in-Canvas texture uploads"></canvas>
+        <p id="result" role="status">Loading…</p>
+        <script type="module" src="/gl/src/html-in-canvas-test.ts"></script>
+    </body>
+</html>
