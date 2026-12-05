@@ -2542,7 +2542,7 @@
         "slug": "scene276-npe-animations",
         "name": "Scene 276 — NPE Particles: Animations 2 (sprite sheet)",
         "maxMad": 0.01,
-        "maxRawKB": 45,
+        "maxRawKB": 45.5,
         "description": "Node Particle Editor graph (a classic sprite-sheet ParticleSystem — isAnimationSheetEnabled with spriteCellChangeSpeed 30 over cells 0..9 of a 64×64 grid, looped — converted to NPE via ConvertToNodeParticleSystemSetAsync, mirroring Babylon.js visual test 'Particles - Animations 2', playground #CBXIIX#0) rendered as camera-facing additive billboards through the pay-for-use particle runtime, with a deterministic seeded RNG and a frozen frame.",
         "tags": ["npe", "particles", "billboards", "sprite-sheet"],
         "skipPerf": true,
@@ -3418,6 +3418,16 @@
         "tags": ["pbr", "fog", "shadows"],
         "skipParity": true,
         "skipParityReason": "Lite-native Wronski-style volume fog has no equivalent Babylon.js pixel oracle; dedicated WebGPU plumbing tests cover shader math and the visible result.",
+        "skipPerf": true
+    },
+    {
+        "id": 372,
+        "slug": "scene372-npe-lifecycle",
+        "name": "Scene 372 — NPE Lifecycle & Core Updates",
+        "maxMad": 0.02,
+        "maxRawKB": 41.2,
+        "description": "Deterministic four-system NPE set exercising the SystemBlock lifecycle settings and the core update blocks: a pre-warmed fountain driven by BasicPositionUpdate, BasicColorUpdate, UpdateAge, and UpdateScale; a manualEmitCount burst with disposeOnStop; a doNoStart system; and a startDelay system that never starts within the test. Lite must preserve Babylon.js pixels.",
+        "tags": ["npe", "particles", "billboards", "lifecycle"],
         "skipPerf": true
     }
 ]

@@ -27,8 +27,6 @@ import {
     resizeEngine,
     setEngineSize,
     disposeEngine,
-    registerScene,
-    registerSceneWithShadowSupport,
     enableMirroredMeshes,
     enableRectAreaLights,
     onBeforeRender,
@@ -701,11 +699,7 @@ export abstract class AbstractEngine {
             // to match that behaviour for Standard/procedural meshes; non-mirrored meshes are
             // unaffected, and the glTF loader's own load-time winding handling is not double-flipped.
             await enableMirroredMeshes(scene._lite);
-            if (scene._hasShadows()) {
-                await registerSceneWithShadowSupport(scene._lite);
-            } else {
-                await registerScene(scene._lite);
-            }
+            await scene._registerLite();
         }
         // Start the main render loop before utility-layer registration. Utility
         // layers are overlays and can join on a subsequent frame; awaiting them

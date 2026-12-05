@@ -39,6 +39,8 @@ import {
     getMeshSkeleton,
     getParticleSystems,
     getMaterialFamily,
+    registerScene,
+    registerSceneWithShadowSupport,
 } from "babylon-lite";
 import type {
     SceneContext,
@@ -228,13 +230,22 @@ export class Scene extends AbstractScene {
         return this._skeletons;
     }
 
-    /** Babylon.js `scene.particleSystems` — registered Lite node-particle systems in scene order. */
+    /**
+     * Babylon.js `scene.particleSystems` — registered Lite node-particle systems in scene order. Like Babylon.js, a
+     * disposed system leaves the collection, including a `disposeOnStop` system that ended on its own.
+     */
     public get particleSystems(): ParticleSystem[] {
         if (this._disposed) {
             return this._particleSystems;
         }
+        for (let i = this._particleSystems.length - 1; i >= 0; i--) {
+            const lite = this._particleSystems[i]!._lite;
+            if (lite?._disposed) {
+                this._unregisterParticleSystem(lite);
+            }
+        }
         for (const system of getParticleSystems(this._lite)) {
-            if (!this._retiredParticleSystems.has(system)) {
+            if (!system._disposed) {
                 this._wrapParticleSystem(system);
             }
         }
@@ -262,6 +273,8 @@ export class Scene extends AbstractScene {
      */
     private readonly _pendingAdds: Array<() => void> = [];
     private _started = false;
+    /** Hooks queued for the Lite registration; `null` once they have run. */
+    private _liteRegistrationHooks: Array<() => void> | null = [];
     private _envTexture: CubeTexture | HDRCubeTexture | null = null;
     /** Environment lighting rotation last forwarded to Lite. */
     private _envRotation = 0;
@@ -286,8 +299,8 @@ export class Scene extends AbstractScene {
     private readonly _particleSystemCache = new Map<LiteParticleSystem, ParticleSystem>();
     private readonly _loadedMaterialCache = new WeakMap<LiteMaterial, Material>();
     private readonly _particleSystems: ParticleSystem[] = [];
-    private readonly _retiredParticleSystems = new Set<LiteParticleSystem>();
-    private _disposed = false;
+    /** @internal Set as `dispose()` begins, before its observers run. */
+    public _disposed = false;
     /** @internal Structural `AnimationGroup`s stepped + weight-blended each frame. */
     private readonly _structuralGroups: AnimationGroup[] = [];
     /** @internal Lite manager that weight/additive-blends loaded glTF groups (lazily created). */
@@ -508,13 +521,44 @@ export class Scene extends AbstractScene {
         }
     }
 
-    /** @internal Flush deferred mesh adds. Called by the engine just before `registerScene`. */
+    /** @internal Flush deferred mesh adds. Called by the engine during startup, several awaits before {@link _registerLite}. */
     public _flushPendingAdds(): void {
         this._started = true;
         for (const add of this._pendingAdds) {
             add();
         }
         this._pendingAdds.length = 0;
+    }
+
+    /**
+     * @internal Queue `hook` to run once when engine startup registers the Lite scene, just before registration, so it
+     * sees the scene's final startup state (deferred adds flush several startup awaits earlier). Hooks run in queue
+     * order, including hooks queued while they run, and none runs once the scene is disposed. Lite attaches a renderable
+     * added to the scene only while the scene registers, so once the hooks have run, `hook` is not queued and this
+     * returns `false`.
+     */
+    public _beforeLiteRegistration(hook: () => void): boolean {
+        return !!this._liteRegistrationHooks?.push(hook);
+    }
+
+    /** @internal Register the Lite scene, with shadow support when a shadow generator is present. Called by the engine as the last per-scene startup step. */
+    public async _registerLite(): Promise<void> {
+        this._runLiteRegistrationHooks();
+        await (this._hasShadows() ? registerSceneWithShadowSupport(this._lite) : registerScene(this._lite));
+    }
+
+    /** @internal Run the hooks queued by {@link _beforeLiteRegistration}, then stop queueing. The first step of {@link _registerLite}. */
+    public _runLiteRegistrationHooks(): void {
+        const hooks = this._liteRegistrationHooks;
+        try {
+            // Indexed, so a hook queued by a running hook (a billboard listener starting another system) still runs:
+            // nothing is built until the scene registers. A disposed scene, including one a hook disposes, runs no more.
+            for (let index = 0; hooks && index < hooks.length && !this._disposed; index++) {
+                hooks[index]!();
+            }
+        } finally {
+            this._liteRegistrationHooks = null;
+        }
     }
 
     /** @internal Register a compat `ShadowGenerator` to be built at engine start. */
@@ -632,6 +676,11 @@ export class Scene extends AbstractScene {
         return wrapper;
     }
 
+    /** @internal The canonical compat wrapper for a Lite particle system, if one was built and has not been disposed. */
+    public _particleSystemWrapper(lite: LiteParticleSystem): ParticleSystem | undefined {
+        return this._particleSystemCache.get(lite);
+    }
+
     /** @internal Return the canonical compat wrapper for a loader-produced material when its family is adaptable. */
     public _wrapLoadedMaterial(lite: LiteMaterial): Material | null {
         let wrapper = this._loadedMaterialCache.get(lite);
@@ -652,7 +701,6 @@ export class Scene extends AbstractScene {
 
     /** @internal Remove a disposed particle system from the Babylon.js scene collection. */
     public _unregisterParticleSystem(lite: LiteParticleSystem): void {
-        this._retiredParticleSystems.add(lite);
         const wrapper = this._particleSystemCache.get(lite);
         if (wrapper) {
             this._particleSystemCache.delete(lite);
@@ -1516,7 +1564,6 @@ export class Scene extends AbstractScene {
         runCleanup(() => this._skeletonCache.clear());
         runCleanup(() => this._particleSystems.splice(0));
         runCleanup(() => this._particleSystemCache.clear());
-        runCleanup(() => this._retiredParticleSystems.clear());
         runCleanup(() => this._pendingMorphBuilds.splice(0));
         for (const manager of this._ownedMorphTargetManagers) {
             runCleanup(() => manager.dispose());

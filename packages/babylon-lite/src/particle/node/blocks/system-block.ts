@@ -3,8 +3,9 @@ import type { NpeBlockEvaluator } from "../npe-build.js";
 /**
  * `SystemBlock` — the graph root. Applies update speed, blend mode, emit rate, target stop duration, and the
  * particle texture onto the {@link ParticleSystem} built by the upstream `particle` chain. A connected emit-rate
- * graph installs a per-step getter. A connected texture source loads as a build promise, so the set is only
- * ready once it settles.
+ * graph installs a per-step getter. The lifecycle settings (manual emit count, pre-warm, start delay, doNoStart,
+ * dispose-on-stop) are copied onto the system. A connected texture source loads as a build promise, so the set is
+ * only ready once it settles.
  */
 export const npeBlock: NpeBlockEvaluator = {
     build(block, ctx) {
@@ -35,6 +36,23 @@ export const npeBlock: NpeBlockEvaluator = {
         if (typeof targetStop === "number") {
             system.targetStopDuration = targetStop;
         }
+
+        // Missing lifecycle settings keep the createParticleSystem defaults, which are Babylon.js's.
+        const { manualEmitCount, preWarmCycles, preWarmStepOffset, startDelay } = serialized;
+        if (typeof manualEmitCount === "number") {
+            system._manualEmitCount = manualEmitCount;
+        }
+        if (typeof preWarmCycles === "number") {
+            system._preWarmCycles = preWarmCycles;
+        }
+        if (typeof preWarmStepOffset === "number") {
+            system._preWarmStepOffset = preWarmStepOffset;
+        }
+        if (typeof startDelay === "number") {
+            system._startDelay = startDelay;
+        }
+        system._disposeOnStop = !!serialized.disposeOnStop;
+        system._doNoStart = !!serialized.doNoStart;
 
         const texture = ctx.texture(block, "texture");
         if (texture?.url) {
