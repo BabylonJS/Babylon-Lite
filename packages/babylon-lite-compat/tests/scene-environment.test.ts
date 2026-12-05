@@ -297,6 +297,37 @@ describe("compat scene environment", () => {
         expect(loadEnvironmentMock.mock.calls[1]![2]).toEqual(expect.objectContaining({ brdfUrl: "https://example.com/new-brdf.png" }));
     });
 
+    it("does not coalesce a pending load after the assigned BRDF texture URL changes", async () => {
+        const scene = new Scene(new NullEngine());
+        const environment = { url: "https://example.com/a.env" } as never;
+        const brdf = { name: "https://example.com/first-brdf.png" };
+        let release!: () => void;
+        loadEnvironmentMock
+            .mockImplementationOnce(
+                () =>
+                    new Promise<EnvironmentTextures>((resolve) => {
+                        release = () => resolve({} as EnvironmentTextures);
+                    })
+            )
+            .mockResolvedValueOnce({} as EnvironmentTextures);
+        scene.environmentTexture = environment;
+        scene.environmentBRDFTexture = brdf as never;
+        const first = scene._loadPendingEnvironment();
+        await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+
+        brdf.name = "https://example.com/second-brdf.png";
+        scene.environmentBRDFTexture = brdf as never;
+        const second = scene._loadPendingEnvironment();
+        expect(loadEnvironmentMock).toHaveBeenCalledTimes(1);
+        release();
+        await first;
+        await second;
+
+        expect(loadEnvironmentMock).toHaveBeenCalledTimes(2);
+        expect(loadEnvironmentMock.mock.calls[0]![2]).toEqual(expect.objectContaining({ brdfUrl: "https://example.com/first-brdf.png" }));
+        expect(loadEnvironmentMock.mock.calls[1]![2]).toEqual(expect.objectContaining({ brdfUrl: "https://example.com/second-brdf.png" }));
+    });
+
     // A procedural texture (`RawTexture`, `DynamicTexture`) has no source URL, and its empty
     // `name` would otherwise resolve to a fetch of the page itself.
     it("falls back to the built-in LUT, with a warning, for a texture with no source URL", async () => {

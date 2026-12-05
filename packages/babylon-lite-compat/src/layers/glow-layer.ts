@@ -91,9 +91,6 @@ export class GlowLayer {
         this._scene = owner;
         this._options = { ...options };
         this._reservesSceneOutput = !options.targetTexture;
-        if (this._reservesSceneOutput && owner._ssrOutputOwner) {
-            throw new Error("GlowLayer cannot share the scene output with SSRRenderingPipeline.");
-        }
         this._camera = options.camera ?? null;
         this._excludeByDefault = options.excludeByDefault ?? false;
         this.blurKernelSize = options.blurKernelSize ?? 32;
@@ -102,6 +99,9 @@ export class GlowLayer {
         if (!this.isSupported) {
             Logger.Error("GlowLayer is not supported by the headless engine.");
             return;
+        }
+        if (this._reservesSceneOutput && owner._ssrOutputOwner) {
+            throw new Error("GlowLayer cannot share the scene output with SSRRenderingPipeline.");
         }
         if (this._reservesSceneOutput) {
             owner._glowOutputOwners.add(this);
@@ -335,31 +335,32 @@ export class GlowLayer {
             return;
         }
         const scene = this._scene._lite;
-        const producer = scene.defaultRenderTask;
-        const anchor = this._options.afterTask ?? producer;
-        const target = this._options.targetTexture ?? producer?.config.rt;
-        if (!anchor || !target) {
-            throw new Error("GlowLayer requires a default render task or explicit afterTask and targetTexture.");
-        }
-        const resolve = this._options.targetTexture ? this._options.resolveTexture : producer?.config.rst;
-        const task = createGlowPostProcessTask(
-            {
-                ...this._options,
-                name: this.name,
-                targetTexture: target,
-                resolveTexture: resolve,
-                camera: this._camera?._lite ?? null,
-                intensity: this._intensity,
-                blurKernelSize: this._kernel,
-                neutralColor: this._neutral,
-                excludeByDefault: this._excludeByDefault,
-                customEmissiveColorSelector: this._colorBridge,
-                customEmissiveTextureSelector: this._textureSelector ? this._textureBridge : undefined,
-            },
-            this._scene.getEngine()._lite,
-            scene
-        );
+        let task: GlowPostProcessTask | null = null;
         try {
+            const producer = scene.defaultRenderTask;
+            const anchor = this._options.afterTask ?? producer;
+            const target = this._options.targetTexture ?? producer?.config.rt;
+            if (!anchor || !target) {
+                throw new Error("GlowLayer requires a default render task or explicit afterTask and targetTexture.");
+            }
+            const resolve = this._options.targetTexture ? this._options.resolveTexture : producer?.config.rst;
+            task = createGlowPostProcessTask(
+                {
+                    ...this._options,
+                    name: this.name,
+                    targetTexture: target,
+                    resolveTexture: resolve,
+                    camera: this._camera?._lite ?? null,
+                    intensity: this._intensity,
+                    blurKernelSize: this._kernel,
+                    neutralColor: this._neutral,
+                    excludeByDefault: this._excludeByDefault,
+                    customEmissiveColorSelector: this._colorBridge,
+                    customEmissiveTextureSelector: this._textureSelector ? this._textureBridge : undefined,
+                },
+                this._scene.getEngine()._lite,
+                scene
+            );
             await task._preload?.();
             if (this._disposed) {
                 task.dispose();
@@ -386,8 +387,13 @@ export class GlowLayer {
                 this._unfollow = this._scene._registerBeforeRenderFlush(this._follow);
             }
         } catch (error) {
-            removeTask(scene, task);
-            task.dispose();
+            if (task) {
+                removeTask(scene, task);
+                task.dispose();
+                if (this._task === task) {
+                    this._task = null;
+                }
+            }
             this.dispose();
             throw error;
         }

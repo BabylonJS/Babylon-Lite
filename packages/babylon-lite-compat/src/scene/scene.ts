@@ -280,6 +280,7 @@ export class Scene extends AbstractScene {
     /** Environment lighting rotation last forwarded to Lite. */
     private _envRotation = 0;
     private _brdfTexture: BaseTexture | null = null;
+    private _brdfTextureSource: string | null = null;
     private _defaultEnvOptions: DefaultEnvironmentOptions | null = null;
     private readonly _shadowGenerators: CompatShadowGenerator[] = [];
     private readonly _pendingTextures: Array<Promise<void>> = [];
@@ -1062,11 +1063,17 @@ export class Scene extends AbstractScene {
         return this._brdfTexture;
     }
     public set environmentBRDFTexture(value: BaseTexture | null) {
-        if (this._brdfTexture === value) {
+        const source = this._getBrdfTextureSource(value);
+        if (this._brdfTexture === value && this._brdfTextureSource === source) {
             return;
         }
         this._brdfTexture = value;
+        this._brdfTextureSource = source;
         this._invalidateEnvironmentLoad();
+    }
+
+    private _getBrdfTextureSource(texture: BaseTexture | null): string | null {
+        return texture ? ((texture as unknown as { url?: string }).url ?? texture.name).trim() : null;
     }
 
     /**
@@ -1080,7 +1087,7 @@ export class Scene extends AbstractScene {
         // Compat `Texture` records its source URL as `name`; `CubeTexture`-likes expose `url`.
         // Procedural textures (`RawTexture`, `DynamicTexture`) have no source at all and leave
         // `name` empty, which would otherwise resolve to a fetch of the page itself.
-        const url = ((override as unknown as { url?: string }).url ?? override.name).trim();
+        const url = this._getBrdfTextureSource(override)!;
         if (!url) {
             Logger.Warn(
                 `scene.environmentBRDFTexture: the assigned ${override.getClassName()} has no source URL, so the built-in LUT is used instead. ` +
