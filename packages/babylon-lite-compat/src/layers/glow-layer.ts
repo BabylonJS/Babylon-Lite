@@ -95,13 +95,13 @@ export class GlowLayer {
         this._excludeByDefault = options.excludeByDefault ?? false;
         this.blurKernelSize = options.blurKernelSize ?? 32;
         this.isSupported = !owner.getEngine()._headless;
+        if (this.isSupported && this._reservesSceneOutput && owner._ssrOutputOwner) {
+            throw new Error("GlowLayer cannot share the scene output with SSRRenderingPipeline.");
+        }
         owner.onDisposeObservable.add(this._disposeObserver);
         if (!this.isSupported) {
             Logger.Error("GlowLayer is not supported by the headless engine.");
             return;
-        }
-        if (this._reservesSceneOutput && owner._ssrOutputOwner) {
-            throw new Error("GlowLayer cannot share the scene output with SSRRenderingPipeline.");
         }
         if (this._reservesSceneOutput) {
             owner._glowOutputOwners.add(this);

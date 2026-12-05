@@ -51,6 +51,7 @@ const lite = vi.hoisted(() => {
         buildFrameGraphTask: vi.fn(),
         disposeRenderTargetTexture: vi.fn(),
         disposePrefilteredCubeTexture: vi.fn(),
+        loadEnvironment: vi.fn(),
         loadCubeTexture: vi.fn(async () => ({})),
         prefilterCubeTexture: vi.fn(() => ({})),
         createGeometryRendererTask: vi.fn(() => geometry),
@@ -85,6 +86,7 @@ vi.mock("babylon-lite", async (importOriginal) => ({
     createScreenSpaceReflectionCompositeTask: vi.fn(() => lite.composite),
     createCoverageAwareImageProcessingTask: vi.fn(() => lite.image),
     disposePrefilteredCubeTexture: lite.disposePrefilteredCubeTexture,
+    loadEnvironment: lite.loadEnvironment,
     loadCubeTexture: lite.loadCubeTexture,
     prefilterCubeTexture: lite.prefilterCubeTexture,
     createGlowPostProcessTask: lite.createGlowPostProcessTask,
@@ -153,6 +155,7 @@ function fakeScene(started = false): {
             return disposeBeforeRender;
         }),
         _hasLoadedEnvironment: vi.fn(() => false),
+        _getEnvironmentConfigRevision: vi.fn(() => 0),
         _loadPendingEnvironment: vi.fn(async () => {}),
         postProcessRenderPipelineManager: {
             _getPipeline: vi.fn((name: string) => pipelines.get(name)),
@@ -705,6 +708,63 @@ describe("SSRRenderingPipeline", () => {
         environment.rotationY = 1.25;
         flush();
         expect(lite.reflections.environmentRotationY).toBe(1.25);
+    });
+
+    it("waits for a superseding scene BRDF load before installing SSR", async () => {
+        const { scene, startup } = fakeScene();
+        const environment = new CubeTexture("environment.env");
+        const firstResources = { revision: 1 };
+        const updatedResources = { revision: 2 };
+        let release!: () => void;
+        lite.loadEnvironment
+            .mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        release = () => {
+                            scene._lite._envTextures = firstResources as never;
+                            resolve(firstResources);
+                        };
+                    })
+            )
+            .mockImplementationOnce(async () => {
+                scene._lite._envTextures = updatedResources as never;
+                return updatedResources;
+            });
+        Object.assign(scene, {
+            _envTexture: null,
+            _environmentLoaded: false,
+            _loadedEnvironmentTexture: null,
+            _loadedEnvironmentResources: undefined,
+            _environmentLoadTexture: null,
+            _environmentLoadPromise: null,
+            _environmentLoadRevision: 0,
+            _environmentConfigRevision: 0,
+            _environmentLoadConfigRevision: -1,
+            _loadedEnvironmentConfigRevision: -1,
+            _brdfTexture: null,
+            _brdfTextureSource: null,
+            _defaultEnvOptions: null,
+        });
+        delete (scene as unknown as { environmentTexture?: unknown }).environmentTexture;
+        delete (scene as unknown as { _hasLoadedEnvironment?: unknown })._hasLoadedEnvironment;
+        delete (scene as unknown as { _getEnvironmentConfigRevision?: unknown })._getEnvironmentConfigRevision;
+        delete (scene as unknown as { _loadPendingEnvironment?: unknown })._loadPendingEnvironment;
+        scene._lite._frameGraph = { _tasks: [] } as never;
+        Object.setPrototypeOf(scene, Scene.prototype);
+        scene.environmentTexture = environment;
+        const pipeline = new SSRRenderingPipeline("ssr", scene);
+        pipeline.environmentTexture = environment;
+        const initializing = startup[0]!();
+        await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+
+        scene.environmentBRDFTexture = { name: "updated-brdf.png" } as never;
+        release();
+        await initializing;
+
+        expect(lite.loadEnvironment).toHaveBeenCalledTimes(2);
+        expect(lite.loadEnvironment.mock.calls[1]![2]).toEqual(expect.objectContaining({ brdfUrl: "updated-brdf.png" }));
+        expect(lite.reflections.environment).toBe(updatedResources);
+        expect(pipeline.isReady()).toBe(true);
     });
 
     it("updates and releases pipeline-owned fallback environments by revision", async () => {

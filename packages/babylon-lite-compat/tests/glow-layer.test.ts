@@ -438,4 +438,15 @@ describe("GlowLayer adapter", () => {
         ssr.dispose();
         error.mockRestore();
     });
+
+    it("rejects an SSR output conflict before registering a disposal observer", () => {
+        const f = fixture();
+        const ssr = new SSRRenderingPipeline("ssr", f.scene);
+        const observers = (f.scene.onDisposeObservable as unknown as { _observers: unknown[] })._observers.length;
+
+        expect(() => new GlowLayer("glow", f.scene)).toThrow(/cannot share the scene output/);
+        expect((f.scene.onDisposeObservable as unknown as { _observers: unknown[] })._observers).toHaveLength(observers);
+
+        ssr.dispose();
+    });
 });

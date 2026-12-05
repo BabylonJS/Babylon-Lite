@@ -751,7 +751,15 @@ export class SSRRenderingPipeline {
         const pathname = new URL(texture.url, "https://lite.invalid/").pathname.toLowerCase();
         if (texture instanceof HDRCubeTexture || pathname.endsWith(".env") || pathname.endsWith(".dds") || pathname.endsWith(".hdr")) {
             if (this._scene.environmentTexture === texture && !this._scene._hasLoadedEnvironment(texture)) {
-                await this._scene._loadPendingEnvironment();
+                let configRevision: number;
+                do {
+                    configRevision = this._scene._getEnvironmentConfigRevision();
+                    await this._scene._loadPendingEnvironment();
+                } while (
+                    this._scene.environmentTexture === texture &&
+                    !this._scene._hasLoadedEnvironment(texture) &&
+                    configRevision !== this._scene._getEnvironmentConfigRevision()
+                );
             }
             const loadedSceneEnvironment = this._scene._lite._envTextures as EnvironmentTextures | undefined;
             if (loadedSceneEnvironment && this._scene._hasLoadedEnvironment(texture)) {

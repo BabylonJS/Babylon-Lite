@@ -1292,6 +1292,11 @@ export class Scene extends AbstractScene {
         );
     }
 
+    /** @internal Revision of the inputs that determine the native environment resources. */
+    public _getEnvironmentConfigRevision(): number {
+        return this._environmentConfigRevision;
+    }
+
     /** Create and activate a default arc-rotate camera framing the scene. */
     public createDefaultCamera(_createArcRotateCamera = true, _replace = true, _attachControl = false): Camera {
         const lite = liteCreateDefaultCamera(this._lite) as LiteArcRotateCamera;
