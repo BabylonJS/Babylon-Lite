@@ -520,7 +520,8 @@ function createTexture(engine: GLEngineContext, width: number, height: number, o
             const changed = (ev as HicPaintEvent).changedElements;
             let uploaded = false;
             let pending = false;
-            for (const region of regions) {
+            // A stable copy: a callback during an upload (for example a captureOnce hand-back) can remove regions.
+            for (const region of regions.slice()) {
                 const element = region.source as HTMLElement;
                 if (!region._hosted) {
                     continue;
@@ -674,12 +675,10 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
         if (inferred) {
             const size = canvas.getElementImageDefaultSize!(source);
             // A crop is in CSS pixels; the default size is in canvas grid pixels. Scale each axis by
-            // the canvas grid ratio, not the element's rounded (possibly zero) offset size.
+            // bitmap size / unrounded content-box size (padding and transforms are not part of the grid).
             const host = rect && isElement(region.source) ? tex._host : null;
-            const scaleX = host?.clientWidth ? host.width / host.clientWidth : 1;
-            const scaleY = host?.clientHeight ? host.height / host.clientHeight : 1;
-            region.width = Math.max(1, Math.ceil(rect ? rect.width * scaleX : size.width));
-            region.height = Math.max(1, Math.ceil(rect ? rect.height * scaleY : size.height));
+            region.width = Math.max(1, Math.ceil(rect ? rect.width * (host ? host.width / contentSize(host, "width", "left", "right") : 1) : size.width));
+            region.height = Math.max(1, Math.ceil(rect ? rect.height * (host ? host.height / contentSize(host, "height", "top", "bottom") : 1) : size.height));
             // An oversized element allocates nothing and fails the bounds check below.
             const max = engine.caps.maxTextureSize;
             if (tex._single && tex.width === 0 && region.width <= max && region.height <= max) {
@@ -750,6 +749,18 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
         region._wait = null;
     }
     return true;
+}
+
+/** The canvas's unrounded CSS content-box size on one axis; its bitmap maps to this box. */
+function contentSize(host: HTMLCanvasElement, size: string, start: string, end: string): number {
+    const style = getComputedStyle(host);
+    let value = parseFloat(style.getPropertyValue(size));
+    if (style.boxSizing === "border-box") {
+        for (const side of [start, end]) {
+            value -= parseFloat(style.getPropertyValue(`padding-${side}`)) + parseFloat(style.getPropertyValue(`border-${side}-width`));
+        }
+    }
+    return value;
 }
 
 function finishUploads(tex: GLHtmlInCanvasTexture, uploaded: boolean): void {
@@ -873,15 +884,19 @@ function hostElement(host: HTMLCanvasElement & HicCanvas, element: HTMLElement):
         // The reflected `content` reads "fallback" when absent; keep the raw attribute.
         hostRef = { count: 0, content: host.getAttribute("content") };
         hosts.set(host, hostRef);
+    }
+    // Counted before the write, so a callback that releases the host restores `content`.
+    if (hostRef.count++ === 0) {
         host.content = "drawable";
     }
-    hostRef.count++;
     if (attach) {
         // Each write can run a callback that releases this hosting record (it then
         // restores the element itself); stop touching the element once it has no owner.
         const owned = (): boolean => elements.get(element) === ref;
         try {
-            element.setAttribute("drawable", "");
+            if (owned()) {
+                element.setAttribute("drawable", "");
+            }
             if (owned()) {
                 element.inert = true;
             }

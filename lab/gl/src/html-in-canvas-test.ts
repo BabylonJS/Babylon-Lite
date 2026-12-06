@@ -208,6 +208,23 @@ const api = {
         const atlas = state.atlas!;
         return { colors: atlas.regions.map((r) => corners(atlas, r).topLeft), uploads: [api.uploads("a"), api.uploads("b")] };
     },
+    /** Default size of one element and the inferred size of a full-border-box crop of another, on a padded canvas. */
+    async paddedCrop(borderBox: boolean) {
+        canvas.style.padding = "10px";
+        if (borderBox) {
+            Object.assign(canvas.style, { boxSizing: "border-box", width: "148px", height: "84px" });
+        }
+        const full = createHtmlInCanvasTexture(engine, quadrants(quad));
+        const crop = createHtmlInCanvasTexture(engine, quadrants(quad), { sourceRect: { x: 0, y: 0, width: 32, height: 16 } });
+        try {
+            await Promise.all([whenHtmlInCanvasTextureReady(full), whenHtmlInCanvasTextureReady(crop)]);
+            return [full.width, full.height, crop.width, crop.height];
+        } finally {
+            canvas.style.cssText = "";
+            disposeHtmlInCanvasTexture(full);
+            disposeHtmlInCanvasTexture(crop);
+        }
+    },
     async hidden() {
         canvas.style.visibility = "hidden";
         const tex = createHtmlInCanvasTexture(engine, quadrants(quad));

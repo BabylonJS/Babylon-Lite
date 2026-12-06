@@ -213,9 +213,11 @@ is ever produced.
 Size resolution: `getElementImageDefaultSize(source)` returns canvas grid
 pixels (CSS px × `canvas.width / clientWidth`, independent of
 `devicePixelRatio`). With a `sourceRect` the size is
-`ceil(rect.width × canvas.width / canvas.clientWidth)` by
-`ceil(rect.height × canvas.height / canvas.clientHeight)`: each axis uses the canvas grid ratio,
-not the element's rounded (possibly zero) `offsetWidth` / `offsetHeight`. Sizes are `max(1, ceil(…))`.
+`ceil(rect.width × canvas.width / contentWidth)` by
+`ceil(rect.height × canvas.height / contentHeight)`, where the content box comes from the canvas's
+computed style (unrounded; padding and, for `box-sizing: border-box`, borders excluded; transforms
+ignored). The canvas bitmap maps to this box, and the element's rounded (possibly zero)
+`offsetWidth` / `offsetHeight` is never used. Sizes are `max(1, ceil(…))`.
 A newly inferred size is bounds-checked before its UVs are published, once; later refreshes reuse
 them (explicit placements publish in the setter). An atlas region that does not fit (or has a
 non-finite size) rejects `"out-of-bounds"`.
@@ -487,13 +489,15 @@ Babylon Lite's WebGPU `html-texture.ts` (see table above) and Babylon's
   canvas-containing source without DOM changes, engine disposal during a loss
   (no paint or frame), a mixed atlas whose region cannot be re-hosted on restore, re-capture requested during a loss, `captureOnce` without a
   snapshot, size/position validation, terminal failures, removed-source waits,
-  shared mipmap state and one mip regeneration per snapshot batch.
+  shared mipmap state and one mip regeneration per snapshot batch; crop scaling
+  by the canvas content box (padding, `box-sizing`), and inferred UVs published once.
 - `tests/gl/integration/html-in-canvas.spec.ts` + `lab/gl/html-in-canvas-test.html`
   (Chrome 157+; skipped only when an independent capability probe finds no
   HTML-in-Canvas support, and `isHtmlInCanvasSupported` must agree with it): corner pixels and orientation drawn
   through `createSpriteRenderer`, `invertY` / `premultiplyAlpha`, `autoUpdate`,
   manual update, `WEBGL_lose_context` loss/restore, `captureOnce` replay, atlas
-  with independent region updates, `visibility:hidden` rejection.
+  with independent region updates, `visibility:hidden` rejection, and a full
+  border-box crop matching the default size on a padded canvas (both `box-sizing` values).
 - `tests/gl/build/bundle-size.test.ts`: bundles that do not import the module
   contain none of it; the full module stays within its byte budget.
 - `tests/gl/unit/gl-family-conformance.test.ts`: every export is in

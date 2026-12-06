@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createGLEngine, createHostOwnedGLEngine, disposeGLEngine } from "../../../packages/babylon-lite-gl/src/context";
 import {
     createHtmlInCanvasAtlas,
@@ -169,9 +169,23 @@ function element(name = "el", parent?: FakeNode): HTMLElement {
     return el as unknown as HTMLElement;
 }
 
-/** Sets the canvas grid to `sx`×`sy` grid pixels per CSS pixel (100×100 CSS px canvas). */
-function grid(h: Harness, sx: number, sy: number): void {
-    Object.assign(h.canvas, { clientWidth: 100, clientHeight: 100, width: 100 * sx, height: 100 * sy });
+afterEach(() => {
+    vi.unstubAllGlobals();
+});
+
+/**
+ * Sets the canvas grid to `sx`×`sy` grid pixels per CSS pixel of a 100×100 CSS px content box,
+ * with optional uniform `padding` (CSS px) and `box-sizing`.
+ */
+function grid(h: Harness, sx: number, sy: number, padding = 0, boxSizing = "content-box"): void {
+    const outer = boxSizing === "border-box" ? 2 * padding : 0;
+    const values: Record<string, string> = { width: `${100 + outer}px`, height: `${100 + outer}px` };
+    for (const side of ["left", "right", "top", "bottom"]) {
+        values[`padding-${side}`] = `${padding}px`;
+        values[`border-${side}-width`] = "0px";
+    }
+    Object.assign(h.canvas, { clientWidth: 100 + 2 * padding, clientHeight: 100 + 2 * padding, width: 100 * sx, height: 100 * sy });
+    vi.stubGlobal("getComputedStyle", () => ({ boxSizing, getPropertyValue: (name: string) => values[name] ?? "" }));
 }
 
 async function rejection(promise: Promise<void>): Promise<GLHtmlInCanvasError> {
@@ -572,6 +586,48 @@ describe("lite-gl: HTML-in-Canvas readiness", () => {
         await moved;
         expect(region.isReady).toBe(true);
         expect(h.uploads().at(-1)!.slice(2, 4)).toEqual([16, 0]);
+    });
+
+    it("still uploads later regions when a captureOnce hand-back removes an earlier one", async () => {
+        const h = setup();
+        const parent = new FakeNode("parent");
+        const a = element("a", parent);
+        const b = element("b", parent);
+        const atlas = createHtmlInCanvasAtlas(h.engine, 64, 64, { captureOnce: true });
+        setHtmlInCanvasAtlasElement(atlas, a, 0, 0);
+        const regionB = setHtmlInCanvasAtlasElement(atlas, b, 32, 0);
+        (a as unknown as FakeNode).connected = (to) => {
+            if (to === parent) {
+                (a as unknown as FakeNode).connected = undefined;
+                removeHtmlInCanvasAtlasElement(atlas, a);
+            }
+        };
+        h.paint();
+        expect(h.uploads().map((args) => args[4])).toEqual([a, b]);
+        expect(regionB.isReady).toBe(true);
+        await whenHtmlInCanvasTextureReady(atlas, b);
+    });
+
+    it("restores the canvas opt-in when its content write removes the region", () => {
+        const h = setup();
+        const parent = new FakeNode("parent");
+        const el = element("el", parent);
+        const atlas = createHtmlInCanvasAtlas(h.engine, 32, 32);
+        let writes = 0;
+        h.canvas.attributeChanged = (name) => {
+            if (name === "content" && h.canvas.getAttribute("content") === "drawable" && writes++ === 0) {
+                removeHtmlInCanvasAtlasElement(atlas, el);
+            }
+        };
+        setHtmlInCanvasAtlasElement(atlas, el, 0, 0);
+        expect(atlas.regions).toEqual([]);
+        expect(parent.children).toEqual([el]);
+        expect(el.hasAttribute("drawable")).toBe(false);
+        expect(h.canvas.getAttribute("content")).toBeNull();
+        // The host reference was released, so the next placement opts the canvas in again.
+        setHtmlInCanvasAtlasElement(atlas, el, 0, 0);
+        expect(writes).toBe(2);
+        expect(el.parentNode).toBe(h.canvas);
     });
 
     it("stops attaching when an attribute callback removes the region", async () => {
@@ -1066,6 +1122,19 @@ describe("lite-gl: HTML-in-Canvas atlas", () => {
         h.paint();
         await whenHtmlInCanvasTextureReady(atlas);
         expect([region.width, region.height]).toEqual([40, 40]);
+    });
+
+    it("scales crops by the canvas content box, excluding padding", async () => {
+        for (const boxSizing of ["content-box", "border-box"]) {
+            const h = setup();
+            const el = element();
+            grid(h, 4, 4, 10, boxSizing);
+            const atlas = createHtmlInCanvasAtlas(h.engine, 64, 64);
+            const region = setHtmlInCanvasAtlasElement(atlas, el, 0, 0, { sourceRect: { x: 0, y: 0, width: 10, height: 5 } });
+            h.paint();
+            await whenHtmlInCanvasTextureReady(atlas);
+            expect([region.width, region.height], boxSizing).toEqual([40, 20]);
+        }
     });
 
     it("publishes inferred UVs once instead of on every refresh", async () => {

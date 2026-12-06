@@ -23,6 +23,7 @@ interface Hic {
     recolor(name: string, color: string): void;
     atlasColors(): { colors: Rgba[]; uploads: number[] };
     hidden(): Promise<string>;
+    paddedCrop(borderBox: boolean): Promise<number[]>;
 }
 
 const RED: Rgba = [255, 0, 0, 255];
@@ -120,4 +121,12 @@ test("atlas regions update independently and draw through the sprite renderer", 
 test("readiness rejects while the canvas is visibility:hidden", async ({ page }) => {
     await open(page);
     expect(await hic(page, (api) => api.hidden())).toBe("not-rendered");
+});
+
+test("crops scale by the canvas content box, not its padding", async ({ page }) => {
+    await open(page);
+    for (const borderBox of [false, true]) {
+        const [fullWidth, fullHeight, cropWidth, cropHeight] = await hic(page, (api, arg) => api.paddedCrop(arg as boolean), borderBox);
+        expect([cropWidth, cropHeight], `box-sizing: ${borderBox ? "border-box" : "content-box"}`).toEqual([fullWidth, fullHeight]);
+    }
 });
