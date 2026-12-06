@@ -99,3 +99,16 @@ describe("lite-gl text data: groups referenced by empty runs", () => {
         expect(data._instanceCount).toBe(1);
     });
 });
+
+describe("lite-gl text data: dropping an emptied group", () => {
+    it("keeps the dirty range inside the instances", () => {
+        const data = createTextData(makeStorage(), [run("f", [1, 1]), run("f", [1, 1])]);
+        data._dirtyStart = data._dirtyEnd = 0;
+
+        updateTextData(data, { update: "replaceRun", previous: 0, run: run("g", [1, 1]) });
+        updateTextData(data, { update: "replaceRun", previous: 1, run: run("g", [1, 1]) });
+
+        expect(data._instanceCount).toBe(4);
+        expect(data._dirtyEnd).toBeLessThanOrEqual(data._instanceCount);
+    });
+});

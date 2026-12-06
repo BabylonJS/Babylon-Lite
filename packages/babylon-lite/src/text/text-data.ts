@@ -821,6 +821,11 @@ function dropEmptyGroup(data: TextData, group: TextDataDrawGroup): void {
         // Close the gap left by the removed group (its runs are already gone).
         shiftSlotsAtOrAfter(data, removedStart, -removedCount);
         data._instanceCount -= removedCount;
+        // A pending dirty range can reach past the new end; uploading it would overrun the instance buffer.
+        if (data._dirtyEnd > data._instanceCount) {
+            data._dirtyEnd = data._instanceCount;
+            data._dirtyStart = Math.min(data._dirtyStart, data._dirtyEnd);
+        }
         markDirty(data, removedStart, data._instanceCount);
     }
 }
@@ -944,6 +949,7 @@ export function disposeTextData(data: TextData): void {
     }
     data._groups = [];
     data._instanceCount = 0;
+    data._dirtyStart = data._dirtyEnd = 0;
     data._styleCount = 0;
     data._freeStyleSlots.length = 0;
     data._runs.length = 0;
