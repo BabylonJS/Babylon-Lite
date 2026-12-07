@@ -174,6 +174,13 @@ async function main(): Promise<void> {
 - **Keep final validation scoped too.** Run only the unit tests, filtered bundles, and parity specs affected by the change. Do not add an all-scene "final guardrail"; CI supplies that signal.
 - If perf validation is needed, ask the user to run `pnpm test:perf` locally.
 
+### 0d. Compat Layer Is Maintained by Automation (Mandatory)
+
+- **Lite changes never hand-edit `packages/babylon-lite-compat/`.** A scheduled compat sync job (`.github/copilot/skills/update-compat-layer.md`) reconciles compat with every Lite and Babylon.js change. Leave compat behaviour to it, even when your Lite change adds something compat could expose.
+- **To request specific compat work** (sooner than the next sync, or a compat problem a reviewer found), open a Babylon-Lite issue describing it and add the `compat` and `agent-approved` labels. `compat` routes it to the sync workflow; `agent-approved` (contributors only) marks it as reviewed so automation may pick it up.
+- **Reviewers:** a compat finding on a Lite PR becomes such an issue, not a change request on the PR.
+- **Only exception:** if the Compat Layer CI job (type-check, build or tests) fails because of your Lite change, make the smallest compat edit that makes it pass again, with no new behaviour, and file an issue for anything more.
+
 ### 1. Live Inspection Tooling (Zero Guesswork)
 
 - Use the **Spector.GPU** MCP tools (`spector-gpu-navigate`, `spector-gpu-capture`, `spector-gpu-get_resource`, etc.) to capture reference frames from Babylon.js (WebGPU mode).
