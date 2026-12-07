@@ -197,7 +197,7 @@ export function removeTextRendererLayer(tr: TextRenderer, layer: TextLayer): boo
 export function registerTextRenderer(tr: TextRenderer): void;
 export function unregisterTextRenderer(tr: TextRenderer): void;
 export function disposeTextRenderer(tr: TextRenderer): void;
-export function prepareTextPipeline(engine: EngineContext, format: GPUTextureFormat): Promise<void>;
+export function prepareTextPipeline(surface: SurfaceContext): Promise<void>;
 ```
 
 `TextRenderer` is a standalone `RenderingContext` (sibling of `SpriteRenderer`):
@@ -213,7 +213,7 @@ scene's frame graph.
 
 The first text draw creates its render pipeline synchronously. With a cold driver
 shader cache that compile can delay the first text frame noticeably, so an app can
-call `prepareTextPipeline(engine, surface.format)` during startup to compile the
+call `prepareTextPipeline(surface)` during startup to compile the
 pipeline asynchronously ahead of time (see "Pipeline warm-up" below).
 
 ### Tier 4 — Default helpers (depend on `text-shaper`)
@@ -440,24 +440,30 @@ with `ignoreDepth=false` share modules + bind group layout but get separate
 pipelines. Optional shader variants are supplied as already-compiled opaque module
 pairs by an opt-in feature; see "Variant module lifecycle" below.
 
-**Pipeline warm-up.** `prepareTextPipeline(engine, format)` builds the same descriptor
-the draw path builds (both go through one private `pipelineDescriptor` helper) for
-the configuration a `TextRenderer` uses — `sampleCount` 1, no depth, no
-alpha-to-coverage — and compiles it with `createRenderPipelineAsync` into the same
-cache key the draw looks up. If a styling variant resolver is already installed, the
-variant pipeline for that key is compiled in parallel. When the async result
-arrives the key is filled only if it is still empty **and** the device's cache
-object is still the one the compile started with, so:
+**Pipeline warm-up.** `prepareTextPipeline(surface)` builds the same descriptor the
+draw path builds (both go through one private `pipelineDescriptor` helper) for the
+configuration a `TextRenderer` on that surface uses — `surface.format`, `sampleCount` 1,
+no depth, no alpha-to-coverage — and compiles it with `createRenderPipelineAsync` into
+the same cache key the draw looks up. Taking the surface rather than a format keeps the
+key exact when an auxiliary surface renders to a different format than the primary one
+(for example an sRGB view). If a styling variant resolver is already installed, the
+variant pipeline for that key is compiled in parallel.
+
+In-flight compiles are kept per device cache and pipeline key in an optional
+`_pending` map, created on the first warm-up, so concurrent calls share one compile;
+an entry is removed when it settles, so a failed compile can be retried. When the
+async result arrives the key is filled only if it is still empty **and** the device's
+cache object is still the one the compile started with, so:
 
 - a draw that needed the pipeline first (and compiled it synchronously, as before)
   keeps its pipeline — the async result is dropped;
 - a `clearTextPipelineCache` during the compile is not undone by a late result.
 
-Compile failures reject the returned promise. `TextRenderable` pipelines (depth,
-MSAA, alpha-to-coverage keys) are not prepared. The cache is per device, so the
-warm-up only benefits the device it ran on: if that device is lost meanwhile, WebGPU
-still fulfills the compile and the result stays in the lost device's cache, and the
-app should call `prepareTextPipeline` again after recovery.
+The promise resolves only when the key holds a pipeline in the cache of the engine's
+**current** device, whether from this compile or from a draw that won the race. It
+rejects when compilation fails, and when the cache was cleared or the device replaced
+during the compile and no draw has rebuilt the key since. `TextRenderable` pipelines
+(depth, MSAA, alpha-to-coverage keys) are not prepared.
 
 Blend is fixed src-over:
 
@@ -658,10 +664,13 @@ Unit tests live in `tests/lite/unit/`:
   their own color.
 - `text-pipeline-prepare.test.ts` — with a mocked device, `prepareTextPipeline`
   fills the cache so the first `getOrCreateTextPipeline` creates no pipeline
-  synchronously; a draw that runs before the async compile resolves keeps its
-  synchronous pipeline; a result arriving after `clearTextPipelineCache` is
-  dropped; and an installed styling variant is compiled alongside the base
-  pipeline (module isolation via `vi.resetModules()`).
+  synchronously; an auxiliary surface prepares its own render format, not the
+  primary one; a draw that runs before the async compile resolves keeps its
+  synchronous pipeline; concurrent calls share one compile; a failed compile
+  rejects and a later call retries; a cache clear or a device replacement during
+  the compile rejects and leaves the result out of the current cache; and an
+  installed styling variant is compiled alongside the base pipeline (module
+  isolation via `vi.resetModules()`).
 
 ## File inventory
 

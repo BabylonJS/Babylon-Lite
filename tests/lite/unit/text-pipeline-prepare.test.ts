@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
+import type { SurfaceContext } from "../../../packages/babylon-lite/src/engine/surface";
 import type * as PipelineModule from "../../../packages/babylon-lite/src/text/_gpu/text-pipeline";
 
 let mod: typeof PipelineModule;
@@ -14,33 +15,44 @@ beforeEach(async () => {
     mod = await import("../../../packages/babylon-lite/src/text/_gpu/text-pipeline");
 });
 
-function createMockEngine() {
-    const pending: ((p: object) => void)[] = [];
+interface Compile {
+    resolve: (p: object) => void;
+    reject: (e: Error) => void;
+}
+
+function createMockDevice() {
+    const pending: Compile[] = [];
     const device = {
         createBuffer: vi.fn((desc: { size: number }) => ({ getMappedRange: () => new ArrayBuffer(desc.size), unmap: vi.fn(), destroy: vi.fn() })),
         createBindGroupLayout: vi.fn(() => ({})),
         createPipelineLayout: vi.fn(() => ({})),
         createShaderModule: vi.fn((desc: { label: string }) => ({ label: desc.label })),
         createRenderPipeline: vi.fn(() => ({ kind: "sync" })),
-        createRenderPipelineAsync: vi.fn(() => new Promise<object>((resolve) => pending.push(resolve))),
+        createRenderPipelineAsync: vi.fn(() => new Promise<object>((resolve, reject) => pending.push({ resolve, reject }))),
     };
-    const engine = { _device: device as unknown as GPUDevice } as unknown as EngineContext;
-    const resolve = (i: number, p: object): void => {
-        const settle = pending[i];
-        if (!settle) {
+    const compile = (i: number): Compile => {
+        const c = pending[i];
+        if (!c) {
             throw new Error(`no pending pipeline compile #${i}`);
         }
-        settle(p);
+        return c;
     };
-    return { engine, device, resolve };
+    return { device, compile };
+}
+
+function createMockEngine() {
+    const { device, compile } = createMockDevice();
+    const engine = { _device: device as unknown as GPUDevice, format: "bgra8unorm" } as unknown as EngineContext & { engine: EngineContext };
+    engine.engine = engine;
+    return { engine, device, compile };
 }
 
 describe("prepareTextPipeline", () => {
     it("lets the first draw reuse the asynchronously compiled pipeline", async () => {
-        const { engine, device, resolve } = createMockEngine();
-        const prepared = mod.prepareTextPipeline(engine, "bgra8unorm");
+        const { engine, device, compile } = createMockEngine();
+        const prepared = mod.prepareTextPipeline(engine);
         const pipeline = { kind: "async" };
-        resolve(0, pipeline);
+        compile(0).resolve(pipeline);
         await prepared;
 
         const set = mod.getOrCreateTextPipeline(engine, "bgra8unorm", 1, null, false);
@@ -49,37 +61,86 @@ describe("prepareTextPipeline", () => {
         expect(device.createRenderPipeline).not.toHaveBeenCalled();
     });
 
+    it("prepares the render format of an auxiliary surface, not the primary one", async () => {
+        const { engine, device, compile } = createMockEngine();
+        const aux = { engine, format: "bgra8unorm-srgb" } as unknown as SurfaceContext;
+        const prepared = mod.prepareTextPipeline(aux);
+        const pipeline = { kind: "async" };
+        compile(0).resolve(pipeline);
+        await prepared;
+
+        expect(mod.getOrCreateTextPipeline(engine, "bgra8unorm-srgb", 1, null, false)._pipeline).toBe(pipeline);
+        expect(device.createRenderPipeline).not.toHaveBeenCalled();
+        mod.getOrCreateTextPipeline(engine, "bgra8unorm", 1, null, false);
+        expect(device.createRenderPipeline).toHaveBeenCalledTimes(1);
+    });
+
     it("keeps the synchronously created pipeline when a draw needs it before the compile resolves", async () => {
-        const { engine, device, resolve } = createMockEngine();
-        const prepared = mod.prepareTextPipeline(engine, "bgra8unorm");
+        const { engine, device, compile } = createMockEngine();
+        const prepared = mod.prepareTextPipeline(engine);
         const sync = mod.getOrCreateTextPipeline(engine, "bgra8unorm", 1, null, false)._pipeline;
-        resolve(0, { kind: "async" });
+        compile(0).resolve({ kind: "async" });
         await prepared;
 
         expect(device.createRenderPipeline).toHaveBeenCalledTimes(1);
         expect(mod.getOrCreateTextPipeline(engine, "bgra8unorm", 1, null, false)._pipeline).toBe(sync);
     });
 
-    it("drops the result when the cache is cleared while compiling", async () => {
-        const { engine, device, resolve } = createMockEngine();
-        const prepared = mod.prepareTextPipeline(engine, "bgra8unorm");
+    it("shares one compile between concurrent calls", async () => {
+        const { engine, device, compile } = createMockEngine();
+        const first = mod.prepareTextPipeline(engine);
+        const second = mod.prepareTextPipeline(engine);
+        compile(0).resolve({ kind: "async" });
+        await Promise.all([first, second]);
+
+        expect(device.createRenderPipelineAsync).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects a failed compile and retries on the next call", async () => {
+        const { engine, device, compile } = createMockEngine();
+        const failed = mod.prepareTextPipeline(engine);
+        compile(0).reject(new Error("compile failed"));
+        await expect(failed).rejects.toThrow("compile failed");
+
+        const retried = mod.prepareTextPipeline(engine);
+        compile(1).resolve({ kind: "async" });
+        await retried;
+
+        expect(device.createRenderPipelineAsync).toHaveBeenCalledTimes(2);
+    });
+
+    it("rejects and drops the result when the cache is cleared while compiling", async () => {
+        const { engine, device, compile } = createMockEngine();
+        const prepared = mod.prepareTextPipeline(engine);
         mod.clearTextPipelineCache(engine);
-        resolve(0, { kind: "async" });
-        await prepared;
+        compile(0).resolve({ kind: "async" });
+        await expect(prepared).rejects.toThrow();
 
         expect(mod.getOrCreateTextPipeline(engine, "bgra8unorm", 1, null, false)._pipeline).toEqual({ kind: "sync" });
         expect(device.createRenderPipeline).toHaveBeenCalledTimes(1);
     });
 
+    it("rejects when the device is replaced while compiling", async () => {
+        const { engine, compile } = createMockEngine();
+        const replacement = createMockDevice();
+        const prepared = mod.prepareTextPipeline(engine);
+        engine._device = replacement.device as unknown as GPUDevice;
+        compile(0).resolve({ kind: "async" });
+        await expect(prepared).rejects.toThrow();
+
+        mod.getOrCreateTextPipeline(engine, "bgra8unorm", 1, null, false);
+        expect(replacement.device.createRenderPipeline).toHaveBeenCalledTimes(1);
+    });
+
     it("also compiles the installed styling variant pipeline", async () => {
-        const { engine, device, resolve } = createMockEngine();
+        const { engine, device, compile } = createMockEngine();
         const variant = { _id: "styled", _vertModule: {} as GPUShaderModule, _fragModule: {} as GPUShaderModule };
         mod._installTextVariantResolver(() => variant);
-        const prepared = mod.prepareTextPipeline(engine, "bgra8unorm");
+        const prepared = mod.prepareTextPipeline(engine);
         const base = { kind: "base" };
         const styled = { kind: "styled" };
-        resolve(0, base);
-        resolve(1, styled);
+        compile(0).resolve(base);
+        compile(1).resolve(styled);
         await prepared;
 
         const set = mod.getOrCreateTextPipeline(engine, "bgra8unorm", 1, null, false);
