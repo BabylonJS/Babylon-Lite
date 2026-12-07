@@ -1788,7 +1788,7 @@ return vec4f(baseColor.rgb * sourceAlpha + vec3f(1.0) * (1.0 - sourceAlpha), bas
 
 Interpolating toward white before destination-color blending makes a zero-alpha texel leave the framebuffer unchanged. The Add pass uses the stock billboard fragment (`sampled * tint * opacityMul`).
 
-The internal particle-blend registrar configures the freshly created facing-billboard representation in place. Modes without `_particlePasses` delegate to `addBillboardSystemToScene`. Advanced modes attach the private Multiply shader and join the same scene billboard collection (membership, picking, removal, discovery) with a particle-owned deferred renderable builder, all from the opt-in particle module.
+The internal particle-blend registrar configures the freshly created facing-billboard representation in place. Modes without `_particlePasses` delegate to `addBillboardSystemToScene`. Advanced modes attach the private Multiply shader and join the same scene billboard collection (membership, picking, removal, discovery) with a particle-owned renderable builder, all from the opt-in particle module.
 
 The generic `buildBillboardRenderable(engine, system)` API and its ordinary scene registrar remain unchanged. The optional particle path attaches its static shader before calling that base builder. A single lazily created descriptor and per-device/orientation shader-module cache are shared by every particle system, so identical systems share shader modules and pipeline-cache keys.
 
@@ -1840,7 +1840,7 @@ else clearBillboardSprites(billboard);
 
 There is no synchronization during registration; the first registered callback performs the first live animation and upload. Internal callbacks append, so camera controls and feature preparation registered before the set run first, and callbacks for a multi-system set preserve system-registration order.
 
-The registration function returns `void`, exposes no billboard, and supplies no callback-unregister handle; only a disposed system releases its own registration. With auto-start false, the callback is still registered; until the system is started, animation is a no-op and the callback keeps the billboard empty. Register sets before `registerScene`: like every scene billboard ([01-scene.md](01-scene.md), scene renderable collections), a billboard added to a registered scene builds only at the scene's next registration, so a set registered into a running scene animates but is not drawn until then.
+The registration function returns `void`, exposes no billboard, and supplies no callback-unregister handle; only a disposed system releases its own registration. With auto-start false, the callback is still registered; until the system is started, animation is a no-op and the callback keeps the billboard empty. A set may be registered before or after `registerScene`: like every scene billboard ([01-scene.md](01-scene.md), scene renderable collections), a billboard added to an already-built scene attaches at once, so a set registered into a running scene animates immediately and draws from the frame after its billboard renderable builds (`whenSceneBuildsComplete` waits for that).
 
 ### 10.4 Sprite2D bridge creation and mapping
 

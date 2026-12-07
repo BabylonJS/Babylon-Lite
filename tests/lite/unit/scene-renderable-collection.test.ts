@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createNullEngine } from "../../../packages/babylon-lite/src/engine/null-engine";
-import { createSceneContext, disposeScene } from "../../../packages/babylon-lite/src/scene/scene-core";
+import { buildScene, createSceneContext, disposeScene } from "../../../packages/babylon-lite/src/scene/scene-core";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
-import type { SceneRenderableChangeEvent } from "../../../packages/babylon-lite/src/scene/scene-renderable-collection";
+import { whenSceneBuildsComplete } from "../../../packages/babylon-lite/src/scene/scene-builds-complete";
+import { _addSceneRenderable, _getSceneRenderables, _removeSceneRenderable } from "../../../packages/babylon-lite/src/scene/scene-renderable-collection";
+import type { SceneRenderableAttachment, SceneRenderableChangeEvent } from "../../../packages/babylon-lite/src/scene/scene-renderable-collection";
+import type { Renderable } from "../../../packages/babylon-lite/src/render/renderable";
 import {
     addTextRenderableToScene,
     getSceneTextRenderables,
@@ -57,6 +60,21 @@ function runRetirements(scene: SceneContext): void {
     for (const retire of scene.surface.engine._retirements?.splice(0) ?? []) {
         retire();
     }
+}
+
+/** An attachment the test resolves or rejects by hand. */
+function gatedAttach() {
+    let settle!: { resolve: (attachment: SceneRenderableAttachment) => void; reject: (error: unknown) => void };
+    const attachment = new Promise<SceneRenderableAttachment>((resolve, reject) => (settle = { resolve, reject }));
+    const renderable = { order: 0 } as Renderable;
+    const release = vi.fn();
+    return {
+        attach: () => attachment,
+        resolve: () => settle.resolve({ _renderable: renderable, _detach: () => release }),
+        reject: (error: unknown) => settle.reject(error),
+        renderable,
+        release,
+    };
 }
 
 describe("scene custom-renderable collections", () => {
@@ -295,6 +313,138 @@ describe("scene custom-renderable collections", () => {
         const layer = { depth: "none" } as unknown as Sprite2DLayer;
         expect(() => addDepthHostedSpriteLayerToScene(scene, layer)).toThrow('Depth-hosted sprites require depth != "none".');
         expect(getSceneDepthHostedSpriteLayers(scene)).toEqual([]);
+        disposeScene(scene);
+    });
+});
+
+describe("scene custom-renderable collections after the scene builds", () => {
+    it("attaches a member at once, keeps the draw list sorted, and rebinds the render tasks", async () => {
+        const scene = createScene();
+        const first = Object.assign(createText("first"), { order: 300 });
+        addTextRenderableToScene(scene, first);
+        await buildScene(scene);
+        const version = scene._renderableVersion;
+        const disposers = scene._disposables.length;
+
+        const second = Object.assign(createText("second"), { order: 100 });
+        addTextRenderableToScene(scene, second);
+        expect(scene._deferredBuilders).toEqual([]);
+        await whenSceneBuildsComplete(scene);
+
+        expect(scene._renderables).toEqual([second, first]);
+        expect(scene._renderableVersion).toBe(version + 1);
+        expect(scene._disposables).toHaveLength(disposers + 1);
+        disposeScene(scene);
+    });
+
+    it("draws a billboard once its lazily loaded renderable builds, and whenSceneBuildsComplete waits for it", async () => {
+        const scene = createScene();
+        await buildScene(scene);
+        const system = { count: 0 } as unknown as BillboardSpriteSystem;
+
+        addBillboardSystemToScene(scene, system);
+        expect(scene._pickSources).toHaveLength(1);
+        expect(scene._renderables).toEqual([]);
+        await whenSceneBuildsComplete(scene);
+
+        expect(scene._renderables).toEqual([billboardBuilds.at(-1)!.renderable]);
+        disposeScene(scene);
+    });
+
+    it("draws a member added at any point while buildScene finishes", async () => {
+        for (let ticks = 0; ticks < 8; ticks++) {
+            const scene = createScene();
+            const late = createText("late");
+            scene._deferredBuilders.push(() => {
+                void (async () => {
+                    for (let i = 0; i < ticks; i++) {
+                        await Promise.resolve();
+                    }
+                    addTextRenderableToScene(scene, late);
+                })();
+            });
+
+            await buildScene(scene);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            await whenSceneBuildsComplete(scene);
+
+            expect(scene._renderables, `added after ${ticks} microtasks`).toEqual([late]);
+            disposeScene(scene);
+        }
+    });
+
+    it("releases an attachment whose member leaves, or whose scene is disposed, while it resolves", async () => {
+        const leaves: ((scene: SceneContext, entity: object) => void)[] = [(scene, entity) => _removeSceneRenderable(scene, "test", entity), (scene) => disposeScene(scene)];
+        for (const leave of leaves) {
+            const scene = createScene();
+            await buildScene(scene);
+            const entity = {};
+            const gate = gatedAttach();
+            _addSceneRenderable(scene, "test", entity, gate.attach);
+            const attaching = scene._renderableAttach;
+            leave(scene, entity);
+            const disposers = scene._disposables.length;
+
+            gate.resolve();
+            await attaching;
+
+            expect(gate.release).toHaveBeenCalledOnce();
+            expect(scene._renderables).toEqual([]);
+            expect(scene._disposables).toHaveLength(disposers);
+            disposeScene(scene);
+        }
+    });
+
+    it("waits in whenSceneBuildsComplete for every attachment, in any settle order, including adds made while waiting", async () => {
+        const scene = createScene();
+        await buildScene(scene);
+        const first = gatedAttach();
+        const second = gatedAttach();
+        const third = gatedAttach();
+        _addSceneRenderable(scene, "test", {}, first.attach);
+        _addSceneRenderable(scene, "test", {}, second.attach);
+        let complete = false;
+        const waiting = whenSceneBuildsComplete(scene).then(() => (complete = true));
+        const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+        second.resolve();
+        await flush();
+        expect(complete).toBe(false);
+
+        _addSceneRenderable(scene, "test", {}, third.attach);
+        first.resolve();
+        await flush();
+        expect(complete).toBe(false);
+
+        third.resolve();
+        await waiting;
+        // Equal orders keep settle order (Array.prototype.sort is stable).
+        expect(scene._renderables).toEqual([second.renderable, first.renderable, third.renderable]);
+        disposeScene(scene);
+    });
+
+    it("throws a failed attachment from the next frame while its member is still listed", async () => {
+        const scene = createScene();
+        await buildScene(scene);
+        const failure = new Error("attach failed");
+        const kept = {};
+        const gone = {};
+        const keptGate = gatedAttach();
+        const goneGate = gatedAttach();
+        _addSceneRenderable(scene, "test", kept, keptGate.attach);
+        _addSceneRenderable(scene, "test", gone, goneGate.attach);
+        _removeSceneRenderable(scene, "test", gone);
+        const callbacks = scene._beforeRender.length;
+
+        keptGate.reject(failure);
+        goneGate.reject(new Error("superseded"));
+        await whenSceneBuildsComplete(scene);
+
+        expect(scene._beforeRender).toHaveLength(callbacks + 1);
+        expect(() => scene._beforeRender.at(-1)!(16)).toThrow(failure);
+        expect(scene._beforeRender).toHaveLength(callbacks);
+        expect(_getSceneRenderables(scene, "test")).toEqual([kept]);
+        expect(scene._renderables).toEqual([]);
         disposeScene(scene);
     });
 });

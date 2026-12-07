@@ -1,7 +1,9 @@
 import type { SceneContext } from "./scene-core.js";
+import { _byRenderOrder } from "./scene-core.js";
 import type { EngineContext } from "../engine/engine.js";
 import type { Renderable } from "../render/renderable.js";
 import { retireGpuResources } from "../engine/gpu-resource-retirement.js";
+import { _reportRuntimeBuildError } from "./scene-material-swap.js";
 
 /** A committed membership change in one of a scene's custom-renderable collections. */
 export interface SceneRenderableChangeEvent<T> {
@@ -52,11 +54,13 @@ function getCollection(scene: SceneContext, family: string): SceneRenderableColl
     return collection;
 }
 
-/** @internal Add `entity` to its family's collection and schedule its render attachment with the scene's other
- *  deferred render work. `register` installs feature registrations (e.g. a pick source) before the addition is
- *  published; its result runs when the member leaves. Does nothing when `entity` is already a member. An
- *  attachment whose member was removed (or removed and re-added) before it finished building is released, not
- *  drawn. */
+/** @internal Add `entity` to its family's collection and build its render attachment: with the scene's other
+ *  deferred render work before the scene first builds, or at once after that, so a member added to a running scene
+ *  draws as soon as its attachment resolves. `register` installs feature registrations (e.g. a pick source) before
+ *  the addition is published; its result runs when the member leaves. Does nothing when `entity` is already a
+ *  member. An attachment whose member was removed (or removed and re-added), or whose scene was disposed, before it
+ *  finished building is released, not drawn. A failed attachment started after the first build is thrown from the
+ *  next frame while its member is still live; the member stays listed but undrawn. */
 export function _addSceneRenderable(
     scene: SceneContext,
     family: string,
@@ -71,22 +75,34 @@ export function _addSceneRenderable(
     }
     const entry: SceneRenderableEntry = { _unregister: register?.() };
     members.set(entity, entry);
-    // A member removed before its scene builds never attaches, so its detach cannot release GPU state that a scene
-    // it moved to now owns. After the attach resolves, membership is rechecked and the renderable appended with no
-    // `await` between them, so a removal can never race a draw-list append.
-    scene._deferredBuilders.push(async () => {
-        if (members.get(entity) !== entry) {
+    const live = (): boolean => !scene._z && members.get(entity) === entry;
+    // A member removed before it attaches never attaches, so its detach cannot release GPU state that a scene it
+    // moved to now owns. After the attach resolves, liveness is rechecked and the renderable appended with no
+    // `await` between them, so neither a removal nor scene disposal can race a draw-list append.
+    const build = async (): Promise<void> => {
+        if (!live()) {
             return;
         }
         const attachment = await attach(scene.surface.engine);
-        if (members.get(entity) !== entry) {
+        if (!live()) {
             attachment._detach?.()();
             return;
         }
         entry._attachment = attachment;
         scene._renderables.push(attachment._renderable);
+        if (scene._built) {
+            // Registration sorted the draw list once; keep it sorted, and make the render tasks rebind it.
+            scene._renderables.sort(_byRenderOrder);
+            scene._renderableVersion++;
+        }
         scene._disposables.push((entry._dispose = () => attachment._detach?.()()));
-    });
+    };
+    if (scene._built) {
+        // Chained so `whenSceneBuildsComplete` waits for every attachment started so far; the catch keeps it fulfilled.
+        scene._renderableAttach = Promise.all([scene._renderableAttach, build().catch((error: unknown) => live() && _reportRuntimeBuildError(scene, error))]);
+    } else {
+        scene._deferredBuilders.push(build);
+    }
     collection._publish?.({ type: "added", entity });
 }
 

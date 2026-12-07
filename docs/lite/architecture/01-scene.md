@@ -86,9 +86,10 @@ export function onSceneDispose(scene: SceneContext, cb: () => void): void;
  *  Rebuilds the scene first when its light/shadow topology changed since the initial build. */
 export function registerScene(scene: SceneContext): Promise<void>;
 
-/** Resolves once the meshes added (or given a material) after registration have been built, starting the
- *  builds of still-queued meshes without a frame. Errors are thrown from the next frame, not rejected; await
- *  explicit rebuild APIs (e.g. `rebuildMaterial()`) separately. See "Runtime Adds & Removals". */
+/** Resolves once the meshes added (or given a material) after registration, and the text, depth-hosted sprite
+ *  and billboard members added after it, have been built, starting the builds of still-queued meshes without a
+ *  frame. Errors are thrown from the next frame, not rejected; await explicit rebuild APIs (e.g.
+ *  `rebuildMaterial()`) separately. See "Runtime Adds & Removals". */
 export function whenSceneBuildsComplete(scene: SceneContext): Promise<void>;
 
 /** Remove the scene from the engine render list without disposing scene-owned resources. */
@@ -238,15 +239,19 @@ Materials carry a `_buildGroup: MeshGroupBuilder` function that knows how to cre
 
 `mesh.material` may be assigned or replaced after `addToScene` and before the initial build. The material setter queues the mesh. When that queue is non-empty, the initial `buildScene` drops the queued swaps, since the boot builders already use each mesh's final material, and refills the still-unbuilt groups from every scene mesh's current `material._buildGroup` in add order, creating a group and its deferred builder when needed. A mesh added with no material therefore builds once its material is set, and a mesh moved to another material family is built only by the new family's builder. A boot group that ends up empty, because its meshes were moved to another family or removed before boot, is never passed to its builder (builders require at least one mesh). Its deferred builder removes it from `_groups` instead, so a mesh that joins that family later in the boot drain creates and builds a fresh group.
 
-`buildScene(scene)` is async — deferred builders may return `Promise<void>` for GPU resource creation.
+`buildScene(scene)` is async — deferred builders may return `Promise<void>` for GPU resource creation. It drains
+the deferred builders and then the material-swap queue, and repeats both while that last drain queued new
+deferred work (a new material group, a custom renderable), so `_built` is set with no `await` after the last
+drain. Work queued during the drain's `await` still sees `_built` false; without the repeat nothing would ever
+run it.
 
 This decouples scene setup from GPU resource creation, ensures all assets are loaded before pipelines are built, and keeps scene.ts entirely material-agnostic.
 
 ### Runtime Adds & Removals (after `registerScene`)
 
-Deferred builders only run at boot, inside `buildScene()`. Anything added afterwards goes through the
+Deferred builders only run at boot, inside `buildScene()`. Meshes added afterwards go through the
 per-frame material-swap queue (`processMaterialSwaps`, drained from the scene's `_update` hook), which
-covers two distinct cases:
+covers two distinct cases (custom renderables attach directly instead; see Custom-renderable collections):
 
 - **The material's group already exists and has been built** (`group.r` is set) — the mesh's renderable
   is rebuilt synchronously in that same frame, so there is no missing-mesh flash.
@@ -276,7 +281,8 @@ reasons back for the next frame's drain (27-render-pipeline, PBR Material Rebuil
 
 `whenSceneBuildsComplete(scene)` (`scene-builds-complete.ts`) is the readiness signal for these builds, for
 applications that render on demand and would otherwise never render the frame that shows the mesh. Its
-scope is the material-swap queue: mesh adds and material assignments after registration. Explicit rebuild
+scope is the material-swap queue (mesh adds and material assignments after registration) plus the
+custom-renderable attachments started after the first build. Explicit rebuild
 APIs (`rebuildMaterial()`, `enableMaterialPlugins()`, `rebuildSceneRenderables()`) return their own
 promise, which callers await separately; for example, the first PBR `rebuildMaterial()` starts with a
 preload chain that is neither a drain nor tracked by `_runtimeBuilds` until later. It loops until nothing
@@ -284,9 +290,12 @@ is left:
 
 1. On a registered scene (`_built`), it drains meshes still in `_materialSwapQueue` itself, so no frame has
    to be rendered first. The drain returns early while an exclusive build runs; the next pass retries.
-2. It awaits, with `Promise.allSettled`, the latest asynchronous drain (`scene._swapDrain`) and
-   `_runtimeBuilds.inFlight()` (tracked builds plus the exclusive group rebuild).
-3. It returns once the drain is unchanged since the previous pass and nothing is in flight.
+2. It awaits, with `Promise.allSettled`, the latest asynchronous drain (`scene._swapDrain`),
+   `_runtimeBuilds.inFlight()` (tracked builds plus the exclusive group rebuild), and the custom-renderable
+   attachment chain (`scene._renderableAttach`, which each runtime add extends and which settles once every
+   attachment started so far has settled).
+3. It returns once the drain and the attachment chain are unchanged since the previous pass and nothing is in
+   flight.
 
 `processMaterialSwaps` records `_swapDrain` whenever a drain starts asynchronous work (runtime mesh or
 thin-instance builds). That covers the dynamic import of `scene-runtime-mesh-build.ts`, during which
@@ -317,6 +326,10 @@ rendering:
   throws it once from its before-render callbacks. The queue still holds the meshes, and that frame's drain
   retries them only afterwards: the retry may succeed (e.g. an `onBeforeRender` callback fixed the cause),
   so the frame cannot rely on it to surface the original error.
+- A failed custom-renderable attachment started after the first build is passed to `_reportRuntimeBuildError`
+  only while its member is live (the scene is not disposed and the member was not removed or re-added since).
+  The member stays listed but undrawn; removing and re-adding it retries the attachment. A failed attachment
+  of the initial build rejects `registerScene()` instead, like any deferred builder.
 
 `removeFromScene` mirrors this asymmetry on the teardown side: scene bookkeeping (list splices, group and
 frame-graph eviction, renderable-version bump) is synchronous, but **GPU teardown is deferred** —
@@ -347,12 +360,17 @@ Semantics shared by every family:
   `scene._renderableCollections` (a `Map` keyed by family) as an insertion-ordered `Map` from member to its scene-side entry.
   Adding a member again does nothing; removing returns `true` only when the member was present. A member
   re-added after removal moves to the end of the discovery order.
-- **Build.** An add queues the member's render attachment on the scene's deferred builders, so it builds
-  with the scene's other deferred work (at `registerScene`, or the next registration when added later).
-  Feature registrations (the billboard pick source) are installed before the addition is published. Each add
-  creates a fresh entry; membership is rechecked when the attachment resolves, with no `await` before the
-  renderable is appended, so a build that finishes after its member was removed or re-added releases its GPU
-  state instead of drawing, and a remove→re-add before build draws once.
+- **Build.** Before the scene's first build, an add queues the member's render attachment on the scene's
+  deferred builders, so it builds with the scene's other deferred work at `registerScene`. Once the scene has
+  built (`_built`, which stays true across unregister/re-register), an add starts the attachment at once,
+  chains it onto `_renderableAttach` for `whenSceneBuildsComplete`, and inserts the renderable into the sorted
+  draw list with a `_renderableVersion` bump when it resolves, so the render tasks rebind it. The attachment
+  is always asynchronous (billboards also load their renderable module), so the member draws from a later
+  frame. Feature registrations (the billboard pick source) are installed before the addition is published.
+  Each add creates a fresh entry; liveness (scene not disposed, member still this entry) is rechecked when the
+  attachment resolves, with no `await` before the renderable is appended, so an attachment that finishes after
+  its member was removed or re-added, or after its scene was disposed, releases its GPU state instead of
+  drawing, and a remove→re-add before build draws once.
 - **Removal.** The built renderable is spliced from `_renderables` synchronously (bumping
   `_renderableVersion`), feature registrations such as the billboard pick source are unregistered, and the
   attachment's GPU state is detached now and released through `retireGpuResources` after in-flight frames.
@@ -364,8 +382,8 @@ Semantics shared by every family:
   (one error, or an `AggregateError`) to the mutating caller after the change commits. The returned
   unsubscribe is idempotent. Observing a disposed scene throws.
 - **Disposal.** `disposeScene` releases every built member's GPU state immediately through the scene
-  disposable each attachment registers (removal drops it; a build landing after disposal is released by late
-  cleanup), and
+  disposable each attachment registers (removal drops it; an attachment landing after disposal sees `_z` and
+  releases itself), and
   publishes no removal events (matching `onSceneChange`). Collections are not separately torn down: a disposed
   scene's getters return `[]` and its removes return `false`; its pick sources are cleared by `disposeScene`.
 

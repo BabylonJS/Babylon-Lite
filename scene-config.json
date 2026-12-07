@@ -3242,7 +3242,7 @@
         "name": "Scene 355 - Screen-Space Ambient Occlusion (Orthographic Kitchen)",
         "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/009e86c5c2e354d6b335718d6acc5026c615bc5e/textures/lite/scene355.jpg",
         "maxMad": 7,
-        "maxRawKB": 180.37,
+        "maxRawKB": 180.4,
         "description": "The same Diligent Kitchen, lighting, Half-resolution XeGTAO settings and deterministic history as scene 348, using an orthographic camera. Compared against the matching orthographic Babylon.js SSAO2 reference.",
         "tags": ["pbr", "ssao", "post-process", "ibl", "gltf", "frame-graph", "temporal", "orthographic"],
         "skipPerf": true
@@ -3287,7 +3287,7 @@
         "slug": "scene359-npe-values-math",
         "name": "Scene 359 — NPE Values & Math",
         "maxMad": 0.01,
-        "maxRawKB": 46.5,
+        "maxRawKB": 46.6,
         "description": "Deterministic NPE sprite-sheet fountain whose position, colour, size, and sprite cell are computed by the value/math blocks: Trigonometry, NLerp, SmoothStep, Clamp, Step, NumberMath, VectorMath, FloatToInt, Int-typed Math, the sprite-cell contextual sources, and UpdateSpriteCellIndex. Lite must preserve Babylon.js pixels.",
         "tags": ["npe", "particles", "billboards", "sprite-sheet", "math"],
         "skipPerf": true
@@ -3369,7 +3369,7 @@
         "slug": "scene367-ssao-taa",
         "name": "Scene 367 — SSAO with Temporal Anti-Aliasing",
         "maxMad": 2.5,
-        "maxRawKB": 156.42,
+        "maxRawKB": 156.5,
         "description": "A static diagonal trim in front of an IBL-lit wall isolates the AO edge. Both renderers converge before freezing and expose separate SSAO and TAA switches. Lite applies XeGTAO to diffuse IBL; the Babylon.js reference composes SSAO2 before TAA.",
         "tags": ["pbr", "ssao", "taa", "ibl", "procedural", "post-process", "temporal"],
         "skipPerf": true

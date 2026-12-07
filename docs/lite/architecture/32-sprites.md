@@ -253,8 +253,10 @@ apps register a `SceneContext` first, construct a separate
 draws on top, and tie its disposal to the scene via
 `onSceneDispose(scene, () => disposeSpriteRenderer(hud))`. Depth-hosted
 Sprite2D layers (`depth: "test" | "test-write"`) are added through
-`addDepthHostedSpriteLayerToScene`, which registers a deferred builder through the
-scene's generic optional-renderable hook. The hook inserts a generic renderable
+`addDepthHostedSpriteLayerToScene`, which adds it to the scene's depth-sprite
+renderable collection: it builds with the scene's deferred work at
+`registerScene`, or at once when the scene has already built. The collection
+inserts a generic renderable
 into the scene so it sorts and composites against 3D meshes inside the scene's
 3D pass.**
 
@@ -2535,7 +2537,7 @@ Imports:
 
 Lazy / dynamic-imported:
 
-- `billboard-renderable.ts` and `billboard-pipeline.ts` — pulled in by `addBillboardSystemToScene` only when `registerScene` runs the queued billboard builder.
+- `billboard-renderable.ts` and `billboard-pipeline.ts` — pulled in by `addBillboardSystemToScene` only when the billboard attaches: when `registerScene` runs the queued billboard builder, or at once for a billboard added to an already-built scene.
 
 Depended on by:
 
