@@ -1723,3 +1723,6 @@ export { addNavcatConnection, removeNavcatConnection, isNavcatConnectionConnecte
 export { createNavcatDebugGeometry } from "./navigation/navcat-debug.js";
 export { enableGaussianPointSplatting, disableGaussianPointSplatting } from "./gaussian-point-splatting/gaussian-point-splatting.js";
 export type { GaussianPointSplatting, GaussianPointSplattingProgress, GaussianPointSplattingOptions } from "./gaussian-point-splatting/gaussian-point-splatting.js";
+// Opt-in point-light shadows, appended last so existing bundles keep their export order.
+export { createPcfPointLightShadowGenerator } from "./shadow/pcf-point-light-shadow-generator.js";
+export type { PcfPointLightShadowGeneratorConfig } from "./shadow/pcf-point-light-shadow-generator.js";
