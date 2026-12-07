@@ -60,13 +60,14 @@ export interface PcfPointLightShadowGeneratorConfig {
     forceRefreshEveryFrame?: boolean;
 }
 
-/** @internal Write the receiver light matrix and the six face views and biased view-projections of a point light.
+/** @internal Write the receiver light matrix and the six face views and view-projections of a point light.
  *
  *  `(lx, ly, lz)` is the light position, already floating-origin relative. The receiver light matrix maps a world
  *  position `P` to `Sz·(P − L)`, where `Sz` is the right-handed build's Z mirror (identity when left-handed). Face `i`
  *  views that same vector through the `[right, up, forward]` basis of `OMNI_FACE_BASES[i]`, then projects it with a
  *  square perspective of focal length `focal` (`1 / tan(fov / 2)`) and WebGPU [0, 1] depth over `[near, far]`. The
- *  caster bias `clipBias` is added to clip z per unit of clip w, like the spot-light PCF bias. */
+ *  caster projections are unbiased, so every face keeps its full depth range: the bias is applied on the comparison
+ *  side, through the receiver's depth coefficients (see `createPcfPointLightShadowGenerator`). */
 export function _writePointLightShadowMatrices(
     lightMatrix: Float32Array,
     views: readonly Float32Array[],
@@ -76,8 +77,7 @@ export function _writePointLightShadowMatrices(
     lz: number,
     near: number,
     far: number,
-    focal: number,
-    clipBias: number
+    focal: number
 ): void {
     // A right-handed engine renders the Z-mirrored world (61-right-handed-system.md). Mirroring Z before the face bases
     // makes the face views mirror like the camera view, so casters keep the colour pass's winding, and receivers look up
@@ -115,7 +115,7 @@ export function _writePointLightShadowMatrices(
             const z = view[column + 2]!;
             viewProj[column] = focal * view[column]!;
             viewProj[column + 1] = focal * view[column + 1]!;
-            viewProj[column + 2] = (depthScale + clipBias) * z + depthOffset * view[column + 3]!;
+            viewProj[column + 2] = depthScale * z + depthOffset * view[column + 3]!;
             viewProj[column + 3] = z;
         }
     }
@@ -123,7 +123,7 @@ export function _writePointLightShadowMatrices(
 
 /**
  * Creates a PCF (percentage-closer filtering) shadow generator for a point light: omnidirectional shadows rendered into
- * six cube faces and filtered with the same 5×5 PCF kernel as the spot-light generator.
+ * six cube faces and filtered with one tap, PCF3 or the PCF5 kernel of the spot-light generator (`filteringQuality`).
  * @param engine - The engine providing the GPU device.
  * @param light - The point light that casts the shadows.
  * @param cfg - Optional shadow-map and projection configuration.
@@ -144,7 +144,9 @@ export function createPcfPointLightShadowGenerator(engine: EngineContext, light:
 
     const _lightMatrix = new F32(16);
     const _shadowsInfo = new F32([darkness, mapSize, kernelSize, 0.5 * focal]);
-    const _depthValues = new F32([far / (far - near), (-far * near) / (far - near)]);
+    // The receiver compares its face depth minus the bias (half the clip-space bias, like the spot-light PCF bias, which
+    // adds it to the caster depth instead): adding it to the caster projection would move its far plane inwards.
+    const _depthValues = new F32([far / (far - near) - bias * 0.5, (-far * near) / (far - near)]);
     const { ubo: _shadowUBO } = createSharedShadowUBO(engine, _lightMatrix, _depthValues, _shadowsInfo);
 
     const sg: ShadowGenerator = {
@@ -179,18 +181,7 @@ export function createPcfPointLightShadowGenerator(engine: EngineContext, light:
         _fov: 2 * Math.atan(1 / focal),
         _write(state, offX, offY, offZ) {
             const world = light.worldMatrix;
-            _writePointLightShadowMatrices(
-                sg._lightMatrix,
-                state._faceViews,
-                state._faceViewProjs,
-                world[12]! - offX,
-                world[13]! - offY,
-                world[14]! - offZ,
-                near,
-                far,
-                focal,
-                bias * 0.5
-            );
+            _writePointLightShadowMatrices(sg._lightMatrix, state._faceViews, state._faceViewProjs, world[12]! - offX, world[13]! - offY, world[14]! - offZ, near, far, focal);
         },
     };
     sg._preloadShadowTask = preloadPcfShadowTaskState;

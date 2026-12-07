@@ -15,7 +15,8 @@
  * Receiver UBO (shared 96-byte `shadowInfo` layout):
  *  - `lightMatrix`: world → light-relative direction (`Sz·(P − L)` with the build's handedness mirror), so the shared
  *    vertex line yields `vPosFromLight.xyz` = the light-to-fragment vector in face-basis space.
- *  - `depthValues.xy`: face projection depth coefficients `(far/(far−near), −far·near/(far−near))`.
+ *  - `depthValues.xy`: face projection depth coefficients `(far/(far−near) − bias/2, −far·near/(far−near))`. The bias
+ *    lowers the receiver's reference instead of pushing casters back, so the faces keep their full `far` range.
  *  - `shadowsInfo`: `(darkness, mapSize, kernelSize, uvScale)` with `kernelSize` 1, 3 or 5 (`OMNI_KERNEL_SIZES`) and
  *    `uvScale = 0.5 / tan(faceFov / 2)`.
  */

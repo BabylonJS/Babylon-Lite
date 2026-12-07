@@ -953,7 +953,7 @@ describe("right-handed feature pairs: point-light shadows", () => {
             const views = Array.from({ length: 6 }, () => new Float32Array(16));
             const viewProjs = Array.from({ length: 6 }, () => new Float32Array(16));
             // The right-handed build lights the mirror image of the left-handed scene.
-            _writePointLightShadowMatrices(lightMatrix, views, viewProjs, light[0]!, light[1]!, rightHanded ? -light[2]! : light[2]!, 0.5, 40, 0.98, 0.00002);
+            _writePointLightShadowMatrices(lightMatrix, views, viewProjs, light[0]!, light[1]!, rightHanded ? -light[2]! : light[2]!, 0.5, 40, 0.98);
             return [lightMatrix, ...views, ...viewProjs].map((matrix) => Array.from(matrix));
         });
         // M_RH = M_LH · Sz negates the Z column, so every face view mirrors (det -1) like the right-handed camera's.

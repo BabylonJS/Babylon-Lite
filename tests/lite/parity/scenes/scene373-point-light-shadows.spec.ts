@@ -14,8 +14,9 @@
  * - ≥98% of pixels within 5 bytes
  */
 import { test, expect } from "../parity-fixtures";
+import { existsSync } from "node:fs";
 import * as path from "path";
-import { attachCompareArtifacts, captureGolden, compareImages, getSceneConfig } from "../compare-utils";
+import { attachCompareArtifacts, compareImages, getSceneConfig } from "../compare-utils";
 
 const sceneConfig = getSceneConfig(373);
 const REFERENCE_DIR = path.resolve(__dirname, "../../../../reference/lite/scene373-point-light-shadows");
@@ -24,8 +25,8 @@ const GOLDEN_REF = path.join(REFERENCE_DIR, "babylon-ref-golden.png");
 test.skip(!!sceneConfig.skipParity, "Scene 373 skipped via skipParity in scene-config.json");
 
 test("Scene 373 — Point Light Shadows (PCF) matches Babylon.js reference", async ({ page }, testInfo) => {
-    const browser = page.context().browser()!;
-    await captureGolden(browser, { sceneId: 373 });
+    // The committed golden is the Babylon.js ground truth; the test never opens the reference page.
+    expect(existsSync(GOLDEN_REF), "Capture babylon-ref-scene373.html before enabling parity").toBe(true);
 
     const gpuErrors: string[] = [];
     page.on("console", (msg) => {

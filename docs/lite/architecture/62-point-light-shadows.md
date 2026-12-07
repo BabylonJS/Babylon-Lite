@@ -31,7 +31,7 @@ Discipline_).
 ```ts
 export interface PcfPointLightShadowGeneratorConfig {
     mapSize?: number; // per-face square resolution, default 512
-    bias?: number; // default 0.00005, same units as the spot PCF bias (clip-space half-bias)
+    bias?: number; // default 0.00005, same units as the spot PCF bias (clip-space half-bias, applied to the receiver)
     darkness?: number; // default 0
     filteringQuality?: "low" | "medium" | "high"; // default "high"
     near?: number; // face projection near plane, default 1
@@ -53,7 +53,11 @@ await registerSceneWithShadowSupport(scene);
 ```
 
 Casters closer to the light than `near` are clipped by every face and cast no shadow; receivers beyond `far` compare at
-the far plane (shadowed by any caster in range, like Babylon.js's clamped distance). Runtime enablement
+the far plane (shadowed by any caster in range, like Babylon.js's clamped distance). `near` and `far` bound each face's
+projected depth (the distance along the face's axis), so the shadowed volume is a cube of half-size `far` around the
+light, not Babylon.js's sphere of radius `shadowMaxZ` (radial distance). Both agree inside the sphere; between the
+sphere and the cube's corners, Lite still compares real depths where Babylon.js clamps, and casters can shadow there.
+Runtime enablement
 (`setShadowGeneratorEnabled`), readiness (`isShadowGeneratorReady` / `whenShadowGeneratorReady`), caster re-supply,
 caster material overrides, deformable casters and floating origin behave as for spot PCF. Device-lost scene recovery
 supports only ESM and CSM generators, so a scene with a point-light generator does not recover (see
@@ -70,7 +74,7 @@ supports only ESM and CSM generators, so a scene with a point-light generator do
 | `_depthTexture`      | `mapSize × mapSize × 6` `depth32float`, `RENDER_ATTACHMENT \| TEXTURE_BINDING`; its default view is the receivers' 2D array |
 | `_depthSampler`      | comparison sampler, `compare: "less"`, linear min/mag                                                                       |
 | `_lightMatrix`       | `Sz · T(−L)`: world position → light-relative vector in face-basis space (see _Handedness_)                                 |
-| `_depthValues`       | `[far/(far−near), −far·near/(far−near)]`: face projection depth coefficients                                                |
+| `_depthValues`       | `[far/(far−near) − bias/2, −far·near/(far−near)]`: face projection depth coefficients, receiver bias included               |
 | `_shadowsInfo`       | `[darkness, mapSize, kernelSize, uvScale]`, `kernelSize ∈ {1, 3, 5}`, `uvScale = 0.5 · focal`                               |
 | `_config`            | `{ _mapSize, _bias, _forceRefreshEveryFrame }`                                                                              |
 | `_shadowUBO`         | the shared 96-byte receiver UBO: `lightMatrix`, `depthValues`, `shadowsInfo`                                                |
@@ -137,12 +141,15 @@ for face f, rows r' = (r.x, r.y, sz·r.z) for each of right/up/forward of OMNI_F
   view[3,7,11] = 0, view[15] = 1
   viewProj[c+0] = focal · view[c+0]
   viewProj[c+1] = focal · view[c+1]
-  viewProj[c+2] = (depthScale + clipBias) · view[c+2] + depthOffset · view[c+3]
+  viewProj[c+2] = depthScale · view[c+2] + depthOffset · view[c+3]
   viewProj[c+3] = view[c+2]                                         (c = 0, 4, 8, 12)
 ```
 
-with `depthScale = far/(far−near)`, `depthOffset = −far·near/(far−near)` and `clipBias = bias · 0.5`, so the caster's
-NDC depth is the receiver's plus `clipBias`, like spot PCF.
+with `depthScale = far/(far−near)` and `depthOffset = −far·near/(far−near)`. The face projections are unbiased: the
+receiver compares its own NDC depth minus `clipBias = bias · 0.5` (`_depthValues.x = depthScale − clipBias`), the same
+relative offset as spot PCF, which adds `clipBias` to the caster depth instead. Biasing the casters would move every
+face's far plane inwards (depth 1 at `far·near / (near + clipBias·(far − near))`, about 8000 for the defaults
+`near = 1`, `far = 10000`); biasing the reference keeps the full `[near, far]` range.
 
 ### Receiver (`computeShadowOmni_i`)
 
@@ -190,8 +197,9 @@ negated). Scene 374 is the right-handed twin of scene 373.
 3. `ShadowTask.record/execute` → `_ensureShadowTaskState` → `ensureOmniShadowTaskState` (build once, then reconcile).
 4. `_renderShadowMap` → `renderOmniShadowMap`: when the caster version sum, the light version or the floating-origin
    camera/version changed (or `forceRefreshEveryFrame`), it rewrites the matrices if the light or the offset moved
-   (receiver UBO upload, `_version++`, six camera facades pinned through `updateShadowCameraBase`) and executes the six
-   face tasks; otherwise it renders nothing. Static lights and casters cost no shadow pass.
+   (receiver UBO upload, `_version++`), advances the six camera facades through `updateShadowCameraBase` (on every
+   redraw, so caster world-matrix and LOD caches keyed by the camera refresh even when the light is static) and executes
+   the six face tasks; otherwise it renders nothing. Static lights and casters cost no shadow pass.
 
 ## Babylon.js Equivalence Map
 
@@ -240,7 +248,8 @@ point-light scenes (`omni-shadow-task-hooks` 2.1 KB, receiver WGSL 1.7–2.2 KB,
    corners, near seams) and distances, the face selected by the receiver's major-axis rule projects the point through
    that face's view-projection to `ndc = focal · (x, y) / z` and depth `depthScale + depthOffset / z`, inside the 90°
    part of the face.
-2. **Caster bias**: biased face view-projections add exactly `clipBias` to NDC depth.
+2. **Comparison-side bias**: the face view-projections are unbiased (a caster at depth 9000 of `far = 10000` stays
+   inside every face's clip range), and the receiver reference is the caster NDC depth minus `clipBias`.
 3. **Guard band**: for each `filteringQuality`, `shadowsInfo.z` is the kernel size and `(0.5 − uvScale) · mapSize` is at
    least the kernel's reach (0.5, 11/6, 2.75 texels).
 4. **Receivers**: Standard/PBR builder binds an omni slot as `texture_depth_2d_array` + comparison sampler next to a PCF

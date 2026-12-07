@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { _writePointLightShadowMatrices, createPcfPointLightShadowGenerator } from "../../../packages/babylon-lite/src/shadow/pcf-point-light-shadow-generator";
 import { createPointLight } from "../../../packages/babylon-lite/src/light/point-light";
+import { OMNI_FACE_BASES } from "../../../packages/babylon-lite/src/shader/fragments/shadow-fragment-omni";
 import { loadShadowFragmentFactory } from "../../../packages/babylon-lite/src/shader/fragments/shadow-fragment-builder";
 import { emitPreparedShadow } from "../../../packages/babylon-lite/src/material/node/node-shadow-emitter";
 import { shadowVariantKey } from "../../../packages/babylon-lite/src/shadow/material-shadow-bindings";
@@ -23,11 +24,11 @@ function transform(m: Float32Array, p: number[]): number[] {
     return [0, 1, 2, 3].map((row) => m[row]! * p[0]! + m[4 + row]! * p[1]! + m[8 + row]! * p[2]! + m[12 + row]!);
 }
 
-function faceMatrices(light: number[], near: number, far: number, focal: number, clipBias = 0) {
+function faceMatrices(light: number[], near: number, far: number, focal: number) {
     const lightMatrix = new Float32Array(16);
     const views = Array.from({ length: 6 }, () => new Float32Array(16));
     const viewProjs = Array.from({ length: 6 }, () => new Float32Array(16));
-    _writePointLightShadowMatrices(lightMatrix, views, viewProjs, light[0]!, light[1]!, light[2]!, near, far, focal, clipBias);
+    _writePointLightShadowMatrices(lightMatrix, views, viewProjs, light[0]!, light[1]!, light[2]!, near, far, focal);
     return { lightMatrix, viewProjs };
 }
 
@@ -66,18 +67,6 @@ describe("point-light shadow face matrices", () => {
             }
         }
     });
-
-    it("bakes the caster bias into clip depth like the spot-light PCF bias", () => {
-        const light = [1, -2, 3];
-        const unbiased = faceMatrices(light, 1, 50, 0.98).viewProjs;
-        const biased = faceMatrices(light, 1, 50, 0.98, 0.00025).viewProjs;
-        const point = [2.5, -1.5, 6];
-        for (let face = 0; face < 6; face++) {
-            const a = transform(unbiased[face]!, point);
-            const b = transform(biased[face]!, point);
-            expect(b[2]! / b[3]!).toBeCloseTo(a[2]! / a[3]! + 0.00025, 6);
-        }
-    });
 });
 
 const device = {
@@ -91,7 +80,25 @@ function createGenerator(cfg: Parameters<typeof createPcfPointLightShadowGenerat
     return createPcfPointLightShadowGenerator({ _device: device } as never, createPointLight([0, 0, 0]), cfg);
 }
 
-describe("point-light shadow filtering quality", () => {
+describe("point-light shadow generator", () => {
+    it("applies the bias on the comparison side, so casters reach the far plane of every face", () => {
+        const near = 1;
+        const far = 10000;
+        const bias = 0.00005;
+        const sg = createGenerator({ near, far, bias });
+        const [depthScale, depthOffset] = sg._depthValues;
+        const { viewProjs } = faceMatrices([0, 0, 0], near, far, 2 * sg._shadowsInfo[3]!);
+        // A caster-side bias would move the far plane in to ~8000: a caster at depth 9000 would be clipped from its face.
+        const z = 9000;
+        for (let face = 0; face < 6; face++) {
+            const forward = OMNI_FACE_BASES[face]![2]!;
+            const clip = transform(viewProjs[face]!, [forward[0]! * z, forward[1]! * z, forward[2]! * z]);
+            // A caster just inside the far plane is rendered, and the receiver compares its depth minus half the bias.
+            expect(clip[2]! / clip[3]!).toBeLessThan(1);
+            expect(depthScale! + depthOffset! / z).toBeCloseTo(clip[2]! / clip[3]! - bias * 0.5, 6);
+        }
+    });
+
     // Reach of each kernel's taps (bilinear footprint included) beyond the texel of a fragment on a 90° face boundary.
     it.each([
         ["low", 1, 0.5],

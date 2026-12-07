@@ -235,11 +235,13 @@ function reconcileOmniCasters(scene: SceneContext, sg: ShadowGenerator, state: O
         for (const mesh of queued) {
             const material = mesh.material!;
             const terminal = resolveShadowCasterMaterial(material);
+            // The terminal has no override, so this builds (or reuses) the view of the terminal itself. Build it before
+            // the snapshot: the Standard/PBR view factories initialize a standalone terminal's `_renderFeatures`, which
+            // an earlier snapshot would miss and read as a change at the next reconcile.
+            const view = getNoColorView(terminal, views);
             if (!materials.has(terminal)) {
                 materials.set(terminal, { _generation: terminal._csmGen, _features: terminal._renderFeatures });
             }
-            // The terminal has no override, so this builds (or reuses) the view of the terminal itself.
-            const view = getNoColorView(terminal, views);
             for (const task of tasks) {
                 task._pendingMeshes!.push({ mesh, material: view ?? material });
             }
@@ -262,7 +264,9 @@ function reconcileOmniCasters(scene: SceneContext, sg: ShadowGenerator, state: O
 }
 
 /** Render the six faces when the casters, the light or the floating-origin offset changed (or every frame when
- *  forced). The receiver UBO is rewritten only when the light matrix moves. Returns the number of draws. */
+ *  forced). The matrices and the receiver UBO are rewritten only when the light matrix moves; the face cameras' change
+ *  keys advance on every redraw, as for single-map PCF, so each face task rewrites its scene uniforms. Returns the number
+ *  of draws. */
 export function renderOmniShadowMap(engine: EngineContext, sg: ShadowGenerator, state: OmniTaskState, projection: OmniProjection): number {
     const casterVersion = casterVersionSum(state._casterMeshes);
     const lightVersion = sg._light._lightVersion;
@@ -279,11 +283,11 @@ export function renderOmniShadowMap(engine: EngineContext, sg: ShadowGenerator, 
         sg._version++;
         writeShadowUboFields(state._shadowUboData, sg);
         engine._device.queue.writeBuffer(sg._shadowUBO, 0, state._shadowUboData as Float32Array<ArrayBuffer>);
-        for (let face = 0; face < OMNI_FACE_COUNT; face++) {
-            const camera = state._cameras[face]!;
-            camera.fov = projection._fov;
-            updateShadowCameraBase(camera, camera.worldMatrixVersion + 1, projection._near, projection._far, state._faceViews[face]!, state._faceViewProjs[face]!);
-        }
+    }
+    for (let face = 0; face < OMNI_FACE_COUNT; face++) {
+        const camera = state._cameras[face]!;
+        camera.fov = projection._fov;
+        updateShadowCameraBase(camera, camera.worldMatrixVersion + 1, projection._near, projection._far, state._faceViews[face]!, state._faceViewProjs[face]!);
     }
     state._lastCasterVersion = casterVersion;
     state._lastLightVersion = lightVersion;
