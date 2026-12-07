@@ -676,9 +676,10 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
             const size = canvas.getElementImageDefaultSize!(source);
             // A crop is in CSS pixels; the default size is in canvas grid pixels. Scale each axis by
             // bitmap size / unrounded content-box size (padding and transforms are not part of the grid).
+            // Multiplied before dividing, so an exact-fit fractional crop does not round up a texel.
             const host = rect && isElement(region.source) ? tex._host : null;
-            region.width = Math.max(1, Math.ceil(rect ? rect.width * (host ? host.width / contentSize(host, "width", "left", "right") : 1) : size.width));
-            region.height = Math.max(1, Math.ceil(rect ? rect.height * (host ? host.height / contentSize(host, "height", "top", "bottom") : 1) : size.height));
+            region.width = Math.max(1, Math.ceil(rect ? (host ? (rect.width * host.width) / contentSize(host, "width", "left", "right") : rect.width) : size.width));
+            region.height = Math.max(1, Math.ceil(rect ? (host ? (rect.height * host.height) / contentSize(host, "height", "top", "bottom") : rect.height) : size.height));
             // An oversized element allocates nothing and fails the bounds check below.
             const max = engine.caps.maxTextureSize;
             if (tex._single && tex.width === 0 && region.width <= max && region.height <= max) {

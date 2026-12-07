@@ -1137,6 +1137,19 @@ describe("lite-gl: HTML-in-Canvas atlas", () => {
         }
     });
 
+    it("uploads an exact-fit fractional crop without rounding up a texel", async () => {
+        const h = setup();
+        const el = element();
+        // A 57.75 CSS px content box backed by 127 texels: dividing first gives 127.00000000000001.
+        Object.assign(h.canvas, { width: 127, height: 127 });
+        vi.stubGlobal("getComputedStyle", () => ({ boxSizing: "content-box", getPropertyValue: (name: string) => (name === "width" || name === "height" ? "57.75px" : "0px") }));
+        const atlas = createHtmlInCanvasAtlas(h.engine, 127, 127);
+        const region = setHtmlInCanvasAtlasElement(atlas, el, 0, 0, { sourceRect: { x: 0, y: 0, width: 57.75, height: 57.75 } });
+        h.paint();
+        await whenHtmlInCanvasTextureReady(atlas);
+        expect([region.width, region.height]).toEqual([127, 127]);
+    });
+
     it("publishes inferred UVs once instead of on every refresh", async () => {
         const h = setup();
         const el = element();
