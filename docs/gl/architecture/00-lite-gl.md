@@ -903,6 +903,13 @@ export function createHtmlElementTexture(engine: GLEngineContext, element: HTMLC
 export function updateHtmlElementTexture(tex: GLTexture, options?: GLTextureUpdateOptions): void;
 ```
 
+#### 3.4.3 HTML-in-Canvas element textures
+
+Live DOM elements rasterised by the browser with the WICG `texElementSubImage2D`
+upload, as single textures or atlases whose regions feed `createSpriteRenderer`
+manual-UV sprites. Opt-in and self-contained; full specification in
+[05-html-in-canvas-texture.md](05-html-in-canvas-texture.md).
+
 ### 3.5 Effect renderer (fullscreen quad)
 
 ```ts
@@ -1143,6 +1150,7 @@ export type { GLEngineOptions, GLEngineCaps, GLEngineContext } from "./context.j
 // tree-shakes them from bundles that don't use them.
 export { createSpriteRenderer, renderSprites, setSpriteRendererTexture, disposeSpriteRenderer } from "./sprites.js";
 export { createHtmlElementTexture, updateHtmlElementTexture } from "./html-texture.js";
+export { createHtmlInCanvasTexture, createHtmlInCanvasAtlas /* …HTML-in-Canvas ops… */ } from "./html-in-canvas-texture.js";
 export { createRenderTarget, bindRenderTarget, restoreDefaultFramebuffer, resizeRenderTarget, disposeRenderTarget } from "./render-target.js";
 ```
 
@@ -1403,27 +1411,27 @@ sentinels and populate only the units they actually touch.
 
 ### 4.2 Cache contract — which GL calls are elided
 
-| Operation                                  | Cache key                                       | Elided when                                                                   |
-| ------------------------------------------ | ----------------------------------------------- | ----------------------------------------------------------------------------- |
-| `gl.useProgram`                            | `_state.currentProgram`                         | Same program already current                                                  |
-| `gl.activeTexture`                         | `_state.activeTextureUnit` (`-1` = unknown)     | Already on that unit (uploads must select their unit even on binding hits)     |
-| `gl.pixelStorei` (2D unpack flags)         | `_state.unpackFlipY/PremultiplyAlpha/Alignment` | Same flag/alignment already applied, including decoded-source uploads         |
-| `gl.bindTexture` (2D)                      | `_state.boundTextures[unit]` (`undefined` = unknown, `null` = unbound) | Same known 2D binding, including a confirmed null unbind          |
-| `gl.bindTexture` (optional 3D)             | `_state._boundTextures3D[unit]`                 | Same 3D texture already on that unit                                          |
-| `gl.uniform1i(samplerLoc, unit)`           | Done **once at link time**                      | Always — never re-issued per frame                                            |
-| `gl.uniform1f / 2f / 3f / 4f`              | `effect._lastF1[name]` / `_lastVec`             | Value bit-equal to last                                                       |
-| `gl.uniform1i` (non-sampler)               | `effect._lastI1[name]`                          | Value equal to last                                                           |
-| `gl.uniform3fv` (vec3 arrays)              | None                                           | Never value-cached; lifecycle/readiness/missing-location guards only           |
-| `gl.enableVertexAttribArray` (default VAO) | `_state.enabledAttribs[location]`               | Location already enabled; named VAOs keep their own recorded state            |
-| `gl.vertexAttribPointer` (default VAO)     | Enabled handle + three numeric slots            | Enabled location has the same buffer, size, type, normalization, stride and offset |
-| `gl.disableVertexAttribArray` (default VAO) | `_state.enabledAttribs[location]`              | Location already disabled/unset, or `-1` (always a no-op); divisors are left unchanged |
-| `gl.bindBuffer(ARRAY_BUFFER, …)`           | `_state.boundArrayBuffer`                       | Same buffer                                                                   |
-| `gl.bindBuffer(ELEMENT_ARRAY_BUFFER, …)`   | `_state.boundElementBuffer`                     | Same buffer                                                                   |
-| `gl.bindVertexArray`                       | `_state.boundVao`                               | Same VAO (the shared quad VAO lives forever)                                  |
-| `gl.bindFramebuffer`                       | `_state.boundFramebuffer`                       | Same FBO already bound (`bindRenderTarget` / `restoreDefaultFramebuffer`)     |
-| `gl.checkFramebufferStatus`                | Optional engine validator, not GL state          | Queried on allocation/attachment by default; skipped after `setFramebufferValidation(engine, false)` |
-| `gl.viewport`                              | `_state.viewportX/Y/W/H`                        | All four match                                                                |
-| blend / depth / cull / stencil / colorMask | `rs` actual slot vs desired twin (§4.2.1)       | Deferred — applied by `applyGLStates`, per-slot elided when desired == actual |
+| Operation                                   | Cache key                                                              | Elided when                                                                                          |
+| ------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `gl.useProgram`                             | `_state.currentProgram`                                                | Same program already current                                                                         |
+| `gl.activeTexture`                          | `_state.activeTextureUnit` (`-1` = unknown)                            | Already on that unit (uploads must select their unit even on binding hits)                           |
+| `gl.pixelStorei` (2D unpack flags)          | `_state.unpackFlipY/PremultiplyAlpha/Alignment`                        | Same flag/alignment already applied, including decoded-source uploads                                |
+| `gl.bindTexture` (2D)                       | `_state.boundTextures[unit]` (`undefined` = unknown, `null` = unbound) | Same known 2D binding, including a confirmed null unbind                                             |
+| `gl.bindTexture` (optional 3D)              | `_state._boundTextures3D[unit]`                                        | Same 3D texture already on that unit                                                                 |
+| `gl.uniform1i(samplerLoc, unit)`            | Done **once at link time**                                             | Always — never re-issued per frame                                                                   |
+| `gl.uniform1f / 2f / 3f / 4f`               | `effect._lastF1[name]` / `_lastVec`                                    | Value bit-equal to last                                                                              |
+| `gl.uniform1i` (non-sampler)                | `effect._lastI1[name]`                                                 | Value equal to last                                                                                  |
+| `gl.uniform3fv` (vec3 arrays)               | None                                                                   | Never value-cached; lifecycle/readiness/missing-location guards only                                 |
+| `gl.enableVertexAttribArray` (default VAO)  | `_state.enabledAttribs[location]`                                      | Location already enabled; named VAOs keep their own recorded state                                   |
+| `gl.vertexAttribPointer` (default VAO)      | Enabled handle + three numeric slots                                   | Enabled location has the same buffer, size, type, normalization, stride and offset                   |
+| `gl.disableVertexAttribArray` (default VAO) | `_state.enabledAttribs[location]`                                      | Location already disabled/unset, or `-1` (always a no-op); divisors are left unchanged               |
+| `gl.bindBuffer(ARRAY_BUFFER, …)`            | `_state.boundArrayBuffer`                                              | Same buffer                                                                                          |
+| `gl.bindBuffer(ELEMENT_ARRAY_BUFFER, …)`    | `_state.boundElementBuffer`                                            | Same buffer                                                                                          |
+| `gl.bindVertexArray`                        | `_state.boundVao`                                                      | Same VAO (the shared quad VAO lives forever)                                                         |
+| `gl.bindFramebuffer`                        | `_state.boundFramebuffer`                                              | Same FBO already bound (`bindRenderTarget` / `restoreDefaultFramebuffer`)                            |
+| `gl.checkFramebufferStatus`                 | Optional engine validator, not GL state                                | Queried on allocation/attachment by default; skipped after `setFramebufferValidation(engine, false)` |
+| `gl.viewport`                               | `_state.viewportX/Y/W/H`                                               | All four match                                                                                       |
+| blend / depth / cull / stencil / colorMask  | `rs` actual slot vs desired twin (§4.2.1)                              | Deferred — applied by `applyGLStates`, per-slot elided when desired == actual                        |
 
 For a typical fullscreen-effect per-frame pattern (one effect, ~5 uniforms, 1–2 textures), after the first frame every steady-state frame issues exactly:
 
@@ -2485,6 +2493,7 @@ packages/babylon-lite-gl/
         effect-ready.ts     opt-in waitForEffect polling, cancellation, lifecycle rejection and frame/listener cleanup
         texture.ts          createRawTexture + loadTexture2D (ImageBitmap retention), bind cache, bindTextureForUpload, dispose, GLSamplingMode + getSamplingModeFilters
         html-texture.ts     createHtmlElementTexture/updateHtmlElementTexture
+        html-in-canvas-texture.ts  opt-in HTML-in-Canvas element textures + atlases (05-html-in-canvas-texture.md)
         blend.ts            GLBlendMode preset + setBlendMode (cached, Babylon setAlphaMode parity)
         sprites.ts          GLSprite + createSpriteRenderer/renderSprites/dispose (own VAO/VBO/IBO)
         render-target.ts    createRenderTarget/bindRenderTarget/resizeRenderTarget/disposeRenderTarget (FBO + color tex + optional depth)

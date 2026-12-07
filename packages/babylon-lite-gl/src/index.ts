@@ -184,6 +184,29 @@ export type { GLSprite, GLSpriteColor, GLSpriteRendererOptions, GLSpriteRenderer
 // ─── HTML-element textures ───────────────────────────────────────────
 export { createHtmlElementTexture, updateHtmlElementTexture } from "./html-texture.js";
 
+// ─── HTML-in-Canvas element textures (opt-in) ────────────────────────
+export {
+    isHtmlInCanvasSupported,
+    createHtmlInCanvasTexture,
+    createHtmlInCanvasAtlas,
+    setHtmlInCanvasAtlasElement,
+    removeHtmlInCanvasAtlasElement,
+    requestHtmlInCanvasTextureUpdate,
+    whenHtmlInCanvasTextureReady,
+    disposeHtmlInCanvasTexture,
+} from "./html-in-canvas-texture.js";
+export type {
+    GLElementImage,
+    GLHtmlInCanvasAtlasOptions,
+    GLHtmlInCanvasError,
+    GLHtmlInCanvasErrorCode,
+    GLHtmlInCanvasRegion,
+    GLHtmlInCanvasRegionOptions,
+    GLHtmlInCanvasSourceRect,
+    GLHtmlInCanvasTexture,
+    GLHtmlInCanvasTextureOptions,
+} from "./html-in-canvas-texture.js";
+
 // ─── Text (analytic Slug coverage) ───────────────────────────────────
 export type { GLFont } from "./text/font.js";
 export { loadFont, createFontFromBuffer } from "./text/font.js";
