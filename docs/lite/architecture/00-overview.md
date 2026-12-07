@@ -81,6 +81,7 @@ Pages are ordered by how commonly Babylon Lite users reach for them — start wi
 | [51-flow-graph.md](51-flow-graph.md)                               | Flow Graph               | Pure-state visual scripting, stable glTF `KHR_interactivity`, and editor JSON compatibility                       |
 | [60-gltf-exporter.md](60-gltf-exporter.md)                         | glTF Exporter            | `exportSceneAsGlb`: scene → GLB with LH→RH conversion, PBR/Standard materials, PNG image readback         |
 | [61-right-handed-system.md](61-right-handed-system.md)             | Right-Handed System      | Build-time `babylon-lite-rh` resolve condition; constant flag folded away, zero cost in both modes                |
+| [62-point-light-shadows.md](62-point-light-shadows.md)             | Point Light Shadows      | Opt-in omnidirectional PCF: six guard-banded cube faces in a depth array, low/medium/high filtering               |
 
 ---
 
@@ -412,6 +413,7 @@ registerSceneWithShadowSupport(scene: SceneContext): Promise<void>
 createEsmDirectionalShadowGenerator(engine: Engine, light: DirectionalLight, config?: EsmDirectionalShadowGeneratorConfig): ShadowGenerator
 createPcfSpotlightShadowGenerator(engine: Engine, light: SpotLight, config?: PcfSpotlightShadowGeneratorConfig): ShadowGenerator
 createPcfDirectionalShadowGenerator(engine: Engine, light: DirectionalLight, config?: PcfDirectionalShadowGeneratorConfig): ShadowGenerator
+createPcfPointLightShadowGenerator(engine: Engine, light: PointLight, config?: PcfPointLightShadowGeneratorConfig): ShadowGenerator
 setShadowTaskCasterMeshes(shadowGenerator: ShadowGenerator, casterMeshes: readonly Mesh[]): void
 setShadowCasterMaxCascade(mesh: Mesh, maxCascade: number): void
 isShadowGeneratorReady(shadowGenerator: ShadowGenerator): boolean

@@ -943,3 +943,25 @@ describe("right-handed feature pairs: glTF Gaussian splats", () => {
         expectClose(lh, [-rh[0]!, rh[1]!, rh[2]!]);
     });
 });
+
+describe("right-handed feature pairs: point-light shadows", () => {
+    it("cube-face and receiver matrices see the world Z-mirrored: the right-handed ones are the left-handed ones of the mirrored light times Sz", async () => {
+        const light = [1.5, 2, -3];
+        const [lh, rh] = await bothBuilds(async (rightHanded) => {
+            const { _writePointLightShadowMatrices } = await import(`${SRC}shadow/pcf-point-light-shadow-generator`);
+            const lightMatrix = new Float32Array(16);
+            const views = Array.from({ length: 6 }, () => new Float32Array(16));
+            const viewProjs = Array.from({ length: 6 }, () => new Float32Array(16));
+            // The right-handed build lights the mirror image of the left-handed scene.
+            _writePointLightShadowMatrices(lightMatrix, views, viewProjs, light[0]!, light[1]!, rightHanded ? -light[2]! : light[2]!, 0.5, 40, 0.98, 0.00002);
+            return [lightMatrix, ...views, ...viewProjs].map((matrix) => Array.from(matrix));
+        });
+        // M_RH = M_LH · Sz negates the Z column, so every face view mirrors (det -1) like the right-handed camera's.
+        rh.forEach((matrix, index) =>
+            expectClose(
+                matrix,
+                lh[index]!.map((value, element) => (element >= 8 && element < 12 ? -value : value))
+            )
+        );
+    });
+});
