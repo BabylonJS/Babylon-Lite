@@ -173,6 +173,14 @@ so code can be written once for either backend
   `clearDynamicTextureSource` (the retained source is replayed on context-restore).
   `updateRawTexture` / `updateDynamicTexture` / `updateHtmlElementTexture` take
   optional `GLTextureUpdateOptions` (`invertY`, `premultiplyAlpha`).
+- **HTML-in-Canvas textures (optional)** — `isHtmlInCanvasSupported`,
+  `createHtmlInCanvasTexture`, `createHtmlInCanvasAtlas`,
+  `setHtmlInCanvasAtlasElement` / `removeHtmlInCanvasAtlasElement`,
+  `requestHtmlInCanvasTextureUpdate`, `whenHtmlInCanvasTextureReady`,
+  `disposeHtmlInCanvasTexture`: live DOM elements rasterised by the browser
+  (WICG `texElementSubImage2D`, Chrome / Edge 157+), packed into atlases whose
+  regions draw as sprites. Tree-shaken unless imported. See
+  [HTML-in-Canvas textures](#html-in-canvas-textures).
 - **Render targets** — `createRenderTarget` (RGBA8 FBO, or single/two-channel
   `R8` / `RG8` via `format: gl.RED` / `gl.RG`, with a sampleable color
   `GLTexture` + optional depth / stencil renderbuffer), `createFloatRenderTarget`
@@ -258,6 +266,27 @@ size. If a retained source was closed anyway, restore logs an error and falls
 back to transparent black for that texture only. Mipmaps requested with
 `generateTextureMipMaps` are rebuilt after the restored upload. No source is
 closed by lite-gl.
+
+### HTML-in-Canvas textures
+
+```ts
+import { createHtmlInCanvasAtlas, setHtmlInCanvasAtlasElement, whenHtmlInCanvasTextureReady, createSpriteRenderer } from "@babylonjs/lite-gl";
+
+const atlas = createHtmlInCanvasAtlas(engine, 1024, 512);
+const region = setHtmlInCanvasAtlasElement(atlas, cardElement, 0, 0); // hosted under the engine canvas
+await whenHtmlInCanvasTextureReady(atlas); // rejects (with a `code`) when unsupported or never paintable
+const sprites = createSpriteRenderer(engine, { capacity: 64, texture: atlas, epsilon: 0 });
+// Each sprite copies the region's uOffset / vOffset / uSize / vSize.
+```
+
+Elements upload inside the canvas `paint` event, so keep the engine canvas
+rendered (transparent, not `display:none` / `visibility:hidden`). By default
+the texture follows DOM changes (`autoUpdate`); only the changed region is
+re-uploaded. After a context loss the pixels are re-captured automatically, and
+a fresh `whenHtmlInCanvasTextureReady` call waits for them. The default
+straight-alpha texels drawn with `GLBlendMode.ALPHA` need the default
+`premultipliedAlpha: true` canvas. Full specification:
+`docs/gl/architecture/05-html-in-canvas-texture.md`.
 
 ### Babylon Native (`@babylonjs/lite-gl/native`)
 
