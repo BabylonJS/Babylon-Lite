@@ -265,15 +265,17 @@ texture handles), have no backend-neutral meaning and stay outside `GLOps`.
 Each backend lists them in a host-ops interface whose members are the
 `typeof` of the exports:
 
-| Interface         | Members                                                                                                                                                                                                                                                        |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `WebGLHostOps`    | `createGLEngine`, `createHostOwnedGLEngine`, `disposeGLEngine`, `getRenderingCanvas`, `createTextureFromHandle`, `createTextureFromSource`, `updateDynamicTexture`, `clearDynamicTextureSource`, `createHtmlElementTexture`, `updateHtmlElementTexture`, `readRenderTargetPixelsToBuffer` |
-| `NativeGLHostOps` | `createNativeEngine`, `disposeNativeEngine`, `wrapNativeTexture`, `updateWrappedNativeTexture`                                                                                                                                                                 |
+| Interface         | Members                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WebGLHostOps`    | `createGLEngine`, `createHostOwnedGLEngine`, `disposeGLEngine`, `getRenderingCanvas`, `createTextureFromHandle`, `createTextureFromSource`, `updateDynamicTexture`, `clearDynamicTextureSource`, `createHtmlElementTexture`, `updateHtmlElementTexture`, `readRenderTargetPixelsToBuffer`, `isHtmlInCanvasSupported`, `createHtmlInCanvasTexture`, `createHtmlInCanvasAtlas`, `setHtmlInCanvasAtlasElement`, `removeHtmlInCanvasAtlasElement`, `requestHtmlInCanvasTextureUpdate`, `whenHtmlInCanvasTextureReady`, `disposeHtmlInCanvasTexture` |
+| `NativeGLHostOps` | `createNativeEngine`, `disposeNativeEngine`, `wrapNativeTexture`, `updateWrappedNativeTexture`                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 `clearDynamicTextureSource` and `updateHtmlElementTexture` take only a
 `GLTexture`, but they manage a retained browser source (an image source or an
 HTML element) and are meaningful only next to the host operation that supplied
-it.
+it. The HTML-in-Canvas operations
+([05-html-in-canvas-texture.md](05-html-in-canvas-texture.md)) host DOM
+elements and drive browser `paint` events, so all eight are host operations.
 
 Every callable export of a backend entry is exactly one of: a `GLOps` member
 implemented with the family signature, or a host-ops member. The web barrel
@@ -376,7 +378,7 @@ The emitted `dist/family.js` is an empty module.
 
 `tests/gl/unit/gl-family-conformance.test.ts` holds one test-only uber-kit per
 backend entry: an object literal of direct references to every callable export,
-typed `GLKit<WebGLFamily, GLOpName> & WebGLHostOps` (144 members) and
+typed `GLKit<WebGLFamily, GLOpName> & WebGLHostOps` (152 members) and
 `GLKit<NativeGLFamily, NativeOpName> & NativeGLHostOps` (43 members), where
 `NativeOpName` is derived as the native callable export names that are also
 `GLOpName`s. Compile-time assertions, run by the mandatory

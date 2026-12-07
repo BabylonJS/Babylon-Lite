@@ -174,6 +174,13 @@ async function main(): Promise<void> {
 - **Keep final validation scoped too.** Run only the unit tests, filtered bundles, and parity specs affected by the change. Do not add an all-scene "final guardrail"; CI supplies that signal.
 - If perf validation is needed, ask the user to run `pnpm test:perf` locally.
 
+### 0d. Lite Work and Compat Work
+
+- **Working on Lite? Focus on Lite.** A Lite change does not need to expose its new behaviour through `@babylonjs/lite-compat`. The compat maintenance workflow (`.github/copilot/skills/update-compat-layer.md`) reconciles compat with Lite and Babylon.js changes.
+- **Working on compat? Focus on compat.** Compat work, including that maintenance workflow, may make the small Lite changes compat needs. Those Lite changes still follow the rest of this guidance (tree-shaking, bundle-size ceilings).
+- **A Lite change keeps what compat already supports working.** It stays responsible for the compat regressions it causes, whether CI or a reviewer finds them: preserve the behaviour in Lite where possible, otherwise include the smallest compat adapter fix that restores it.
+- **New compat coverage and existing compat gaps go to an issue, not the Lite PR.** Reviewers ask for such an issue instead of requesting that coverage on the PR. File it with the Compat API request template (`.github/ISSUE_TEMPLATE/compat-api-request.yml`), which adds the `compat` label. Filing only routes it: a maintainer with triage-or-higher permission reviews it and applies `agent-approved` to authorize the automation, as described in [Automated maintenance](packages/babylon-lite-compat/CONTRIBUTING.md#automated-maintenance).
+
 ### 1. Live Inspection Tooling (Zero Guesswork)
 
 - Use the **Spector.GPU** MCP tools (`spector-gpu-navigate`, `spector-gpu-capture`, `spector-gpu-get_resource`, etc.) to capture reference frames from Babylon.js (WebGPU mode).
