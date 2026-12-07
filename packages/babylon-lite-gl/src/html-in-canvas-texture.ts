@@ -676,10 +676,9 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
             const size = canvas.getElementImageDefaultSize!(source);
             // A crop is in CSS pixels; the default size is in canvas grid pixels. Scale each axis by
             // bitmap size / unrounded content-box size (padding and transforms are not part of the grid).
-            // Multiplied before dividing, so an exact-fit fractional crop does not round up a texel.
             const host = rect && isElement(region.source) ? tex._host : null;
-            region.width = Math.max(1, Math.ceil(rect ? (host ? (rect.width * host.width) / contentSize(host, "width", "left", "right") : rect.width) : size.width));
-            region.height = Math.max(1, Math.ceil(rect ? (host ? (rect.height * host.height) / contentSize(host, "height", "top", "bottom") : rect.height) : size.height));
+            region.width = texels(rect ? (host ? (rect.width * host.width) / contentSize(host, "width", "left", "right") : rect.width) : size.width);
+            region.height = texels(rect ? (host ? (rect.height * host.height) / contentSize(host, "height", "top", "bottom") : rect.height) : size.height);
             // An oversized element allocates nothing and fails the bounds check below.
             const max = engine.caps.maxTextureSize;
             if (tex._single && tex.width === 0 && region.width <= max && region.height <= max) {
@@ -750,6 +749,15 @@ function upload(tex: GLHtmlInCanvasTexture, region: GLHtmlInCanvasRegion): boole
         region._wait = null;
     }
     return true;
+}
+
+/**
+ * Round a measured extent up to whole texels (at least one). Computed styles serialize lengths
+ * to 6 significant digits, so an exact fit can come out a hair above an integer; an overshoot
+ * below 1e-5 of the extent is that rounding noise, not content, and does not add a texel.
+ */
+function texels(extent: number): number {
+    return Math.max(1, Math.ceil(extent * (1 - 1e-5)));
 }
 
 /** The canvas's unrounded CSS content-box size on one axis; its bitmap maps to this box. */

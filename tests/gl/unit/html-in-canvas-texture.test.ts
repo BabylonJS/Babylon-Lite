@@ -1150,6 +1150,28 @@ describe("lite-gl: HTML-in-Canvas atlas", () => {
         expect([region.width, region.height]).toEqual([127, 127]);
     });
 
+    it("ignores computed-style rounding when a crop exactly fits", async () => {
+        // Chrome serializes a 90.015625 px content width as "90.0156px".
+        for (const [crop, expected] of [
+            [90.0156, 896],
+            [45.0078125, 448],
+        ] as const) {
+            const h = setup();
+            const el = element();
+            Object.assign(h.canvas, { width: 896, height: 896 });
+            vi.stubGlobal("getComputedStyle", () => ({
+                boxSizing: "content-box",
+                getPropertyValue: (name: string) => (name === "width" || name === "height" ? "90.0156px" : "0px"),
+            }));
+            const atlas = createHtmlInCanvasAtlas(h.engine, 896, 896);
+            const region = setHtmlInCanvasAtlasElement(atlas, el, 0, 0, { sourceRect: { x: 0, y: 0, width: crop, height: crop } });
+            h.paint();
+            await whenHtmlInCanvasTextureReady(atlas);
+            expect([region.width, region.height], String(crop)).toEqual([expected, expected]);
+            expect(h.uploads()[0]![5]).toMatchObject({ width: expected, height: expected });
+        }
+    });
+
     it("publishes inferred UVs once instead of on every refresh", async () => {
         const h = setup();
         const el = element();

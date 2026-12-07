@@ -217,7 +217,9 @@ pixels (CSS px × `canvas.width / clientWidth`, independent of
 `ceil(rect.height × canvas.height / contentHeight)`, where the content box comes from the canvas's
 computed style (unrounded; padding and, for `box-sizing: border-box`, borders excluded; transforms
 ignored). The canvas bitmap maps to this box, and the element's rounded (possibly zero)
-`offsetWidth` / `offsetHeight` is never used. Sizes are `max(1, ceil(…))`.
+`offsetWidth` / `offsetHeight` is never used. Sizes are `max(1, ceil(extent × (1 − 1e-5)))`:
+computed styles serialize lengths to 6 significant digits, so an overshoot below 1e-5 of the extent
+is treated as rounding noise and an exact fit does not gain a texel.
 A newly inferred size is bounds-checked before its UVs are published, once; later refreshes reuse
 them (explicit placements publish in the setter). An atlas region that does not fit (or has a
 non-finite size) rejects `"out-of-bounds"`.
