@@ -781,7 +781,6 @@ function applyRemoveRun(data: TextData, ref: GlyphRun | number): void {
         throw new Error("updateTextData removeRun: GlyphRun reference is not in this TextData.");
     }
     const group = data._groups[rec._groupIdx]!;
-    freeSlots(data, group, rec._slots);
     group._liveCount -= rec._slots.length;
     releaseStyles(data, rec._styleSlots);
     data._runRecords.delete(run);
@@ -790,8 +789,11 @@ function applyRemoveRun(data: TextData, ref: GlyphRun | number): void {
         data._runs.splice(runIdx, 1);
     }
     // If the group has no live instances left, drop it entirely and shrink the buffer tail.
+    // Its slots are discarded with it, so they need no dead marking or upload.
     if (group._liveCount === 0) {
         dropEmptyGroup(data, group);
+    } else {
+        freeSlots(data, group, rec._slots);
     }
 }
 

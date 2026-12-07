@@ -112,3 +112,20 @@ describe("lite-gl text data: dropping an emptied group", () => {
         expect(data._dirtyEnd).toBeLessThanOrEqual(data._instanceCount);
     });
 });
+
+describe("lite-gl text data: instance uploads after dropping a group", () => {
+    it("does not rewrite the instance buffer when the tail draw group is removed", () => {
+        const mock = createMockGL();
+        const engine = createGLEngine(createMockCanvas(mock));
+        const data = createTextData(makeStorage(), [run("f", [1, 1, 1]), run("g", [1])]);
+        ensureTextDataGpu(engine, data);
+        mock.clear();
+
+        updateTextData(data, { update: "removeRun", run: 1 });
+        ensureTextDataGpu(engine, data);
+
+        expect(data._instanceCount).toBe(3);
+        expect(mock.count("bufferSubData")).toBe(0);
+        expect(mock.count("bufferData")).toBe(0);
+    });
+});
