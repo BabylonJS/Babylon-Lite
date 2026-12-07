@@ -197,9 +197,10 @@ negated). Scene 374 is the right-handed twin of scene 373.
 3. `ShadowTask.record/execute` → `_ensureShadowTaskState` → `ensureOmniShadowTaskState` (build once, then reconcile).
 4. `_renderShadowMap` → `renderOmniShadowMap`: when the caster version sum, the light version or the floating-origin
    camera/version changed (or `forceRefreshEveryFrame`), it rewrites the matrices if the light or the offset moved
-   (receiver UBO upload, `_version++`), advances the six camera facades through `updateShadowCameraBase` (on every
-   redraw, so caster world-matrix and LOD caches keyed by the camera refresh even when the light is static) and executes
-   the six face tasks; otherwise it renders nothing. Static lights and casters cost no shadow pass.
+   (receiver UBO upload, `_version++`), advances the six camera facades' keys through `updateShadowCameraBase` (on every
+   redraw, as for single-map PCF, so each face task rewrites its scene uniforms, such as a Node caster's clip planes,
+   even when the light is static) and executes the six face tasks; otherwise it renders nothing. Static lights and
+   casters cost no shadow pass.
 
 ## Babylon.js Equivalence Map
 
