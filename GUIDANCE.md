@@ -174,12 +174,12 @@ async function main(): Promise<void> {
 - **Keep final validation scoped too.** Run only the unit tests, filtered bundles, and parity specs affected by the change. Do not add an all-scene "final guardrail"; CI supplies that signal.
 - If perf validation is needed, ask the user to run `pnpm test:perf` locally.
 
-### 0d. Compat Layer Is Maintained by Automation (Mandatory)
+### 0d. Lite Work and Compat Work
 
-- **Lite changes never hand-edit `packages/babylon-lite-compat/`.** A scheduled compat sync job (`.github/copilot/skills/update-compat-layer.md`) reconciles compat with every Lite and Babylon.js change. Leave compat behaviour to it, even when your Lite change adds something compat could expose.
-- **To request specific compat work** (sooner than the next sync, or a compat problem a reviewer found), open a Babylon-Lite issue describing it and add the `compat` and `agent-approved` labels. `compat` routes it to the sync workflow; `agent-approved` (contributors only) marks it as reviewed so automation may pick it up.
-- **Reviewers:** a compat finding on a Lite PR becomes such an issue, not a change request on the PR.
-- **Only exception:** if the Compat Layer CI job (type-check, build or tests) fails because of your Lite change, make the smallest compat edit that makes it pass again, with no new behaviour, and file an issue for anything more.
+- **Working on Lite? Focus on Lite.** A Lite change does not need to expose its new behaviour through `@babylonjs/lite-compat`. The compat maintenance workflow (`.github/copilot/skills/update-compat-layer.md`) reconciles compat with Lite and Babylon.js changes.
+- **Working on compat? Focus on compat.** Compat work, including that maintenance workflow, may make the small Lite changes compat needs. Those Lite changes still follow the rest of this guidance (tree-shaking, bundle-size ceilings).
+- **A Lite change keeps what compat already supports working.** It stays responsible for the compat regressions it causes, whether CI or a reviewer finds them: preserve the behaviour in Lite where possible, otherwise include the smallest compat adapter fix that restores it.
+- **New compat coverage and existing compat gaps go to an issue, not the Lite PR.** Reviewers ask for such an issue instead of requesting that coverage on the PR. File it with the Compat API request template (`.github/ISSUE_TEMPLATE/compat-api-request.yml`), which adds the `compat` label. Filing only routes it: a maintainer with triage-or-higher permission reviews it and applies `agent-approved` to authorize the automation, as described in [Automated maintenance](packages/babylon-lite-compat/CONTRIBUTING.md#automated-maintenance).
 
 ### 1. Live Inspection Tooling (Zero Guesswork)
 
