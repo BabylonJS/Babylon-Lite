@@ -197,6 +197,7 @@ export function removeTextRendererLayer(tr: TextRenderer, layer: TextLayer): boo
 export function registerTextRenderer(tr: TextRenderer): void;
 export function unregisterTextRenderer(tr: TextRenderer): void;
 export function disposeTextRenderer(tr: TextRenderer): void;
+export function prepareTextPipeline(engine: EngineContext, format: GPUTextureFormat): Promise<void>;
 ```
 
 `TextRenderer` is a standalone `RenderingContext` (sibling of `SpriteRenderer`):
@@ -209,6 +210,11 @@ opacity may be mutated directly between frames.
 A scene that wants 2D HUD text on top of 3D uses `registerScene` first, then
 `createTextRenderer` + `registerTextRenderer` so the text pass runs after the
 scene's frame graph.
+
+The first text draw creates its render pipeline synchronously. With a cold driver
+shader cache that compile can delay the first text frame noticeably, so an app can
+call `prepareTextPipeline(engine, surface.format)` during startup to compile the
+pipeline asynchronously ahead of time (see "Pipeline warm-up" below).
 
 ### Tier 4 — Default helpers (depend on `text-shaper`)
 
@@ -434,6 +440,25 @@ with `ignoreDepth=false` share modules + bind group layout but get separate
 pipelines. Optional shader variants are supplied as already-compiled opaque module
 pairs by an opt-in feature; see "Variant module lifecycle" below.
 
+**Pipeline warm-up.** `prepareTextPipeline(engine, format)` builds the same descriptor
+the draw path builds (both go through one private `pipelineDescriptor` helper) for
+the configuration a `TextRenderer` uses — `sampleCount` 1, no depth, no
+alpha-to-coverage — and compiles it with `createRenderPipelineAsync` into the same
+cache key the draw looks up. If a styling variant resolver is already installed, the
+variant pipeline for that key is compiled in parallel. When the async result
+arrives the key is filled only if it is still empty **and** the device's cache
+object is still the one the compile started with, so:
+
+- a draw that needed the pipeline first (and compiled it synchronously, as before)
+  keeps its pipeline — the async result is dropped;
+- a `clearTextPipelineCache` during the compile is not undone by a late result.
+
+Compile failures reject the returned promise. `TextRenderable` pipelines (depth,
+MSAA, alpha-to-coverage keys) are not prepared. The cache is per device, so the
+warm-up only benefits the device it ran on: if that device is lost meanwhile, WebGPU
+still fulfills the compile and the result stays in the lost device's cache, and the
+app should call `prepareTextPipeline` again after recovery.
+
 Blend is fixed src-over:
 
 ```
@@ -631,6 +656,12 @@ Unit tests live in `tests/lite/unit/`:
 - `text-color.test.ts` — covers per-glyph `PlacedGlyph.color` overriding the
   run's `defaultColor`, and `defaultColor` propagating to glyphs that omit
   their own color.
+- `text-pipeline-prepare.test.ts` — with a mocked device, `prepareTextPipeline`
+  fills the cache so the first `getOrCreateTextPipeline` creates no pipeline
+  synchronously; a draw that runs before the async compile resolves keeps its
+  synchronous pipeline; a result arriving after `clearTextPipelineCache` is
+  dropped; and an installed styling variant is compiled alongside the base
+  pipeline (module isolation via `vi.resetModules()`).
 
 ## File inventory
 
@@ -645,7 +676,7 @@ Unit tests live in `tests/lite/unit/`:
 | `src/text/text-renderable.ts`                | `TextRenderable` + `createTextRenderable` / `addTextRenderableToScene` / `disposeTextRenderable`; 3D `Renderable` implementation.                                                                                                                                                                                                                                                                                                   |
 | `src/text/text-renderer.ts`                  | `TextLayer` (2D pixel-space placement record) + `TextRenderer` (standalone `RenderingContext`) + their factories and the swapchain draw pass.                                                                                                                                                                                                                                                                                       |
 | `src/text/_gpu/text-textures.ts`             | `ensureSharedAtlasGpu`; lazy `rgba32float` texture create + version-gated upload + capacity grow. (Atlas teardown is inlined in `disposeGlyphStorage` to avoid a circular import.)                                                                                                                                                                                                                                                  |
-| `src/text/_gpu/text-pipeline.ts`             | `getOrCreateTextPipeline` / `getTextPipelineCache` / `clearTextPipelineCache` + the `TextPipelineVariant` seam; per-device bind group layout + base WGSL modules + per-target-key pipeline cache. Knows nothing about shader fragments and composes no WGSL.                                                                                                                                                                        |
+| `src/text/_gpu/text-pipeline.ts`             | `getOrCreateTextPipeline` / `getTextPipelineCache` / `clearTextPipelineCache` / `prepareTextPipeline` + the `TextPipelineVariant` seam; per-device bind group layout + base WGSL modules + per-target-key pipeline cache, with optional async warm-up. Knows nothing about shader fragments and composes no WGSL.                                                                                                                   |
 | `src/text/shaders/slug-shader.ts`            | **The single authoritative copy of the Slug WGSL.** Inline TypeScript template + `composeSlugShader(fragment)` — a deterministic builder that interpolates an optional `TextShaderFragment` into the base vertex/fragment source at named slots. Called with `null` for the base variant.                                                                                                                                           |
 | `src/text/shaders/text-shader-fragment.ts`   | Type-only module: `TextShaderFragment`, `TextVertexSlot`, `TextFragmentSlot`. Feature-agnostic — no font-weight (or any other feature's) semantics. Erased at build time.                                                                                                                                                                                                                                                           |
 | `src/text/set-font-weight-offset.ts`         | Opt-in feature entry point: `setFontWeightOffset(data, run, offset)`. Owns the per-run offset map, the interned draw-group keys, and the per-`GPUDevice` composed+compiled variant module pair; validates and resolves the run against its `TextData`, installs the `text-data` styling seam and the `text-pipeline` variant resolver on first effective call, then repacks the data through `updateTextData({ update: "reset" })`. |

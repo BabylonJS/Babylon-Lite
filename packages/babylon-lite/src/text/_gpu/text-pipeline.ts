@@ -155,7 +155,7 @@ export function _textPipelineKey(
     );
 }
 
-function buildPipeline(
+function pipelineDescriptor(
     device: GPUDevice,
     cache: TextPipelineDeviceCache,
     format: GPUTextureFormat,
@@ -165,12 +165,7 @@ function buildPipeline(
     alphaToCoverage: boolean,
     variant: TextPipelineVariant | null,
     depthCompare: GPUCompareFunction
-): GPURenderPipeline {
-    const key = _textPipelineKey(format, sampleCount, depthStencilFormat, depthWrite, alphaToCoverage, variant ? variant._id : "-", depthCompare);
-    let pipeline = cache._pipelines.get(key);
-    if (pipeline) {
-        return pipeline;
-    }
+): GPURenderPipelineDescriptor {
     const descriptor: GPURenderPipelineDescriptor = {
         label: "text-pipeline",
         layout: device.createPipelineLayout({ bindGroupLayouts: [cache._bindGroupLayout] }),
@@ -226,9 +221,67 @@ function buildPipeline(
             depthWriteEnabled: depthWrite,
         };
     }
-    pipeline = device.createRenderPipeline(descriptor);
+    return descriptor;
+}
+
+function buildPipeline(
+    device: GPUDevice,
+    cache: TextPipelineDeviceCache,
+    format: GPUTextureFormat,
+    sampleCount: number,
+    depthStencilFormat: GPUTextureFormat | null,
+    depthWrite: boolean,
+    alphaToCoverage: boolean,
+    variant: TextPipelineVariant | null,
+    depthCompare: GPUCompareFunction
+): GPURenderPipeline {
+    const key = _textPipelineKey(format, sampleCount, depthStencilFormat, depthWrite, alphaToCoverage, variant ? variant._id : "-", depthCompare);
+    let pipeline = cache._pipelines.get(key);
+    if (pipeline) {
+        return pipeline;
+    }
+    pipeline = device.createRenderPipeline(pipelineDescriptor(device, cache, format, sampleCount, depthStencilFormat, depthWrite, alphaToCoverage, variant, depthCompare));
     cache._pipelines.set(key, pipeline);
     return pipeline;
+}
+
+async function preparePipeline(device: GPUDevice, cache: TextPipelineDeviceCache, format: GPUTextureFormat, variant: TextPipelineVariant | null): Promise<void> {
+    const key = _textPipelineKey(format, 1, null, false, false, variant ? variant._id : "-");
+    if (cache._pipelines.has(key)) {
+        return;
+    }
+    const pipeline = await device.createRenderPipelineAsync(pipelineDescriptor(device, cache, format, 1, null, false, false, variant, "greater-equal"));
+    // A draw that needed the pipeline first compiled it synchronously; keep that one. Also drop
+    // the result if the cache was cleared meanwhile, so a stale pipeline never repopulates it.
+    if (!cache._pipelines.has(key) && _cache?.get(device) === cache) {
+        cache._pipelines.set(key, pipeline);
+    }
+}
+
+/**
+ * Compile the text pipeline a `TextRenderer` drawing to `format` uses, ahead of its first
+ * draw and without blocking.
+ *
+ * The first text draw otherwise creates its pipeline synchronously, and with a cold driver
+ * shader cache that compile can delay the frame by tens to hundreds of milliseconds. Calling
+ * this during startup lets the compile overlap other work; the result lands in the same cache
+ * the renderer reads, so the first draw reuses it. A draw that needs the pipeline before the
+ * compile finishes still compiles synchronously, and the asynchronous result is then dropped.
+ *
+ * Pass the target surface's `format`. When a text styling feature is already enabled, its
+ * pipeline is compiled as well. Scene text renderables use depth- and MSAA-specific pipelines
+ * that this does not prepare. The warm-up applies to the engine's current device; after the
+ * device is lost and replaced, call it again for the new device.
+ *
+ * @param engine - Engine whose device compiles the pipeline.
+ * @param format - Color format of the surface the text renderer draws to (`surface.format`).
+ * @returns Resolves once the pipelines are compiled and cached; rejects if compilation fails.
+ */
+export async function prepareTextPipeline(engine: EngineContext, format: GPUTextureFormat): Promise<void> {
+    const device = engine._device;
+    const cache = getTextPipelineCache(engine);
+    const base = preparePipeline(device, cache, format, null);
+    await (_textVariantResolver ? Promise.all([base, preparePipeline(device, cache, format, _textVariantResolver(device))]) : base);
 }
 
 export function getOrCreateTextPipeline(
