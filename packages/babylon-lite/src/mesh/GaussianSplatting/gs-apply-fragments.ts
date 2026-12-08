@@ -13,7 +13,7 @@ export function applyGsFragments(wgsl: string, fragments: readonly GsShaderFragm
             slotCode[slot] = (slotCode[slot] ?? "") + code + "\n";
         }
     }
-    const spliced = wgsl.replace(/\/\*(GS_FRAGMENT_\w+)\*\//g, (_, slot: string) => slotCode[slot] ?? "");
+    const spliced = wgsl.replace(/\/\*(GS_(?:FRAGMENT|VERTEX)_\w+)\*\//g, (_, slot: string) => slotCode[slot] ?? "");
 
     // Field-name mangler for the GS shader. Mirrors `mangleGaussianSplattingWgsl`
     // in `scripts/bundle-scenes-core.ts` (build-time mangling of the base WGSL).

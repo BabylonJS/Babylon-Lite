@@ -33,7 +33,7 @@ const SH_C0 = 0.28209479177387814;
 const MAGIC_NGSP = 0x5053474e; // 'NGSP' little-endian
 
 /** Decompress a gzip-wrapped buffer via the browser's DecompressionStream. */
-async function decompressGzip(bytes: Uint8Array): Promise<Uint8Array> {
+export async function decompressGzip(bytes: Uint8Array): Promise<Uint8Array> {
     const stream = new Response(new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream("gzip")));
     return new U8(await stream.arrayBuffer());
 }
@@ -50,7 +50,7 @@ function read24bComponent(u8: Uint8Array, offset: number, positionScale: number,
 const clamp255 = (v: number): number => (v < 0 ? 0 : v > 255 ? 255 : v);
 
 /** Parse a decompressed SPZ buffer into the engine's standard ParsedSplat. */
-function parseSpz(data: ArrayBuffer): ParsedSplat {
+export function parseSpz(data: ArrayBuffer): ParsedSplat {
     const ubuf = new U8(data);
     if (ubuf.byteLength < 16) {
         throw new Error("loadSPZ: file too short to contain header");

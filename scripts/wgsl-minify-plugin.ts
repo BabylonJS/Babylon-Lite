@@ -358,11 +358,11 @@ export function wgslMinifyPlugin(): Plugin {
                 const isGs = id.includes("gaussian-splatting.wgsl");
                 // Encode `/* GS_FRAGMENT_X */` comment markers as const declarations so they
                 // survive miniray's comment stripping. Decoded back below.
-                const encoded = isGs ? raw.replace(/\/\*(GS_FRAGMENT_\w+)\*\//g, "const _$1_:u32=0u;") : raw;
-                const result = minifyWgslMiniray(encoded, isGs ? { keepNames: ["u", "in", "finalColor"], treeShaking: false } : {});
+                const encoded = isGs ? raw.replace(/\/\*(GS_(?:FRAGMENT|VERTEX)_\w+)\*\//g, "const _$1_:u32=0u;") : raw;
+                const result = minifyWgslMiniray(encoded, isGs ? { keepNames: ["u", "in", "finalColor", "color", "kernelSize", "cov2d"], treeShaking: false } : {});
                 let minified = typeof result === "string" ? result : result.code;
                 if (isGs) {
-                    minified = minified.replace(/const\s+_(GS_FRAGMENT_\w+)_\s*:\s*u32\s*=\s*0u\s*;/g, "/*$1*/");
+                    minified = minified.replace(/const\s+_(GS_(?:FRAGMENT|VERTEX)_\w+)_\s*:\s*u32\s*=\s*0u\s*;/g, "/*$1*/");
                 }
                 const compact = isGs ? mangleGaussianSplattingWgsl(minified) : minified;
                 return { code: `export default ${JSON.stringify(compact)}`, map: null };

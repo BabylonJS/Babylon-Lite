@@ -21,13 +21,14 @@ import { createEulerProxy } from "../../scene/scene-node.js";
 import { eulerXYZToQuatTuple } from "../../math/quat-euler.js";
 import { buildSplatGeometry, type SplatGeometry, type ParsedSplat } from "../../loader-splat/splat-data.js";
 
-/** Names of the four WGSL slots a `GsShaderFragment` may inject into the
- *  Gaussian-splat fragment shader. Markers in the WGSL source look like
+/** Names of the WGSL slots a `GsShaderFragment` may inject into the
+ *  Gaussian-splat shaders. Markers in the WGSL source look like
  *  `\/*GS_FRAGMENT_MAIN_END*\/` — valid comments when no plugin is present. */
-export type GsFragmentSlot = "GS_FRAGMENT_DEFINITIONS" | "GS_FRAGMENT_MAIN_BEGIN" | "GS_FRAGMENT_BEFORE_FRAGCOLOR" | "GS_FRAGMENT_MAIN_END";
+export type GsFragmentSlot =
+    "GS_FRAGMENT_DEFINITIONS" | "GS_FRAGMENT_MAIN_BEGIN" | "GS_FRAGMENT_BEFORE_FRAGCOLOR" | "GS_FRAGMENT_MAIN_END" | "GS_VERTEX_BEFORE_KERNEL" | "GS_VERTEX_AFTER_KERNEL";
 
 /** Data-only descriptor of a GS shader plugin. Lite equivalent of a BJS
- *  `MaterialPluginBase`: snippets get spliced into the four GS fragment slots. */
+ *  `MaterialPluginBase`: snippets get spliced into named GS shader slots. */
 export interface GsShaderFragment {
     readonly id: string;
     readonly fragmentSlots?: Partial<Record<GsFragmentSlot, string>>;
