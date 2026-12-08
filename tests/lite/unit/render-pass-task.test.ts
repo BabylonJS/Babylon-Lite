@@ -34,6 +34,9 @@ import { buildPbrRenderables } from "../../../packages/babylon-lite/src/material
 import { setMeshOpacity } from "../../../packages/babylon-lite/src/mesh/opacity/mesh-opacity";
 import { createGeometryRendererTask } from "../../../packages/babylon-lite/src/frame-graph/geometry-renderer-task";
 import { GeometryTextureType } from "../../../packages/babylon-lite/src/frame-graph/geometry-types";
+import { addTask } from "../../../packages/babylon-lite/src/frame-graph/frame-graph-actions";
+import { _addSceneRenderable } from "../../../packages/babylon-lite/src/scene/scene-renderable-collection";
+import { whenSceneBuildsComplete } from "../../../packages/babylon-lite/src/scene/scene-builds-complete";
 
 function makeIdentityMatrix(z = 0): Mat4 {
     const matrix = new Float32Array(16);
@@ -1834,5 +1837,40 @@ describe("RenderTask MSAA resolveTarget", () => {
         // allocation) nor wired as the attachment's resolveTarget.
         expect(resolveTarget._colorView).toBeNull();
         expect(task._colorAttachment.resolveTarget).toBeUndefined();
+    });
+});
+
+describe("custom renderables attached to a running scene", () => {
+    it("throws a renderable a render task cannot bind once, from the next frame, instead of drawing it", async () => {
+        const engine = makeMockEngine();
+        const scene = createSceneContext(engine, { defaultRenderTask: false }) as SceneContext;
+        scene.camera = makeCamera();
+        const colorOnly = createRenderTarget({ lbl: "color-only", format: "rgba8unorm", samples: 1, size: { width: 16, height: 16 } });
+        addTask(scene, createRenderTask({ name: "color-only", rt: colorOnly }, engine, scene));
+        await registerScene(scene);
+        const failure = new Error("requires a depth-stencil render target");
+        const renderable: Renderable = {
+            order: 100,
+            isTransparent: false,
+            bind(_engine, signature): DrawBinding {
+                if (!signature._depthStencilFormat) {
+                    throw failure;
+                }
+                return { renderable, pipeline: {} as GPURenderPipeline, update: () => undefined, draw: () => 1 };
+            },
+        };
+        const release = vi.fn();
+
+        _addSceneRenderable(scene, "test", {}, () => ({ _renderable: renderable, _detach: () => release }));
+        await whenSceneBuildsComplete(scene);
+        const frame = (): void => {
+            scene._update();
+            scene._record();
+        };
+
+        expect(frame).toThrow(failure);
+        expect(frame).not.toThrow();
+        expect(scene._renderables).not.toContain(renderable);
+        expect(release).toHaveBeenCalledOnce();
     });
 });

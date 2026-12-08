@@ -7,6 +7,7 @@ import type { Mesh } from "../mesh/mesh.js";
 import { disposeMeshGpu } from "../mesh/mesh-dispose.js";
 import { registerMeshScene, unregisterMeshScene, enqueueMaterialSwap } from "./mesh-scene-registry.js";
 import { processMaterialSwaps } from "./scene-material-swap.js";
+import { getMaterialGroup } from "./scene-material-group.js";
 import type { AnimationGroup } from "../animation/animation-group.js";
 import { tickAnimation } from "../animation/animation-tick.js";
 import type { ShadowGenerator } from "../shadow/shadow-generator.js";
@@ -267,7 +268,7 @@ export interface SceneContext extends RenderingContext {
     _swapDrain?: Promise<void>;
     /** @internal Settles once every custom-renderable attachment started after the scene's first build has settled
      *  (each such add chains onto the previous value; it never rejects). Read by `whenSceneBuildsComplete`. */
-    _renderableAttach?: Promise<unknown>;
+    _renderableAttach?: Promise<void>;
     /** @internal True after scene disposal; used to abort asynchronous recovery/rebuild work. */
     _z?: boolean;
     /** @internal Temporary PBR transmission transaction sink used while rebuilding scene material groups. */
@@ -598,28 +599,7 @@ function joinMaterialGroup(ctx: SceneContext, mesh: Mesh): void {
     if (!build) {
         return;
     }
-    let group = ctx._groups.get(build);
-    if (!group) {
-        group = [] as SceneMeshGroup;
-        ctx._groups.set(build, group);
-        if (!ctx._built) {
-            ctx._deferredBuilders.push(async () => {
-                // Every mesh left this group before boot (re-materialed into another family or removed). Builders
-                // require at least one mesh, so drop the group unbuilt; a later join creates a fresh one.
-                if (!group![0]) {
-                    ctx._groups.delete(build);
-                    return;
-                }
-                const result = await build(ctx, group!);
-                ctx._renderables.push(...result.renderables);
-                group!.o = result.renderables;
-                if (result.updater) {
-                    ctx._uniformUpdaters.push(result.updater);
-                }
-                group!.r = result.rebuildSingle;
-            });
-        }
-    }
+    const group = getMaterialGroup(ctx, build);
     group.push(mesh);
     // Materialize this mesh's renderable through the per-frame material-swap drain when the boot-only
     // deferred builder won't cover it: either after the initial build (`_built`), or when joining a group

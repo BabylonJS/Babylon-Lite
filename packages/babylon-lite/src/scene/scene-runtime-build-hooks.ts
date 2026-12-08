@@ -273,44 +273,7 @@ async function materializeRuntimeMesh(scene: SceneContext, state: RuntimeBuildSt
         return;
     }
 
-    for (let i = scene._renderables.length - 1; i >= 0; i--) {
-        if (scene._renderables[i]!.mesh === mesh) {
-            scene._renderables.splice(i, 1);
-        }
-    }
-    if (previousDisposers) {
-        for (const dispose of previousDisposers) {
-            const lifetimeIndex = scene._disposables.indexOf(dispose);
-            if (lifetimeIndex >= 0) {
-                scene._disposables.splice(lifetimeIndex, 1);
-            }
-            const packet = (dispose as DetachableDisposer).p;
-            if (packet) {
-                packet._disposed = true;
-                const owner = packet._owner;
-                if (owner) {
-                    const index = owner.indexOf(packet);
-                    if (index >= 0) {
-                        owner.splice(index, 1);
-                    }
-                    packet._owner = undefined;
-                    if (owner.length === 0) {
-                        packet._onOwnerEmpty?.();
-                    }
-                } else {
-                    packet._onOwnerEmpty?.();
-                }
-                if (packet._onOwnerEmpty) {
-                    packet._onOwnerEmpty = undefined;
-                }
-            }
-        }
-        retireGpuResources(scene.surface.engine, () => {
-            for (const dispose of previousDisposers) {
-                dispose();
-            }
-        });
-    }
+    retireMeshRenderable(scene, mesh, previousDisposers);
     releasePendingDisposers(state, mesh, previousDisposers);
     scene._renderables.push(...result.renderables);
     // Keep the group's tracked output in sync: a later topology rebuild drops the previous output by
@@ -337,6 +300,50 @@ async function materializeRuntimeMesh(scene: SceneContext, state: RuntimeBuildSt
     scene._renderables.sort(byOrder);
     scene._renderableVersion++;
     scene._materialEpoch++;
+}
+
+/** @internal Drop `mesh`'s renderables from the draw list and retire `disposers`, its previous renderable's teardown
+ *  (taken out of `_meshDisposables` by the caller): they leave the scene's lifetime list and their shadow packets, and
+ *  run once the frames already submitted are done with their GPU resources. */
+export function retireMeshRenderable(scene: SceneContext, mesh: Mesh, disposers: (() => void)[] | undefined): void {
+    for (let i = scene._renderables.length - 1; i >= 0; i--) {
+        if (scene._renderables[i]!.mesh === mesh) {
+            scene._renderables.splice(i, 1);
+        }
+    }
+    if (disposers) {
+        for (const dispose of disposers) {
+            const lifetimeIndex = scene._disposables.indexOf(dispose);
+            if (lifetimeIndex >= 0) {
+                scene._disposables.splice(lifetimeIndex, 1);
+            }
+            const packet = (dispose as DetachableDisposer).p;
+            if (packet) {
+                packet._disposed = true;
+                const owner = packet._owner;
+                if (owner) {
+                    const index = owner.indexOf(packet);
+                    if (index >= 0) {
+                        owner.splice(index, 1);
+                    }
+                    packet._owner = undefined;
+                    if (owner.length === 0) {
+                        packet._onOwnerEmpty?.();
+                    }
+                } else {
+                    packet._onOwnerEmpty?.();
+                }
+                if (packet._onOwnerEmpty) {
+                    packet._onOwnerEmpty = undefined;
+                }
+            }
+        }
+        retireGpuResources(scene.surface.engine, () => {
+            for (const dispose of disposers) {
+                dispose();
+            }
+        });
+    }
 }
 
 function installRuntimeRebuild(

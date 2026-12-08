@@ -5,7 +5,7 @@ import { createPbrMaterial } from "../../../packages/babylon-lite/src/material/p
 import { createStandardMaterial } from "../../../packages/babylon-lite/src/material/standard/create-standard-material";
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh";
 import type { MeshGroupBuilder, Renderable } from "../../../packages/babylon-lite/src/render/renderable";
-import { addToScene, buildScene, type SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
+import { addToScene, buildScene, type SceneContext, type SceneMeshGroup } from "../../../packages/babylon-lite/src/scene/scene-core";
 
 // The Standard renderable build needs a GPU device; stand in for it so the real Standard group builder can run.
 vi.mock("../../../packages/babylon-lite/src/material/standard/standard-renderable", () => ({
@@ -142,5 +142,72 @@ describe("material assigned after addToScene but before the initial build", () =
 
         expect(tagsFor(scene, mesh)).toEqual([]);
         expect(scene._groups.has(pbr._buildGroup)).toBe(false);
+    });
+
+    it("builds a mesh once when its new family's group gains a member while its build loads", async () => {
+        const scene = createScene();
+        const late = createBuilder("late");
+        const mesh = createMesh(null);
+        const joiner = createMesh({ _buildGroup: late } as Material);
+        addToScene(scene, mesh);
+        scene._deferredBuilders.push(async () => {
+            await Promise.resolve();
+            mesh.material = { _buildGroup: late } as Material;
+        });
+        // Another mesh of the family lands (e.g. an async load resolving) right after the drain hands the first
+        // mesh to the lazily loaded build: it creates the family's group, with the deferred builder of a new group.
+        let drain: unknown;
+        Object.defineProperty(scene, "_swapDrain", {
+            get: () => drain,
+            set(value: unknown) {
+                drain = value;
+                if (!scene.meshes.includes(joiner)) {
+                    addToScene(scene, joiner);
+                }
+            },
+        });
+        await buildScene(scene);
+
+        expect(tagsFor(scene, mesh)).toEqual(["late"]);
+        expect(tagsFor(scene, joiner)).toEqual(["late"]);
+    });
+
+    it("builds a mesh that joins a family whose group the boot drain just created", async () => {
+        const scene = createScene();
+        const late = createBuilder("late");
+        const mesh = createMesh(null);
+        const joiner = createMesh({ _buildGroup: late } as Material);
+        addToScene(scene, mesh);
+        scene._deferredBuilders.push(async () => {
+            await Promise.resolve();
+            mesh.material = { _buildGroup: late } as Material;
+        });
+        // The joiner lands as soon as moving the first mesh creates the family's group.
+        scene._groups = new (class extends Map<MeshGroupBuilder, SceneMeshGroup> {
+            override set(builder: MeshGroupBuilder, group: SceneMeshGroup): this {
+                if (builder === late && !this.has(builder)) {
+                    queueMicrotask(() => addToScene(scene, joiner));
+                }
+                return super.set(builder, group);
+            }
+        })();
+        await buildScene(scene);
+
+        expect(tagsFor(scene, mesh)).toEqual(["late"]);
+        expect(tagsFor(scene, joiner)).toEqual(["late"]);
+    });
+
+    it("retires a boot-built renderable when its mesh moves to a new family later in the boot drain", async () => {
+        const scene = createScene();
+        const mesh = createMesh({ _buildGroup: createBuilder("built") } as Material);
+        addToScene(scene, mesh);
+        scene._deferredBuilders.push(async () => {
+            // Lands after the mesh's first group has built.
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            mesh.material = { _buildGroup: createBuilder("moved") } as Material;
+        });
+        await buildScene(scene);
+
+        expect(tagsFor(scene, mesh)).toEqual(["moved"]);
     });
 });

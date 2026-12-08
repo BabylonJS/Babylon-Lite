@@ -420,6 +420,8 @@ describe("scene custom-renderable collections after the scene builds", () => {
         await waiting;
         // Equal orders keep settle order (Array.prototype.sort is stable).
         expect(scene._renderables).toEqual([second.renderable, first.renderable, third.renderable]);
+        // Each add chains onto the previous one, so the chain must not carry every earlier result along.
+        await expect(scene._renderableAttach).resolves.toBeUndefined();
         disposeScene(scene);
     });
 
@@ -446,5 +448,32 @@ describe("scene custom-renderable collections after the scene builds", () => {
         expect(_getSceneRenderables(scene, "test")).toEqual([kept]);
         expect(scene._renderables).toEqual([]);
         disposeScene(scene);
+    });
+
+    it("drops a failed attachment's pending error when its member leaves, including when it rejoins", async () => {
+        for (const rejoin of [false, true]) {
+            const scene = createScene();
+            await buildScene(scene);
+            const entity = {};
+            const failing = gatedAttach();
+            _addSceneRenderable(scene, "test", entity, failing.attach);
+            const callbacks = scene._beforeRender.length;
+            failing.reject(new Error("attach failed"));
+            await whenSceneBuildsComplete(scene);
+            expect(scene._beforeRender).toHaveLength(callbacks + 1);
+
+            _removeSceneRenderable(scene, "test", entity);
+            const replacement = gatedAttach();
+            if (rejoin) {
+                _addSceneRenderable(scene, "test", entity, replacement.attach);
+                replacement.resolve();
+            }
+            await whenSceneBuildsComplete(scene);
+
+            expect(scene._beforeRender, `rejoin: ${rejoin}`).toHaveLength(callbacks);
+            expect(() => [...scene._beforeRender].forEach((callback) => callback(16))).not.toThrow();
+            expect(scene._renderables).toEqual(rejoin ? [replacement.renderable] : []);
+            disposeScene(scene);
+        }
     });
 });
