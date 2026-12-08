@@ -4,7 +4,7 @@ import type { GltfFeature } from "./gltf-feature.js";
 import { getTextureImageIndex, resolveImage } from "./gltf-parser.js";
 import { createNeuralTextures } from "./neural-texture.js";
 import { validateNeuralTexture } from "./neural-types.js";
-import type { NeuralTextureDefinition, NeuralTextureOptions } from "./neural-types.js";
+import type { NeuralTextureDefinition, NeuralTextureMaterialFactors, NeuralTextureOptions } from "./neural-types.js";
 
 const NAME = "BABYLON_materials_neural_texture";
 const DATA = "__neuralTexture";
@@ -146,10 +146,17 @@ const feature: GltfFeature = {
             return null;
         }
         const options = { ...optionsByEngine?.get(context._engine) };
+        const specGloss = raw.extensions?.KHR_materials_pbrSpecularGlossiness as
+            { diffuseFactor?: [number, number, number, number]; specularFactor?: [number, number, number]; glossinessFactor?: number } | undefined;
+        const factors: NeuralTextureMaterialFactors = {
+            occlusionStrength: data.occlusionStrength,
+            specularFactor: specGloss?.specularFactor,
+            glossinessFactor: specGloss?.glossinessFactor,
+        };
         const weights = weightView(data);
         const latents = await loadLatents(data);
         try {
-            const properties = await createNeuralTextures(context._engine, data.definition, weights, latents, options);
+            const properties = await createNeuralTextures(context._engine, data.definition, weights, latents, options, factors);
             const slots = data.definition.replacedSlots;
             if (slots.includes("baseColorTexture")) {
                 const factor = material._baseColorFactor;
@@ -163,15 +170,13 @@ const feature: GltfFeature = {
                 properties.roughnessFactor = material._roughnessFactor;
             }
             if (slots.includes("occlusionTexture")) {
-                properties.occlusionStrength = data.occlusionStrength;
+                properties.occlusionStrength = 1;
             }
             if (slots.some((slot) => slot.startsWith("KHR_materials_pbrSpecularGlossiness."))) {
-                const sg = raw!.extensions?.KHR_materials_pbrSpecularGlossiness as
-                    { diffuseFactor?: [number, number, number, number]; specularFactor?: [number, number, number]; glossinessFactor?: number } | undefined;
-                if (slots.includes("KHR_materials_pbrSpecularGlossiness.diffuseTexture") && sg?.diffuseFactor) {
-                    properties.baseColorFactor = [sg.diffuseFactor[0], sg.diffuseFactor[1], sg.diffuseFactor[2], 1];
+                if (slots.includes("KHR_materials_pbrSpecularGlossiness.diffuseTexture") && specGloss?.diffuseFactor) {
+                    properties.baseColorFactor = [specGloss.diffuseFactor[0], specGloss.diffuseFactor[1], specGloss.diffuseFactor[2], 1];
                     if (material._alphaMode !== "OPAQUE") {
-                        properties.alpha = sg.diffuseFactor[3];
+                        properties.alpha = specGloss.diffuseFactor[3];
                     }
                 }
             }

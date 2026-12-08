@@ -1,4 +1,4 @@
-import type { NeuralTextureDefinition, NeuralTextureOptions } from "../../../loader-gltf/neural-types.js";
+import type { NeuralTextureDefinition, NeuralTextureMaterialFactors, NeuralTextureOptions } from "../../../loader-gltf/neural-types.js";
 import { NEURAL_NORMAL_WGSL, neuralColor, neuralComponent, neuralDecoderWgsl, neuralFilterWgsl } from "../../../loader-gltf/neural-shader.js";
 import type { BindingDecl, ShaderFragment } from "../../../shader/fragment-types.js";
 import { wgsl } from "../../../shader/wgsl.js";
@@ -32,6 +32,32 @@ function ormSample(code: string, replacement: (original: string) => string): str
 function occlusionSample(code: string, replacement: string): string {
     // The independent-UV branches live in the reflectance and UV-transform fragments.
     return code.replace(/\borm\.r\b|textureSample\(\s*(?:occlusionTexture|ormTexture)\s*,\s*\w+\s*,\s*(?:input\.uv2|occlUV)\s*\)\.r\b/g, replacement);
+}
+
+function scaledOcclusion(sample: string, strength: number): string {
+    return strength === 1 ? sample : `mix(1.0,${sample},${strength})`;
+}
+
+function specGlossHelper(factors: NeuralTextureMaterialFactors): string {
+    const specular = factors.specularFactor ?? [1, 1, 1];
+    const glossiness = factors.glossinessFactor ?? 1;
+    if (specular.every((factor) => factor === 1) && glossiness === 1) {
+        return "";
+    }
+    return `fn ntSpecGloss(value:vec4f)->vec4f {
+let linear=ntGamma(value);
+return vec4f(linear.rgb*vec3f(${specular.join(",")}),linear.a*${glossiness});
+}`;
+}
+
+function specGlossFactorKey(factors: NeuralTextureMaterialFactors): string {
+    const specular = factors.specularFactor ?? [1, 1, 1];
+    const glossiness = factors.glossinessFactor ?? 1;
+    return specular.every((factor) => factor === 1) && glossiness === 1 ? "" : JSON.stringify([specular, glossiness]);
+}
+
+function specGlossSample(sample: string, factors: NeuralTextureMaterialFactors): string {
+    return specGlossHelper(factors) ? `ntSpecGloss(${sample})` : `ntGamma(${sample})`;
 }
 
 function runtimePatch(
@@ -117,7 +143,8 @@ export function neuralRuntimeFragment(
     legacySampler: GPUSampler | undefined,
     weight: Texture2D | Float32Array<ArrayBuffer> | undefined,
     precision: Precision,
-    options: NeuralTextureOptions
+    options: NeuralTextureOptions,
+    factors: NeuralTextureMaterialFactors = {}
 ): MaterialPlugin {
     const outputs = definition.outputs;
     const uniformWeights = weight instanceof Float32Array ? weight : undefined;
@@ -140,14 +167,14 @@ export function neuralRuntimeFragment(
     }
     const baseGroup = outputs.diffuse ? "diffuse" : outputs.baseColor ? "baseColor" : undefined;
     const base = baseGroup ? `ntGamma(${neuralColor(definition, baseGroup)})` : undefined;
-    const spec = outputs.specular ? `ntGamma(${neuralColor(definition, "specular")})` : undefined;
+    const spec = outputs.specular ? specGlossSample(neuralColor(definition, "specular"), factors) : undefined;
     const emissive = outputs.emissive ? `ntGamma(${neuralColor(definition, "emissive")})` : undefined;
     const normal = outputs.normal ? `ntNormal(vec2f(${neuralComponent(definition, "normal")},${neuralComponent(definition, "normal", 1)}))` : undefined;
     const mr = outputs.metallic ? ([neuralComponent(definition, "roughness"), neuralComponent(definition, "metallic")] as const) : undefined;
-    const occlusion = outputs.occlusion ? neuralComponent(definition, "occlusion") : undefined;
-    const helper = `${neuralDecoderWgsl(definition, mode, precision)}${neuralFilterWgsl(definition, options)}${normal ? NEURAL_NORMAL_WGSL : ""}${base || spec || emissive ? NEURAL_COLOR_WGSL : ""}`;
+    const occlusion = outputs.occlusion ? scaledOcclusion(neuralComponent(definition, "occlusion"), factors.occlusionStrength ?? 1) : undefined;
+    const helper = `${neuralDecoderWgsl(definition, mode, precision)}${neuralFilterWgsl(definition, options)}${normal ? NEURAL_NORMAL_WGSL : ""}${base || spec || emissive ? NEURAL_COLOR_WGSL : ""}${spec ? specGlossHelper(factors) : ""}`;
     return {
-        name: `neural-texture:${JSON.stringify([precision, mode, base, spec, emissive, normal, mr, occlusion])}`,
+        name: `neural-texture:${JSON.stringify([precision, mode, base, spec, emissive, normal, mr, occlusion, specGlossFactorKey(factors)])}`,
         getCustomCode: (stage) => (stage === "fragment" ? { CUSTOM_FRAGMENT_DEFINITIONS: helper } : null),
         getUniforms: uniformWeights ? () => ({ ubo: [{ name: "ntWeights", type: `array<vec4<u32>, ${uniformWeights.length / 4}>` }] }) : undefined,
         writeUbo: uniformWeights
@@ -168,21 +195,22 @@ export function neuralRuntimeFragment(
 }
 
 /** Match Babylon's gamma-space neural outputs, including filtering before the power decode. */
-export function neuralBakedColorFragment(definition: NeuralTextureDefinition): MaterialPlugin {
+export function neuralBakedColorFragment(definition: NeuralTextureDefinition, factors: NeuralTextureMaterialFactors = {}): MaterialPlugin {
     const outputs = definition.outputs;
     const slots = [outputs.baseColor || outputs.diffuse ? "baseColorTexture" : "", outputs.specular ? "specGlossTexture" : "", outputs.emissive ? "emissiveTexture" : ""].filter(
         Boolean
     );
+    const helper = `${NEURAL_COLOR_WGSL}${outputs.specular ? specGlossHelper(factors) : ""}`;
     return {
-        name: `neural-texture-color:${slots.join(",")}`,
-        getCustomCode: (stage) => (stage === "fragment" ? { CUSTOM_FRAGMENT_DEFINITIONS: NEURAL_COLOR_WGSL } : null),
+        name: `neural-texture-color:${slots.join(",")}${outputs.specular ? `:${specGlossFactorKey(factors)}` : ""}`,
+        getCustomCode: (stage) => (stage === "fragment" ? { CUSTOM_FRAGMENT_DEFINITIONS: helper } : null),
         _pbrShader: {
             _bindings: [],
             _resources: [],
             _patch(shader) {
                 let code: string = shader._fragmentWGSL;
                 for (const slot of slots) {
-                    code = sampleCode(code, slot, (sample) => `ntGamma(${sample})`);
+                    code = sampleCode(code, slot, (sample) => (slot === "specGlossTexture" ? specGlossSample(sample, factors) : `ntGamma(${sample})`));
                 }
                 return { ...shader, _fragmentWGSL: wgsl`${code}` };
             },
@@ -190,18 +218,20 @@ export function neuralBakedColorFragment(definition: NeuralTextureDefinition): M
     };
 }
 
-function bakedOrmPatch(occlusion: boolean): NonNullable<ShaderFragment["_pc"]> {
+function bakedOrmPatch(occlusion: boolean, strength: number): NonNullable<ShaderFragment["_pc"]> {
     return (shader) => {
         const sample = "textureSample(ntBakedOrm,ntBakedOrmSampler,input.uv)";
-        const code = occlusion ? occlusionSample(shader._fragmentWGSL, `${sample}.r`) : ormSample(shader._fragmentWGSL, (original) => `vec3f(${original}.r,${sample}.gb)`);
+        const code = occlusion
+            ? occlusionSample(shader._fragmentWGSL, scaledOcclusion(`${sample}.r`, strength))
+            : ormSample(shader._fragmentWGSL, (original) => `vec3f(${original}.r,${sample}.gb)`);
         return { ...shader, _fragmentWGSL: wgsl`${code}` };
     };
 }
 
 /** When only one part of ORM is encoded, keep the ordinary texture for the other part. */
-export function neuralBakedOrmFragment(texture: Texture2D, occlusion: boolean): MaterialPlugin {
+export function neuralBakedOrmFragment(texture: Texture2D, occlusion: boolean, strength = 1): MaterialPlugin {
     return {
-        name: `neural-texture-orm:${occlusion ? "occlusion" : "roughness-metallic"}`,
+        name: `neural-texture-orm:${occlusion ? "occlusion" : "roughness-metallic"}${occlusion && strength !== 1 ? `:${strength}` : ""}`,
         getActiveTextures: occlusion ? undefined : (out) => out.push(texture),
         _pbrShader: {
             _bindings: [
@@ -209,7 +239,7 @@ export function neuralBakedOrmFragment(texture: Texture2D, occlusion: boolean): 
                 { _name: "ntBakedOrmSampler", _type: { _kind: "sampler", _samplerType: "sampler" }, _visibility: 2 },
             ],
             _resources: [texture.view, texture.sampler],
-            _patch: bakedOrmPatch(occlusion),
+            _patch: bakedOrmPatch(occlusion, strength),
         },
     };
 }

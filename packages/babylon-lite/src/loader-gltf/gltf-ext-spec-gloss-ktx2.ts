@@ -1,9 +1,8 @@
 /** KTX2 (KHR_texture_basisu) textures for KHR_materials_pbrSpecularGlossiness.
  *
  *  Loaded lazily by the spec-gloss feature only when KHR_texture_basisu stripped a spec-gloss slot
- *  during preMesh, so the basisu uploader is already resident. Unlike the image path, the KTX2 path
- *  forwards `diffuseFactor` (RGB as baseColorFactor, A as alpha for non-OPAQUE materials) because
- *  the basisu-supplied base colour replaces the core image path that would otherwise carry it.
+ *  during preMesh, so the basisu uploader is already resident. This path forwards `diffuseFactor`
+ *  (RGB as baseColorFactor, A as alpha for non-OPAQUE materials) for either KTX2 or image diffuse.
  */
 import type { GltfMatExtCtx, GltfMaterialData } from "./gltf-material.js";
 import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
@@ -18,7 +17,7 @@ export async function loadKtx2SpecGloss(sg: any, ktx: BasisuMaterialData, mat: G
     const out: Partial<PbrMaterialProps> = {};
     if (diffuse) {
         out.baseColorTexture = diffuse;
-        const f: [number, number, number, number] | undefined = ktx.diffuseTexture ? sg.diffuseFactor : undefined;
+        const f: [number, number, number, number] | undefined = sg.diffuseFactor;
         if (f) {
             if (f[0] !== 1 || f[1] !== 1 || f[2] !== 1) {
                 out.baseColorFactor = [f[0], f[1], f[2], 1];

@@ -4,7 +4,7 @@ import { _registerPbrExt } from "../material/pbr/pbr-flags.js";
 import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
 import { getOrCreateSampler } from "../resource/texture-sampler-pool.js";
 import type { Texture2D } from "../texture/texture-2d.js";
-import type { NeuralTextureDefinition, NeuralTextureOptions } from "./neural-types.js";
+import type { NeuralTextureDefinition, NeuralTextureMaterialFactors, NeuralTextureOptions } from "./neural-types.js";
 import { validateNeuralTextureOptions } from "./neural-types.js";
 import { NEURAL_WEIGHT_TEXTURE_WIDTH, packNeuralWeights } from "./neural-weights.js";
 import { bakeNeuralTextures, neuralOutputs } from "./neural-bake.js";
@@ -90,7 +90,8 @@ export async function createNeuralTextures(
     definition: NeuralTextureDefinition,
     weights: DataView,
     latents: ImageBitmap[],
-    options: NeuralTextureOptions = {}
+    options: NeuralTextureOptions = {},
+    materialFactors: NeuralTextureMaterialFactors = {}
 ): Promise<Partial<PbrMaterialProps>> {
     validateNeuralTextureOptions(options);
     const device = engine._device;
@@ -130,10 +131,10 @@ export async function createNeuralTextures(
                 weightTexture = uploadWeights(device, packed, nearestSampler);
             }
         }
-        const standaloneAo = !!definition.outputs.occlusion && !definition.outputs.metallic;
+        const hasOcclusion = !!definition.outputs.occlusion;
         const standaloneMr = !!definition.outputs.metallic && !definition.outputs.occlusion;
         const gamma = outputs.some((output) => output.gamma);
-        if (decodeInShader || standaloneAo || standaloneMr || gamma) {
+        if (decodeInShader || hasOcclusion || standaloneMr || gamma) {
             const [{ neuralRuntimeFragment, neuralBakedOrmFragment, neuralBakedColorFragment, registerNeuralPbrFragment }, { registerPbrPlugins }] = await Promise.all([
                 import("../material/pbr/fragments/neural-texture-fragment.js"),
                 import("../material/plugin/pbr-plugin-bridge.js"),
@@ -146,7 +147,7 @@ export async function createNeuralTextures(
                 if (options.runtimePrecision === "f16" && precision === "f32") {
                     console.warn(`${NAME}: shader-f16 is not enabled on this device; using f32`);
                 }
-                const plugin = neuralRuntimeFragment(definition, uploaded, legacySampler, weightUniform ?? weightTexture, precision, options);
+                const plugin = neuralRuntimeFragment(definition, uploaded, legacySampler, weightUniform ?? weightTexture, precision, options, materialFactors);
                 let slotTexture: Texture2D | undefined;
                 for (const { slot } of outputs) {
                     if (slot !== "occlusionTexture" && slot !== "ormTexture") {
@@ -158,13 +159,13 @@ export async function createNeuralTextures(
                 return props;
             }
             const props = await bakeNeuralTextures(engine, definition, uploaded, legacySampler, weightTexture, filteredSampler, options.bakeMips ?? "generate", outputs);
-            const plugins = gamma ? [neuralBakedColorFragment(definition)] : [];
-            if (standaloneAo || standaloneMr) {
-                const texture = standaloneAo ? props.occlusionTexture! : props.ormTexture!;
+            const plugins = gamma ? [neuralBakedColorFragment(definition, materialFactors)] : [];
+            if (hasOcclusion || standaloneMr) {
+                const texture = hasOcclusion ? (props.occlusionTexture ?? props.ormTexture)! : props.ormTexture!;
                 if (standaloneMr) {
                     delete props.ormTexture;
                 }
-                plugins.push(neuralBakedOrmFragment(texture, standaloneAo));
+                plugins.push(neuralBakedOrmFragment(texture, hasOcclusion, materialFactors.occlusionStrength ?? 1));
             }
             props.plugins = plugins;
             if (timing) {

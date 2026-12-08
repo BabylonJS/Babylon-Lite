@@ -361,8 +361,10 @@ async function main(): Promise<void> {
                         }
                         await refreshStats();
                         renderStatistics();
-                        status.textContent = "Ready";
-                        status.dataset.state = "ready";
+                        if (current) {
+                            status.textContent = "Ready";
+                            status.dataset.state = "ready";
+                        }
                     } catch (error) {
                         report(error);
                     }

@@ -48,6 +48,22 @@ for (const asset of ["aerobatic_plane", "boombox", "fish", "flightHelmet", "haun
     });
 }
 
+test("resizing after a failed rebuild preserves the error status", async ({ page }) => {
+    await page.goto(`${BASE_URL}/lite/demo-neural-texture.html?asset=boombox&mode=runtime`);
+    await ready(page);
+    await page.route("https://assets.babylonjs.com/meshes/boombox.glb", (route) => route.abort());
+    await page.selectOption("#ntMode", "original");
+    const status = page.locator("#ntStatus");
+    await expect(status).toHaveAttribute("data-state", "error", { timeout: 120_000 });
+    const errorText = await status.textContent();
+
+    await page.setViewportSize({ width: 980, height: 700 });
+    await page.waitForTimeout(800);
+
+    await expect(status).toHaveAttribute("data-state", "error");
+    await expect(status).toHaveText(errorText!);
+});
+
 test("neural demo comparison, viewpoints, precision and resize", async ({ page }) => {
     test.setTimeout(240_000);
     const errors: string[] = [];

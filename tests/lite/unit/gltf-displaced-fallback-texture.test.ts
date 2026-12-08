@@ -371,6 +371,31 @@ describe("glTF material textures displaced by a material feature", () => {
         expect(subjects[0]!.alpha).toBe(alphaMode === "OPAQUE" ? undefined : 0.75);
     });
 
+    it.each(["OPAQUE", "BLEND", "MASK"])("keeps a PNG diffuse factor beside a KTX2 specular-glossiness texture (%s)", async (alphaMode) => {
+        const { subjects } = await load(
+            {
+                extensionsUsed: [BASISU, SPEC_GLOSS],
+                subject: {
+                    alphaMode,
+                    extensions: {
+                        KHR_materials_pbrSpecularGlossiness: {
+                            diffuseTexture: { index: 0 },
+                            diffuseFactor: [0.5, 0.25, 0.125, 0.75],
+                            specularGlossinessTexture: { index: 1 },
+                        },
+                    },
+                },
+                textures: [png(0), ktx2(1)],
+                images: ["png", "ktx2"],
+            },
+            "fast"
+        );
+        expect(subjects[0]!.baseColorTexture?.width).toBe(IMAGE_SIZE);
+        expect(subjects[0]!.specGlossTexture?.width).toBe(4);
+        expect(subjects[0]!.baseColorFactor).toEqual([0.5, 0.25, 0.125, 1]);
+        expect(subjects[0]!.alpha).toBe(alphaMode === "OPAQUE" ? undefined : 0.75);
+    });
+
     describe.each(SCENARIOS)("%s", (_name, scenario, checks) => {
         it.each(PATHS)("uploads nothing that no material binds (%s path)", async (path) => {
             const { subjects, factors, unowned } = await load(scenario, path);
