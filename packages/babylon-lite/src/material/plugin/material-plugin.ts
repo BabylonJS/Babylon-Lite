@@ -98,8 +98,6 @@ export interface MaterialPlugin {
     _pbrIblOnly?: boolean;
     /** @internal Native PBR fragment contribution; cache only shader metadata, not per-material bindings. */
     _pbrShader?: {
-        /** @internal Stable signature for the native binding layout and patch. */
-        readonly _key: string;
         /** @internal Bind-group layout declarations. */
         readonly _bindings: readonly BindingDecl[];
         /** @internal Material instance's bindings, in declaration order. */

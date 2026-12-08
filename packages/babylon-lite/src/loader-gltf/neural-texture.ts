@@ -134,11 +134,12 @@ export async function createNeuralTextures(
         const standaloneMr = !!definition.outputs.metallic && !definition.outputs.occlusion;
         const gamma = outputs.some((output) => output.gamma);
         if (decodeInShader || standaloneAo || standaloneMr || gamma) {
-            const [{ neuralRuntimeFragment, neuralBakedOrmFragment, neuralBakedColorFragment }, { registerPbrPlugins }] = await Promise.all([
+            const [{ neuralRuntimeFragment, neuralBakedOrmFragment, neuralBakedColorFragment, registerNeuralPbrFragment }, { registerPbrPlugins }] = await Promise.all([
                 import("../material/pbr/fragments/neural-texture-fragment.js"),
                 import("../material/plugin/pbr-plugin-bridge.js"),
             ]);
             registerPbrPlugins(_registerPbrExt);
+            registerNeuralPbrFragment(_registerPbrExt);
             if (decodeInShader) {
                 const props: Partial<PbrMaterialProps> = {};
                 const precision = options.runtimePrecision === "f16" && device.features.has("shader-f16") ? "f16" : "f32";

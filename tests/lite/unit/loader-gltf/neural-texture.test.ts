@@ -3,6 +3,13 @@ import { describe, expect, it } from "vitest";
 import { validateNeuralTexture, validateNeuralTextureOptions } from "../../../../packages/babylon-lite/src/loader-gltf/neural-types.js";
 import type { NeuralTextureOptions } from "../../../../packages/babylon-lite/src/loader-gltf/neural-types.js";
 import { packNeuralWeights } from "../../../../packages/babylon-lite/src/loader-gltf/neural-weights.js";
+import { registerNeuralPbrFragment } from "../../../../packages/babylon-lite/src/material/pbr/fragments/neural-texture-fragment.js";
+import type { PbrExt } from "../../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
+import type { PbrMaterialProps } from "../../../../packages/babylon-lite/src/material/pbr/pbr-material.js";
+import { pbrPluginExt } from "../../../../packages/babylon-lite/src/material/plugin/pbr-plugin-bridge.js";
+import { buildPluginFragment } from "../../../../packages/babylon-lite/src/material/plugin/plugin-bridge-shared.js";
+import type { MaterialPlugin } from "../../../../packages/babylon-lite/src/material/plugin/material-plugin.js";
+import type { EngineContext } from "../../../../packages/babylon-lite/src/engine/engine.js";
 
 function golden() {
     const bytes = readFileSync(new URL("../fixtures/neural-v4/synth_const/case.glb", import.meta.url));
@@ -14,6 +21,42 @@ function golden() {
 }
 
 describe("glTF neural texture payload", () => {
+    it("keeps native bindings out of ordinary plugin bridges and resolves each material's resources at bind time", () => {
+        const extensions: PbrExt[] = [];
+        registerNeuralPbrFragment((extension) => extensions.push(extension));
+        const extension = extensions[0]!;
+        const firstResource = {} as GPUTextureView;
+        const secondResource = {} as GPUTextureView;
+        const plugin: MaterialPlugin = {
+            name: "neural:test-layout",
+            _pbrShader: {
+                _bindings: [{ _name: "latent", _type: { _kind: "texture", _textureType: "texture_2d<f32>" }, _visibility: 2 }],
+                _resources: [firstResource],
+            },
+        };
+        expect(buildPluginFragment([plugin], 1, false)._fragment._bindings).toBeUndefined();
+        const first: Partial<PbrMaterialProps> = { plugins: [plugin] };
+        const second: Partial<PbrMaterialProps> = { plugins: [{ ...plugin, _pbrShader: { ...plugin._pbrShader!, _resources: [secondResource] } }] };
+        for (const material of [first, second]) {
+            pbrPluginExt.detect!(material);
+            extension.detect!(material);
+        }
+        expect(first._pi).toBe(second._pi);
+        const context = {
+            _features: 0,
+            _features2: 0,
+            _meshFeatures: 0,
+            _hasIbl: false,
+            _hasAnyNormal: false,
+            _hasSpecularAA: false,
+        };
+        expect(extension.frag!({ ...context, _pi: first._pi })?._bindings).toEqual(plugin._pbrShader!._bindings);
+        expect(extension.frag!({ ...context, _pi: 0 })).toBeNull();
+        const entries: GPUBindGroupEntry[] = [];
+        expect(extension.bind!({ ...context, _material: second, _engine: {} as EngineContext }, entries, 7)).toBe(8);
+        expect(entries).toEqual([{ binding: 7, resource: secondResource }]);
+    });
+
     it.each([
         ["lodBias", NaN],
         ["lodBias", "2"],

@@ -1,9 +1,11 @@
 import type { NeuralTextureDefinition, NeuralTextureOptions } from "../../../loader-gltf/neural-types.js";
 import { NEURAL_NORMAL_WGSL, neuralColor, neuralComponent, neuralDecoderWgsl, neuralFilterWgsl } from "../../../loader-gltf/neural-shader.js";
-import type { BindingDecl, ComposedShader } from "../../../shader/fragment-types.js";
+import type { BindingDecl, ShaderFragment } from "../../../shader/fragment-types.js";
 import { wgsl } from "../../../shader/wgsl.js";
 import type { Texture2D } from "../../../texture/texture-2d.js";
 import type { MaterialPlugin } from "../../plugin/material-plugin.js";
+import type { PbrExt } from "../pbr-flags.js";
+import type { PbrMaterialProps } from "../pbr-material.js";
 
 type Precision = "f32" | "f16";
 
@@ -33,7 +35,6 @@ function occlusionSample(code: string, replacement: string): string {
 }
 
 function runtimePatch(
-    shader: ComposedShader,
     precision: Precision,
     base: string | undefined,
     spec: string | undefined,
@@ -41,32 +42,72 @@ function runtimePatch(
     normal: string | undefined,
     mr: readonly [string, string] | undefined,
     occlusion: string | undefined
-): ComposedShader {
-    let code: string = shader._fragmentWGSL;
-    const start = /\blet\s+baseColorSample\s*=/;
-    if (!start.test(code)) {
-        throw new Error("Neural PBR fragment: missing base material sample site");
+): NonNullable<ShaderFragment["_pc"]> {
+    return (shader) => {
+        let code: string = shader._fragmentWGSL;
+        const start = /\blet\s+baseColorSample\s*=/;
+        if (!start.test(code)) {
+            throw new Error("Neural PBR fragment: missing base material sample site");
+        }
+        code = code.replace(start, (site) => `let nt=ntSample(input.uv,input.clipPos.xy);${site}`);
+        if (base) {
+            code = sampleCode(code, "baseColorTexture", base);
+        }
+        if (spec) {
+            code = sampleCode(code, "specGlossTexture", spec);
+        }
+        if (emissive) {
+            code = sampleCode(code, "emissiveTexture", emissive);
+        }
+        if (normal) {
+            code = sampleCode(code, "normalTexture", normal);
+        }
+        if (mr) {
+            code = ormSample(code, (sample) => `vec3f(${occlusion ?? `${sample}.r`},${mr[0]},${mr[1]})`);
+        }
+        if (occlusion) {
+            code = occlusionSample(code, occlusion);
+        }
+        return { ...shader, _fragmentWGSL: wgsl`${precision === "f16" ? "enable f16;" : ""}${code}` };
+    };
+}
+
+let registered = false;
+
+/** Install native contributions only after a neural material is loaded. */
+export function registerNeuralPbrFragment(register: (extension: PbrExt) => void): void {
+    if (registered) {
+        return;
     }
-    code = code.replace(start, (site) => `let nt=ntSample(input.uv,input.clipPos.xy);${site}`);
-    if (base) {
-        code = sampleCode(code, "baseColorTexture", base);
-    }
-    if (spec) {
-        code = sampleCode(code, "specGlossTexture", spec);
-    }
-    if (emissive) {
-        code = sampleCode(code, "emissiveTexture", emissive);
-    }
-    if (normal) {
-        code = sampleCode(code, "normalTexture", normal);
-    }
-    if (mr) {
-        code = ormSample(code, (sample) => `vec3f(${occlusion ?? `${sample}.r`},${mr[0]},${mr[1]})`);
-    }
-    if (occlusion) {
-        code = occlusionSample(code, occlusion);
-    }
-    return { ...shader, _fragmentWGSL: wgsl`${precision === "f16" ? "enable f16;" : ""}${code}` };
+    const fragments = new Map<number, ShaderFragment>();
+    register({
+        id: "zz-neural-texture",
+        phase: "fragment",
+        detect(material) {
+            const pbr = material as PbrMaterialProps;
+            const native = pbr._preparedPlugins?.flatMap((plugin) => (plugin._pbrShader ? [plugin._pbrShader] : []));
+            const index = pbr._pi;
+            if (index && native?.length && !fragments.has(index)) {
+                const patches = native.flatMap((shader) => (shader._patch ? [shader._patch] : []));
+                fragments.set(index, {
+                    _id: "zz-neural-texture",
+                    _bindings: native.flatMap((shader) => shader._bindings),
+                    _pc: (shader) => patches.reduce((result, patch) => patch(result), shader),
+                });
+            }
+            return { f: 0, f2: 0 };
+        },
+        frag: (context) => fragments.get(context._pi ?? 0) ?? null,
+        bind(context, entries, binding) {
+            for (const plugin of (context._material as PbrMaterialProps)._preparedPlugins ?? []) {
+                for (const resource of plugin._pbrShader?._resources ?? []) {
+                    entries.push({ binding: binding++, resource });
+                }
+            }
+            return binding;
+        },
+    });
+    registered = true;
 }
 
 /** Add the shared decoder at the ordinary PBR sample sites, before factors and alpha tests. */
@@ -106,7 +147,7 @@ export function neuralRuntimeFragment(
     const occlusion = outputs.occlusion ? neuralComponent(definition, "occlusion") : undefined;
     const helper = `${neuralDecoderWgsl(definition, mode, precision)}${neuralFilterWgsl(definition, options)}${normal ? NEURAL_NORMAL_WGSL : ""}${base || spec || emissive ? NEURAL_COLOR_WGSL : ""}`;
     return {
-        name: "neural-texture",
+        name: `neural-texture:${JSON.stringify([precision, mode, base, spec, emissive, normal, mr, occlusion])}`,
         getCustomCode: (stage) => (stage === "fragment" ? { CUSTOM_FRAGMENT_DEFINITIONS: helper } : null),
         getUniforms: uniformWeights ? () => ({ ubo: [{ name: "ntWeights", type: `array<vec4<u32>, ${uniformWeights.length / 4}>` }] }) : undefined,
         writeUbo: uniformWeights
@@ -119,10 +160,9 @@ export function neuralRuntimeFragment(
             : undefined,
         getActiveTextures: (out) => out.push(...managed),
         _pbrShader: {
-            _key: JSON.stringify([precision, mode, base, spec, emissive, normal, mr, occlusion]),
             _bindings: bindings,
             _resources: resources,
-            _patch: (shader) => runtimePatch(shader, precision, base, spec, emissive, normal, mr, occlusion),
+            _patch: runtimePatch(precision, base, spec, emissive, normal, mr, occlusion),
         },
     };
 }
@@ -134,10 +174,9 @@ export function neuralBakedColorFragment(definition: NeuralTextureDefinition): M
         Boolean
     );
     return {
-        name: "neural-texture-color",
+        name: `neural-texture-color:${slots.join(",")}`,
         getCustomCode: (stage) => (stage === "fragment" ? { CUSTOM_FRAGMENT_DEFINITIONS: NEURAL_COLOR_WGSL } : null),
         _pbrShader: {
-            _key: slots.join(","),
             _bindings: [],
             _resources: [],
             _patch(shader) {
@@ -151,23 +190,26 @@ export function neuralBakedColorFragment(definition: NeuralTextureDefinition): M
     };
 }
 
+function bakedOrmPatch(occlusion: boolean): NonNullable<ShaderFragment["_pc"]> {
+    return (shader) => {
+        const sample = "textureSample(ntBakedOrm,ntBakedOrmSampler,input.uv)";
+        const code = occlusion ? occlusionSample(shader._fragmentWGSL, `${sample}.r`) : ormSample(shader._fragmentWGSL, (original) => `vec3f(${original}.r,${sample}.gb)`);
+        return { ...shader, _fragmentWGSL: wgsl`${code}` };
+    };
+}
+
 /** When only one part of ORM is encoded, keep the ordinary texture for the other part. */
 export function neuralBakedOrmFragment(texture: Texture2D, occlusion: boolean): MaterialPlugin {
     return {
-        name: "neural-texture-orm",
+        name: `neural-texture-orm:${occlusion ? "occlusion" : "roughness-metallic"}`,
         getActiveTextures: occlusion ? undefined : (out) => out.push(texture),
         _pbrShader: {
-            _key: occlusion ? "occlusion" : "roughness-metallic",
             _bindings: [
                 { _name: "ntBakedOrm", _type: { _kind: "texture", _textureType: "texture_2d<f32>" }, _visibility: 2 },
                 { _name: "ntBakedOrmSampler", _type: { _kind: "sampler", _samplerType: "sampler" }, _visibility: 2 },
             ],
             _resources: [texture.view, texture.sampler],
-            _patch(shader) {
-                const sample = "textureSample(ntBakedOrm,ntBakedOrmSampler,input.uv)";
-                const code = occlusion ? occlusionSample(shader._fragmentWGSL, `${sample}.r`) : ormSample(shader._fragmentWGSL, (original) => `vec3f(${original}.r,${sample}.gb)`);
-                return { ...shader, _fragmentWGSL: wgsl`${code}` };
-            },
+            _patch: bakedOrmPatch(occlusion),
         },
     };
 }

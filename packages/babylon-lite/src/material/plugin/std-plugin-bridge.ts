@@ -265,7 +265,7 @@ const stdPluginExt: StdExt = {
         if (state._uboBuffer) {
             entries.push({ binding: b++, resource: { buffer: state._uboBuffer } });
         }
-        return bindPluginTextures(state._plugins, entries, b, false);
+        return bindPluginTextures(state._plugins, entries, b);
     },
     _textures(mat: StandardMaterialProps, out): void {
         const plugins = mat._preparedPlugins;

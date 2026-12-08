@@ -8,7 +8,7 @@
  * (uboFields → mesh UBO); only the host material routes the fields differently.
  */
 
-import type { BindingDecl, ComposedShader, FragmentSlot, ShaderFragment, UboField, UboSpec, VertexSlot, WgslScalarType } from "../../shader/fragment-types.js";
+import type { BindingDecl, FragmentSlot, ShaderFragment, UboField, UboSpec, VertexSlot, WgslScalarType } from "../../shader/fragment-types.js";
 import { computeUboLayout } from "../../shader/ubo-layout.js";
 import type { Texture2D } from "../../texture/texture-2d.js";
 import type { MaterialPlugin, MaterialPluginPoint, PluginTextureBinding } from "./material-plugin.js";
@@ -55,9 +55,6 @@ export function pluginSignature(plugins: readonly MaterialPlugin[]): string {
             parts.push(JSON.stringify(p.getCustomCode?.("vertex") ?? null));
             parts.push(JSON.stringify(p.getUniforms?.() ?? null));
             parts.push(JSON.stringify(p.getSamplers?.() ?? null));
-            if (p._pbrShader) {
-                parts.push(p._pbrShader._key);
-            }
         }
     }
     return parts.join("|");
@@ -97,19 +94,12 @@ export function buildPluginFragment(plugins: readonly MaterialPlugin[], index: n
     const vertexSlots: Partial<Record<VertexSlot, WgslSource>> = {};
     const uboFields: UboField[] = [];
     const bindings: BindingDecl[] = [];
-    const patches: NonNullable<ShaderFragment["_pc"]>[] = [];
 
     const append = (bucket: Partial<Record<string, WgslSource>>, key: string, code: string): void => {
         bucket[key] = wgsl`${bucket[key] ?? ""}\n${code}`;
     };
 
     for (const p of enabled) {
-        if (!forStandard && p._pbrShader) {
-            bindings.push(...p._pbrShader._bindings);
-            if (p._pbrShader._patch) {
-                patches.push(p._pbrShader._patch);
-            }
-        }
         const frag = p.getCustomCode?.("fragment");
         if (frag) {
             for (const point of Object.keys(frag) as MaterialPluginPoint[]) {
@@ -180,7 +170,6 @@ export function buildPluginFragment(plugins: readonly MaterialPlugin[], index: n
             _vertexSlots: Object.keys(vertexSlots).length ? vertexSlots : undefined,
             _uboFields: stdUboFields,
             _bindings: bindings.length ? bindings : undefined,
-            _pc: patches.length ? (shader: ComposedShader) => patches.reduce((result, patch) => patch(result), shader) : undefined,
         },
         _stdUboSpec: stdUboSpec,
     };
@@ -201,13 +190,8 @@ export function collectPluginTextures(plugins: readonly MaterialPlugin[], out: T
 }
 
 /** Push a prepared enabled plugin list's texture+sampler bind entries starting at `b`. */
-export function bindPluginTextures(plugins: readonly MaterialPlugin[], entries: GPUBindGroupEntry[], b: number, forPbr = true): number {
+export function bindPluginTextures(plugins: readonly MaterialPlugin[], entries: GPUBindGroupEntry[], b: number): number {
     for (const p of plugins) {
-        if (forPbr && p._pbrShader) {
-            for (const resource of p._pbrShader._resources) {
-                entries.push({ binding: b++, resource });
-            }
-        }
         if (!p.bindTextures) {
             continue;
         }
