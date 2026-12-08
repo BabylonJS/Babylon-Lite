@@ -62,14 +62,15 @@ function runRetirements(scene: SceneContext): void {
     }
 }
 
-/** An attachment the test resolves or rejects by hand. */
+/** An attachment the test resolves or rejects by hand. A rejection is handled even if `attach` is never called. */
 function gatedAttach() {
     let settle!: { resolve: (attachment: SceneRenderableAttachment) => void; reject: (error: unknown) => void };
     const attachment = new Promise<SceneRenderableAttachment>((resolve, reject) => (settle = { resolve, reject }));
+    attachment.catch(() => undefined);
     const renderable = { order: 0 } as Renderable;
     const release = vi.fn();
     return {
-        attach: () => attachment,
+        attach: vi.fn(() => attachment),
         resolve: () => settle.resolve({ _renderable: renderable, _detach: () => release }),
         reject: (error: unknown) => settle.reject(error),
         renderable,
@@ -376,22 +377,56 @@ describe("scene custom-renderable collections after the scene builds", () => {
     it("releases an attachment whose member leaves, or whose scene is disposed, while it resolves", async () => {
         const leaves: ((scene: SceneContext, entity: object) => void)[] = [(scene, entity) => _removeSceneRenderable(scene, "test", entity), (scene) => disposeScene(scene)];
         for (const leave of leaves) {
-            const scene = createScene();
-            await buildScene(scene);
-            const entity = {};
-            const gate = gatedAttach();
-            _addSceneRenderable(scene, "test", entity, gate.attach);
-            const attaching = scene._renderableAttach;
-            leave(scene, entity);
-            const disposers = scene._disposables.length;
+            for (const started of [false, true]) {
+                const scene = createScene();
+                await buildScene(scene);
+                const entity = {};
+                const gate = gatedAttach();
+                _addSceneRenderable(scene, "test", entity, gate.attach);
+                const attaching = scene._renderableAttach;
+                if (started) {
+                    await vi.waitFor(() => expect(gate.attach).toHaveBeenCalled());
+                }
+                leave(scene, entity);
+                const disposers = scene._disposables.length;
 
-            gate.resolve();
+                gate.resolve();
+                await attaching;
+
+                // A member that leaves before its attachment starts never acquires one.
+                expect(gate.attach).toHaveBeenCalledTimes(started ? 1 : 0);
+                expect(gate.release).toHaveBeenCalledTimes(started ? 1 : 0);
+                expect(scene._renderables).toEqual([]);
+                expect(scene._disposables).toHaveLength(disposers);
+                disposeScene(scene);
+            }
+        }
+    });
+
+    it("leaves another scene's GPU record alone when a member moves there at any point while its attachment builds", async () => {
+        for (let ticks = 0; ticks < 8; ticks++) {
+            const first = createScene();
+            await buildScene(first);
+            const second = createScene();
+            const text = createText("a");
+            addTextRenderableToScene(first, text);
+            const attaching = first._renderableAttach;
+            for (let i = 0; i < ticks; i++) {
+                await Promise.resolve();
+            }
+            removeTextRenderableFromScene(first, text);
+            addTextRenderableToScene(second, text);
+            await runDeferredBuilders(second);
+            const gpu = giveTextGpu(text);
+
             await attaching;
 
-            expect(gate.release).toHaveBeenCalledOnce();
-            expect(scene._renderables).toEqual([]);
-            expect(scene._disposables).toHaveLength(disposers);
-            disposeScene(scene);
+            expect(gpu._textU.destroy, `moved after ${ticks} microtasks`).not.toHaveBeenCalled();
+            expect(text._gpu).toBe(gpu);
+            expect(first._renderables).toEqual([]);
+            expect(second._renderables).toEqual([text]);
+            disposeScene(first);
+            disposeScene(second);
         }
     });
 
@@ -403,6 +438,7 @@ describe("scene custom-renderable collections after the scene builds", () => {
         const third = gatedAttach();
         _addSceneRenderable(scene, "test", {}, first.attach);
         _addSceneRenderable(scene, "test", {}, second.attach);
+        await vi.waitFor(() => expect(second.attach).toHaveBeenCalled());
         let complete = false;
         const waiting = whenSceneBuildsComplete(scene).then(() => (complete = true));
         const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -435,6 +471,7 @@ describe("scene custom-renderable collections after the scene builds", () => {
         const goneGate = gatedAttach();
         _addSceneRenderable(scene, "test", kept, keptGate.attach);
         _addSceneRenderable(scene, "test", gone, goneGate.attach);
+        await vi.waitFor(() => expect(goneGate.attach).toHaveBeenCalled());
         _removeSceneRenderable(scene, "test", gone);
         const callbacks = scene._beforeRender.length;
 
@@ -445,6 +482,8 @@ describe("scene custom-renderable collections after the scene builds", () => {
         expect(scene._beforeRender).toHaveLength(callbacks + 1);
         expect(() => scene._beforeRender.at(-1)!(16)).toThrow(failure);
         expect(scene._beforeRender).toHaveLength(callbacks);
+        // The still-listed member's entry no longer holds the delivered callback (or, through it, the error).
+        expect(scene._renderableCollections!.get("test")!._members.get(kept)!._raise).toBeUndefined();
         expect(_getSceneRenderables(scene, "test")).toEqual([kept]);
         expect(scene._renderables).toEqual([]);
         disposeScene(scene);

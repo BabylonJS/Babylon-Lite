@@ -17,12 +17,15 @@ vi.mock("../../../packages/babylon-lite/src/material/standard/standard-renderabl
 
 type TaggedRenderable = Renderable & { tag: string };
 
-/** Builder that, like the real material builders, requires at least one mesh. */
+/** Builder that, like the real material builders, requires at least one mesh, each with a material. */
 const createBuilder = (tag: string): MeshGroupBuilder => {
     const rebuildSingle = (_scene: SceneContext, mesh: Mesh): TaggedRenderable => ({ mesh, order: 100, isTransparent: false, tag }) as TaggedRenderable;
     return (async (scene: SceneContext, meshes: Mesh[]) => {
         if (!meshes[0]) {
             throw new Error(`builder "${tag}" invoked with no meshes`);
+        }
+        if (meshes.some((mesh) => !mesh.material)) {
+            throw new Error(`builder "${tag}" invoked with a mesh that has no material`);
         }
         return { renderables: meshes.map((mesh) => rebuildSingle(scene, mesh)), rebuildSingle };
     }) as MeshGroupBuilder;
@@ -170,6 +173,31 @@ describe("material assigned after addToScene but before the initial build", () =
 
         expect(tagsFor(scene, mesh)).toEqual(["late"]);
         expect(tagsFor(scene, joiner)).toEqual(["late"]);
+    });
+
+    it("does not build a mesh whose material was cleared after the boot drain moved it to a new family", async () => {
+        const scene = createScene();
+        const late = createBuilder("late");
+        const mesh = createMesh(null);
+        addToScene(scene, mesh);
+        scene._deferredBuilders.push(async () => {
+            await Promise.resolve();
+            mesh.material = { _buildGroup: late } as Material;
+        });
+        // The material is cleared right after the drain moves the mesh into the family's new group, before that
+        // group's deferred builder runs.
+        scene._groups = new (class extends Map<MeshGroupBuilder, SceneMeshGroup> {
+            override set(builder: MeshGroupBuilder, group: SceneMeshGroup): this {
+                if (builder === late && !this.has(builder)) {
+                    queueMicrotask(() => (mesh.material = null as unknown as Material));
+                }
+                return super.set(builder, group);
+            }
+        })();
+        await expect(buildScene(scene)).resolves.toBeUndefined();
+
+        expect(tagsFor(scene, mesh)).toEqual([]);
+        expect(scene._groups.has(late)).toBe(false);
     });
 
     it("builds a mesh that joins a family whose group the boot drain just created", async () => {

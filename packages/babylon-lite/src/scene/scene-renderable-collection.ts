@@ -30,7 +30,7 @@ export interface SceneRenderableEntry {
     _unregister?: () => void;
     /** @internal Scene-disposal release of the built attachment; removal drops it after retiring the attachment. */
     _dispose?: () => void;
-    /** @internal Next-frame delivery of this member's failed attachment; removal drops it undelivered. */
+    /** @internal Next-frame delivery of this member's failed attachment, cleared once delivered; removal drops it undelivered. */
     _raise?: () => void;
 }
 
@@ -85,28 +85,29 @@ export function _addSceneRenderable(
     members.set(entity, entry);
     const live = (): boolean => !scene._z && members.get(entity) === entry;
     // A member removed before it attaches never attaches, so its detach cannot release GPU state that a scene it
-    // moved to now owns. After the attach resolves, liveness is rechecked and the renderable appended with no
-    // `await` between them, so neither a removal nor scene disposal can race a draw-list append.
+    // moved to now owns. After the attach resolves, liveness is rechecked, the renderable bound and appended with no
+    // `await` between them, so neither a removal nor scene disposal can race the bind or the draw-list append.
     const build = async (): Promise<void> => {
+        // A render task rebinds the whole draw list when it changes, so a renderable it cannot bind (e.g. a billboard
+        // on a colour-only pass) would throw from every frame; an attachment made after the first build is bound to
+        // those tasks first instead. Loaded on demand, and before the attach, so no await follows it.
+        const staging = scene._built && (await import("./scene-renderable-staging.js"));
         if (!live()) {
             return;
         }
         const attachment = await attach(scene.surface.engine);
         const release = (): void => attachment._detach?.()();
-        if (live() && scene._built) {
-            // A render task rebinds the whole draw list when it changes, so a renderable it cannot bind (e.g. a
-            // billboard on a colour-only pass) would throw from every frame. Bind it to those tasks first instead.
-            // Loaded on demand: only attachments made after the first build need it.
+        if (!live()) {
+            release();
+            return;
+        }
+        if (staging) {
             try {
-                (await import("./scene-renderable-staging.js")).V(scene, attachment._renderable);
+                staging.V(scene, attachment._renderable);
             } catch (error) {
                 release();
                 throw error;
             }
-        }
-        if (!live()) {
-            release();
-            return;
         }
         entry._attachment = attachment;
         scene._renderables.push(attachment._renderable);
@@ -121,10 +122,12 @@ export function _addSceneRenderable(
         const attaching = build().catch((error: unknown) => {
             if (live()) {
                 // Thrown once, from the next frame: the callback removes itself as it throws, and the throw ends that
-                // frame's callback loop, so the removal cannot make the loop skip another callback.
+                // frame's callback loop, so the removal cannot make the loop skip another callback. The member stays
+                // listed, so its entry drops the delivered callback (and with it the error).
                 const callbacks = scene._beforeRender;
                 const raise = (): void => {
                     callbacks.splice(callbacks.indexOf(raise), 1);
+                    entry._raise = undefined;
                     throw error;
                 };
                 callbacks.push((entry._raise = raise));

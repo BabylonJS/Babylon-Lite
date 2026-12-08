@@ -247,7 +247,9 @@ run it. Before the first build, a group's deferred builder is its only publisher
 hands to the runtime build path for a group not built yet (e.g. a material assigned during the drain's
 `await`) retires any renderable it already has and joins that group, creating it and its deferred builder
 when needed (`getMaterialGroup`, `scene-material-group.ts`), so the repeat builds it once instead of
-twice.
+twice. When that builder runs, it first drops the group's members whose material no longer belongs to its
+family: a material cleared or changed after the move (a changed one's queued swap places the mesh) never
+reaches the builder, which needs each mesh's material.
 
 This decouples scene setup from GPU resource creation, ensures all assets are loaded before pipelines are built, and keeps scene.ts entirely material-agnostic.
 
@@ -332,6 +334,7 @@ rendering:
   so the frame cannot rely on it to surface the original error.
 - A failed custom-renderable attachment started after the first build, including one whose bind check failed,
   is thrown once from the next frame by a before-render callback that its entry owns and that removes itself
+  (from the frame's callbacks and from its entry, so a still-listed member keeps neither it nor the error)
   as it throws. It does not go through `_reportRuntimeBuildError`: `_x()` keeps only one error, which a
   removal could not withdraw. It is installed only while its member is live (the scene is not disposed and
   the member was not removed or re-added since), and removing the member, even to re-add it at once, drops
@@ -369,21 +372,23 @@ Semantics shared by every family:
   re-added after removal moves to the end of the discovery order.
 - **Build.** Before the scene's first build, an add queues the member's render attachment on the scene's
   deferred builders, so it builds with the scene's other deferred work at `registerScene`. Once the scene has
-  built (`_built`, which stays true across unregister/re-register), an add starts the attachment at once,
-  chains it onto `_renderableAttach` for `whenSceneBuildsComplete`, and inserts the renderable into the sorted
-  draw list with a `_renderableVersion` bump when it resolves, so the render tasks rebind it. Before that, the
-  renderable is bound once to each render task then drawing the scene's draw list, including tasks nested in
-  composite tasks, and the bindings are retired (`scene-renderable-staging.ts`, loaded on demand). The render
+  built (`_built`, which stays true across unregister/re-register), an add starts the build at once and
+  chains it onto `_renderableAttach` for `whenSceneBuildsComplete`. The build first loads
+  `scene-renderable-staging.ts` on demand and only then acquires the attachment, so a member removed (or moved
+  to another scene) while the module loads never acquires one. When the attachment resolves, the renderable is
+  bound once to each render task then drawing the scene's draw list, including tasks nested in composite
+  tasks, the bindings are retired, and the renderable is inserted into the sorted draw list with a
+  `_renderableVersion` bump, so the render tasks rebind it. The render
   tasks rebind the whole draw list whenever it changes, so a renderable a task cannot bind (e.g. a billboard
   on a colour-only pass) would otherwise throw from every frame. If a bind throws, the attachment is released
   and fails like any other (see the errors above). A task added later binds the renderable when it records.
   The attachment is always asynchronous (billboards also load their renderable module), so the member draws
   from a later frame. Feature registrations (the billboard pick source) are installed before the addition is
   published.
-  Each add creates a fresh entry; liveness (scene not disposed, member still this entry) is rechecked when the
-  attachment resolves, with no `await` before the renderable is appended, so an attachment that finishes after
-  its member was removed or re-added, or after its scene was disposed, releases its GPU state instead of
-  drawing, and a remove→re-add before build draws once.
+  Each add creates a fresh entry; liveness (scene not disposed, member still this entry) is checked before the
+  attachment is acquired and rechecked when it resolves, with no `await` before the renderable is bound and
+  appended, so an attachment that finishes after its member was removed or re-added, or after its scene was
+  disposed, releases its GPU state instead of being bound or drawn, and a remove→re-add before build draws once.
 - **Removal.** The built renderable is spliced from `_renderables` synchronously (bumping
   `_renderableVersion`), a failed attachment's pending error is dropped, feature registrations such as the
   billboard pick source are unregistered, and the
