@@ -754,7 +754,17 @@ export class SSRRenderingPipeline {
                 let configRevision: number;
                 do {
                     configRevision = this._scene._getEnvironmentConfigRevision();
-                    await this._scene._loadPendingEnvironment();
+                    try {
+                        await this._scene._loadPendingEnvironment();
+                    } catch (error) {
+                        if (this._disposed || revision !== this._environmentRevision) {
+                            return { environment: null, owned: null };
+                        }
+                        if (this._scene.environmentTexture === texture && configRevision !== this._scene._getEnvironmentConfigRevision()) {
+                            continue;
+                        }
+                        throw error;
+                    }
                     if (this._disposed || revision !== this._environmentRevision) {
                         return { environment: null, owned: null };
                     }

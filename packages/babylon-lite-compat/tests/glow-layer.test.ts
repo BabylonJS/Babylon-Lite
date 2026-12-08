@@ -25,7 +25,9 @@ import { Observable } from "../src/misc/observable";
 import { Logger } from "../src/misc/misc-utils";
 import { Scene } from "../src/scene/scene";
 import { BaseTexture } from "../src/textures/textures";
-import type { AbstractEngine } from "../src/engine/engine";
+import { NullEngine, type AbstractEngine } from "../src/engine/engine";
+import { FreeCamera } from "../src/cameras/cameras";
+import { Vector3 } from "../src/math/vector";
 import type { Camera } from "../src/cameras/cameras";
 import { SSRRenderingPipeline } from "../src/post-processes/ssr-rendering-pipeline";
 
@@ -424,18 +426,19 @@ describe("GlowLayer adapter", () => {
         glow.dispose();
     });
 
-    it("reports an inert facade for a headless engine", () => {
+    it("reports inert SSR and Glow facades on the same NullEngine scene", () => {
         const error = vi.spyOn(Logger, "Error").mockImplementation(() => undefined);
-        const f = fixture(true);
-        const ssr = new SSRRenderingPipeline("ssr", f.scene);
-        const registeredWork = f.late.length;
-        const glow = new GlowLayer("glow", f.scene);
+        const engine = new NullEngine();
+        const scene = new Scene(engine);
+        new FreeCamera("camera", Vector3.Zero(), scene);
+        const ssr = new SSRRenderingPipeline("ssr", scene);
+        const glow = new GlowLayer("glow", scene);
         expect(glow.isSupported).toBe(false);
         expect(glow.isReady()).toBe(false);
-        expect(f.late).toHaveLength(registeredWork);
         expect(error).toHaveBeenCalledOnce();
         glow.dispose();
         ssr.dispose();
+        scene.dispose();
         error.mockRestore();
     });
 

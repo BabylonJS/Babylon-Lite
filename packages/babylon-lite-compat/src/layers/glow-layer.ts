@@ -90,7 +90,8 @@ export class GlowLayer {
         }
         this._scene = owner;
         this._options = { ...options };
-        this._reservesSceneOutput = !options.targetTexture;
+        const sceneOutput = owner.getEngine()._lite.scRT;
+        this._reservesSceneOutput = !options.targetTexture || options.targetTexture === sceneOutput || options.resolveTexture === sceneOutput;
         this._camera = options.camera ?? null;
         this._excludeByDefault = options.excludeByDefault ?? false;
         this.blurKernelSize = options.blurKernelSize ?? 32;

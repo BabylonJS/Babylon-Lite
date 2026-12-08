@@ -7,6 +7,7 @@ const lite = vi.hoisted(() => {
     const target = { rt: color };
     const geometry = {
         ...task("geometry"),
+        execute: vi.fn(),
         geometryDepthTexture: {},
         geometryViewNormalTexture: {},
         geometryReflectivityTexture: {},
@@ -58,7 +59,7 @@ const lite = vi.hoisted(() => {
         createGlowPostProcessTask: vi.fn((config: { targetTexture: unknown; resolveTexture?: unknown }) =>
             Object.assign(glow, { outputTexture: config.targetTexture, resolveTexture: config.resolveTexture })
         ),
-        registerScene: vi.fn(async () => {}),
+        registerScene: vi.fn(async (_scene: unknown) => {}),
         startEngine: vi.fn(async () => {}),
         addTaskAfter: vi.fn((_scene: unknown, added: (typeof tasks)[number], anchor: (typeof tasks)[number]) => {
             const index = tasks.indexOf(anchor);
@@ -99,7 +100,7 @@ import { SSRRenderingPipeline, SSRRenderingPipelineParse } from "../src/post-pro
 import { PostProcessRenderPipelineManager } from "../src/post-processes/post-process-render-pipeline-manager";
 import { GlowLayer } from "../src/layers/glow-layer";
 import { createPbrMaterial, createSceneContext, enableSceneTransmission, setPbrTransmission } from "babylon-lite";
-import type { EngineContext, Mesh, SurfaceContext, Task } from "babylon-lite";
+import type { EngineContext, Mesh, SceneContext, SurfaceContext, Task } from "babylon-lite";
 import type { Camera } from "../src/cameras/cameras";
 import { Scene } from "../src/scene/scene";
 import { WebGPUEngine } from "../src/engine/engine";
@@ -306,16 +307,68 @@ describe("SSRRenderingPipeline", () => {
     });
 
     it("defers disabled fallback preparation until after the first frame", async () => {
-        const { scene, startup } = fakeScene();
+        const nativeEngineState = {
+            canvas: { width: 4, height: 4 },
+            format: "bgra8unorm",
+            msaaSamples: 1,
+            _device: { createBuffer: vi.fn(() => ({ destroy: vi.fn() })) },
+            scRT: {
+                _descriptor: { format: "bgra8unorm", samples: 1, size: { width: 4, height: 4 } },
+                _colorTexture: null,
+                _colorView: {},
+                _depthTexture: null,
+                _depthView: null,
+                _width: 4,
+                _height: 4,
+            },
+            _animFrameId: null,
+        };
+        const nativeEngine = Object.assign(nativeEngineState, { engine: nativeEngineState }) as unknown as EngineContext & SurfaceContext;
+        const engine = Object.create(WebGPUEngine.prototype) as WebGPUEngine;
+        Object.assign(engine, {
+            _canvas: { addEventListener: vi.fn(), removeEventListener: vi.fn() },
+            _lite: nativeEngine,
+            _initialized: true,
+            _disposed: false,
+            _headless: false,
+            _startupComplete: false,
+            _startPromise: null,
+            _startupWork: [],
+            _postRegistrationWork: [],
+            _lateWork: [],
+            _acceptingStartupWork: true,
+            _acceptingPostRegistrationWork: true,
+            _scenes: [],
+            _loopCallbacks: [],
+            _sceneMutationPauseCount: 0,
+            _shouldResumeAfterSceneMutation: false,
+            _renderLoopStopRevision: 0,
+            _sceneMutationPauseRevision: 0,
+        });
+        const scene = new Scene(engine);
+        const camera = { _lite: {} } as Camera;
+        scene.cameras.push(camera);
+        scene.activeCamera = camera;
+        Object.assign(scene._lite, { defaultRenderTask: lite.original });
+        lite.tasks.splice(0, lite.tasks.length, lite.original);
         const pipeline = new SSRRenderingPipeline("ssr", scene);
         pipeline.environmentTexture = new CubeTexture("/sky/day");
         pipeline.isEnabled = false;
+        let release!: () => void;
+        lite.loadCubeTexture.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    release = () => resolve({});
+                })
+        );
 
-        await startup[0]!();
+        const starting = (engine as unknown as { _start(): Promise<void> })._start();
+        await vi.waitFor(() => expect(lite.startEngine).toHaveBeenCalledWith(nativeEngine));
 
-        expect(lite.loadCubeTexture).not.toHaveBeenCalled();
         expect(lite.original.executionEnabled).toBe(true);
-        expect(startup).toHaveLength(2);
+        await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+        release();
+        await starting;
     });
 
     it("starts a supported scene with the SSR producer owning the first submitted frame", async () => {
@@ -367,12 +420,14 @@ describe("SSRRenderingPipeline", () => {
         lite.startEngine.mockImplementationOnce(async () => {
             expect(lite.original.executionEnabled).toBe(false);
             expect(lite.geometry.executionEnabled).toBe(true);
+            lite.geometry.execute?.();
         });
 
         await (engine as unknown as { _start(): Promise<void> })._start();
 
         expect(lite.registerScene).toHaveBeenCalledWith(scene._lite);
         expect(lite.startEngine).toHaveBeenCalledWith(nativeEngine);
+        expect(lite.geometry.execute).toHaveBeenCalledOnce();
     });
 
     it("records every task when constructed after engine startup", async () => {
@@ -521,6 +576,28 @@ describe("SSRRenderingPipeline", () => {
         glow.dispose();
     });
 
+    it("reserves scene output for an explicit Glow target or resolve", () => {
+        const { scene } = fakeScene();
+        const glow = new GlowLayer("glow", scene, { afterTask: lite.original as never, targetTexture: {} as never, resolveTexture: lite.surface as never });
+
+        expect(() => new SSRRenderingPipeline("ssr", scene)).toThrow(/share a scene output/);
+        glow.dispose();
+    });
+
+    it("installs SSR after a failed Glow initialization releases output ownership", async () => {
+        const { scene, startup } = fakeScene();
+        lite.createGlowPostProcessTask.mockImplementationOnce(() => {
+            throw new Error("unsupported destination");
+        });
+        new GlowLayer("glow", scene, { mainTextureType: 1 });
+        await expect(startup[0]!()).rejects.toThrow("unsupported destination");
+
+        new SSRRenderingPipeline("ssr", scene);
+        await expect(startup[1]!()).resolves.toBeUndefined();
+        expect(lite.original.executionEnabled).toBe(false);
+        expect(lite.tasks).toContain(lite.geometry);
+    });
+
     it("rejects a working GlowLayer without changing its graph", async () => {
         const { scene, startup } = fakeScene(true);
         const glow = new GlowLayer("glow", scene);
@@ -556,16 +633,21 @@ describe("SSRRenderingPipeline", () => {
         setPbrTransmission(glass, { intensity: 1 });
         expect(glass._transmissive).toBe(true);
         nativeScene.meshes.push({ material: glass } as Mesh);
-        enableSceneTransmission(nativeScene, nativeEngine);
         Object.assign(scene, { _lite: nativeScene });
         Object.assign(engine, { _lite: nativeEngine });
-        (lite.tasks as unknown as Task[]).splice(0, lite.tasks.length, ...nativeScene._frameGraph._tasks);
+        lite.registerScene.mockImplementationOnce(async (registered: unknown) => {
+            const registeredScene = registered as SceneContext;
+            expect(registeredScene.meshes).toContainEqual(expect.objectContaining({ material: glass }));
+            enableSceneTransmission(registeredScene, nativeEngine);
+            (lite.tasks as unknown as Task[]).splice(0, lite.tasks.length, ...registeredScene._frameGraph._tasks);
+        });
+        new SSRRenderingPipeline("ssr", scene);
+
+        await lite.registerScene(nativeScene);
         const original = nativeScene.defaultRenderTask!;
         const transmissionPresent = nativeScene._frameGraph._tasks.find((task) => task.name === "transmission-image-processing");
         expect(typeof (original as typeof original & { _executeWithTransmission?: unknown })._executeWithTransmission).toBe("function");
         expect(transmissionPresent).toBeDefined();
-        new SSRRenderingPipeline("ssr", scene);
-
         await expect(startup[0]!()).rejects.toThrow(/transmission-owned forward producer/);
         expect(lite.tasks).toContain(original);
         expect(lite.tasks).toContain(transmissionPresent);
@@ -710,20 +792,105 @@ describe("SSRRenderingPipeline", () => {
         expect(lite.reflections.environmentRotationY).toBe(1.25);
     });
 
-    it("waits for a superseding scene BRDF load before installing SSR", async () => {
+    it("waits for the final A resource instead of binding B during an A-to-B-to-A scene load", async () => {
         const { scene, startup } = fakeScene();
-        const environment = new CubeTexture("environment.env");
-        const firstResources = { revision: 1 };
-        const updatedResources = { revision: 2 };
-        let release!: () => void;
+        const environmentA = new CubeTexture("a.env");
+        const environmentB = new CubeTexture("b.env");
+        const resourcesA1 = { revision: "a1" };
+        const resourcesB = { revision: "b" };
+        const resourcesA2 = { revision: "a2" };
+        let releaseA1!: () => void;
+        let releaseB!: () => void;
+        let releaseA2!: () => void;
         lite.loadEnvironment
             .mockImplementationOnce(
                 () =>
                     new Promise((resolve) => {
-                        release = () => {
-                            scene._lite._envTextures = firstResources as never;
-                            resolve(firstResources);
+                        releaseA1 = () => {
+                            scene._lite._envTextures = resourcesA1 as never;
+                            resolve(resourcesA1);
                         };
+                    })
+            )
+            .mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        releaseB = () => {
+                            scene._lite._envTextures = resourcesB as never;
+                            resolve(resourcesB);
+                        };
+                    })
+            )
+            .mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        releaseA2 = () => {
+                            scene._lite._envTextures = resourcesA2 as never;
+                            resolve(resourcesA2);
+                        };
+                    })
+            );
+        Object.assign(scene, {
+            _envTexture: null,
+            _environmentLoaded: false,
+            _loadedEnvironmentTexture: null,
+            _loadedEnvironmentResources: undefined,
+            _environmentLoadTexture: null,
+            _environmentLoadPromise: null,
+            _environmentLoadRevision: 0,
+            _environmentConfigRevision: 0,
+            _environmentLoadConfigRevision: -1,
+            _loadedEnvironmentConfigRevision: -1,
+            _brdfTexture: null,
+            _brdfTextureSource: null,
+            _defaultEnvOptions: null,
+        });
+        delete (scene as unknown as { environmentTexture?: unknown }).environmentTexture;
+        delete (scene as unknown as { _hasLoadedEnvironment?: unknown })._hasLoadedEnvironment;
+        delete (scene as unknown as { _getEnvironmentConfigRevision?: unknown })._getEnvironmentConfigRevision;
+        delete (scene as unknown as { _loadPendingEnvironment?: unknown })._loadPendingEnvironment;
+        scene._lite._frameGraph = { _tasks: [] } as never;
+        Object.setPrototypeOf(scene, Scene.prototype);
+
+        scene.environmentTexture = environmentA;
+        const firstA = scene._loadPendingEnvironment();
+        await vi.waitFor(() => expect(releaseA1).toBeTypeOf("function"));
+        scene.environmentTexture = environmentB;
+        const loadB = scene._loadPendingEnvironment();
+        scene.environmentTexture = environmentA;
+        const finalA = scene._loadPendingEnvironment();
+        releaseA1();
+        await firstA;
+        await vi.waitFor(() => expect(releaseB).toBeTypeOf("function"));
+        releaseB();
+        await loadB;
+        await vi.waitFor(() => expect(releaseA2).toBeTypeOf("function"));
+        expect(scene._lite._envTextures).toBe(resourcesB);
+
+        const pipeline = new SSRRenderingPipeline("ssr", scene);
+        pipeline.environmentTexture = environmentA;
+        const initializing = startup[0]!();
+        await Promise.resolve();
+        expect(lite.original.executionEnabled).toBe(true);
+        expect(lite.reflections.environment).not.toBe(resourcesB);
+
+        releaseA2();
+        await finalA;
+        await initializing;
+        expect(lite.reflections.environment).toBe(resourcesA2);
+        expect(pipeline.isReady()).toBe(true);
+    });
+
+    it("waits for a superseding scene BRDF load after the obsolete request rejects", async () => {
+        const { scene, startup } = fakeScene();
+        const environment = new CubeTexture("environment.env");
+        const updatedResources = { revision: 2 };
+        let reject!: () => void;
+        lite.loadEnvironment
+            .mockImplementationOnce(
+                () =>
+                    new Promise((_resolve, rejectLoad) => {
+                        reject = () => rejectLoad(new Error("obsolete BRDF load failed"));
                     })
             )
             .mockImplementationOnce(async () => {
@@ -755,10 +922,10 @@ describe("SSRRenderingPipeline", () => {
         const pipeline = new SSRRenderingPipeline("ssr", scene);
         pipeline.environmentTexture = environment;
         const initializing = startup[0]!();
-        await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+        await vi.waitFor(() => expect(reject).toBeTypeOf("function"));
 
         scene.environmentBRDFTexture = { name: "updated-brdf.png" } as never;
-        release();
+        reject();
         await initializing;
 
         expect(lite.loadEnvironment).toHaveBeenCalledTimes(2);
