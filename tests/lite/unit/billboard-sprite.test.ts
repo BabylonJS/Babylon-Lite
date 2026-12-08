@@ -24,7 +24,10 @@ import { BILLBOARD_SYSTEM_UBO_BYTES, createBillboardPipelineCache, getOrCreateBi
 import { createBillboardCustomShader } from "../../../packages/babylon-lite/src/sprite/billboard-custom-shader";
 import { SPRITE_FX_UBO_BYTES } from "../../../packages/babylon-lite/src/sprite/custom-shader-core";
 import { addFacingBillboardSystemWithParticleBlend } from "../../../packages/babylon-lite/src/particle/particle-billboard-scene";
+import { createParticleBillboard, syncParticleBillboard } from "../../../packages/babylon-lite/src/particle/particle-billboard";
 import { createParticleBlend } from "../../../packages/babylon-lite/src/particle/particle-blend";
+import { createParticleSystem } from "../../../packages/babylon-lite/src/particle/particle-system";
+import type { ParticleSystem } from "../../../packages/babylon-lite/src/particle/particle-system";
 import { createSceneContext, disposeScene } from "../../../packages/babylon-lite/src/scene/scene";
 import { registerScene } from "../../../packages/babylon-lite/src/scene/scene-core";
 import { whenSceneBuildsComplete } from "../../../packages/babylon-lite/src/scene/scene-builds-complete";
@@ -674,6 +677,53 @@ describe("addFacingBillboardSystemWithParticleBlend", () => {
 
         expect(device.createRenderPipeline).toHaveBeenCalledOnce();
         expect(secondBinding.pipeline).toBe(firstBinding.pipeline);
+    });
+});
+
+describe("particle billboards", () => {
+    function makeParticles(particles: readonly { z: number; angle?: number }[]): ParticleSystem {
+        const system = createParticleSystem(particles.length);
+        system.texture = makeMockAtlas().texture;
+        const buffer = system.buffer;
+        buffer.alive = particles.length;
+        particles.forEach((particle, index) => {
+            buffer.posZ[index] = particle.z;
+            buffer.angle[index] = particle.angle ?? 0;
+            buffer.size[index] = 1;
+            buffer.scaleX[index] = 1;
+            buffer.scaleY[index] = 1;
+        });
+        return system;
+    }
+
+    it("negates particle angles, so particles turn counter-clockwise like Babylon.js", () => {
+        const particles = makeParticles([
+            { z: 0, angle: 0.5 },
+            { z: 0, angle: -1.25 },
+        ]);
+        const billboard = createParticleBillboard(particles);
+        syncParticleBillboard(particles, billboard);
+
+        const rotation = 9;
+        expect([billboard._instanceData[rotation], billboard._instanceData[BILLBOARD_INSTANCE_FLOATS_PER_SPRITE + rotation]]).toEqual([-0.5, 1.25]);
+    });
+
+    it("uploads alpha-blended particles in buffer order, as Babylon.js draws them", async () => {
+        const engine = makeMockEngine();
+        const scene = createSceneContext(engine);
+        const particles = makeParticles([{ z: 1 }, { z: 2 }, { z: 10 }]);
+        const billboard = createParticleBillboard(particles);
+        syncParticleBillboard(particles, billboard);
+        addFacingBillboardSystemWithParticleBlend(scene, billboard, 1);
+        await registerScene(scene);
+
+        const device = engine._device as unknown as { queue: { writeBuffer: ReturnType<typeof vi.fn> } };
+        const binding = scene._renderables[0]!.bind(engine, { _colorFormat: "bgra8unorm", _depthStencilFormat: "depth32float", _sampleCount: 1 });
+        device.queue.writeBuffer.mockClear();
+        binding.update?.({ targetWidth: 512, targetHeight: 256, _camera: makeIdentityCamera() });
+
+        const uploaded = findInstanceUploadFloats(device.queue.writeBuffer, 3);
+        expect([uploaded[2], uploaded[BILLBOARD_INSTANCE_FLOATS_PER_SPRITE + 2], uploaded[BILLBOARD_INSTANCE_FLOATS_PER_SPRITE * 2 + 2]]).toEqual([1, 2, 10]);
     });
 });
 

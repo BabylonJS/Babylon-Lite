@@ -193,7 +193,7 @@ function uploadSystem(renderable: BillboardRenderableInternal, context: DrawUpda
         foY = wm[13]!;
         foZ = wm[14]!;
     }
-    if (renderable._system._depthMode === "transparent" && camera) {
+    if (renderable._system._depthMode === "transparent" && !renderable._system._unsorted && camera) {
         const cameraViewMatrix = getViewMatrix(camera);
         if (
             !renderable._uploadedSorted ||
