@@ -15,15 +15,18 @@ import {
     createStandardMaterial,
     createTransformNode,
     enableHavokFloatingOrigin,
+    enableHavokParentedPhysics,
     enableMirroredMeshes,
     eulerXYZToQuatTuple,
     onBeforeRender,
     onPhysicsAfterStep,
-    PhysicsBody,
+    type PhysicsBody,
     PhysicsMotionType,
     PhysicsPrestepType,
     PhysicsShapeType,
     registerScene,
+    type SceneNode,
+    setParent,
     setPhysicsBodyMotionType,
     setPhysicsBodyPreStep,
     setPhysicsBodyPrestepType,
@@ -34,8 +37,15 @@ import {
 } from "babylon-lite";
 
 const PHYSICS_FPS = 60;
-//const OFFSET = 5_000_000;
 const OFFSET = 5_000_000;
+
+/** Parents `child` under `parent` and then sets its local TRS (setParent alone preserves the world transform). */
+function attach(child: SceneNode, parent: SceneNode, x = 0, y = 0, z = 0, q: readonly number[] = [0, 0, 0, 1]): void {
+    setParent(child, parent);
+    child.position.set(x, y, z);
+    child.rotationQuaternion.set(q[0]!, q[1]!, q[2]!, q[3]!);
+    child.scaling.set(1, 1, 1);
+}
 
 function readCaptureAfterFrames(): number | null {
     const params = new URLSearchParams(window.location.search);
@@ -55,7 +65,6 @@ function readCaptureAfterFrames(): number | null {
 async function main(): Promise<void> {
     const __initStart = performance.now();
     const canvas = document.getElementById("renderCanvas") as HTMLCanvasElement;
-    // const engine = await createEngine(canvas, { useHighPrecisionMatrix: true, useFloatingOrigin: true });
     const engine = await createEngine(canvas, { useHighPrecisionMatrix: true, useFloatingOrigin: true });
     const scene = createSceneContext(engine);
     scene.fixedDeltaMs = 1000 / PHYSICS_FPS;
@@ -88,12 +97,15 @@ async function main(): Promise<void> {
     const hknp = await HavokPhysics({ locateFile: () => "/HavokPhysics.wasm" });
     const world = createHavokWorld(scene, hknp, { x: 0, y: -9.8, z: 0 });
     await enableHavokFloatingOrigin(world);
+    // Opt in to bodies on parented nodes.
+    await enableHavokParentedPhysics(world);
 
     // Static ground
-    createPhysicsAggregate(world, ground, PhysicsShapeType.BOX, {
+    const groundAggregate = createPhysicsAggregate(world, ground, PhysicsShapeType.BOX, {
         mass: 0,
         friction: 0.6,
     });
+    const bodies: PhysicsBody[] = [groundAggregate.body];
 
     // cube material
     const cubeMat = createStandardMaterial();
@@ -103,7 +115,7 @@ async function main(): Promise<void> {
     cube1.material = cubeMat;
     cube1.position.set(OFFSET - 6, 3, OFFSET);
     addToScene(scene, cube1);
-    createPhysicsAggregate(world, cube1, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 });
+    bodies.push(createPhysicsAggregate(world, cube1, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 }).body);
 
     // dynamic cube2 with offset parent
     const parent2 = createTransformNode("parent2", OFFSET - 4, 3, OFFSET);
@@ -112,56 +124,49 @@ async function main(): Promise<void> {
     addToScene(scene, parent2);
     const cube2 = createBox(engine, 1);
     cube2.material = cubeMat;
-    cube2.parent = parent2;
-    parent2.children.push(cube2);
+    attach(cube2, parent2);
     addToScene(scene, cube2);
-    createPhysicsAggregate(world, cube2, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 });
+    bodies.push(createPhysicsAggregate(world, cube2, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 }).body);
 
     // dynamic cube3 with simulated glTF root
     const root = createTransformNode("root");
     root.scaling.x = -1;
     addToScene(scene, root);
     const cube3 = createBox(engine, 1);
-    cube3.position.set(2 - OFFSET, 3, OFFSET);
-    const rotQ2 = eulerXYZToQuatTuple(0, (40 * Math.PI) / 180, 0);
-    cube3.rotationQuaternion.set(rotQ2[0], rotQ2[1], rotQ2[2], rotQ2[3]);
+    attach(cube3, root, 2 - OFFSET, 3, OFFSET, eulerXYZToQuatTuple(0, (40 * Math.PI) / 180, 0));
     cube3.material = cubeMat;
-    cube3.parent = root;
-    root.children.push(cube3);
     addToScene(scene, cube3);
-    createPhysicsAggregate(world, cube3, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 });
+    bodies.push(createPhysicsAggregate(world, cube3, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 }).body);
 
     // dynamic cube4 with offset parents and pre-step
     const parent4a = createTransformNode("parent4a");
     addToScene(scene, parent4a);
-    const parent4b = createTransformNode("parent4b", OFFSET + 2, 3, OFFSET);
-    parent4b.parent = parent4a;
-    parent4a.children.push(parent4b);
+    const parent4b = createTransformNode("parent4b");
+    attach(parent4b, parent4a, OFFSET + 2, 3, OFFSET);
     addToScene(scene, parent4b);
     const cube4 = createBox(engine, 1);
     cube4.material = cubeMat;
-    cube4.parent = parent4b;
-    parent4b.children.push(cube4);
+    attach(cube4, parent4b);
     addToScene(scene, cube4);
     const agg4 = createPhysicsAggregate(world, cube4, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 });
     setPhysicsBodyPreStep(agg4.body, true);
+    bodies.push(agg4.body);
 
     // animated cube5 with offset parents
     const parent5a = createTransformNode("parent5a");
     addToScene(scene, parent5a);
-    const parent5b = createTransformNode("parent5b", OFFSET + 4, 2, OFFSET);
-    parent5b.parent = parent5a;
-    parent5a.children.push(parent5b);
+    const parent5b = createTransformNode("parent5b");
+    attach(parent5b, parent5a, OFFSET + 4, 2, OFFSET);
     addToScene(scene, parent5b);
     const cube5 = createBox(engine, 1);
     cube5.material = cubeMat;
-    cube5.parent = parent5b;
-    parent5b.children.push(cube5);
+    attach(cube5, parent5b);
     addToScene(scene, cube5);
     const agg5 = createPhysicsAggregate(world, cube5, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 });
     setPhysicsBodyPreStep(agg5.body, false);
     setPhysicsBodyPrestepType(agg5.body, PhysicsPrestepType.ACTION);
     setPhysicsBodyMotionType(world, agg5.body, PhysicsMotionType.ANIMATED);
+    bodies.push(agg5.body);
 
     // dynamic teleported cube6 with offset parent
     const parent6 = createTransformNode("parent6", OFFSET + 6, 3, OFFSET);
@@ -170,14 +175,13 @@ async function main(): Promise<void> {
     addToScene(scene, parent6);
     const cube6 = createBox(engine, 1);
     cube6.material = cubeMat;
-    cube6.parent = parent6;
-    parent6.children.push(cube6);
+    attach(cube6, parent6);
     addToScene(scene, cube6);
     const agg6 = createPhysicsAggregate(world, cube6, PhysicsShapeType.BOX, { mass: 0, friction: 0.5, restitution: 0.1 });
+    bodies.push(agg6.body);
 
     // physics debug viewer
     const physViewer = createPhysicsViewer(scene, world, { color: [1, 1, 1, 1] });
-    const bodies = (world as any)._bodies as PhysicsBody[];
     for (const body of bodies) {
         showPhysicsBody(physViewer, body);
     }

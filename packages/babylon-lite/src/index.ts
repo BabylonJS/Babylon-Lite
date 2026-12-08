@@ -836,6 +836,7 @@ export { setParent } from "./scene/set-parent.js";
 export { createTransformNode, cloneTransformNode } from "./scene/transform-node.js";
 export type { TransformNode } from "./scene/transform-node.js";
 export type { SceneNode } from "./scene/scene-node.js";
+export { createSceneNodeFromMatrix } from "./scene/scene-node.js";
 export { loadBabylon } from "./loader-babylon/load-babylon.js";
 export { loadEnvironment } from "./loader-env/load-env.js";
 export { computeProceduralSkySunColor, loadProceduralSkyEnvironment, updateProceduralSkyEnvironment } from "./loader-env/procedural-sky-environment.js";
@@ -1422,6 +1423,7 @@ export {
     setPhysicsConstraintEnabled,
     enableHavokFloatingOrigin,
     enableHavokThinInstancePhysics,
+    enableHavokParentedPhysics,
     createPhysicsBody,
     getPhysicsBodyInstanceCount,
     createPhysicsShape,

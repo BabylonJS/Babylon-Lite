@@ -1,6 +1,10 @@
-import { test, expect, acquireReferencePage } from "../parity-fixtures";
-import type { Browser } from "@playwright/test";
-import * as fs from "fs";
+/**
+ * Scene 376 — LWR Physics Parents parity test.
+ *
+ * Same parented Havok bodies at a 5,000,000-unit offset with floating origin, compared at a fixed physics step against the committed Babylon.js golden.
+ */
+import { test, expect } from "../parity-fixtures";
+import { existsSync } from "node:fs";
 import * as path from "path";
 import { attachCompareArtifacts, compareImages, getSceneConfig, waitForCanvasReady } from "../compare-utils";
 
@@ -12,26 +16,9 @@ const CAPTURE_QUERY = `?captureFrame=${CAPTURE_FRAME}`;
 
 test.skip(!!sceneConfig.skipParity, "Scene 376 skipped via skipParity in scene-config.json");
 
-async function captureBjsReference(browser: Browser): Promise<string> {
-    if (fs.existsSync(GOLDEN_REF) && !process.env.RECAPTURE_GOLDEN) {
-        return GOLDEN_REF;
-    }
-
-    fs.mkdirSync(REFERENCE_DIR, { recursive: true });
-    const { page: bjsPage, release } = await acquireReferencePage(browser);
-
-    await bjsPage.goto(`/babylon-ref-scene376.html${CAPTURE_QUERY}`);
-    await waitForCanvasReady(bjsPage, { timeout: 50_000, label: "Scene 376 BJS reference" });
-    await waitForCanvasReady(bjsPage, { timeout: 50_000, label: `Scene 376 BJS reference at frame ${CAPTURE_FRAME}`, flag: "captureReady", pollMs: 100 });
-    await bjsPage.locator("canvas").screenshot({ path: GOLDEN_REF });
-
-    await release();
-    return GOLDEN_REF;
-}
-
-test("Scene 376 — LWR Physics Parents", async ({ page }, testInfo) => {
-    const browser = page.context().browser()!;
-    const referencePath = await captureBjsReference(browser);
+test("Scene 376 — LWR Physics Parents matches Babylon.js reference", async ({ page }, testInfo) => {
+    // The committed golden is the Babylon.js ground truth; the test never opens the reference page.
+    expect(existsSync(GOLDEN_REF), "Capture babylon-ref-scene376.html?captureFrame=100 before enabling parity").toBe(true);
 
     await page.goto(`/scene376.html${CAPTURE_QUERY}`);
     await waitForCanvasReady(page, { timeout: 50_000, label: "Scene 376 Lite" });
@@ -40,8 +27,8 @@ test("Scene 376 — LWR Physics Parents", async ({ page }, testInfo) => {
     const screenshotPath = path.join(REFERENCE_DIR, "test-actual.png");
     await page.locator("canvas").screenshot({ path: screenshotPath });
 
-    const full = compareImages(screenshotPath, referencePath);
-    await attachCompareArtifacts(testInfo, screenshotPath, referencePath, REFERENCE_DIR);
+    const full = compareImages(screenshotPath, GOLDEN_REF);
+    await attachCompareArtifacts(testInfo, screenshotPath, GOLDEN_REF, REFERENCE_DIR);
     console.log(`Full image at frame ${CAPTURE_FRAME} (${full.totalPixels} px): MAD=${full.mad.toFixed(3)}`);
 
     expect(full.mad, `Full image MAD should be ≤ ${sceneConfig.maxMad}`).toBeLessThanOrEqual(sceneConfig.maxMad);

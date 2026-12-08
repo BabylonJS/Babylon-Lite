@@ -334,9 +334,16 @@ function updatePhysicsViewer(viewer: PhysicsViewer): void {
 }
 
 function copyBodyTransform(body: PhysicsBody, mesh: Mesh): void {
-    const node = body.node;
-    mesh.position.set(node.position.x, node.position.y, node.position.z);
-    mesh.rotationQuaternion.set(node.rotationQuaternion.x, node.rotationQuaternion.y, node.rotationQuaternion.z, node.rotationQuaternion.w);
+    const pose = body._world._parent?.read(body.node);
+    if (pose) {
+        const [p, q] = pose;
+        mesh.position.set(p[0]!, p[1]!, p[2]!);
+        mesh.rotationQuaternion.set(q[0]!, q[1]!, q[2]!, q[3]!);
+    } else {
+        const node = body.node;
+        mesh.position.set(node.position.x, node.position.y, node.position.z);
+        mesh.rotationQuaternion.set(node.rotationQuaternion.x, node.rotationQuaternion.y, node.rotationQuaternion.z, node.rotationQuaternion.w);
+    }
     mesh.scaling.set(1, 1, 1);
 }
 
@@ -422,13 +429,19 @@ let rigidScratch: Float64Array | null = null;
 let rigidQuat: Quat | null = null;
 
 /** World pose of the simulated rigid frame that Havok constraint pivots/axes are expressed in.
- *  Ordinary bodies use the node position/quaternion with unit scale (as written to Havok);
+ *  Ordinary bodies use the node world pose with unit scale (as written to Havok);
  *  thin bodies use instance 0 (carrier × instance matrix) with scale stripped. JS-only, no native calls. */
 function rigidMatrix(body: PhysicsBody): Float64Array {
     const m = (rigidScratch ??= new Float64Array(16));
     const node = body.node as Mesh;
     const thin = body._world._thin?.count(body) !== undefined ? node.thinInstances : null;
     if (!thin || thin.count === 0) {
+        const pose = body._world._parent?.read(node);
+        if (pose) {
+            const [p, q] = pose;
+            composeMat4IntoBuffer(m, 0, p[0]!, p[1]!, p[2]!, q[0]!, q[1]!, q[2]!, q[3]!, 1, 1, 1);
+            return m;
+        }
         const p = node.position;
         const q = node.rotationQuaternion;
         composeMat4IntoBuffer(m, 0, p.x, p.y, p.z, q.x, q.y, q.z, q.w, 1, 1, 1);
