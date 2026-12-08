@@ -5,10 +5,13 @@ import type { StorageBuffer } from "../../resource/storage-buffer.js";
 import type { Mat4 } from "../../math/types.js";
 import type { WgslSource } from "../../shader/wgsl.js";
 import type { EngineContext } from "../../engine/engine.js";
-import type { MeshGPU } from "../../mesh/mesh.js";
+import type { Mesh, MeshGPU } from "../../mesh/mesh.js";
+import type { ExternalTexture } from "../../texture/external-texture.js";
+import type { ShaderPipelineBindings, ShaderPipelineCache } from "./shader-pipeline.js";
 import { getShaderGroupBuilder } from "./shader-group-builder.js";
 import { _attributeInfo } from "./shader-vb-support.js";
 import { bumpVisibilityEpoch } from "../../engine/engine.js";
+import { _isShaderSystemUniform, ALPHA_CUTOFF, CAMERA_POSITION, SCREEN_SIZE, shaderSystemDependency } from "./shader-system-dependencies.js";
 
 /** Vertex attribute names a ShaderMaterial can bind. `joints`/`weights` (and `joints1`/`weights1`
  *  for \>4 bones/vertex) are the skinning attributes — bound from the mesh's skeleton/VAT buffers,
@@ -42,7 +45,7 @@ export type ShaderDefineValue = boolean | number;
 export type ShaderDefineMap = Readonly<Record<string, ShaderDefineValue>>;
 
 /** Options describing a ShaderMaterial: WGSL sources, attributes, uniforms,
- *  samplers, defines, and blend/depth state. Passed to `createShaderMaterial()`. */
+ *  samplers, external textures, defines, and blend/depth state. Passed to `createShaderMaterial()`. */
 export interface ShaderMaterialOptions {
     readonly name?: string;
     readonly vertexSource: WgslSource;
@@ -50,6 +53,7 @@ export interface ShaderMaterialOptions {
     readonly attributes: readonly ShaderAttributeName[];
     readonly uniforms?: readonly ShaderUniformOption[];
     readonly samplers?: readonly ShaderSamplerOption[];
+    readonly externalTextures?: readonly string[];
     readonly storageBuffers?: readonly ShaderStorageBufferOption[];
     readonly defines?: ShaderDefineMap;
     /** Bind and inject the mesh's optional thin-instance RGBA stream for this material. Disable on
@@ -147,16 +151,23 @@ export interface ShaderTextureSlot {
     _sampler?: GPUSampler | null;
 }
 
+export interface ShaderExternalTextureSlot {
+    readonly name: string;
+    current: ExternalTexture | null;
+}
+
 export interface ShaderStorageBufferSlot {
     readonly decl: ShaderStorageBufferDecl;
     current: StorageBuffer | null;
 }
 
 /** A custom WGSL material: compiled from user-supplied vertex/fragment sources
- *  with declared attributes, uniforms, samplers, and defines. Update its values
+ *  with declared attributes, uniforms, samplers, external textures, and defines. Update its values
  *  via `setShaderUniform()` / `setShaderTexture()` and friends. */
 export interface ShaderMaterial extends Material {
     readonly name?: string;
+    /** @internal Optional packet-update policy installed by its explicit enabler; true defers the mesh's packet. */
+    _deferPacketUpdate?: (mesh: Mesh) => boolean;
     /** @internal Non-canonical vertex formats installed by `setShaderAttributeFormats`. */
     _attributeFormats?: ShaderAttributeFormats;
     readonly vertexSource: WgslSource;
@@ -164,6 +175,8 @@ export interface ShaderMaterial extends Material {
     readonly attributes: readonly ShaderAttributeName[];
     readonly uniformDecls: readonly ShaderUniformDecl[];
     readonly samplerDecls: readonly ShaderSamplerDecl[];
+    /** @internal */
+    readonly _externalTextureDecls?: readonly string[];
     readonly storageBufferDecls: readonly ShaderStorageBufferDecl[];
     readonly defines: readonly ShaderDefine[];
     /** @internal Explicit thin-instance color preference; numeric zero is reserved for compact runtime checks. */
@@ -194,6 +207,8 @@ export interface ShaderMaterial extends Material {
     /** @internal */
     _textureSlots: Map<string, ShaderTextureSlot>;
     /** @internal */
+    _externalTextureSlots?: Map<string, ShaderExternalTextureSlot>;
+    /** @internal */
     _storageBufferSlots: Map<string, ShaderStorageBufferSlot>;
     /** @internal */
     _uniformVersion: number;
@@ -209,13 +224,18 @@ export interface ShaderMaterial extends Material {
     _shaderCustomBytes?: Uint8Array<ArrayBuffer> | null;
     /** @internal Uniform version last written to the private custom UBO. */
     _shaderCustomVersion?: number;
+    /** @internal Device-local shared layouts, modules and pipelines. */
+    _shaderPipelineCache?: ShaderPipelineCache;
+    /** @internal Resolved modules for this exact material/view and bindings identity. */
+    _shaderModuleMemo?: readonly [ShaderMaterial, ShaderPipelineBindings, Map<string, ReturnType<ShaderPipelineCache["_getModules"]>>];
 }
 
 function isIdentifier(name: string): boolean {
     return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
 }
 
-function assertIdentifier(kind: string, name: string): void {
+/** @internal */
+export function _assertShaderIdentifier(kind: string, name: string): void {
     if (!isIdentifier(name)) {
         throw new Error(`ShaderMaterial: ${kind} name "${name}" is not a valid WGSL identifier.`);
     }
@@ -225,40 +245,16 @@ function isSupportedAttribute(name: string): name is ShaderAttributeName {
     return !!_attributeInfo(name);
 }
 
-function isSystemUniform(name: string): name is ShaderSystemUniformName {
-    return (
-        name === "world" ||
-        name === "view" ||
-        name === "projection" ||
-        name === "viewProjection" ||
-        name === "worldView" ||
-        name === "worldViewProjection" ||
-        name === "cameraPosition" ||
-        name === "screenSize" ||
-        name === "alphaCutoff"
-    );
-}
-
 function systemUniformType(name: ShaderSystemUniformName): ShaderUniformType {
-    if (name === "cameraPosition") {
-        return "vec3<f32>";
-    }
-    if (name === "screenSize") {
-        return "vec2<f32>";
-    }
-    if (name === "alphaCutoff") {
-        return "f32";
-    }
-    return "mat4x4<f32>";
-}
-
-export function _isShaderSystemUniform(name: string): name is ShaderSystemUniformName {
-    return isSystemUniform(name);
+    const dependency = shaderSystemDependency(name);
+    return dependency & CAMERA_POSITION ? "vec3<f32>" : dependency & SCREEN_SIZE ? "vec2<f32>" : dependency & ALPHA_CUTOFF ? "f32" : "mat4x4<f32>";
 }
 
 /** Create a ShaderMaterial from WGSL sources and declarations, validating
- *  attributes, uniforms, samplers, and defines.
- *  @param options - Sources, attributes, uniforms, samplers, defines, and render state.
+ *  attributes, uniforms, samplers, and defines. Uniform declarations are copied
+ *  so caller mutation cannot change the compiled layout or its dependencies. External texture declarations
+ *  are snapshotted here and validated by their optional binding API.
+ *  @param options - Sources, attributes, uniforms, resource declarations, defines, and render state.
  *  @returns The constructed `ShaderMaterial`. */
 export function createShaderMaterial(options: ShaderMaterialOptions): ShaderMaterial {
     if (!options.vertexSource || !options.fragmentSource) {
@@ -292,7 +288,7 @@ export function createShaderMaterial(options: ShaderMaterialOptions): ShaderMate
     const usedNames = new Set<string>();
     for (const opt of options.uniforms ?? []) {
         const decl = typeof opt === "string" ? normalizeSystemUniform(opt) : normalizeCustomUniform(opt);
-        assertUniqueName(usedNames, "uniform", decl.name);
+        _assertUniqueShaderName(usedNames, "uniform", decl.name);
         uniformDecls.push(decl);
         uniformValues.set(decl.name, { decl, value: normalizeUniformValue(decl, decl.defaultValue ?? defaultUniformValue(decl)), _v: 0 });
     }
@@ -309,9 +305,9 @@ export function createShaderMaterial(options: ShaderMaterialOptions): ShaderMate
                       viewDimension: opt.viewDimension ?? "2d",
                       comparison: opt.comparison ?? false,
                   };
-        assertIdentifier("sampler", decl.name);
-        assertUniqueName(usedNames, "sampler", decl.name);
-        assertUniqueName(usedNames, "sampler", `${decl.name}Sampler`);
+        _assertShaderIdentifier("sampler", decl.name);
+        _assertUniqueShaderName(usedNames, "sampler", decl.name);
+        _assertUniqueShaderName(usedNames, "sampler", `${decl.name}Sampler`);
         samplerDecls.push(decl);
         textureSlots.set(decl.name, { decl, current: null });
     }
@@ -319,16 +315,16 @@ export function createShaderMaterial(options: ShaderMaterialOptions): ShaderMate
     const storageBufferDecls: ShaderStorageBufferDecl[] = [];
     const storageBufferSlots = new Map<string, ShaderStorageBufferSlot>();
     for (const opt of options.storageBuffers ?? []) {
-        assertIdentifier("storage buffer", opt.name);
-        assertUniqueName(usedNames, "storage buffer", opt.name);
+        _assertShaderIdentifier("storage buffer", opt.name);
+        _assertUniqueShaderName(usedNames, "storage buffer", opt.name);
         storageBufferDecls.push(opt);
         storageBufferSlots.set(opt.name, { decl: opt, current: null });
     }
 
     const defines: ShaderDefine[] = [];
     for (const [name, value] of Object.entries(options.defines ?? {})) {
-        assertIdentifier("define", name);
-        assertUniqueName(usedNames, "define", name);
+        _assertShaderIdentifier("define", name);
+        _assertUniqueShaderName(usedNames, "define", name);
         if (typeof value !== "boolean" && typeof value !== "number") {
             throw new Error(`ShaderMaterial: define "${name}" must be a boolean or number.`);
         }
@@ -348,6 +344,7 @@ export function createShaderMaterial(options: ShaderMaterialOptions): ShaderMate
         attributes,
         uniformDecls,
         samplerDecls,
+        _externalTextureDecls: options.externalTextures?.slice(),
         storageBufferDecls,
         defines,
         _tic: options.useThinInstanceColors,
@@ -376,25 +373,26 @@ export function createShaderMaterial(options: ShaderMaterialOptions): ShaderMate
 }
 
 function normalizeSystemUniform(name: string): ShaderUniformDecl {
-    if (!isSystemUniform(name)) {
+    if (!_isShaderSystemUniform(name)) {
         throw new Error(`ShaderMaterial: custom uniform "${name}" must use an explicit typed declaration.`);
     }
     return { name, type: systemUniformType(name) };
 }
 
 function normalizeCustomUniform(decl: ShaderUniformDecl): ShaderUniformDecl {
-    assertIdentifier("uniform", decl.name);
+    _assertShaderIdentifier("uniform", decl.name);
     if (!isUniformType(decl.type)) {
         throw new Error(`ShaderMaterial: unsupported uniform type "${String(decl.type)}" for "${decl.name}".`);
     }
-    return decl;
+    return { ...decl };
 }
 
 function isUniformType(type: string): type is ShaderUniformType {
     return type === "f32" || type === "u32" || type === "i32" || type === "vec2<f32>" || type === "vec3<f32>" || type === "vec4<f32>" || type === "mat4x4<f32>";
 }
 
-function assertUniqueName(usedNames: Set<string>, kind: string, name: string): void {
+/** @internal */
+export function _assertUniqueShaderName(usedNames: Set<string>, kind: string, name: string): void {
     if (usedNames.has(name)) {
         throw new Error(`ShaderMaterial: duplicate generated identifier "${name}" while adding ${kind}.`);
     }

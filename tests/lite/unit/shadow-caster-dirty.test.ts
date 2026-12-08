@@ -8,6 +8,7 @@ import { initMeshTransform } from "../../../packages/babylon-lite/src/mesh/mesh"
 import { updateMeshGeometry, updateMeshGeometryCapacity } from "../../../packages/babylon-lite/src/mesh/mesh-factories";
 import { setThinInstanceColor, setThinInstanceDrawCount, setThinInstanceMatrix, type ThinInstanceData } from "../../../packages/babylon-lite/src/mesh/thin-instance";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
+import { setSubtreeVisible } from "../../../packages/babylon-lite/src/scene/visibility";
 import type { ShadowGenerator } from "../../../packages/babylon-lite/src/shadow/shadow-generator";
 import { renderPcfShadowMap, type PcfLightMatrix, type PcfTaskState } from "../../../packages/babylon-lite/src/shadow/pcf-shadow-task-hooks";
 
@@ -95,8 +96,8 @@ describe("shadow caster dirty tracking", () => {
             _lastFoVersion: -1,
             _shadowUboData: new Float32Array(24),
             _casterMeshes: [mesh],
-            _casterMaterials: [mesh.material],
-            _casterMatGens: [0],
+            _casterSnapshots: new Map([[mesh, { _material: mesh.material, _terminal: mesh.material, _renderableGen: mesh._renderableGen }]]),
+            _materialSnapshots: new Map([[mesh.material, { _view: undefined, _generation: 0, _features: undefined }]]),
             _scene: { camera: null } as unknown as SceneContext,
         } satisfies PcfTaskState;
         const light = { lightType: "directional", worldMatrixVersion: 1, _lightVersion: 1 };
@@ -123,6 +124,14 @@ describe("shadow caster dirty tracking", () => {
         light._lightVersion++;
         expect(renderPcfShadowMap(engine, shadowGenerator, state, computeLightMatrix)).toBe(1);
         expect(renderPcfShadowMap(engine, shadowGenerator, state, computeLightMatrix)).toBe(0);
+
+        // Hiding or re-showing a caster through setMeshVisible changes no transform but must redraw.
+        setSubtreeVisible(mesh, false);
+        expect(renderPcfShadowMap(engine, shadowGenerator, state, computeLightMatrix)).toBe(1);
+        setSubtreeVisible(mesh, false);
+        expect(renderPcfShadowMap(engine, shadowGenerator, state, computeLightMatrix)).toBe(0);
+        setSubtreeVisible(mesh, true);
+        expect(renderPcfShadowMap(engine, shadowGenerator, state, computeLightMatrix)).toBe(1);
 
         const unrelated = initMeshTransform({
             name: "unrelated",
@@ -152,6 +161,6 @@ describe("shadow caster dirty tracking", () => {
 
         updateGeometry(engine, mesh, new Float32Array([0, 0, 0, 2, 0, 0, 0, 2, 0]), new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), new Uint32Array([0, 2, 1]));
         expect(renderPcfShadowMap(engine, shadowGenerator, state, computeLightMatrix)).toBe(1);
-        expect(execute).toHaveBeenCalledTimes(6);
+        expect(execute).toHaveBeenCalledTimes(8);
     });
 });

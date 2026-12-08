@@ -4,14 +4,15 @@ import type { EngineContext } from "../../../packages/babylon-lite/src/engine/en
 import { parseEnvFile } from "../../../packages/babylon-lite/src/loader-env/env-parse.js";
 import { rebuildSceneEnvironment } from "../../../packages/babylon-lite/src/loader-env/environment-recovery.js";
 import type { EnvironmentRecoverySource } from "../../../packages/babylon-lite/src/loader-env/environment-recovery.js";
-import type { EnvironmentTextures } from "../../../packages/babylon-lite/src/loader-env/load-env.js";
+import { loadEnvironment, type EnvironmentTextures } from "../../../packages/babylon-lite/src/loader-env/load-env.js";
+import * as envHelpers from "../../../packages/babylon-lite/src/loader-env/env-helpers.js";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core.js";
 
 const hdrMocks = vi.hoisted(() => ({
     parseRGBE: vi.fn(() => ({ width: 1, height: 1, data: new Float32Array(3) })),
     computeSHFromEquirect: vi.fn(() => new Float32Array(27)),
     equirectToCubemapGPU: vi.fn(() => makeTexture("hdr-source")),
-    prefilterCubemapGPU: vi.fn(() => makeTexture("hdr-specular")),
+    prefilterHdrCubemap: vi.fn(() => makeTexture("hdr-specular")),
     generateBrdfLut: vi.fn(() => makeTexture("hdr-brdf")),
 }));
 
@@ -28,11 +29,11 @@ vi.mock("../../../packages/babylon-lite/src/loader-hdr/hdr-parser.js", () => ({
 vi.mock("../../../packages/babylon-lite/src/loader-hdr/hdr-ibl-pipeline.js", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../../../packages/babylon-lite/src/loader-hdr/hdr-ibl-pipeline.js")>()),
     equirectToCubemapGPU: hdrMocks.equirectToCubemapGPU,
-    prefilterCubemapGPU: hdrMocks.prefilterCubemapGPU,
+    prefilterHdrCubemap: hdrMocks.prefilterHdrCubemap,
     generateBrdfLut: hdrMocks.generateBrdfLut,
 }));
 
-import { HDR_LOD_GENERATION_SCALE } from "../../../packages/babylon-lite/src/loader-hdr/hdr-ibl-pipeline.js";
+import { PREFILTER_LOD_GENERATION_SCALE } from "../../../packages/babylon-lite/src/texture/prefilter-cube-texture.js";
 
 /** The subset of the fake texture the ref-count assertions need. */
 type FakeTexture = { destroy: ReturnType<typeof vi.fn> };
@@ -163,6 +164,146 @@ describe("rebuildSceneEnvironment", () => {
         brdfUrl: "/assets/brdf.png",
     };
 
+    function makeLoadScene(engine = makeEngine()): SceneContext {
+        return {
+            surface: { engine },
+            _disposables: [],
+            _deferredBuilders: [],
+            imageProcessing: {},
+        } as unknown as SceneContext;
+    }
+
+    function deferLut(): { promise: Promise<ImageBitmap>; resolve: (image: ImageBitmap) => void; reject: (error: Error) => void } {
+        let resolve!: (image: ImageBitmap) => void;
+        let reject!: (error: Error) => void;
+        const promise = new Promise<ImageBitmap>((res, rej) => {
+            resolve = res;
+            reject = rej;
+        });
+        return { promise, resolve, reject };
+    }
+
+    it("parses the environment and decodes its faces while the LUT is still loading", async () => {
+        stubNetwork();
+        const lut = deferLut();
+        const loadLut = vi.spyOn(envHelpers, "loadBrdfImage").mockReturnValueOnce(lut.promise);
+        try {
+            const loading = loadEnvironment(makeLoadScene(), "/studio.env");
+            await vi.waitFor(() => expect(createImageBitmap).toHaveBeenCalledTimes(6));
+            lut.resolve({ close: vi.fn() } as unknown as ImageBitmap);
+            await loading;
+        } finally {
+            loadLut.mockRestore();
+        }
+    });
+
+    it("reports an environment parse failure while the LUT is pending and closes the LUT when it arrives", async () => {
+        const badEnv = buildEnvFile({ magic: [0, 0, 0, 0, 0, 0, 0, 0] });
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => new Response(badEnv))
+        );
+        const lut = deferLut();
+        const loadLut = vi.spyOn(envHelpers, "loadBrdfImage").mockReturnValueOnce(lut.promise);
+        try {
+            await expect(loadEnvironment(makeLoadScene(), "/studio.env")).rejects.toThrow(/bad magic/);
+            const image = { close: vi.fn() } as unknown as ImageBitmap;
+            lut.resolve(image);
+            await vi.waitFor(() => expect(image.close).toHaveBeenCalledOnce());
+        } finally {
+            loadLut.mockRestore();
+        }
+    });
+
+    it("closes faces that decode, including late ones, when another face fails and the LUT also fails", async () => {
+        stubNetwork();
+        const faceError = new Error("corrupt face");
+        let resolveLateFace!: (image: ImageBitmap) => void;
+        const lateFace = { close: vi.fn() } as unknown as ImageBitmap;
+        const earlyFaces: ImageBitmap[] = [];
+        let call = 0;
+        vi.mocked(createImageBitmap).mockImplementation(() => {
+            const index = call++;
+            if (index === 0) {
+                return Promise.reject(faceError);
+            }
+            if (index === 1) {
+                return new Promise<ImageBitmap>((resolve) => {
+                    resolveLateFace = resolve;
+                });
+            }
+            const face = { close: vi.fn() } as unknown as ImageBitmap;
+            earlyFaces.push(face);
+            return Promise.resolve(face);
+        });
+        const loadLut = vi.spyOn(envHelpers, "loadBrdfImage").mockRejectedValueOnce(new Error("LUT module download failed"));
+        try {
+            const loading = loadEnvironment(makeLoadScene(), "/studio.env");
+            const settled = loading.catch(() => {});
+            await vi.waitFor(() => expect(createImageBitmap).toHaveBeenCalledTimes(6));
+            resolveLateFace(lateFace);
+            await expect(loading).rejects.toThrow("LUT module download failed");
+            await settled;
+            await vi.waitFor(() => {
+                for (const face of [...earlyFaces, lateFace]) {
+                    expect(face.close).toHaveBeenCalledOnce();
+                }
+            });
+            expect(earlyFaces).toHaveLength(4);
+        } finally {
+            loadLut.mockRestore();
+        }
+    });
+
+    it("closes decoded faces when the LUT fails, and observes a LUT rejection after an environment failure", async () => {
+        stubNetwork();
+        const lutError = new Error("LUT module download failed");
+        const loadLut = vi.spyOn(envHelpers, "loadBrdfImage").mockRejectedValueOnce(lutError);
+        try {
+            await expect(loadEnvironment(makeLoadScene(), "/studio.env")).rejects.toBe(lutError);
+            const faces = await Promise.all(vi.mocked(createImageBitmap).mock.results.map((result) => result.value as Promise<ImageBitmap>));
+            expect(faces).toHaveLength(6);
+            await vi.waitFor(() => {
+                for (const face of faces) {
+                    expect(face.close).toHaveBeenCalledOnce();
+                }
+            });
+
+            const envError = new Error("Environment download failed");
+            vi.stubGlobal("fetch", vi.fn().mockRejectedValue(envError));
+            const lut = deferLut();
+            loadLut.mockReturnValueOnce(lut.promise);
+            await expect(loadEnvironment(makeLoadScene(), "/studio.env")).rejects.toBe(envError);
+            lut.reject(new Error("LUT module download failed later"));
+        } finally {
+            loadLut.mockRestore();
+        }
+    });
+
+    it.each([undefined, "/custom-brdf.png"])("captures the LUT override and reuses it on recovery (%s)", async (brdfUrl) => {
+        stubNetwork();
+        const engine = makeEngine();
+        const capture = vi.fn((_scene: SceneContext, url: string, capturedBrdfUrl: string | undefined) => {
+            scene._envRecoverySource = { kind: "env", url, brdfUrl: capturedBrdfUrl };
+        });
+        engine._dlr = { e: capture } as unknown as NonNullable<EngineContext["_dlr"]>;
+        const scene = makeLoadScene(engine);
+        const loadLut = vi.spyOn(envHelpers, "loadBrdfImage");
+        try {
+            const textures = await loadEnvironment(scene, "/studio.env", brdfUrl === undefined ? undefined : { brdfUrl });
+            expect(capture.mock.calls[0]![2]).toBe(brdfUrl);
+            await rebuildSceneEnvironment(engine, scene);
+            expect(scene._envTextures).toBe(textures);
+            expect(loadLut.mock.calls).toEqual([[brdfUrl], [brdfUrl]]);
+            // The bundled default is decoded locally; only an override is fetched.
+            const fetched = vi.mocked(fetch).mock.calls.map(([url]) => url);
+            expect(fetched.filter((url) => url === "/studio.env")).toHaveLength(2);
+            expect(fetched.filter((url) => url !== "/studio.env")).toEqual(brdfUrl === undefined ? [] : [brdfUrl, brdfUrl]);
+        } finally {
+            loadLut.mockRestore();
+        }
+    });
+
     it("is a no-op for a scene that never loaded an environment", async () => {
         const scene = makeScene(undefined);
 
@@ -245,9 +386,10 @@ describe("rebuildSceneEnvironment", () => {
 
         await rebuildSceneEnvironment(makeEngine(), scene);
 
-        expect(HDR_LOD_GENERATION_SCALE).toBe(0.8);
-        expect(textures.lodGenerationScale).toBe(HDR_LOD_GENERATION_SCALE);
-        expect(hdrMocks.prefilterCubemapGPU).toHaveBeenCalledWith(expect.anything(), hdrMocks.equirectToCubemapGPU.mock.results[0]!.value, source.faceSize, 8);
+        expect(PREFILTER_LOD_GENERATION_SCALE).toBe(0.8);
+        expect(textures.lodGenerationScale).toBe(PREFILTER_LOD_GENERATION_SCALE);
+        expect(hdrMocks.equirectToCubemapGPU).toHaveBeenCalledWith(expect.anything(), expect.anything(), source.faceSize);
+        expect(hdrMocks.prefilterHdrCubemap).toHaveBeenCalledWith(expect.anything(), hdrMocks.equirectToCubemapGPU.mock.results[0]!.value);
     });
 
     it("releases every generation of replacement textures, not just the most recent one", async () => {

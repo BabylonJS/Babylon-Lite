@@ -4,7 +4,7 @@
 
 ## Purpose
 
-The ShaderMaterial module provides Lite's WGSL-only equivalent of Babylon.js `ShaderMaterial`: user-authored vertex and fragment shaders, explicit vertex attribute lists, typed custom uniforms, texture samplers, compile-time defines, and render-state hints such as alpha blending.
+The ShaderMaterial module provides Lite's WGSL-only equivalent of Babylon.js `ShaderMaterial`: user-authored vertex and fragment shaders, explicit vertex attribute lists, typed custom uniforms, texture samplers, video external textures, compile-time defines, and render-state hints such as alpha blending.
 
 This module is intentionally **not** a GLSL compatibility layer. Babylon.js documentation and playgrounds remain useful as reference scenes and API concepts, but Lite accepts WGSL source only. There is no GLSL parser, no GLSL-to-WGSL transpiler, and no `Effect.ShadersStore` global registry in core.
 
@@ -24,10 +24,61 @@ The design follows the Lite material contract:
 export function createShaderMaterial(options: ShaderMaterialOptions): ShaderMaterial;
 export function enableShaderMaterialInstanceWorld(material: ShaderMaterial): void;
 export function enableShaderMaterialFinalColor(material: ShaderMaterial): void;
+export function enableShaderMaterialPipelineSharing(): void;
+export function enableShaderMaterialVisiblePacketUpdates(material: ShaderMaterial): void;
 export function setShaderAttributeFormats(material: ShaderMaterial, formats: ShaderAttributeFormats): void;
 ```
 
 `createShaderMaterial` is synchronous and accepts already-resolved WGSL source strings.
+
+`enableShaderMaterialVisiblePacketUpdates(material)` opts one material into deferring hidden
+packet system-uniform evaluation/uploads and resource bind-group refreshes. Default behavior
+is unchanged. The helper installs an internal material-owned predicate on the packet's mesh;
+the common packet updater calls that seam before reading any camera, world version,
+target, alpha-cutoff or resource revision. The predicate returns true only for `mesh.visible === false`.
+Repeated enabling is safe, including after bindings have been built. No import-time registration
+or visibility mutation occurs. Unused policy code is tree-shaken.
+
+The policy covers grouped opaque members, single packets, transparent packets and the shared
+thin-instance packet updater. Material-shared custom UBO uploads remain active, even if every
+packet is hidden: other bindings/views can share that material state. Transparent sort centers
+and thin-instance synchronization/culling retain their existing schedule; this is not a general
+hidden-renderable scheduler. Initial packet allocation and pipeline preparation are not deferred.
+
+Hidden packets keep their last-written dependency keys and resource revision untouched.
+The normal updater therefore observes every accumulated change before the first restored draw,
+using the current pass's `DrawUpdateContext._camera` (or the scene camera), dimensions and material
+state. Resource acquisition/release stays transactional. Existing disposed/material-mismatch guards
+run first; rebuilds and material overrides use their owning material's predicate. Material views
+(`createShaderNormalMaterialView`, `createShaderNoColorMaterialView`) inherit the source material's
+policy through the existing prototype chain; enable the policy on the source material, because the
+public view factories return `MaterialView` rather than `ShaderMaterial`.
+Use public `setMeshVisible(mesh, visible)` for both hiding and restoring: it invalidates cached
+opaque bundles. Render-task updates and batch flushes still precede recording/replaying bundles
+and transparent sorting. No task, camera, bundle or draw ordering changes are introduced.
+
+Plain opaque and transparent paths share a file-local lifetime/ownership guard, independently
+of the optional update policy. The thin-instance group entry point retains its positional
+helper signature; its private builders capture those helper callbacks directly in the group
+factory's lexical scope instead of allocating and forwarding an intermediate helper object.
+Rebuild closures keep the same callbacks and explicit mesh-resource ownership. Helpers remain
+inside their existing asynchronous module boundaries rather than introducing cross-chunk exports.
+
+Regression tests in `tests/lite/unit/shader-visible-packet-updates.test.ts` assert zero hidden
+world-version reads, system writes/copies and bind-group rebuilds, one visible copy in a two-member
+group, shared custom uploads, restoration of all changed inputs, alternate cameras, transparent
+sorting, disposal, replacement and override rebuilds, and a thin-instanced mesh whose instance
+uploads continue while hidden and whose packet refreshes before its restored draw.
+
+`enableShaderMaterialPipelineSharing()` is the zero-argument, package-wide opt-in for sharing
+equivalent ShaderMaterial layouts, modules and pipelines. Call it before pipeline preparation.
+It installs one optional feeder call in the pipeline-bindings path and allocates no cache until
+the first enabled lookup. Materials and views created later participate automatically. Equivalent
+materials on the same `GPUDevice` share GPU pipeline state while retaining independent uniform
+values, textures, custom UBOs and bind groups. Repeated enable calls replace the seam with the
+same behavior and are safe. Applications that do not call it retain the existing per-material
+behavior; explicit multi-material build-group sharing through `enableShaderPipelineCache` is
+unchanged.
 
 ```typescript
 export interface ShaderMaterialOptions {
@@ -37,6 +88,7 @@ export interface ShaderMaterialOptions {
     readonly attributes: readonly ShaderAttributeName[];
     readonly uniforms?: readonly ShaderUniformOption[];
     readonly samplers?: readonly ShaderSamplerOption[];
+    readonly externalTextures?: readonly string[];
     readonly defines?: ShaderDefineMap;
     /** Bind/inject the mesh's optional thin-instance RGBA stream for this material. Default true. */
     readonly useThinInstanceColors?: boolean;
@@ -70,6 +122,7 @@ export interface ShaderMaterial extends Material {
     readonly attributes: readonly ShaderAttributeName[];
     readonly uniformDecls: readonly ShaderUniformDecl[];
     readonly samplerDecls: readonly ShaderSamplerDecl[];
+    readonly _externalTextureDecls?: readonly string[];
     readonly defines: readonly ShaderDefine[];
     readonly needAlphaBlending: boolean;
     readonly blendMode: "alpha" | "additive";
@@ -80,10 +133,15 @@ export interface ShaderMaterial extends Material {
     readonly depthCompare: GPUCompareFunction;
     _uniformValues: Map<string, ShaderUniformSlot>;
     _textureSlots: Map<string, ShaderTextureSlot>;
+    _externalTextureSlots?: Map<string, ShaderExternalTextureSlot>;
     _uniformVersion: number;
     _resourceVersion: number;
 }
 ```
+
+External texture layout, WGSL, validation, and binding behavior lives in the tree-shakeable `shader-external-texture` module exported with `setShaderExternalTexture` / `getShaderExternalTexture`. Core material creation snapshots the declaration names, so caller mutation cannot desynchronize slots. The first binding API call hydrates and validates a material created before a code-split binding module loads and explicitly installs the optional pipeline and renderable resolver seams. Importing the module has no side effects. Pipeline preparation rejects an external material before those seams are installed rather than caching an incomplete layout. The optional renderable resolver identifies materials needing direct draws and per-frame group-1 refreshes. Refreshes rebuild only the bind group, without acquiring or releasing ordinary textures. ShaderMaterials without that API do not pull video binding or sampler-cache code.
+
+External slots belong to the underlying source material. Hydrating a material view first must populate the source rather than shadowing its slots. Binding through either a source or a view updates that same source map and resource version, so other views keep seeing subsequent video replacements.
 
 `_uboVersion` from the base `Material` mirrors `_uniformVersion` for compatibility with existing dirty tracking. `_resourceVersion` is separate because texture/sampler changes require bind group rebuilds, not just UBO writes.
 
@@ -255,6 +313,32 @@ Each sampler name maps to a pair of WGSL bindings:
 
 Depth samplers use `texture_depth_2d` and a filtering sampler is not assumed. Public APIs accept `Texture2D` only, never raw GPU handles.
 
+### External texture declarations
+
+```typescript
+export interface ExternalTexture {
+    readonly video: HTMLVideoElement;
+}
+
+export function createExternalTexture(video: HTMLVideoElement): ExternalTexture;
+export function isExternalTextureReady(texture: ExternalTexture): boolean;
+export function setShaderExternalTexture(material: ShaderMaterial, name: string, texture: ExternalTexture | null): void;
+export function getShaderExternalTexture(material: ShaderMaterial, name: string): ExternalTexture | null;
+```
+
+`options.externalTextures` is a list of Babylon-style binding names. Each name maps to an external texture and its required filtering sampler:
+
+```wgsl
+@group(1) @binding(N) var videoSampler: texture_external;
+@group(1) @binding(N + 1) var videoSamplerSampler: sampler;
+```
+
+External textures are sampled with `textureSampleBaseClampToEdge(videoSampler, videoSamplerSampler, uv)`. Lite binds a device-cached default nearest clamp-to-edge sampler, matching Babylon.js `ExternalTexture`; raw GPU samplers remain internal. A resource name may not appear in both `samplers` and `externalTextures`; all declarations and generated `<name>Sampler` identifiers share the generated group-1 namespace.
+
+The wrapper is pure state around a caller-owned `HTMLVideoElement`. It owns no browser or GPU resources and has no disposal API. The application remains responsible for video playback, media-stream tracks, object URLs, and element lifetime. `isExternalTextureReady` reports whether the video has current frame data.
+
+WebGPU external textures are ephemeral. Babylon Lite calls `GPUDevice.importExternalTexture({ source: texture.video })` whenever a ShaderMaterial bind group containing an external texture is refreshed for rendering, including every frame even when wrapper identity is unchanged. This per-frame import does not reacquire, release, or otherwise change ordinary `Texture2D` ownership. Public APIs never expose `GPUExternalTexture`.
+
 ### Defines
 
 ```typescript
@@ -283,6 +367,7 @@ export type ShaderUniformValue = number | readonly number[] | Float32Array;
 
 export function setShaderUniform(material: ShaderMaterial, name: string, value: ShaderUniformValue): void;
 export function setShaderTexture(material: ShaderMaterial, name: string, texture: Texture2D | null): void;
+export function setShaderExternalTexture(material: ShaderMaterial, name: string, texture: ExternalTexture | null): void;
 export function enableShaderMaterialUniformCaching(): void;
 export function enableShaderUniformRangeUpdates(scene: SceneContext, material: ShaderMaterial): void;
 ```
@@ -293,6 +378,54 @@ export function enableShaderUniformRangeUpdates(scene: SceneContext, material: S
 material's system/custom UBO layout and typed-array views, and serializes only custom uniform slots whose setter
 version changed. Call it before scene registration. Scenes that do not opt in retain the compact default serializer
 and do not include the caching implementation in their bundle.
+
+System-block invalidation is declaration-driven on both the default and cached paths; it
+does not require another opt-in or share system UBOs between meshes. GPU layouts and
+dependencies are derived from the material's snapshotted declarations, never parsed WGSL.
+Caller-owned declaration objects and arrays cannot change an existing material's layout.
+The public declaration collection remains read-only; changing shader layout requires a
+new material.
+
+| Declared system uniform | Inputs that invalidate its packet block                                                                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `world`                 | Mesh world version (including parents); while the active camera rebases (floating origin), also that camera's identity and change key |
+| `view`                  | Active camera identity, change key and floating-origin mode                                                                           |
+| `projection`            | Active camera identity, change key and effective target/viewport aspect                                                               |
+| `viewProjection`        | Union of view and projection inputs                                                                                                   |
+| `worldView`             | Union of world and view inputs                                                                                                        |
+| `worldViewProjection`   | Union of world and view-projection inputs                                                                                             |
+| `cameraPosition`        | Active camera identity, change key and floating-origin mode                                                                           |
+| `screenSize`            | Target width and height (not viewport or camera pose)                                                                                 |
+| `alphaCutoff`           | Its scalar value, not the custom-uniform version                                                                                      |
+
+Every camera-dependent block keys the full `_cameraChangeKey` (`worldMatrixVersion` plus the
+projection revision) rather than a pose-only or projection-only split. Injected projections,
+such as the per-eye `XRView.projectionMatrix` written by `updateXrCameraForView`, advance only
+`worldMatrixVersion`, so a projection-only key would keep a stale projection. The cost is a
+redundant upload of a view-only block on an FOV/plane edit, or of a projection-only block on
+camera motion — both rare compared with the camera-independent blocks this policy skips.
+The packet also keys the active camera's floating-origin mode, so a camera flagged after a
+packet's first upload (for example, a former pass-override camera that becomes the active
+scene camera) is re-serialized even though its change key did not move.
+
+Each packet retains a dependency bitmask derived once from its system UBO offsets and
+the last relevant inputs. Only declared dependencies are queried in the update path.
+An empty block's 16-byte zero padding is initialized at creation and never queued again.
+Nonempty blocks retain the first per-pass upload, so registration canvas dimensions
+cannot mask a different first render target or alternate pass camera. A relevant change
+serializes and uploads the entire system block with the same offsets, padding and F32
+bytes as before, either through `writeBuffer` or the existing `UniformCopyBatch`.
+Both writers resolve only the matrices their declared operations consume, and the default
+writer dispatches each UBO offset by its dependency bits rather than by uniform name.
+
+Null cameras preserve the existing zero camera-matrix/position values and absolute world
+matrix.
+
+Resource revision/custom-buffer identity checks and external-texture refresh run
+independently of the system-block gate. Rebuilds and device recovery create initialized
+packets and dependency masks against the replacement layout; disposal still prevents
+all updates to dead packets. This policy neither suppresses hidden-packet work nor
+changes draw submission or shared scene UBO behavior.
 
 `enableShaderUniformRangeUpdates` is an opt-in for materials with large custom UBOs and one or a few animated
 values. After the custom UBO has been packed once, each changed custom value is written directly into the
@@ -309,6 +442,10 @@ and the view/sampler captured by the bind group. It increments `_resourceVersion
 facade or those resources change. This keeps ordinary repeated sets allocation-free while allowing a
 surface RTT resize callback to pass the same stable facade again and rebuild against its replacement
 attachment. The renderable rebuilds the group-1 bind group when the resource version changes.
+
+`setShaderExternalTexture` validates that the external declaration exists and increments `_resourceVersion`
+only when wrapper identity changes. Renderables still rebuild group 1 every frame while the material has
+external declarations because imported external textures expire independently of material state.
 
 Convenience wrappers may be added if they stay small and tree-shakable:
 
@@ -340,22 +477,24 @@ Lite prepends a generated prelude before user source:
 2. `ShaderSystemUniforms` for requested per-mesh system values (`@group(1) @binding(0)`).
 3. Optional `ShaderUniforms` for custom uniforms (`@group(1) @binding(1)`).
 4. Texture/sampler declarations for `options.samplers`.
-5. WGSL const declarations for `options.defines`.
-6. `VertexInput` generated from `options.attributes`.
-7. Opt-in `getFinalWorld(input)` and `getFinalColor(input)` helpers, specialized for the active pipeline variant.
+5. External texture/sampler declarations for `options.externalTextures`.
+6. WGSL const declarations for `options.defines`.
+7. `VertexInput` generated from `options.attributes`.
+8. Opt-in `getFinalWorld(input)` and `getFinalColor(input)` helpers, specialized for the active pipeline variant.
 
 User WGSL must not declare:
 
 - `@group(0)` bindings.
 - `@group(1)` bindings using names generated by the material.
 - `struct VertexInput` unless an option explicitly opts out of generated input.
-- Duplicate uniform, sampler, or define identifiers.
+- Duplicate uniform, sampler, external texture, or define identifiers.
 
 Generated names intentionally match the names listed in the options where possible:
 
 - System matrix fields are available as `shaderSystem.world`, `shaderSystem.worldViewProjection`, etc.
 - Custom uniforms are available as `shaderUniforms.time`, `shaderUniforms.direction`, etc.
 - Texture samplers are available as `<name>` and `<name>Sampler`.
+- External textures are available as their declared names with generated `<name>Sampler` filtering samplers and are sampled with `textureSampleBaseClampToEdge`.
 - Scene fields remain available through `scene.viewProjection`, `scene.view`, `scene.vEyePosition`, etc.
 
 ## Internal Architecture
@@ -368,10 +507,14 @@ packages/babylon-lite/src/material/shader/
   shader-material-view-gpu.ts  Terminal private view-UBO retirement.
   enable-shader-material-instance-world.ts  Opt-in regular/thin-instance final-world helper.
   enable-shader-material-final-color.ts  Opt-in effective vertex/instance color helper.
+  enable-shader-material-visible-packet-updates.ts  Opt-in hidden-packet deferral; owns the visibility predicate.
   shader-group-builder.ts  MeshGroupBuilder entry point and lazy renderable import.
   shader-renderable.ts     Per-scene/per-mesh renderables, UBO writes, bind groups.
+  shader-system-dependencies.ts  System-uniform name → dependency-bit table shared by validation and writers.
   shader-pipeline.ts       Generated prelude, BGL creation, pipeline lookup.
   shader-pipeline-cache.ts Lazy cross-material bindings, modules, and pipeline cache.
+  enable-shader-material-pipeline-sharing.ts  Opt-in global cache attachment and layout-identity memo.
+  enable-async-shader-pipeline-compilation.ts  Real-device async descriptor preparation.
   shader-vb-support.ts     Tiny opt-in seam and canonical attribute layouts.
   shader-vb.ts             Declared formats, per-mesh packing, grouping, bounded defaults.
 ```
@@ -397,10 +540,10 @@ The group builder has no module-level registry and imports renderable code only 
 
 - Normalized source strings.
 - Normalized attributes.
-- Normalized uniform/sampler/define declarations.
+- Normalized uniform/sampler/external-texture/define declarations.
 - Pipeline variant cache for target signatures.
 - One custom UBO per material if custom uniforms exist.
-- Per-texture slots and resource version.
+- Per-texture and per-external-texture slots plus resource version.
 
 Opaque ShaderMaterials may batch multiple meshes under one renderable if they share one material instance and target pipeline. Transparent ShaderMaterials should emit one renderable per mesh so frame-graph sorting can use each mesh world center.
 
@@ -409,35 +552,111 @@ A merged opaque renderable has no single source mesh for the frame graph to visi
 
 ### Pipeline cache
 
-Cache scope is per material instance, not module-level. Cross-material pipeline sharing is a non-goal for phase 1 because module-level `Map` allocations violate Lite's tree-shaking guidance. A future device-owned cache may be added if profiling proves it necessary.
+Without the global enabler, isolated materials retain their per-material bindings/modules/pipelines,
+and multi-material build groups may still install a scoped shared cache with
+`enableShaderPipelineCache(engine, meshes)`. The global enabler reuses the same cache implementation.
+`shader-pipeline.ts` owns only a nullable `(device, material) => void` seam and invokes it once,
+with optional chaining, at the start of `getOrCreateShaderPipelineBindings`. The seam implementation
+in `enable-shader-material-pipeline-sharing.ts` selects the current device cache and assigns it only when the material's
+current cache differs. This keeps all opt-in semantics behind the enabler while ensuring an already
+prepared material retargets when its engine's real `GPUDevice` changes.
+The cache owner has no runtime import of the pipeline owner or global enabler; its pipeline protocol
+dependencies are type-only. The root entry re-exports the public enabler from its separate extension,
+never through the scoped cache module.
 
-The cache key includes:
+```typescript
+/** @internal */
+export function _setSharedShaderPipelineCache(seam: ((device: GPUDevice, material: ShaderMaterial) => void) | null): void;
+/** @internal */
+export function retargetShaderPipelineCache(material: ShaderMaterial, device: GPUDevice): void;
+/** @internal */
+export function _getShaderDeviceCache(device: GPUDevice): ShaderPipelineCache;
+/** @internal */
+export function _setShaderVertexBuffersKey(resolve: ((layouts: readonly GPUVertexBufferLayout[]) => string) | null): void;
+/** @internal */
+export function _serializeShaderVertexBuffers(layouts: readonly GPUVertexBufferLayout[]): string;
+```
 
-- Vertex WGSL source.
-- Fragment WGSL source.
-- Generated prelude key.
-- Attribute list/order.
-- Uniform layout.
-- Sampler layout.
-- Define set.
-- Alpha/depth/cull state.
-- Render target signature: color format, depth/stencil format, sample count, flipY.
-- Thin-instance variant: matrix stream present and whether this material consumes the optional color stream.
+The internal setters, cache accessor, serializer and cache protocol are stripped from the emitted declarations. `retargetShaderPipelineCache` moves
+only a material that already has a shared cache; it does not opt an independent material into sharing.
+`ShaderMaterial` carries its shared-cache reference and exact-material/bindings module memo as typed
+`@internal` state, without a public/internal companion interface.
+Renderer and pipeline state extensions inherit that cache field; they must not redeclare it with
+a narrower protocol containing only the cache generation.
+
+Device caches are stored in a lazily allocated `WeakMap<GPUDevice, DeviceCache>`. Each device cache
+owns bindings, shader-module and pipeline maps. Bindings are keyed by attribute names and declared
+formats, typed uniform declarations, sampler declarations, external-texture declarations and
+storage-buffer declarations. Equal generated WGSL strings share device-local modules identified by
+device-cache-local numeric IDs. A per-material module memo is valid only for the exact material/view
+identity and exact bindings object, so an inheriting material view cannot accidentally reuse its
+source's generated fragment code.
+
+The complete shared pipeline key JSON-encodes:
+
+- target signature (color/depth formats, depth comparison and sample count);
+- logical variant key, including alpha-to-coverage specialization;
+- vertex and fragment module IDs;
+- the serialized vertex-buffer layouts;
+- alpha/blend, depth write/compare/bias, culling, topology and stencil state.
+
+Generated modules already capture source WGSL, generated preludes, defines, declarations and
+instance attributes. Consequently normal/no-color views, color/depth-only targets, packed mesh
+layouts and thin-instance color variants share only when their complete generated code and
+pipeline state are equal.
+
+Ordinary scoped caches use the pure `_serializeShaderVertexBuffers` serializer, with no layout-identity
+memo. The global enabler installs a resolver through `_setShaderVertexBuffersKey`; the cache owner
+only calls that optional resolver or falls back to the pure serializer. The extension owns a lazily allocated
+`WeakMap<readonly GPUVertexBufferLayout[], string>` keyed by layout-array identity. The serialized
+form is `[arrayStride, stepMode ?? "vertex", attributes]`, with each attribute represented by
+`[shaderLocation, offset, format]`. Repeated lookups of the same array traverse it once; a different
+array with equal descriptors produces the same string and therefore shares the pipeline. The layout
+array, every descriptor and every reusable attribute collection are immutable after the array's
+first lookup. Builders may finish or replace layouts before lookup, but later changes require a new
+array rather than in-place mutation. The packed-mesh and thin-instance paths complete their
+stride/offset, matrix and optional color layouts before the array is captured.
+
+Both paths return exactly the same serialized string, embedded as a string in the outer pipeline-key
+JSON. Enabling after a scoped cache has compiled pipelines or started async compilation must not change
+the key representation, replace the device cache or bindings, clear modules/pipelines/pending maps,
+or advance the cache generation. An equivalent late material joins that same device cache. Repeated
+enabling replaces the installed callbacks without wrapping them or resetting the layout memo.
+
+`clearShaderPipelineCache()` drops the device-cache weak map and increments the global generation.
+Existing scoped caches lazily clear their bindings/modules when next used; globally enabled materials
+are reassigned to a fresh cache for the current device. Existing material bindings then renew because
+their recorded cache generation or device no longer matches, and source-first view renewal still
+invalidates each view's module memo through the new bindings identity. Clearing does not disable the
+global seam. The immutable vertex-layout identity memo intentionally survives cache generations:
+its serialized descriptor value is device-independent and remains valid under the immutability
+contract.
+
+Async preparation must resolve bindings against the real device before descriptor capture. It calls
+`retargetShaderPipelineCache(material, engine._device)`, then performs the normal bindings lookup.
+Only pipeline creation runs through the synthetic capture device; the optional sharing seam is not
+called there. Pending compilation therefore stays in the real device's shared bindings store,
+deduplicates equivalent materials (including plain, thin-instance and thin-instance-color variants),
+and the completed pipeline is reused by the synchronous first bind.
+
+No `Map`, `WeakMap` or `Set` is allocated at module import time. The non-opted-in pipeline path does
+not import the cache owner and pays only for the nullable optional call.
 
 ### Bind group layout
 
 The pipeline layout is:
 
-| Group | Owner                   | Bindings                                            |
-| ----- | ----------------------- | --------------------------------------------------- |
-| 0     | Frame graph render task | `SceneUniforms`, scene lights UBO                   |
-| 1     | ShaderMaterial          | system UBO, optional custom UBO, textures, samplers |
+| Group | Owner                   | Bindings                                                                            |
+| ----- | ----------------------- | ----------------------------------------------------------------------------------- |
+| 0     | Frame graph render task | `SceneUniforms`, scene lights UBO                                                   |
+| 1     | ShaderMaterial          | system UBO, optional custom UBO, textures, samplers, external texture/sampler pairs |
 
 Group 1 binding order:
 
 1. `ShaderSystemUniforms` at binding 0. Always present so the layout is stable.
 2. `ShaderUniforms` at binding 1 if custom uniform declarations exist.
 3. Texture/sampler pairs in declaration order.
+4. External texture/sampler pairs in declaration order.
 
 ### UBO layout
 
@@ -479,6 +698,53 @@ Consequences a shader author sees:
 - Absolute world coordinates are not recoverable from the UBO. A shader that genuinely needs them should take them as a custom uniform.
 
 With floating origin off, every value above is the plain absolute one and the path is copy-free.
+
+### System-uniform dependency table
+
+`shader-system-dependencies.ts` is the single classification of system uniform names. It has no
+module-level side effects and exports only constants and two internal functions:
+
+```typescript
+export const WORLD = 1;
+export const VIEW = 2;
+export const PROJECTION = 4;
+export const VIEW_PROJECTION = 8;
+export const CAMERA_POSITION = 16;
+export const SCREEN_SIZE = 32;
+export const ALPHA_CUTOFF = 64;
+export const CAMERA = VIEW | PROJECTION | VIEW_PROJECTION | CAMERA_POSITION;
+
+/** Dependency bits of one name; 0 for any non-system name (including "_pad"). */
+export function shaderSystemDependency(name: string): number;
+/** Bitwise OR over every name in `spec._offsets`. */
+export function shaderSystemDependencies(spec: UboSpec): number;
+```
+
+| Name                  | Bits                       |
+| --------------------- | -------------------------- |
+| `world`               | `WORLD`                    |
+| `view`                | `VIEW`                     |
+| `projection`          | `PROJECTION`               |
+| `viewProjection`      | `VIEW_PROJECTION`          |
+| `worldView`           | `WORLD \| VIEW`            |
+| `worldViewProjection` | `WORLD \| VIEW_PROJECTION` |
+| `cameraPosition`      | `CAMERA_POSITION`          |
+| `screenSize`          | `SCREEN_SIZE`              |
+| `alphaCutoff`         | `ALPHA_CUTOFF`             |
+
+The table is a null-prototype object literal, so inherited keys such as `constructor` classify as 0.
+Consumers:
+
+- `shader-system-dependencies.ts`: `_isShaderSystemUniform(name)` is `shaderSystemDependency(name) !== 0`
+  (kept here so the lazily loaded `shader-renderable.ts` never imports `shader-material.ts`).
+- `shader-material.ts`: `systemUniformType` derives `vec3<f32>` / `vec2<f32>` / `f32` / `mat4x4<f32>` from the
+  `CAMERA_POSITION` / `SCREEN_SIZE` / `ALPHA_CUTOFF` / matrix bits.
+- `shader-renderable.ts`: `createPacket` stores `shaderSystemDependencies(systemSpec)` as
+  `ShaderPacket._systemDependencies`; `updatePacket` gates on it; `writeSystemUniforms` dispatches each
+  offset by its bits (matrix bits select view, projection or view-projection and `WORLD` multiplies by
+  the rebased world; otherwise world, camera position, screen size or alpha cutoff).
+- `enable-shader-material-uniform-caching.ts`: the cached system write plan stores the same mask and
+  resolves only the matrices it names.
 
 `_shaderWorldMatrix`'s third parameter, `out`, is optional and exists only so tests and other direct callers can supply their own destination instead of reusing the module-scoped FO scratch buffer — without it, two calls in a row alias the same array, and the second overwrites the first. The two renderable writers above never pass it, so they keep the original copy-free behaviour: the shared scratch under FO, `mesh.worldMatrix` returned by reference when FO is off. When `out` **is** given, both branches write into it (including the FO-off case, which would otherwise return `mesh.worldMatrix` unchanged) so passing `out` always means "the answer is here."
 
@@ -555,19 +821,43 @@ fn mainFragment(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 ```
 
+The video external texture equivalent:
+
+```wgsl
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn mainVertex(input: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    out.position = shaderSystem.worldViewProjection * vec4<f32>(input.position, 1.0);
+    out.uv = input.uv;
+    return out;
+}
+
+@fragment
+fn mainFragment(input: VertexOutput) -> @location(0) vec4<f32> {
+    return textureSampleBaseClampToEdge(videoSampler, videoSamplerSampler, input.uv);
+}
+```
+
 ## State Machine / Lifecycle
 
 1. User calls `createShaderMaterial(options)`.
-2. Factory validates attributes, normalizes uniform/sampler/define declarations, creates value slots, and attaches `_buildGroup`.
+2. Factory validates attributes, normalizes uniform/sampler/external-texture/define declarations, creates value slots, and attaches `_buildGroup`.
 3. User assigns the material to meshes and adds them to the scene.
 4. `registerScene` runs deferred builders; `shaderGroupBuilder` dynamically imports `shader-renderable.ts`.
 5. Renderable builder groups meshes by material instance.
-6. For each material, `shader-pipeline.ts` builds a generated prelude, shader module, group-1 BGL, and render pipeline for the active target signature.
-7. For each mesh, the renderable prepares the CPU system-uniform image, uses `createUniformBuffer` to allocate and upload it transactionally, then registers packet cleanup before creating group 1. The allocation label is preserved, and a failed initial upload destroys the unpublished buffer.
-8. Each frame, `DrawBinding.update(context)` refreshes system UBOs when world/camera/target data changes and custom UBOs when `_uboVersion` changes.
-9. Draw binds vertex buffers in material attribute order, sets index buffer and group 1, then issues an indexed draw with the mesh's optional storage-allocation `_baseVertex`.
-10. If `setShaderTexture` changes a texture, the next update recreates group 1 for affected mesh packets and updates acquired/released texture references.
-11. Material swaps use `shaderGroupBuilder._rebuildSingle`, matching Standard/PBR.
+6. If global sharing was enabled, the bindings lookup selects the lazy cache for the engine's current device; otherwise the material keeps its existing scoped or private state.
+7. For each material, `shader-pipeline.ts` builds or reuses a generated prelude, shader module, group-1 BGL, and render pipeline for the active target signature.
+8. For each mesh, the renderable prepares the CPU system-uniform image, uses `createUniformBuffer` to allocate and upload it transactionally, then registers packet cleanup before creating group 1. The allocation label is preserved, and a failed initial upload destroys the unpublished buffer.
+9. Each frame, `DrawBinding.update(context)` refreshes system UBOs when world/camera/target data changes and custom UBOs when `_uboVersion` changes.
+10. Draw binds vertex buffers in material attribute order, sets index buffer and group 1, then issues an indexed draw with the mesh's optional storage-allocation `_baseVertex`.
+11. If `setShaderTexture` changes a texture, the next update recreates group 1 for affected mesh packets and updates acquired/released texture references.
+12. If external textures are declared, every packet update reimports the current video frames and recreates group 1 without changing ordinary texture leases.
+13. Material swaps use `shaderGroupBuilder._rebuildSingle`, matching Standard/PBR.
 
 Auxiliary rebuilds receive an explicit `MeshRebuildResources` lifetime sink instead of registering
 their packet in scene-owned disposer maps. Storage-buffer allocations remain owned by their
@@ -585,6 +875,9 @@ modules, source uniforms, textures and storage buffers are untouched.
 
 Pipeline context renewal also retires a view's previous owned custom UBO before replacing its state.
 Source-material cleanup is outside this view-abandonment API.
+Shared pipeline-cache lifetime is independent from packet and view-UBO lifetime. Device renewal
+resolves bindings on the new device before packets are rebuilt; dropping cache references is not a
+replacement for the existing device-recovery rebuild of other packet-owned GPU resources.
 The allocation records its engine, so renewal on another engine retires through the old engine's
 queue. Packet updates recreate a missing custom UBO and compare the actually bound buffer with
 the current one, in addition to resource revision, before drawing. Plain, transparent and
@@ -613,6 +906,7 @@ identity guards while updating and drawing, not a second scene-owned auxiliary r
 | `uniforms: ["worldViewProjection"]`               | Same for known system uniforms                                             |
 | Custom `uniforms: ["time"]`                       | Use `{ name: "time", type: "f32" }`                                        |
 | `samplers: ["textureSampler"]`                    | Same name, bound with `setShaderTexture`                                   |
+| `externalTextures: ["videoSampler"]`              | Same name, bound with `setShaderExternalTexture`                           |
 | `defines: ["MyDefine"]`                           | `defines: { MyDefine: true }`, emitted as WGSL const                       |
 | `setFloat`, `setVector3`, `setTexture` methods    | `setShaderUniform`, `setShaderTexture` standalone functions                |
 | `needAlphaBlending`                               | Transparent renderable + blend pipeline                                    |
@@ -626,33 +920,58 @@ identity guards while updating and drawing, not a second scene-owned auxiliary r
 - `render/scene-helpers.ts` for scene bind group layout and default pipeline descriptor.
 - `shader/scene-uniforms.ts` for shared scene UBO WGSL.
 - `shader/ubo-layout.ts` for typed UBO packing.
+- `material/shader/shader-pipeline-cache.ts` for lazy device-keyed shared bindings, modules and pipelines.
+- `material/shader/enable-shader-material-pipeline-sharing.ts` for opt-in global attachment and layout memoization.
+- `material/shader/enable-async-shader-pipeline-compilation.ts` for real-device pending compilation and descriptor capture.
 - `texture/texture-2d.ts` for public texture resources.
+- `texture/external-texture.ts` for caller-owned video external-texture state.
 - `resource/gpu-pool.ts` for texture acquire/release and sampler reuse where appropriate.
-- `camera/camera.ts` for active pass view/projection data if a per-mesh system uniform requires projection.
+- `camera/camera.ts` for active pass view/projection data and `_cameraChangeKey` for camera-dependent system-block invalidation.
+- `material/shader/shader-system-dependencies.ts` for system-uniform classification and dependency bits.
 
 ## Test Specification
 
 Use Babylon.js doc playgrounds as BJS reference concepts while keeping Lite source WGSL-only.
 
-| Scene                          | Reference source                  | Lite coverage                                                          |
-| ------------------------------ | --------------------------------- | ---------------------------------------------------------------------- |
-| ShaderMaterial basic color     | Doc playground `#5T8G3I`          | Position attribute, `worldViewProjection`, solid fragment color        |
-| ShaderMaterial texture sampler | Doc playground `#D8IDR8`          | `uv` attribute, `Texture2D`, sampler pair, `setShaderTexture`          |
-| ShaderMaterial uniform update  | Doc playground `#5T8G3I#16`       | Custom scalar/vector/color uniform mutation through `setShaderUniform` |
-| ShaderMaterial defines variant | Derived from doc `defines` option | WGSL const define emitted into prelude and included in pipeline key    |
-| ShaderMaterial alpha           | Lite-authored WGSL reference      | `needAlphaBlending` and explicit shader-side discard for alpha testing |
-| Thin-instance color opt-out    | Lite unit contract                | Override keeps matrix instancing but omits color layout, sync and bind |
+| Scene                           | Reference source                  | Lite coverage                                                          |
+| ------------------------------- | --------------------------------- | ---------------------------------------------------------------------- |
+| ShaderMaterial basic color      | Doc playground `#5T8G3I`          | Position attribute, `worldViewProjection`, solid fragment color        |
+| ShaderMaterial texture sampler  | Doc playground `#D8IDR8`          | `uv` attribute, `Texture2D`, sampler pair, `setShaderTexture`          |
+| ShaderMaterial external texture | Lite-authored video reference     | `texture_external`, per-frame import, `setShaderExternalTexture`       |
+| ShaderMaterial uniform update   | Doc playground `#5T8G3I#16`       | Custom scalar/vector/color uniform mutation through `setShaderUniform` |
+| ShaderMaterial defines variant  | Derived from doc `defines` option | WGSL const define emitted into prelude and included in pipeline key    |
+| ShaderMaterial alpha            | Lite-authored WGSL reference      | `needAlphaBlending` and explicit shader-side discard for alpha testing |
+| Thin-instance color opt-out     | Lite unit contract                | Override keeps matrix instancing but omits color layout, sync and bind |
 
 Implementation should add lab scenes using the next available scene IDs, plus parity specs and bundle-size ceilings. The BJS side may use Babylon `ShaderMaterial` with GLSL from the docs; the Lite side must use equivalent WGSL and the new Lite `ShaderMaterial`.
 
-Final agent-allowed validation for implementation:
+Focused pipeline-sharing unit coverage uses inert GPU spies and real material/view factories:
+
+- default opt-out and enabled sharing for independently created materials;
+- preservation of distinct code, declarations, vertex layouts and render state;
+- current-device retargeting for materials that already hold another device cache;
+- cache-generation renewal, including source-first material views;
+- one traversal per immutable layout-array identity and sharing by equal replacement descriptors;
+- scoped opt-out without memoization and exact key continuity across late/repeated enabling;
+- already compiled scoped-cache reuse without renewed bindings, modules or pipelines;
+- late enabling while a scoped async compilation is pending, including all three instance variants;
+- pending async deduplication and completed synchronous reuse for plain, thin-instance and instance-color layouts;
+- emitted root-only zero-argument API exposure without the internal setter or cache interface.
+
+These tests validate CPU-side ownership and cache contracts only. They do not claim rendered pixels,
+WGSL validation on a real GPU, VRAM reduction, bundle-size movement or performance improvement.
+
+Focused validation, only when execution is authorized:
 
 ```powershell
 pnpm run lint:fix
 pnpm run lint
-pnpm test
+pnpm exec vitest run tests/lite/unit/shader-pipeline-cache.test.ts tests/lite/unit/shader-pipeline-module-memo.test.ts tests/lite/unit/async-shader-pipeline-compilation.test.ts
+pnpm exec vitest run tests/lite/build/public-api-types.test.ts -t "pipeline-sharing enabler"
 git diff tests/lite/parity/bundle-size.spec.ts
 git diff reference/lite/
 ```
 
-Do not run `pnpm test:perf`.
+The emitted API test requires a fresh package build. CI owns visual parity and repository-wide scene
+coverage. Do not run `pnpm test`, full parity, unfiltered scene bundles or `pnpm test:perf` from an
+agent session.

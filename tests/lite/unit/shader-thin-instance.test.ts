@@ -11,11 +11,6 @@ import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scen
 import type { UboSpec } from "../../../packages/babylon-lite/src/shader/fragment-types";
 import type { MeshRebuildResources, Renderable } from "../../../packages/babylon-lite/src/render/renderable";
 
-const gpuGlobals = globalThis as Omit<typeof globalThis, "GPUBufferUsage"> & {
-    GPUBufferUsage?: { VERTEX: number; COPY_DST: number; STORAGE: number; INDIRECT: number };
-};
-gpuGlobals.GPUBufferUsage ??= { VERTEX: 0x20, COPY_DST: 0x8, STORAGE: 0x80, INDIRECT: 0x100 } as unknown as GPUBufferUsage;
-
 function makeThinInstances(): ThinInstanceData {
     return {
         matrices: new Float32Array(16),
@@ -37,9 +32,13 @@ function makeThinInstances(): ThinInstanceData {
 }
 
 describe("ShaderMaterial thin instances", () => {
-    it("captures generic packed layouts once and shares them with async registration and every target bind", () => {
+    it.each([false, true])("captures generic packed layouts once (external texture: %s)", (external) => {
         const engine = { _device: {} } as EngineContext;
-        const material = { attributes: ["position"], needAlphaBlending: false } as unknown as ShaderMaterial;
+        const material = {
+            attributes: ["position"],
+            _externalTextureSlots: external ? new Map([["videoSampler", { name: "videoSampler", current: null }]]) : undefined,
+            needAlphaBlending: false,
+        } as unknown as ShaderMaterial;
         const mesh = {
             material,
             thinInstances: makeThinInstances(),
@@ -67,6 +66,7 @@ describe("ShaderMaterial thin instances", () => {
             mesh,
             systemUBO: {} as GPUBuffer,
             systemData: new Float32Array(4),
+            _systemDependencies: 0,
             _bindGroup: {} as GPUBindGroup,
             _lastResourceVersion: 0,
             _boundTextures: [],
@@ -90,6 +90,7 @@ describe("ShaderMaterial thin instances", () => {
             undefined,
             register
         );
+        expect(built.renderables[0]!._direct).toBe(external);
         built.renderables[0]!.bind(engine, { _colorFormat: "rgba8unorm", _sampleCount: 1 });
         built.renderables[0]!.bind(engine, { _colorFormat: "bgra8unorm", _sampleCount: 1 });
         const layouts = getPipeline.mock.calls[0]![5]!;
@@ -132,6 +133,7 @@ describe("ShaderMaterial thin instances", () => {
             mesh,
             systemUBO: {} as GPUBuffer,
             systemData: new Float32Array(4),
+            _systemDependencies: 0,
             _bindGroup: {} as GPUBindGroup,
             _lastResourceVersion: 0,
             _boundTextures: [],
@@ -174,6 +176,65 @@ describe("ShaderMaterial thin instances", () => {
         expect(plainRebuild).toHaveBeenLastCalledWith(scene, mesh, override, plainResources);
     });
 
+    it("keys the async warm-up recipe by mesh for its own material and by renderable for an override", () => {
+        const engine = {
+            _device: {
+                createBuffer: vi.fn(),
+                queue: { writeBuffer: vi.fn() },
+            },
+        } as unknown as EngineContext;
+        const material = { attributes: ["position"], needAlphaBlending: false } as unknown as ShaderMaterial;
+        const caster = { attributes: ["position"], needAlphaBlending: false } as unknown as ShaderMaterial;
+        const mesh = {
+            material,
+            thinInstances: makeThinInstances(),
+            _gpu: { positionBuffer: {} as GPUBuffer, indexBuffer: {} as GPUBuffer, indexCount: 3, indexFormat: "uint16" },
+            worldMatrix: new Float32Array(16),
+        } as unknown as Mesh;
+        const scene = { surface: { engine } } as unknown as SceneContext;
+        const systemSpec = { _totalBytes: 16, _offsets: new Map(), _structBody: "" };
+        const packet = {
+            mesh,
+            systemUBO: {} as GPUBuffer,
+            systemData: new Float32Array(4),
+            _systemDependencies: 0,
+            _bindGroup: {} as GPUBindGroup,
+            _lastResourceVersion: 0,
+            _boundTextures: [],
+        } as ShaderPacket;
+        const registerPipeline = vi.fn();
+        const result = buildShaderRenderablesWithInstancing(
+            scene,
+            [mesh],
+            vi.fn(() => ({ renderables: [], rebuildSingle: vi.fn() })),
+            vi.fn((): ShaderPacket => packet),
+            vi.fn(),
+            vi.fn(),
+            () => mesh._gpu.positionBuffer,
+            () => ({}) as GPURenderPipeline,
+            () => ({
+                group1BGL: {} as GPUBindGroupLayout,
+                systemSpec,
+                customSpec: null,
+                vertexBuffers: [],
+                pipelines: new Map(),
+                _pipelineLayout: {} as GPUPipelineLayout,
+            }),
+            undefined,
+            undefined,
+            undefined,
+            registerPipeline
+        );
+
+        result.rebuildSingle(scene, mesh, undefined, { _lifetimeDisposers: [] });
+        expect(registerPipeline).toHaveBeenLastCalledWith(mesh, material, expect.any(Boolean), undefined);
+
+        // A shadow-caster or depth-prepass override must not replace the mesh's own recipe: it is keyed by its renderable.
+        const overrideRenderable = result.rebuildSingle(scene, mesh, caster, { _lifetimeDisposers: [] });
+        expect(registerPipeline).toHaveBeenLastCalledWith(overrideRenderable, caster, expect.any(Boolean), undefined);
+        expect(registerPipeline.mock.calls.filter(([key]) => key === mesh).every(([, m]) => m === material)).toBe(true);
+    });
+
     it("lets a color-independent material override share matrices without binding the mesh color stream", () => {
         const engine = {
             _device: {
@@ -209,6 +270,7 @@ describe("ShaderMaterial thin instances", () => {
             mesh,
             systemUBO: {} as GPUBuffer,
             systemData: new Float32Array(4),
+            _systemDependencies: 0,
             _bindGroup: {} as GPUBindGroup,
             _lastResourceVersion: 0,
             _boundTextures: [],
@@ -279,6 +341,7 @@ describe("ShaderMaterial thin instances", () => {
             mesh,
             systemUBO: {} as GPUBuffer,
             systemData: new Float32Array(4),
+            _systemDependencies: 0,
             _bindGroup: {} as GPUBindGroup,
             _lastResourceVersion: 0,
             _boundTextures: [],

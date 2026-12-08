@@ -47,4 +47,13 @@ describe("shadow receiver algorithm isolation", () => {
         expect(pcf).toContain("computeShadowPCF");
         expect(pcf).not.toContain("computeShadowESM");
     });
+
+    it("keeps fog depth sampling independent of surface PCF/CSM kernels", () => {
+        const fog = built("volumetric-fog/volumetric-fog-shadow.js");
+        expect(fog).toContain("textureSampleCompareLevel");
+        expect(fog).toContain("shadow-fragment-esm.js");
+        expect(fog).not.toContain("shadow-fragment-pcf.js");
+        expect(fog).not.toContain("csm-shadow-fragment-core.js");
+        expect(fog).not.toContain("computeShadowPCF");
+    });
 });

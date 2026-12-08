@@ -1,34 +1,7 @@
 import type { GLEngineContext } from "./context.js";
+import type { GLEffectOptions } from "./family.js";
 import { compileShader, getLinkError, isLinkComplete, linkProgram } from "./shader.js";
-import { bindTexture, type GLTexture } from "./texture.js";
-
-/** Inputs to `createEffect`: shader sources plus the uniform, sampler and
- *  attribute names whose locations are resolved during readiness finalization. */
-export interface GLEffectOptions {
-    /** Human-readable label, surfaced in compile/link error messages. */
-    name: string;
-    /** GLSL ES 3.00 source, ready for `gl.shaderSource`. */
-    vertexSource: string;
-    /** GLSL ES 3.00 source, ready for `gl.shaderSource`. */
-    fragmentSource: string;
-    /** Declared uniform names. Locations are resolved during readiness
-     *  finalization. Names not declared here are legal but allocate cache
-     *  slots lazily on first setter use. */
-    uniformNames: readonly string[];
-    /** Declared sampler names, in unit-assignment order. Each gets a fixed
-     *  texture unit assigned during readiness finalization, and
-     *  `gl.uniform1i(loc, unit)` is called exactly once per program lifetime
-     *  (re-run after `webglcontextrestored`). */
-    samplerNames: readonly string[];
-    /** Default `["position"]`. The first attribute is bound to location 0 via
-     *  `gl.bindAttribLocation(program, 0, name)` BEFORE link, so the shared
-     *  fullscreen-quad VAO always feeds the same location. */
-    attributeNames?: readonly string[];
-    /** Optional `#define` block. Each unique `defines` string must be paired
-     *  with the same vertex/fragment source via a separate `createEffect` call —
-     *  the package does NOT cache compiled variants. */
-    defines?: string;
-}
+import { bindTextureRaw, type GLTexture } from "./texture.js";
 
 /** A compiled + linked shader program with cached uniform, sampler and
  *  attribute locations. Created by `createEffect`; most fields are managed
@@ -77,6 +50,9 @@ export interface GLEffect {
     /** True once the program has linked and finalization has run; the
      *  `setEffect*` setters are no-ops until then. Poll `isEffectReady` to advance it. */
     isReady: boolean;
+    /** The engine that created (and owns) this effect. Effect operations derive
+     *  their engine from it, so they take the effect alone. @internal */
+    _engine: GLEngineContext;
     /** @internal */
     _compileError: string | null;
     /** @internal */
@@ -107,12 +83,13 @@ export interface GLEffect {
      * poll.
      * @internal
      */
-    _restore: (engine: GLEngineContext) => void;
+    _restore?: (engine: GLEngineContext) => void;
 }
 
-/** Compile + link a new effect. Does NOT block on link completion — `isReady`
- *  starts false; consumers poll `isEffectReady` (typically from their render
- *  callback) to drive finalization. */
+/** Submit compilation + linking without querying their results. `isReady`
+ *  starts false; poll `isEffectReady` or opt into `waitForEffect` to finalize.
+ *  Allocation failures throw synchronously. Shader syntax/link errors are
+ *  recorded during polling and exposed by `getEffectCompilationError`. */
 export function createEffect(engine: GLEngineContext, options: GLEffectOptions): GLEffect {
     const attribs = options.attributeNames ?? ["position"];
     const gl = engine.gl;
@@ -131,25 +108,11 @@ export function createEffect(engine: GLEngineContext, options: GLEffectOptions):
         return cached;
     }
 
-    const compileErr: (string | null)[] = [null];
-    const finalVS = applyDefines(options.vertexSource, options.defines);
-    const finalFS = applyDefines(options.fragmentSource, options.defines);
-
-    const vs = compileShader(gl, finalVS, gl.VERTEX_SHADER, compileErr);
-    if (vs === null) {
-        throw new Error(`lite-gl: ${options.name} vertex compile failed: ${compileErr[0] ?? "unknown"}`);
+    const compiled = compileEffectProgram(gl, options, attribs);
+    if (typeof compiled === "string") {
+        throw new Error(`lite-gl: ${options.name} ${compiled}`);
     }
-    const fs = compileShader(gl, finalFS, gl.FRAGMENT_SHADER, compileErr);
-    if (fs === null) {
-        gl.deleteShader(vs);
-        throw new Error(`lite-gl: ${options.name} fragment compile failed: ${compileErr[0] ?? "unknown"}`);
-    }
-    const program = linkProgram(gl, vs, fs, attribs);
-    if (program === null) {
-        gl.deleteShader(vs);
-        gl.deleteShader(fs);
-        throw new Error(`lite-gl: ${options.name} program allocation failed`);
-    }
+    const { vs, fs, program } = compiled;
 
     const effect: GLEffect = {
         name: options.name,
@@ -165,68 +128,104 @@ export function createEffect(engine: GLEngineContext, options: GLEffectOptions):
         _lastVec: {},
         _lastI1: {},
         isReady: false,
+        _engine: engine,
         _compileError: null,
         _disposed: false,
         _refCount: 1,
         _cacheKey: cacheKey,
         _onCompiled: [],
-        _restore: () => {},
     };
 
-    effect._restore = (target: GLEngineContext): void => {
-        const g = target.gl;
-        const newVS = compileShader(g, applyDefines(options.vertexSource, options.defines), g.VERTEX_SHADER, [null]);
-        const newFS = compileShader(g, applyDefines(options.fragmentSource, options.defines), g.FRAGMENT_SHADER, [null]);
-        if (newVS === null || newFS === null) {
-            effect._compileError = "context-restore: shader compile failed";
-            return;
-        }
-        const newProg = linkProgram(g, newVS, newFS, attribs);
-        if (newProg === null) {
-            g.deleteShader(newVS);
-            g.deleteShader(newFS);
-            effect._compileError = "context-restore: program allocation failed";
-            return;
-        }
-        effect.program = newProg;
-        effect._vs = newVS;
-        effect._fs = newFS;
-        effect.isReady = false;
-        effect._samplersAssigned = false;
-        effect.uniformLocations = {};
-        effect.attributeLocations = {};
-        effect._compileError = null;
-    };
+    if (!engine._noRestore) {
+        effect._restore = (target: GLEngineContext): void => {
+            const restored = compileEffectProgram(target.gl, options, attribs);
+            if (typeof restored === "string") {
+                recordCompilationError(effect, `context-restore: ${restored}`);
+                return;
+            }
+            effect.program = restored.program;
+            effect._vs = restored.vs;
+            effect._fs = restored.fs;
+            effect.isReady = false;
+            effect._samplersAssigned = false;
+            effect.uniformLocations = {};
+            effect.attributeLocations = {};
+            effect._compileError = null;
+        };
+    }
 
     engine._effects.push(effect);
     engine._effectCache.set(cacheKey, effect);
     return effect;
 }
 
+/** Shader/program handles allocated as one unit on creation and restoration. */
+interface EffectProgram {
+    vs: WebGLShader;
+    fs: WebGLShader;
+    program: WebGLProgram;
+}
+
+/** Share allocation and partial-failure cleanup between initial creation and
+ *  context restoration. Returns a diagnostic on allocation failure; compile
+ *  and link results are deliberately left to readiness polling. */
+function compileEffectProgram(gl: WebGL2RenderingContext, options: GLEffectOptions, attribs: readonly string[]): EffectProgram | string {
+    const vs = compileShader(gl, applyDefines(options.vertexSource, options.defines), gl.VERTEX_SHADER);
+    if (vs === null) {
+        return "vertex shader allocation failed";
+    }
+    const fs = compileShader(gl, applyDefines(options.fragmentSource, options.defines), gl.FRAGMENT_SHADER);
+    if (fs === null) {
+        gl.deleteShader(vs);
+        return "fragment shader allocation failed";
+    }
+    const program = linkProgram(gl, vs, fs, attribs);
+    if (program === null) {
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        return "program allocation failed";
+    }
+    return { vs, fs, program };
+}
+
 /** Poll the link state and, on first success, run finalization (uniform-
  *  location resolution + one-shot sampler-unit `uniform1i` assignment +
  *  `_onCompiled` callbacks). Returns `true` once the effect is usable. */
-export function isEffectReady(engine: GLEngineContext, effect: GLEffect): boolean {
-    if (effect.isReady) {
-        return true;
+export function isEffectReady(effect: GLEffect): boolean {
+    const engine = effect._engine;
+    if (
+        !effect.isReady &&
+        !effect._disposed &&
+        !engine._isLost &&
+        !engine._disposed &&
+        effect._compileError === null &&
+        isLinkComplete(engine.gl, effect.program, engine.caps.parallelShaderCompile)
+    ) {
+        const linkErr = getLinkError(engine.gl, effect.program, effect._vs, effect._fs);
+        if (linkErr !== null) {
+            recordCompilationError(effect, linkErr);
+        } else {
+            finalizeEffect(engine, effect);
+        }
     }
-    if (effect._disposed || engine._isLost || engine._disposed) {
-        return false;
-    }
-    if (effect._compileError !== null) {
-        return false;
-    }
-    if (!isLinkComplete(engine.gl, effect.program, engine.caps.parallelShaderCompile)) {
-        return false;
-    }
-    const linkErr = getLinkError(engine.gl, effect.program);
-    if (linkErr !== null) {
-        effect._compileError = linkErr;
-        console.error(`lite-gl: ${effect.name} link failed:`, linkErr);
-        return false;
-    }
-    finalizeEffect(engine, effect);
-    return true;
+    // Read back rather than returning `true` after finalization: a ready
+    // callback may have disposed the effect or engine (or lost the context).
+    return effect.isReady;
+}
+
+/** Poll readiness once and return the recorded compile/link/restore diagnostic.
+ *  Returns null while pending or when no failure has been recorded; this is
+ *  not a readiness guarantee. Does not schedule polling. A successful restore
+ *  allocation clears the previous diagnostic before the new link is checked. */
+export function getEffectCompilationError(effect: GLEffect): string | null {
+    isEffectReady(effect);
+    return effect._compileError;
+}
+
+function recordCompilationError(effect: GLEffect, error: string): void {
+    effect._compileError = error;
+    effect.isReady = false;
+    console.error(`lite-gl: ${effect.name} ${error}`);
 }
 
 /** Resolves uniform/attribute locations, binds the program (cached), and
@@ -243,7 +242,7 @@ function finalizeEffect(engine: GLEngineContext, effect: GLEffect): void {
     }
     // Switch to this program via the cached helper so _state.currentProgram
     // stays consistent — no raw gl.useProgram outside useEffect.
-    useEffect(engine, effect);
+    useEffect(effect);
     let unit = 0;
     for (const name of effect.options.samplerNames) {
         const loc = gl.getUniformLocation(program, name);
@@ -268,9 +267,10 @@ function finalizeEffect(engine: GLEngineContext, effect: GLEffect): void {
 }
 
 /** Fires `cb` synchronously if the effect is already ready; otherwise queues
- *  it for the next finalization. */
-export function executeWhenCompiled(engine: GLEngineContext, effect: GLEffect, cb: (e: GLEffect) => void): void {
-    if (isEffectReady(engine, effect)) {
+ *  it for the next finalization. Does not start polling: call `isEffectReady`
+ *  from the render loop or opt into `waitForEffect`. */
+export function executeWhenCompiled(effect: GLEffect, cb: (e: GLEffect) => void): void {
+    if (isEffectReady(effect)) {
         cb(effect);
         return;
     }
@@ -283,7 +283,8 @@ export function executeWhenCompiled(engine: GLEngineContext, effect: GLEffect, c
  *  referenced by another `createEffect` caller) is kept alive. Call exactly ONCE
  *  per `createEffect` (each call decrements the ref count); safe (no-op) once the
  *  effect is fully torn down. */
-export function disposeEffect(engine: GLEngineContext, effect: GLEffect): void {
+export function disposeEffect(effect: GLEffect): void {
+    const engine = effect._engine;
     if (effect._disposed) {
         return;
     }
@@ -308,8 +309,13 @@ export function disposeEffect(engine: GLEngineContext, effect: GLEffect): void {
     effect._onCompiled.length = 0;
 }
 
-/** Cached `gl.useProgram`. No-op when the effect is not ready or already current. */
-export function useEffect(engine: GLEngineContext, effect: GLEffect): void {
+/** Cached `gl.useProgram`. Low-level: it does NOT check readiness, so poll
+ *  {@link isEffectReady} first (binding a still-linking program can stall, and
+ *  a failed one fails the next draw). `applyEffectWrapper` does that poll for
+ *  wrappers. No-op when the effect is already current, disposed, or the
+ *  context is lost/disposed. */
+export function useEffect(effect: GLEffect): void {
+    const engine = effect._engine;
     if (engine._isLost || engine._disposed || effect._disposed) {
         return;
     }
@@ -335,7 +341,8 @@ export function useEffect(engine: GLEngineContext, effect: GLEffect): void {
 
 /** Cached `gl.uniform1f`. No-op when context-lost, the effect isn't ready, the
  *  uniform is absent, or the value is unchanged since last upload. */
-export function setEffectFloat(engine: GLEngineContext, effect: GLEffect, name: string, x: number): void {
+export function setEffectFloat(effect: GLEffect, name: string, x: number): void {
+    const engine = effect._engine;
     if (engine._isLost || !effect.isReady) {
         return;
     }
@@ -352,7 +359,8 @@ export function setEffectFloat(engine: GLEngineContext, effect: GLEffect, name: 
 
 /** Cached `gl.uniform2f`. No-op when context-lost, the effect isn't ready, the
  *  uniform is absent, or the value is unchanged since last upload. */
-export function setEffectFloat2(engine: GLEngineContext, effect: GLEffect, name: string, x: number, y: number): void {
+export function setEffectFloat2(effect: GLEffect, name: string, x: number, y: number): void {
+    const engine = effect._engine;
     if (engine._isLost || !effect.isReady) {
         return;
     }
@@ -376,7 +384,8 @@ export function setEffectFloat2(engine: GLEngineContext, effect: GLEffect, name:
 
 /** Cached `gl.uniform3f`. No-op when context-lost, the effect isn't ready, the
  *  uniform is absent, or the value is unchanged since last upload. */
-export function setEffectFloat3(engine: GLEngineContext, effect: GLEffect, name: string, x: number, y: number, z: number): void {
+export function setEffectFloat3(effect: GLEffect, name: string, x: number, y: number, z: number): void {
+    const engine = effect._engine;
     if (engine._isLost || !effect.isReady) {
         return;
     }
@@ -401,7 +410,8 @@ export function setEffectFloat3(engine: GLEngineContext, effect: GLEffect, name:
 
 /** Cached `gl.uniform4f`. No-op when context-lost, the effect isn't ready, the
  *  uniform is absent, or the value is unchanged since last upload. */
-export function setEffectFloat4(engine: GLEngineContext, effect: GLEffect, name: string, x: number, y: number, z: number, w: number): void {
+export function setEffectFloat4(effect: GLEffect, name: string, x: number, y: number, z: number, w: number): void {
+    const engine = effect._engine;
     if (engine._isLost || !effect.isReady) {
         return;
     }
@@ -426,33 +436,34 @@ export function setEffectFloat4(engine: GLEngineContext, effect: GLEffect, name:
 }
 
 /** Cached `gl.uniform3f` from an r/g/b color object. Delegates to `setEffectFloat3`. */
-export function setEffectColor3(engine: GLEngineContext, effect: GLEffect, name: string, c: { r: number; g: number; b: number }): void {
-    setEffectFloat3(engine, effect, name, c.r, c.g, c.b);
+export function setEffectColor3(effect: GLEffect, name: string, c: { r: number; g: number; b: number }): void {
+    setEffectFloat3(effect, name, c.r, c.g, c.b);
 }
 
 /** Cached `gl.uniform4f` from an r/g/b/a color object. Delegates to `setEffectFloat4`. */
-export function setEffectColor4(engine: GLEngineContext, effect: GLEffect, name: string, c: { r: number; g: number; b: number; a: number }): void {
-    setEffectFloat4(engine, effect, name, c.r, c.g, c.b, c.a);
+export function setEffectColor4(effect: GLEffect, name: string, c: { r: number; g: number; b: number; a: number }): void {
+    setEffectFloat4(effect, name, c.r, c.g, c.b, c.a);
 }
 
 /** Cached `gl.uniform2f` from an `{x,y}` vector object — the lite-gl equivalent
  *  of Babylon's `Effect.setVector2`. Delegates to `setEffectFloat2`. */
-export function setEffectVector2(engine: GLEngineContext, effect: GLEffect, name: string, v: { x: number; y: number }): void {
-    setEffectFloat2(engine, effect, name, v.x, v.y);
+export function setEffectVector2(effect: GLEffect, name: string, v: { x: number; y: number }): void {
+    setEffectFloat2(effect, name, v.x, v.y);
 }
 
 /** Cached `gl.uniform4f` from an r/g/b/a color WITHOUT premultiplication — the
  *  lite-gl equivalent of Babylon's `Effect.setDirectColor4`. Delegates to
  *  `setEffectFloat4` (lite-gl never premultiplies in the uniform setters, so
- *  this matches `setEffectColor4`; the distinct name eases the ShapeBuilder
- *  port). */
-export function setEffectDirectColor4(engine: GLEngineContext, effect: GLEffect, name: string, c: { r: number; g: number; b: number; a: number }): void {
-    setEffectFloat4(engine, effect, name, c.r, c.g, c.b, c.a);
+ *  this matches `setEffectColor4`; the distinct name eases `ThinEngine`
+ *  ports). */
+export function setEffectDirectColor4(effect: GLEffect, name: string, c: { r: number; g: number; b: number; a: number }): void {
+    setEffectFloat4(effect, name, c.r, c.g, c.b, c.a);
 }
 
 /** Cached `gl.uniform1i`. No-op when context-lost, the effect isn't ready, the
  *  uniform is absent, or the value is unchanged since last upload. */
-export function setEffectInt(engine: GLEngineContext, effect: GLEffect, name: string, x: number): void {
+export function setEffectInt(effect: GLEffect, name: string, x: number): void {
+    const engine = effect._engine;
     if (engine._isLost || !effect.isReady) {
         return;
     }
@@ -471,13 +482,14 @@ export function setEffectInt(engine: GLEngineContext, effect: GLEffect, name: st
  *
  * Matrices and arrays usually change every frame; element-wise caching would
  * cost more than the upload it saves, so these always issue the GL call (the
- * location lookup + ready guards still apply). They cover the ShapeBuilder
+ * location lookup + ready guards still apply). They cover Babylon's `Effect`
  * surface (`setMatrix3x3`, `setFloatArray`, `setFloatArray4`) plus a general
  * 4×4 matrix setter for any future mesh consumer. */
 
 /** `gl.uniformMatrix4fv` from a column-major 4×4 matrix — the lite-gl
  *  equivalent of Babylon's `Effect.setMatrix`. Not value-cached. */
-export function setEffectMatrix(engine: GLEngineContext, effect: GLEffect, name: string, matrix: Float32Array | number[]): void {
+export function setEffectMatrix(effect: GLEffect, name: string, matrix: Float32Array | number[]): void {
+    const engine = effect._engine;
     if (engine._isLost || !effect.isReady) {
         return;
     }
@@ -490,7 +502,8 @@ export function setEffectMatrix(engine: GLEngineContext, effect: GLEffect, name:
 
 /** `gl.uniformMatrix3fv` from a column-major 3×3 matrix — the lite-gl
  *  equivalent of Babylon's `Effect.setMatrix3x3`. Not value-cached. */
-export function setEffectMatrix3x3(engine: GLEngineContext, effect: GLEffect, name: string, matrix: Float32Array | number[]): void {
+export function setEffectMatrix3x3(effect: GLEffect, name: string, matrix: Float32Array | number[]): void {
+    const engine = effect._engine;
     if (engine._isLost || !effect.isReady) {
         return;
     }
@@ -503,7 +516,8 @@ export function setEffectMatrix3x3(engine: GLEngineContext, effect: GLEffect, na
 
 /** `gl.uniform1fv` — a flat float array (`Effect.setFloatArray` / `setArray`).
  *  Not value-cached. */
-export function setEffectFloatArray(engine: GLEngineContext, effect: GLEffect, name: string, array: Float32Array | number[]): void {
+export function setEffectFloatArray(effect: GLEffect, name: string, array: Float32Array | number[]): void {
+    const engine = effect._engine;
     if (engine._isLost || !effect.isReady) {
         return;
     }
@@ -514,9 +528,44 @@ export function setEffectFloatArray(engine: GLEngineContext, effect: GLEffect, n
     engine.gl.uniform1fv(loc, array);
 }
 
+/** `gl.uniform2fv` — an array of `vec2`s. Not value-cached. */
+export function setEffectFloatArray2(effect: GLEffect, name: string, array: Float32Array | number[]): void {
+    const engine = effect._engine;
+    if (engine._isLost || !effect.isReady) {
+        return;
+    }
+    const location = effect.uniformLocations[name];
+    if (location !== null && location !== undefined) {
+        engine.gl.uniform2fv(location, array);
+    }
+}
+
+/**
+ * Upload packed XYZ triples with `gl.uniform3fv` (`Effect.setFloatArray3` /
+ * `setArray3`). Not value-cached; in-place edits are uploaded on every call.
+ * Bind the effect first. No-op on a lost/disposed engine, a disposed/unready
+ * effect, or a missing uniform. After restore, finalize/bind the effect again.
+ *
+ * @param effect - The effect receiving the uniform.
+ * @param name - The uniform name.
+ * @param array - Packed triples; its length must be a multiple of three.
+ */
+export function setEffectFloatArray3(effect: GLEffect, name: string, array: Float32Array | number[]): void {
+    const engine = effect._engine;
+    if (engine._isLost || engine._disposed || !effect.isReady || effect._disposed) {
+        return;
+    }
+    const loc = effect.uniformLocations[name];
+    if (loc === null || loc === undefined) {
+        return;
+    }
+    engine.gl.uniform3fv(loc, array);
+}
+
 /** `gl.uniform4fv` — an array of `vec4`s (`Effect.setFloatArray4` / `setArray4`).
  *  Not value-cached. */
-export function setEffectFloatArray4(engine: GLEngineContext, effect: GLEffect, name: string, array: Float32Array | number[]): void {
+export function setEffectFloatArray4(effect: GLEffect, name: string, array: Float32Array | number[]): void {
+    const engine = effect._engine;
     if (engine._isLost || !effect.isReady) {
         return;
     }
@@ -528,7 +577,8 @@ export function setEffectFloatArray4(engine: GLEngineContext, effect: GLEffect, 
 }
 
 /** `gl.uniform1iv` — a flat int array (`Effect.setIntArray`). Not value-cached. */
-export function setEffectIntArray(engine: GLEngineContext, effect: GLEffect, name: string, array: Int32Array | number[]): void {
+export function setEffectIntArray(effect: GLEffect, name: string, array: Int32Array | number[]): void {
+    const engine = effect._engine;
     if (engine._isLost || !effect.isReady) {
         return;
     }
@@ -543,15 +593,16 @@ export function setEffectIntArray(engine: GLEngineContext, effect: GLEffect, nam
  *  that unit (§4.4). NO `gl.uniform1i` is issued — that was done exactly once per program lifetime during
  *  finalization. This is the key win over Babylon's `Effect.setTexture` which
  *  re-issues the sampler binding on every call. */
-export function setEffectTexture(engine: GLEngineContext, effect: GLEffect, samplerName: string, tex: GLTexture | null): void {
-    if (engine._isLost || !effect.isReady) {
+export function setEffectTexture(effect: GLEffect, samplerName: string, tex: GLTexture | null): void {
+    const engine = effect._engine;
+    if (engine._isLost || engine._disposed || !effect.isReady) {
         return;
     }
     const unit = effect.samplerUnits[samplerName];
-    if (unit === undefined) {
+    if (unit === undefined || tex?._disposed) {
         return;
     }
-    bindTexture(engine, unit, tex);
+    bindTextureRaw(engine, unit, tex === null ? null : tex.handle);
 }
 
 /** Resolve (and cache) a vertex-attribute location by name — the lite-gl
@@ -560,7 +611,8 @@ export function setEffectTexture(engine: GLEngineContext, effect: GLEffect, samp
  *  the mesh / instancing path, where attribute names are not declared up-front.
  *  Returns `-1` when the attribute is absent (matching `gl.getAttribLocation`).
  *  @internal */
-export function getEffectAttributeLocation(engine: GLEngineContext, effect: GLEffect, name: string): number {
+export function getEffectAttributeLocation(effect: GLEffect, name: string): number {
+    const engine = effect._engine;
     const cached = effect.attributeLocations[name];
     if (cached !== undefined) {
         return cached;

@@ -12,10 +12,10 @@ import type { EngineContext } from "../../engine/engine.js";
 import type { SceneContext } from "../../scene/scene.js";
 import type { Mesh } from "../../mesh/mesh.js";
 import type { MeshGPU } from "../../mesh/mesh.js";
+import { _rightHanded } from "#coordinate-system";
 import type { MeshGroupBuildResult, MeshRebuildResources, Renderable } from "../../render/renderable.js";
 import type { Material } from "../material.js";
 import type { NodeMaterial } from "./node-material.js";
-import { writeNodeUBO } from "./node-material.js";
 import { compileNodePipeline } from "./node-pipeline.js";
 import { NODE_ESM_SHADOW_OUTPUT, NODE_NO_COLOR_OUTPUT } from "./node-flags.js";
 import { packMat4IntoF32 } from "../../math/pack-mat4-into-f32.js";
@@ -99,6 +99,7 @@ function buildNodeMeshRenderablesImpl(
     const renderables: Renderable[] = [];
 
     for (const [material, matMeshes] of byMaterial) {
+        scene._lighting?._validateNode?.(material._state.usesLightsUbo);
         const featureFlags = material._renderFeatures?.features ?? 0;
         const noColorOutput = (featureFlags & NODE_NO_COLOR_OUTPUT) !== 0;
         const esmShadowOutput = (featureFlags & NODE_ESM_SHADOW_OUTPUT) !== 0;
@@ -305,7 +306,7 @@ function buildNodeMeshRenderablesImpl(
             if (pkt._drawArgs) {
                 pass.drawIndexedIndirect(pkt._drawArgs, 0);
             } else {
-                pass.drawIndexed(g.indexCount, requiresInstances ? ti?.count : 1, 0, g._baseVertex);
+                pass.drawIndexed(g.indexCount, requiresInstances ? ti?.count : 1, g._firstIndex ?? 0, g._baseVertex);
             }
         };
 
@@ -350,7 +351,12 @@ function buildNodeMeshRenderablesImpl(
                     mesh: pkt._mesh,
                     _worldCenter: sortCenter,
                     bind() {
-                        return { renderable: rTrans, pipeline: compile._pipelineForMesh(pkt._mesh._gpu), update, draw };
+                        return {
+                            renderable: rTrans,
+                            pipeline: _rightHanded && isCcwMesh(pkt._mesh) ? compile._pipelineForCcwMesh!(pkt._mesh._gpu) : compile._pipelineForMesh(pkt._mesh._gpu),
+                            update,
+                            draw,
+                        };
                     },
                 };
                 if (!resources) {
@@ -361,7 +367,7 @@ function buildNodeMeshRenderablesImpl(
                 renderables.push(rTrans);
             }
         } else {
-            for (const selectedPackets of groupNodeMeshPackets(packets)) {
+            for (const selectedPackets of _rightHanded ? groupRightHandedNodeMeshPackets(packets) : groupNodeMeshPackets(packets)) {
                 if (selectedPackets.length > 1) {
                     for (const packet of selectedPackets) {
                         packet._owner = selectedPackets;
@@ -401,7 +407,15 @@ function buildNodeMeshRenderablesImpl(
                     isTransparent: false,
                     mesh: selectedPackets.length === 1 ? selectedPackets[0]!._mesh : undefined,
                     bind() {
-                        return { renderable: rOpaque, pipeline: compile._pipelineForMesh(selectedPackets[0]!._mesh._gpu), update, draw };
+                        return {
+                            renderable: rOpaque,
+                            pipeline:
+                                _rightHanded && isCcwMesh(selectedPackets[0]!._mesh)
+                                    ? compile._pipelineForCcwMesh!(selectedPackets[0]!._mesh._gpu)
+                                    : compile._pipelineForMesh(selectedPackets[0]!._mesh._gpu),
+                            update,
+                            draw,
+                        };
                     },
                 };
                 if (!resources) {
@@ -440,6 +454,20 @@ function removeCallback(callbacks: (() => void)[], callback: () => void): void {
     if (index >= 0) {
         callbacks.splice(index, 1);
     }
+}
+
+/** Right-handed glTF geometry keeps glTF's own winding (no mirroring root), unlike procedural meshes:
+ *  the mesh's `_primitiveFeatures` bit 11 (set by the glTF loader, per mesh, never on shared geometry). */
+function isCcwMesh(mesh: Mesh): number {
+    return ((mesh as Mesh & { _primitiveFeatures?: number })._primitiveFeatures ?? 0) & (1 << 11);
+}
+
+/** Right-handed builds: one opaque renderable binds ONE pipeline, so glTF ("ccw") and procedural
+ *  ("cw") meshes sharing a material are grouped apart before the vertex-layout grouping. */
+function groupRightHandedNodeMeshPackets(packets: NodePacket[]): NodePacket[][] {
+    const ccw = packets.filter((packet) => isCcwMesh(packet._mesh));
+    const parts = ccw.length && ccw.length < packets.length ? [packets.filter((packet) => !isCcwMesh(packet._mesh)), ccw] : [packets];
+    return parts.flatMap((part) => [...groupNodeMeshPackets(part)]);
 }
 
 function groupNodeMeshPackets(packets: NodePacket[]): Iterable<NodePacket[]> {
@@ -511,4 +539,17 @@ export function writeAttributeFlags(mesh: Mesh, scratch: Float32Array): void {
     scratch[17] = gpu.hasUv === false ? 0 : 1;
     scratch[18] = gpu.hasTangent ? 1 : 0;
     scratch[19] = gpu.hasColor ? 1 : 0;
+}
+
+export function writeNodeUBO(engine: EngineContext, buffer: GPUBuffer, material: NodeMaterial): void {
+    const size = material._compile._nodeUboSpec?._totalBytes ?? 0;
+    if (size === 0) {
+        return;
+    }
+    const scratch = new F32(size / 4);
+    for (const slot of material._uniformValues.values()) {
+        const dstIdx = slot._offsetBytes >> 2;
+        scratch.set(slot._values, dstIdx);
+    }
+    engine._device.queue.writeBuffer(buffer, 0, scratch);
 }

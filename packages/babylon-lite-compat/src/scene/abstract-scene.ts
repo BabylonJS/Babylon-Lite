@@ -117,6 +117,11 @@ export abstract class AbstractScene {
         }
     }
 
+    /** @internal Resolve a canonical mesh wrapper without reconciling or searching scene.meshes. */
+    public _getMeshWrapper(liteKey: object): TransformNode | undefined {
+        return this._meshWrappers.get(liteKey);
+    }
+
     /** @internal Register a camera so it appears in `scene.cameras`. */
     public _registerCamera(camera: Camera): void {
         if (!this._cameras.includes(camera)) {
@@ -214,6 +219,11 @@ export abstract class AbstractScene {
     /** Babylon.js legacy `scene.getMeshByID(id)` — alias of {@link getMeshById}. */
     public getMeshByID(id: string): TransformNode | null {
         return this.getMeshById(id);
+    }
+
+    /** Babylon.js `scene.getMeshByUniqueId(uniqueId)` — the mesh with that auto-generated `uniqueId`, else `null`. */
+    public getMeshByUniqueId(uniqueId: number): TransformNode | null {
+        return this.meshes.find((m) => m.uniqueId === uniqueId) ?? null;
     }
 
     /** Babylon.js `scene.getNodeByName(name)` — searches meshes, cameras, and lights. */

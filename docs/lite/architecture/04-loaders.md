@@ -15,6 +15,7 @@
 > - `packages/babylon-lite/src/loader-env/load-env.ts` — Babylon .env environment loader
 > - `packages/babylon-lite/src/loader-env/load-dds-env.ts` — DDS cubemap environment loader
 > - `packages/babylon-lite/src/loader-env/env-helpers.ts` — Shared environment assembly helpers
+> - `packages/babylon-lite/src/loader-env/default-brdf.ts` — Lazy bundled BRDF image decoder
 > - `packages/babylon-lite/src/loader-env/rgbd-decode.ts` — Shared RGBD PNG/cubemap decode (GPU compute)
 > - `packages/babylon-lite/src/loader-hdr/load-hdr.ts` — HDR panorama environment loader
 > - `packages/babylon-lite/src/loader-hdr/hdr-parser.ts` — RGBE CPU parser + SH extraction
@@ -166,15 +167,58 @@ export async function loadEnvironment(
     scene: SceneContext,
     url: string,
     options: {
-        brdfUrl: string; // Required: URL of pre-baked BRDF LUT PNG (RGBD-encoded)
+        brdfUrl?: string; // Optional override of the bundled pre-baked RGBD PNG
         groundTextureUrl?: string; // Optional: URL of ground texture
         skipSkybox?: boolean; // Default: false — skip skybox renderable
         skipGround?: boolean; // Default: false — skip ground plane
         skyboxUrl?: string; // Override skybox texture URL
         skyboxSize?: number; // Default: 1000 — skybox cube half-size
-    }
+    } = {}
 ): Promise<EnvironmentTextures>;
 ```
+
+### Shared BRDF default (`default-brdf.ts`, `env-helpers.ts`)
+
+`.env`, DDS, and procedural-sky environment loaders use the checked-in
+`packages/babylon-lite/assets/brdf-lut.png` when `brdfUrl` is omitted.
+`loadBrdfImage(undefined)` dynamically imports `default-brdf.ts` only when the default is
+requested. That module statically imports the PNG with Vite's `?inline` asset query, so
+the decoder and payload arrive in one lazy chunk without a second sequential request.
+`loadDefaultBrdfBlob(): Promise<Blob>` decodes the base64 payload locally into an
+`image/png` Blob.
+This emits self-contained bytes in the package, not a path applications must copy or
+a dependency on a remote CDN. The default is never passed to `fetch`, so a
+`connect-src 'self'` Content Security Policy cannot block it. The module-granular build
+keeps the default decoder and payload behind that one dynamic import; explicit-URL
+consumers do not load that module. The intentionally single-file browser build inlines
+it. No module-level GPU allocation is required.
+
+`loadBrdfImage(url?: string)` decodes the bundled Blob when `url` is `undefined`;
+otherwise it fetches the override. Both paths preserve raw RGBD channels with
+`premultiplyAlpha: "none"` and `colorSpaceConversion: "none"`. Explicit-URL failures,
+including an empty string, remain errors; they never fall back to the default.
+
+Each loader prepares its inputs independently and joins them just before GPU upload
+with `joinOwned(a, b, releaseA, releaseB)`. The `.env` branch fetches, parses, and
+decodes its faces with `decodeEnvFaces`, keeping only the bitmaps, size, mip count,
+and SH. The DDS branch fetches, parses, and computes SH. The LUT branch
+loads its bitmap. `joinOwned` rejects as soon as either branch fails, keeps the other
+branch's rejection observed, and closes bitmaps a successful branch produces after a
+failure. `decodeEnvFaces` rejects on the first failed face and closes every other face
+bitmap as it settles; device recovery uses the same helper. The DDS loader allocates its cube only
+after both inputs are ready, so a LUT failure leaves no partial GPU texture.
+
+Callers retain bitmap ownership and close it after upload. GPU texture acquisition,
+disposal, and device ownership are unchanged; there is no shared GPU cache.
+The `.env` loader captures the caller's `brdfUrl` (or `undefined`) through the existing
+optional recovery seam, so device recovery repeats the same default or override choice.
+DDS options, like `.env` options, may be omitted. Procedural sky still requires its
+atmospheric parameters but not a BRDF URL. HDR generation is unchanged.
+
+Regression coverage verifies byte-identical default PNG delivery, custom URLs,
+decode options and errors, fetch-free default decoding, delayed and failed LUT joins,
+omitted public options, recovery source capture, emitted
+package behavior, and exclusion of the payload from unrelated consumer bundles.
 
 ### `procedural-sky-environment.ts`
 
@@ -197,12 +241,19 @@ export interface ProceduralSkyEnvironment {
 }
 
 export function computeProceduralSkySunColor(options: ProceduralSkyEnvironmentOptions): [number, number, number];
+export function loadProceduralSkyEnvironment(
+    scene: SceneContext,
+    options: Omit<ProceduralSkyEnvironmentLoadOptions, "brdfUrl"> & { readonly brdfUrl?: string }
+): Promise<ProceduralSkyEnvironment>;
 export function loadProceduralSkyEnvironment(scene: SceneContext, options: ProceduralSkyEnvironmentLoadOptions): Promise<ProceduralSkyEnvironment>;
 export function updateProceduralSkyEnvironment(environment: ProceduralSkyEnvironment, options: ProceduralSkyEnvironmentOptions): Promise<boolean>;
 ```
 
 This opt-in loader creates the scene's initial environment before registration and loads only the
-BRDF LUT supplied by `brdfUrl`; it rejects existing environments and registered scenes rather than
+bundled BRDF LUT for plain `ProceduralSkyEnvironmentOptions` (or the `brdfUrl` override in
+`ProceduralSkyEnvironmentLoadOptions`). A supplied `brdfUrl` must be a string, and the original
+override overload remains last to preserve `Parameters<typeof loadProceduralSkyEnvironment>` inference.
+The loader rejects existing environments and registered scenes rather than
 silently replacing bound cube views. It renders Babylon.js `SkyMaterial` atmospheric radiance into
 a 128×128 six-face `rgba16float` reflection-probe cube, generates ordinary face mipmaps, sets
 `lodGenerationScale = 0`, and computes the probe spherical polynomial with the same cubemap
@@ -330,11 +381,11 @@ Byte offset = `bufferView.byteOffset + accessor.byteOffset` (both default to 0).
 glTF uses right-handed coordinates. Babylon Lite uses left-handed. The conversion is done via a root world matrix pre-multiply (not by negating Z in vertex data):
 
 ```typescript
-// Root matrix: diag(-1, 1, 1, 1) — negates X axis
-const RH_TO_LH_ROOT: Mat4 = [-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+// Root matrix: diag(-1, 1, 1, 1) — negates X axis (left-handed build; the identity in a right-handed build)
+const GLTF_ROOT: Mat4 = [-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 ```
 
-For top-level nodes: `worldMatrix = RH_TO_LH_ROOT × localMatrix`.
+For top-level nodes: `worldMatrix = GLTF_ROOT × localMatrix`.
 For child nodes: `worldMatrix = parentWorldMatrix × localMatrix`.
 
 Local matrices are computed from glTF TRS: `composeMat4(translation, rotation, scale)`, or directly from `node.matrix` if present.
@@ -402,6 +453,67 @@ at load time.
 | `emissive`  | Yes  | `rgba8unorm-srgb` | Only if glTF has emissive image |
 
 sRGB textures use `rgba8unorm-srgb` format so the GPU performs exact sRGB→linear conversion on sample. All textures get full mip chains via `generateMipmaps()`.
+
+**Static textured base-color factor ownership.** For a PNG/JPG base-color image, both the fast
+and slow PBR assemblers apply the linear RGB factor through
+`baseColorFactor = [r, g, b, 1]`; white RGB omits this optional uniform even when the
+source alpha is non-default. BLEND and MASK carry the source factor alpha only in
+the material's `alpha`, so the opacity before specular-over-alpha is
+`textureAlpha * factorAlpha`, not `textureAlpha * factorAlpha²`. MASK compares that
+single product with `alphaCutoff`. This mirrors the KTX2 base-color extension and
+applies equally to sampler-aware loading, UV transforms and material variants.
+
+`KHR_materials_unlit` only enables the unlit shader; it must not apply the glTF
+factor a second time through `_unlitColor`. The base-color sample already receives
+the RGB uniform for an image, the factor baked into the existing 1×1 fallback for
+an untextured material, or the factor supplied by the KTX2 extension. User-authored
+`setPbrUnlit(material, tint)` remains a separate, explicit extra tint.
+
+An untextured static base-color fallback stores the RGB factor as sRGB bytes but
+keeps its alpha byte at 255. BLEND/MASK already apply the factor alpha through the
+material, so baking it into that fallback would apply it twice as well. Factors
+0, 0.5 and 1 must produce those exact material opacities without 8-bit alpha
+quantization; their RGB fallback bytes and texture ownership stay unchanged.
+
+`gltf-displaced-fallback-texture.test.ts` exercises the loaded material state for
+all four paths, including a real non-identity UV transform, white/default factors,
+BLEND opacity, MASK cutoff and unlit PNG/KTX2/factor-only materials. These CPU
+tests do not replace GPU capture or scene parity qualification; reference images
+and thresholds remain unchanged.
+
+For every material with an animated `baseColorFactor`,
+`animation-pointer-basecolor.ts` supplies its factor slot during material
+assembly, including white RGB and materials used only by a variant. This runs
+before rendering computes PBR features. The GLB regression checks that feature
+bit, the same array across keyframes, interpolation, `_uboVersion` and production
+material-UBO writes.
+The animated factor also follows single alpha ownership: its uniform stores
+`[r, g, b, 1]`, while BLEND/MASK store the current keyframe/interpolated alpha in
+`material.alpha`. OPAQUE keeps that property absent and ignores factor alpha.
+The pointer writer updates each runtime copy's existing factor array and material
+alpha together, then increments that copy's `_uboVersion` once.
+
+Animated material definitions own weakly keyed groups of runtime material copies.
+The animation feature installs an optional `_onMaterialCreated` callback on parsed
+material data; the shared PBR post-assembly helper invokes it for both default and
+variant materials. Pointer channels capture the live group, not one default
+material. Variant assembly and animation parsing run concurrently, so the group
+may still be empty when a variant-only pointer resolves and fills before the
+loaded asset is returned. Subsequent selection uses the current animated values,
+and an already-selected copy receives UBO invalidation on every animation write.
+The raw glTF factor tuple is neither shared with runtime slots nor modified.
+
+`animation-pointer-basecolor.ts` supplies a white fallback for an untextured
+animated factor. It saves the original RGB and BLEND/MASK alpha in the extension
+layer before replacing the parsed factor with white, so neither the initial load
+nor subsequent frames double the color or reset opacity. Missing textured slots
+are likewise seeded with alpha 1 rather than the source alpha.
+
+The real-GLB tests cover PNG, KTX2 and untextured fallback, OPAQUE/BLEND/MASK,
+colored/white initial RGB, load-time values, keyframes and interpolation, including
+all runtime copies and actual variant selection before and after advancement.
+Factor alpha visits 0, 0.5 and 1 without changing the RGB-slot identity or bypassing the
+production UBO writer. They qualify CPU state only, not rendered pixels.
 
 ORM packing follows glTF convention:
 
@@ -573,7 +685,7 @@ uploadCubemapRGBD(device, images, width, mipCount)
   ↓
 GPUTexture (rgba16float cubemap)
   ↓
-fetch(options.brdfUrl) + decodeBrdfPng(device, png) → 256×256 rgba16float BRDF LUT (GPU compute)
+loadBrdfImage(options.brdfUrl) (bundled Blob or override fetch) + decodeBrdfPng(device, png) → 256×256 rgba16float BRDF LUT (GPU compute)
   ↓
 polynomialToPreScaledHarmonics(irradianceSH) → pre-scaled SH for shader
   ↓
@@ -628,7 +740,7 @@ Handles denormalized numbers, overflow (→ infinity), and NaN.
 
 ### BRDF LUT Generation
 
-> **Note on `.env` and DDS loaders**: Environment loaders no longer CPU-compute the BRDF LUT. They decode a pre-baked BRDF LUT from an RGBD-encoded PNG provided via `options.brdfUrl`, using GPU compute in `rgbd-decode.ts`. The CPU algorithm below applies to the **HDR loader** (`hdr-ibl-pipeline.ts`) only.
+> **Note on `.env` and DDS loaders**: Environment loaders decode a bundled pre-baked RGBD PNG (or an explicit `options.brdfUrl` override) using GPU compute in `rgbd-decode.ts`. The integration algorithm below describes the **HDR loader** (`hdr-ibl-pipeline.ts`), which generates its LUT using GPU compute, not the CPU.
 
 GPU compute split-sum integration (256×256, `rgba16float`, HDR path):
 
@@ -734,7 +846,7 @@ output_L1_-1 = raw_L1_-1 × B1m
 | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | `addToScene(scene, await loadGltf(engine, url))`                      | `BABYLON.SceneLoader.Append(url, scene)`                                            |
 | `Mesh` (with `_gpu` field)                                            | Internal mesh representation                                                        |
-| `RH_TO_LH_ROOT`                                                       | Root node rotation `[0,1,0,0]` + scale `[1,1,-1]`                                   |
+| `GLTF_ROOT`                                                           | Root node rotation `[0,1,0,0]` + scale `[1,1,-1]`                                   |
 | `loadEnvironment(scene, url, { brdfUrl })`                            | `scene.environmentTexture = new BABYLON.CubeTexture.CreateFromPrefilteredData(url)` |
 | `.env` file format                                                    | Babylon-proprietary environment file                                                |
 | RGBD decode                                                           | `FromRGBD` shader in Babylon                                                        |
@@ -750,7 +862,7 @@ output_L1_-1 = raw_L1_-1 × B1m
 | `parseRGBE()`                                                         | BJS `HDRTools.GetCubeMapTextureData()`                                              |
 | `computeSHFromEquirect()`                                             | BJS `SphericalPolynomial.FromEquirectangular()`                                     |
 | `equirectToCubemapGPU()`                                              | BJS `panoramaToCubemap.ts` CPU conversion                                           |
-| `prefilterCubemapGPU()`                                               | BJS `hdrFiltering.ts` GPU prefilter                                                 |
+| `prefilterHdrCubemap()` (`prefilterCubeTexture`)                      | BJS `hdrFiltering.ts` GPU prefilter                                                 |
 | `generateBrdfLut()` (GPU compute, in hdr-ibl-pipeline.ts)             | BJS compute-based BRDF LUT                                                          |
 | `loadBabylon(engine, url)`                                            | `BABYLON.SceneLoader.Load("", url, engine)`                                         |
 | `createStandardMaterial()`                                            | `new BABYLON.StandardMaterial("mat", scene)`                                        |
@@ -768,7 +880,7 @@ output_L1_-1 = raw_L1_-1 × B1m
 - **`load-dds-env.ts` imports**: `SceneContext`, `SceneContextInternal` from `../scene/scene.js`; `EngineInternal` from `../engine/engine.js`; `EnvironmentTextures` from `./load-env.js`; `acquireGPUTexture`, `releaseGPUTexture` from `../resource/gpu-pool.js`; `assembleEnvironmentTextures` from `./env-helpers.js`; dynamic import of `./rgbd-decode.js`.
 - **`env-helpers.ts` imports**: `EnvironmentTextures`, `polynomialToPreScaledHarmonics` from `./load-env.js`; `getOrCreateSampler` from `../resource/gpu-pool.js`.
 - **`rgbd-decode.ts` imports**: `EngineContextInternal` from `../engine/engine.js`.
-- **`load-hdr.ts` imports**: `EnvironmentTextures` from `../loader-env/load-env.js`; `SceneContext`, `SceneContextInternal` from `../scene/scene.js`; `EngineInternal` from `../engine/engine.js`; `acquireGPUTexture`, `releaseGPUTexture` from `../resource/gpu-pool.js`; `assembleEnvironmentTextures` from `../loader-env/env-helpers.js`; `parseRGBE`, `computeSHFromEquirect` from `./hdr-parser.js`; `equirectToCubemapGPU`, `prefilterCubemapGPU`, `generateBrdfLut` from `./hdr-ibl-pipeline.js`; dynamic imports: `../material/pbr/background-hdr-skybox.js`, `../material/pbr/background-renderable.js`.
+- **`load-hdr.ts` imports**: `EnvironmentTextures` from `../loader-env/load-env.js`; `SceneContext`, `SceneContextInternal` from `../scene/scene.js`; `EngineInternal` from `../engine/engine.js`; `acquireGPUTexture`, `releaseGPUTexture` from `../resource/gpu-pool.js`; `assembleEnvironmentTextures` from `../loader-env/env-helpers.js`; `parseRGBE`, `computeSHFromEquirect` from `./hdr-parser.js`; `equirectToCubemapGPU`, `prefilterHdrCubemap`, `generateBrdfLut` from `./hdr-ibl-pipeline.js`; `PREFILTER_LOD_GENERATION_SCALE` from `../texture/prefilter-cube-texture.js`; dynamic imports: `../material/pbr/background-hdr-skybox.js`, `../material/pbr/background-renderable.js`.
 - **`hdr-parser.ts` imports**: None (standalone CPU code).
 - **`hdr-ibl-pipeline.ts` imports**: `HdrImage` from `./hdr-parser.js`; `getOrCreateSampler` from `../resource/gpu-pool.js`.
 - **`load-babylon.ts` imports**: `EngineContext`, `EngineInternal` from `../engine/engine.js`; `createStandardMaterial`, `StandardMaterialProps` from `../material/standard/standard-material.js`; `uploadMeshToGPU`, `initMeshTransform`, `MeshInternal` from `../mesh/mesh.js`; `createPointLight` from `../light/point-light.js`; `loadTexture2D` from `../texture/texture-2d.js`; `AssetContainer` from `../asset-container.js`.
@@ -785,8 +897,8 @@ output_L1_-1 = raw_L1_-1 × B1m
 | `parseGlbContainer extracts JSON + BIN`             | Verify correct chunk parsing                                                                                                                                                                                                                                                                                                                                              |
 | `resolveAccessor FLOAT`                             | Returns Float32Array with correct count                                                                                                                                                                                                                                                                                                                                   |
 | `resolveAccessor UNSIGNED_SHORT`                    | Returns Uint16Array                                                                                                                                                                                                                                                                                                                                                       |
-| `RH_TO_LH_ROOT negates X`                           | Verify diag(-1,1,1,1)                                                                                                                                                                                                                                                                                                                                                     |
-| `computeNodeWorldMatrix top-level`                  | Pre-multiplied by RH_TO_LH_ROOT                                                                                                                                                                                                                                                                                                                                           |
+| `GLTF_ROOT negates X`                               | Verify diag(-1,1,1,1)                                                                                                                                                                                                                                                                                                                                                     |
+| `computeNodeWorldMatrix top-level`                  | Pre-multiplied by GLTF_ROOT                                                                                                                                                                                                                                                                                                                                               |
 | `computeNodeWorldMatrix child`                      | Parent world × child local                                                                                                                                                                                                                                                                                                                                                |
 | `extractMaterial defaults`                          | Missing material → baseColorFactor [1,1,1,1], metallic 1, roughness 1                                                                                                                                                                                                                                                                                                     |
 | `uploadTexture sRGB format`                         | baseColor uses rgba8unorm-srgb                                                                                                                                                                                                                                                                                                                                            |
@@ -820,7 +932,7 @@ output_L1_-1 = raw_L1_-1 × B1m
 | `rgbeToFloat known values`                          | `[128, 128, 128, 136]` → `(128, 128, 128)`                                                                                                                                                                                                                                                                                                                                |
 | `computeSHFromEquirect`                             | Known equirect data → SH matches reference                                                                                                                                                                                                                                                                                                                                |
 | `equirectToCubemapGPU output format`                | rgba16float, faceSize × faceSize × 6                                                                                                                                                                                                                                                                                                                                      |
-| `prefilterCubemapGPU mip count`                     | floor(log2(faceSize)) + 1 mip levels                                                                                                                                                                                                                                                                                                                                      |
+| `prefilterHdrCubemap mip count`                     | floor(log2(faceSize)) + 1 mip levels                                                                                                                                                                                                                                                                                                                                      |
 | `generateBrdfLut dimensions`                        | 256×256, rgba16float                                                                                                                                                                                                                                                                                                                                                      |
 | **.babylon**                                        |                                                                                                                                                                                                                                                                                                                                                                           |
 | `loadBabylon clearColor`                            | Scene clearColor set from JSON                                                                                                                                                                                                                                                                                                                                            |
@@ -844,7 +956,8 @@ output_L1_-1 = raw_L1_-1 × B1m
 | `src/loader-gltf/gltf-feature-camera.ts` | ~110 lines | glTF `camera` node property — perspective/orthographic import, handedness + scale fixup |
 | `src/loader-env/load-env.ts`             | ~470 lines | .env parsing, RGBD decode, BRDF LUT upload, SH conversion                               |
 | `src/loader-env/load-dds-env.ts`         | ~286 lines | DDS cubemap loader, float16 SH extraction, BRDF PNG decode orchestration                |
-| `src/loader-env/env-helpers.ts`          | ~34 lines  | Shared sampler creation, EnvironmentTextures assembly                                   |
+| `src/loader-env/env-helpers.ts`          | —          | Shared BRDF selection, face decode cleanup, input joining, and EnvironmentTextures assembly |
+| `src/loader-env/default-brdf.ts`         | —          | Lazy base64 decode of the bundled BRDF PNG                                               |
 | `src/loader-env/rgbd-decode.ts`          | ~125 lines | Shared GPU compute RGBD PNG/cubemap → rgba16float decode                                |
 | `src/loader-hdr/load-hdr.ts`             | ~102 lines | HDR environment loader orchestrator, deferred background builder                        |
 | `src/loader-hdr/hdr-parser.ts`           | ~218 lines | RGBE CPU parser, RLE scanline decoder, equirect SH computation                          |

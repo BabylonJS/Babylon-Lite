@@ -9,10 +9,10 @@ import type { PickDiscardRule, PickIgnore } from "./gpu-picker.js";
 import * as pipelines from "./picking-advanced-pipeline.js";
 
 const UBO_BYTES = 80;
-const _scratch = new ArrayBuffer(UBO_BYTES);
-const _f32 = new F32(_scratch);
-const _u32 = new U32(_scratch);
-const _view = new U8(_scratch);
+const _scratch = /* @__PURE__ */ new ArrayBuffer(UBO_BYTES);
+const _f32 = /* @__PURE__ */ new F32(_scratch);
+const _u32 = /* @__PURE__ */ new U32(_scratch);
+const _view = /* @__PURE__ */ new U8(_scratch);
 
 export interface AdvancedCandidate {
     readonly mesh: Mesh;
@@ -142,7 +142,7 @@ export async function prepareAdvancedDraw(
                         deform.bindDeformPickingProjection(engine, pass, pipeline, mesh, 1, !!discardBG);
                     }
                     pass.setIndexBuffer(gpu.indexBuffer, gpu.indexFormat);
-                    pass.drawIndexed(gpu.indexCount, ti.count, 0, gpu._baseVertex);
+                    pass.drawIndexed(gpu.indexCount, ti.count, gpu._firstIndex ?? 0, gpu._baseVertex);
                     ranges.push({
                         base: nextId,
                         count: ti.count,
@@ -189,7 +189,7 @@ export async function prepareAdvancedDraw(
                     deform.bindDeformPickingProjection(engine, pass, pipeline, mesh, vertexData ? 2 : 1, !!discardBG);
                 }
                 pass.setIndexBuffer(gpu.indexBuffer, gpu.indexFormat);
-                pass.drawIndexed(gpu.indexCount, 1, 0, gpu._baseVertex);
+                pass.drawIndexed(gpu.indexCount, 1, gpu._firstIndex ?? 0, gpu._baseVertex);
                 ranges.push({
                     base: nextId,
                     count: 1,

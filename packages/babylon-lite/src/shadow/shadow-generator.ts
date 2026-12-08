@@ -1,4 +1,5 @@
 import type { Texture2D } from "../texture/texture-2d.js";
+import type { ShadowAlgorithm } from "../shader/fragments/shadow-algorithms.js";
 
 interface ShadowGeneratorRuntimeConfig {
     _mapSize: number;
@@ -32,11 +33,13 @@ export interface ShadowGeneratorEnabledState {
 
 /** Runtime state for a light's shadow generator: shadow technique, map textures, light matrix, and per-frame task hooks. */
 export interface ShadowGenerator {
-    /** @internal Shadow technique: 'esm' (exponential, default), 'pcf' (percentage closer filtering), or 'csm' (cascaded). */
-    _shadowType: "esm" | "pcf" | "csm";
+    /** @internal Optional surface receiver owned by its explicit enabler. */
+    _receiverAlgorithm?: ShadowAlgorithm;
+    /** @internal Shadow technique: 'esm' (exponential, default), 'pcf' (percentage closer filtering), 'csm' (cascaded), or 'omni' (point-light cube faces). */
+    _shadowType: "esm" | "pcf" | "csm" | "omni";
     /** @internal The light that owns this shadow generator. */
     _light: import("../light/types.js").LightBase;
-    /** @internal Receiver-facing shadow map texture. PCF uses the depth texture; ESM uses the final blurred ESM texture; CSM uses the depth array texture. */
+    /** @internal Receiver-facing shadow map texture. PCF uses the depth texture; ESM uses the final blurred ESM texture; CSM uses the depth array texture; omni uses the six-layer cube-face depth array. */
     _depthTexture: GPUTexture;
     /** @internal Number of cascades — set by the CSM generator, undefined otherwise. */
     _csmCascadeCount?: number;
@@ -72,6 +75,8 @@ export interface ShadowGenerator {
         _refitMaxIntervalMs: number;
         /** @internal Static cascades re-rendered per frame after a drift-only refit; 0 = all in one frame. */
         _staticCascadesPerFrame?: number;
+        /** @internal Camera-coverage refit padding (`cascadeCoveragePadding`); 0 or undefined = every camera change refits. */
+        _cascadeCoveragePadding?: number;
         /** @internal */
         _loaded?: boolean;
     };
@@ -85,6 +90,14 @@ export interface ShadowGenerator {
     /** @internal Caster set whose lazily-imported material views are still loading. While set, the
      *  generator is skipped by the shadow task so the pass cannot reach an unassigned no-colour factory. */
     _preloadPending?: readonly import("../mesh/mesh.js").Mesh[];
+    /** @internal Active preparation of `_preloadPending`, unique per preparation (its identity tells a superseded one
+     *  apart); rejects when its import fails. */
+    _preloadReady?: Promise<void>;
+    /** @internal Wakes `whenShadowGeneratorReady` waiters when the active preparation changes; installed only by them. */
+    _onPreloadChange?: () => void;
+    /** @internal Shared wait of `whenShadowGeneratorReady` for one preparation: the `_preloadReady` it covers, and a
+     *  promise that settles with it or at the next change. Dropped by `_onPreloadChange`. */
+    _preloadWait?: readonly [Promise<void> | undefined, Promise<void>];
     /** @internal Lazily creates (or returns the cached) shadow-task state for rendering the shadow map this frame. */
     _ensureShadowTaskState?(
         engine: import("../engine/engine.js").EngineContext,

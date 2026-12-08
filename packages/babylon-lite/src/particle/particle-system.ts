@@ -21,19 +21,24 @@ export interface ParticleEmitterInverse {
 
 /**
  * Minimal sprite-sheet handle carried on a system whose graph uses the sprite feature (null otherwise).
- * Holds the render cell dimensions, the per-particle cell-index column read by the billboard, and the
- * per-particle update step. The feature's columns and logic live in `sprite-columns.ts` + the sprite
- * blocks; a non-sprite system leaves this null and imports none of that.
+ * Holds the render cell dimensions, the configured start/end cells (read by the sprite-cell contextual
+ * sources), the per-particle cell-index column read by the billboard, and the per-particle update step.
+ * The feature's columns and logic live in `sprite-columns.ts` + the sprite blocks; a non-sprite system
+ * leaves this null and imports none of that.
  */
 export interface ParticleSpriteHandle {
     readonly cellWidth: number;
     readonly cellHeight: number;
-    readonly cellIndex: Uint16Array;
+    readonly startCellID: number;
+    readonly endCellID: number;
+    readonly cellIndex: Int32Array;
     readonly update: (i: number) => void;
 }
 
 /** Pure-state data-oriented particle system. Behaviour is provided by the standalone functions below. */
 export interface ParticleSystem {
+    /** Name of the NPE SystemBlock this system was built from, if any. */
+    name?: string;
     readonly buffer: ParticleBuffer;
     /** Particles emitted per simulated time unit. */
     emitRate: number;
@@ -77,6 +82,12 @@ export interface ParticleSystem {
     _prepareFrame?: () => void;
     /** @internal Sprite-sheet feature handle, present only for sprite systems. */
     _spriteSheet?: ParticleSpriteHandle;
+    /**
+     * @internal Birth reset run on every spawned slot before the creation slots, like Babylon.js `Particle._reset`, so
+     * replacing a public creation slot cannot skip it. A spawned slot keeps the previous particle's columns, so the one
+     * feature owning state that Babylon.js resets there installs it; systems without such state leave it absent.
+     */
+    _resetParticle?: ParticleStep;
     /** @internal Optional feature writer installed only when a graph reads ColorDead. */
     _writeColorDead?: (i: number, color: Color4) => void;
     /** @internal Mesh-normal emitters leave Babylon.js's initial direction at its zero default. */
@@ -85,6 +96,26 @@ export interface ParticleSystem {
     _seedLocalPosition?: ParticleStep;
     /** @internal Optional scene registrar installed for particle blend modes requiring specialized rendering. */
     _registerBillboard?: (scene: SceneContext, billboard: FacingBillboardSpriteSystem) => void;
+    /**
+     * @internal Babylon.js `manualEmitCount`. When `>= 0`, the next simulated frame emits this many particles instead
+     * of the emit rate, and the count drops to 0; `-1` uses the emit rate.
+     */
+    _manualEmitCount: number;
+    /** @internal Simulated frames run by every start, before the first rendered frame. */
+    _preWarmCycles: number;
+    /** @internal Update-speed multiplier of each pre-warm frame. */
+    _preWarmStepOffset: number;
+    /** @internal Milliseconds every start waits before it takes effect. */
+    _startDelay: number;
+    /** @internal Whether the system leaves the scene once it ends, and stops once its manual emission is spent. */
+    _disposeOnStop: boolean;
+    /** @internal Babylon.js SystemBlock `doNoStart`: starts are ignored, as for a sub-emitter template. */
+    _doNoStart: boolean;
+    /**
+     * @internal Set when a dispose-on-stop system ends, or by an owner disposing the system. A scene registration then
+     * stops animating the system and removes it.
+     */
+    _disposed?: boolean;
 }
 
 /** Create a data-oriented particle system with an empty buffer of the given capacity. */
@@ -112,19 +143,51 @@ export function createParticleSystem(capacity: number): ParticleSystem {
         _started: false,
         _stopped: false,
         _actualFrame: 0,
+        _manualEmitCount: -1,
+        _preWarmCycles: 0,
+        _preWarmStepOffset: 1,
+        _startDelay: 0,
+        _disposeOnStop: false,
+        _doNoStart: false,
     };
 }
 
-/** Start emission. Resets the simulated-time accumulator. */
+/**
+ * Start emission. Resets the simulated-time accumulator and runs the pre-warm frames. A graph's SystemBlock can
+ * suppress every start (`doNoStart`) or defer it (`startDelay`, in milliseconds). A disposed system never starts.
+ */
 export function startParticleSystem(system: ParticleSystem): void {
+    if (system._doNoStart) {
+        return;
+    }
+    if (system._startDelay) {
+        setTimeout(() => beginParticleSystem(system), system._startDelay);
+    } else {
+        beginParticleSystem(system);
+    }
+}
+
+function beginParticleSystem(system: ParticleSystem): void {
+    // Disposal is terminal, including for a start still waiting on its delay.
+    if (system._disposed) {
+        return;
+    }
     system._started = true;
     system._stopped = false;
     system._actualFrame = 0;
+    for (let cycle = 0; cycle < system._preWarmCycles; cycle++) {
+        animateParticleSystem(system, system._preWarmStepOffset);
+    }
 }
 
 /** Stop emission. Existing particles continue until they expire. */
 export function stopParticleSystem(system: ParticleSystem): void {
     system._stopped = true;
+}
+
+/** Whether emission is started. Stopped systems may still contain draining particles. */
+export function isParticleSystemStarted(system: ParticleSystem): boolean {
+    return system._started && !system._stopped;
 }
 
 /**
@@ -140,10 +203,18 @@ export function animateParticleSystem(system: ParticleSystem, scaledRatio: numbe
 
     const scaledUpdateSpeed = system.updateSpeed * scaledRatio;
     system._scaledUpdateSpeed = scaledUpdateSpeed;
-    const emitRate = system._emitRateGetter ? system._emitRateGetter() : system.emitRate;
-    const emission = emitRate * scaledUpdateSpeed;
-    let newParticles = emission >> 0;
-    system._newPartsExcess += emission - newParticles;
+    let newParticles: number;
+    // A manual emission count replaces the emit-rate path, so it never evaluates the emit-rate graph.
+    if (system._manualEmitCount > -1) {
+        newParticles = system._manualEmitCount;
+        system._manualEmitCount = 0;
+        system._newPartsExcess = 0;
+    } else {
+        const emitRate = system._emitRateGetter ? system._emitRateGetter() : system.emitRate;
+        const emission = emitRate * scaledUpdateSpeed;
+        newParticles = emission >> 0;
+        system._newPartsExcess += emission - newParticles;
+    }
     if (system._newPartsExcess > 1.0) {
         const extra = system._newPartsExcess >> 0;
         newParticles += extra;
@@ -159,8 +230,20 @@ export function animateParticleSystem(system: ParticleSystem, scaledRatio: numbe
         }
     }
 
+    // Like Babylon.js, a stopped system ends once no particle was alive before this frame's update.
+    const wasAlive = system.buffer.alive > 0;
     updateExisting(system, scaledUpdateSpeed);
     createNew(system, newParticles);
+
+    if (system._stopped && !wasAlive) {
+        system._started = false;
+        if (system._disposeOnStop) {
+            system._disposed = true;
+        }
+    }
+    if (system._manualEmitCount === 0 && system._disposeOnStop) {
+        stopParticleSystem(system);
+    }
 }
 
 function updateExisting(system: ParticleSystem, scaledUpdateSpeed: number): void {
@@ -202,6 +285,7 @@ function createNew(system: ParticleSystem, count: number): void {
         if (i < 0) {
             break;
         }
+        system._resetParticle?.(i);
         // Fixed Babylon.js creation-slot order (not graph order) — this is what keeps the per-particle
         // `Math.random()` sequence aligned with Babylon.js.
         if (system.createLifeTime) {

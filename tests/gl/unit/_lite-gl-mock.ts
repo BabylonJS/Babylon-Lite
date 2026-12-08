@@ -28,15 +28,19 @@ export interface MockGL {
     /** Set whether the next compile/link should succeed. */
     setCompileSuccess(ok: boolean): void;
     setLinkSuccess(ok: boolean): void;
+    setProgramAllocationSuccess(ok: boolean): void;
     /** Mock parallel-shader-compile completion gate. Returns false until
      *  flipped via `setParallelComplete(true)`. */
     setParallelComplete(ok: boolean): void;
     setParallelAvailable(ok: boolean): void;
-    /** Set the value returned for `gl.SAMPLES`. */
+    /** Set the value returned for `gl.SAMPLES` while the canvas is the draw framebuffer; framebuffers report 0. */
     setSampleCount(samples: number): void;
     /** Toggle availability of a `getExtension(name)` result (e.g. the
      *  color-buffer-float extensions that drive render-target caps). */
     setExtensionAvailable(name: string, ok: boolean): void;
+    /** Configure `EXT_disjoint_timer_query_webgl2` query results (the
+     *  extension itself is toggled with `setExtensionAvailable`). */
+    setTimerQuery(opts: { available?: boolean; result?: number; disjoint?: boolean }): void;
 }
 
 interface Internal {
@@ -44,8 +48,12 @@ interface Internal {
     parallelComplete: boolean;
     compileSuccess: boolean;
     linkSuccess: boolean;
+    programAllocationSuccess: boolean;
     sampleCount: number;
+    drawFramebuffer: object | null;
+    enabled: Set<number>;
     extensions: Record<string, boolean>;
+    timerQuery: { available: boolean; result: number; disjoint: boolean };
 }
 
 export function createMockGL(): MockGL {
@@ -56,7 +64,10 @@ export function createMockGL(): MockGL {
         parallelComplete: true,
         compileSuccess: true,
         linkSuccess: true,
+        programAllocationSuccess: true,
         sampleCount: 0,
+        drawFramebuffer: null,
+        enabled: new Set(),
         // Default: all color-buffer-float extensions present so render-target
         // float caps report true. Toggle with `setExtensionAvailable`.
         extensions: {
@@ -64,9 +75,11 @@ export function createMockGL(): MockGL {
             EXT_color_buffer_half_float: true,
             OES_texture_float_linear: true,
         },
+        timerQuery: { available: true, result: 0, disjoint: false },
     };
 
     const PARALLEL_EXT = { COMPLETION_STATUS_KHR: 0x91b1 };
+    const TIMER_EXT = { TIME_ELAPSED_EXT: 0x88bf, GPU_DISJOINT_EXT: 0x8fbb };
 
     const rec = (name: string, ...args: unknown[]): void => {
         log.push({ name, args });
@@ -79,6 +92,7 @@ export function createMockGL(): MockGL {
     const ENUMS: Record<string, number> = {
         ARRAY_BUFFER: 0x8892,
         ELEMENT_ARRAY_BUFFER: 0x8893,
+        PIXEL_PACK_BUFFER: 0x88eb,
         STATIC_DRAW: 0x88e4,
         TRIANGLES: 0x0004,
         UNSIGNED_SHORT: 0x1403,
@@ -91,29 +105,43 @@ export function createMockGL(): MockGL {
         RED: 0x1903,
         LUMINANCE: 0x1909,
         RGBA8: 0x8058,
+        SRGB8_ALPHA8: 0x8c43,
         RGB8: 0x8051,
         RG8: 0x822b,
         R8: 0x8229,
         RGBA32F: 0x8814,
+        RG32UI: 0x823c,
+        RG_INTEGER: 0x8228,
         RGB32F: 0x8815,
         RGBA16F: 0x881a,
         RGB16F: 0x881b,
         TEXTURE_2D: 0x0de1,
+        TEXTURE_3D: 0x806f,
+        MAX_3D_TEXTURE_SIZE: 0x8073,
         TEXTURE0: 0x84c0,
         TEXTURE_MIN_FILTER: 0x2801,
         TEXTURE_MAG_FILTER: 0x2800,
         TEXTURE_WRAP_S: 0x2802,
         TEXTURE_WRAP_T: 0x2803,
+        TEXTURE_WRAP_R: 0x8072,
         LINEAR: 0x2601,
         LINEAR_MIPMAP_LINEAR: 0x2703,
+        LINEAR_MIPMAP_NEAREST: 0x2701,
+        NEAREST_MIPMAP_LINEAR: 0x2702,
         NEAREST: 0x2600,
         CLAMP_TO_EDGE: 0x812f,
         UNPACK_FLIP_Y_WEBGL: 0x9240,
+        UNPACK_ROW_LENGTH: 0x0cf2,
+        UNPACK_SKIP_ROWS: 0x0cf3,
+        UNPACK_SKIP_PIXELS: 0x0cf4,
+        UNPACK_IMAGE_HEIGHT: 0x806e,
+        UNPACK_SKIP_IMAGES: 0x806d,
         VERTEX_SHADER: 0x8b31,
         FRAGMENT_SHADER: 0x8b30,
         COMPILE_STATUS: 0x8b81,
         LINK_STATUS: 0x8b82,
         MAX_TEXTURE_SIZE: 0x0d33,
+        MAX_VERTEX_ATTRIBS: 0x8869,
         MAX_COMBINED_TEXTURE_IMAGE_UNITS: 0x8b4d,
         SAMPLES: 0x80a9,
         SAMPLE_ALPHA_TO_COVERAGE: 0x809e,
@@ -128,6 +156,8 @@ export function createMockGL(): MockGL {
         UNSIGNED_INT: 0x1405,
         // ──── framebuffer / renderbuffer (render targets) ────────────────
         FRAMEBUFFER: 0x8d40,
+        READ_FRAMEBUFFER: 0x8ca8,
+        DRAW_FRAMEBUFFER: 0x8ca9,
         RENDERBUFFER: 0x8d41,
         COLOR_ATTACHMENT0: 0x8ce0,
         DEPTH_ATTACHMENT: 0x8d00,
@@ -156,6 +186,7 @@ export function createMockGL(): MockGL {
         FRONT_AND_BACK: 0x0408,
         // ──── pixel store + blend equations ──────────────────────────────
         UNPACK_ALIGNMENT: 0x0cf5,
+        PACK_ALIGNMENT: 0x0d05,
         UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
         MIN: 0x8007,
         MAX: 0x8008,
@@ -163,26 +194,50 @@ export function createMockGL(): MockGL {
         DST_COLOR: 0x0306,
         MIRRORED_REPEAT: 0x8370,
         REPEAT: 0x2901,
+        QUERY_RESULT: 0x8866,
+        QUERY_RESULT_AVAILABLE: 0x8867,
+        PACK_ROW_LENGTH: 0x0d02,
+        PACK_SKIP_ROWS: 0x0d03,
+        PACK_SKIP_PIXELS: 0x0d04,
+        PIXEL_UNPACK_BUFFER: 0x88ec,
+        UNPACK_COLORSPACE_CONVERSION_WEBGL: 0x9243,
+        BROWSER_DEFAULT_WEBGL: 0x9244,
+        CCW: 0x0901,
+        POLYGON_OFFSET_FILL: 0x8037,
+        RASTERIZER_DISCARD: 0x8c89,
+        SAMPLE_COVERAGE: 0x80a0,
     };
 
     const gl = {
         ...ENUMS,
         // ──── context / caps ────────────────────────────────────────────
         getParameter: (p: number): number => {
+            if (p === ENUMS.MAX_VERTEX_ATTRIBS) {
+                return 16;
+            }
             if (p === ENUMS.MAX_TEXTURE_SIZE) {
                 return 4096;
+            }
+            if (p === ENUMS.MAX_3D_TEXTURE_SIZE) {
+                return 256;
             }
             if (p === ENUMS.MAX_COMBINED_TEXTURE_IMAGE_UNITS) {
                 return 16;
             }
             if (p === ENUMS.SAMPLES) {
-                return state.sampleCount;
+                return state.drawFramebuffer === null ? state.sampleCount : 0;
+            }
+            if (p === TIMER_EXT.GPU_DISJOINT_EXT) {
+                return state.timerQuery.disjoint ? 1 : 0;
             }
             return 0;
         },
         getExtension: (name: string): unknown => {
             if (name === "KHR_parallel_shader_compile" && state.parallelAvailable) {
                 return { ...PARALLEL_EXT };
+            }
+            if (name === "EXT_disjoint_timer_query_webgl2" && state.extensions[name] === true) {
+                return { ...TIMER_EXT };
             }
             if (state.extensions[name] === true) {
                 return { __ext: name };
@@ -200,20 +255,27 @@ export function createMockGL(): MockGL {
         compileShader: (s: object): void => {
             rec("compileShader", s);
         },
-        getShaderParameter: (_s: object, p: number): boolean => {
+        getShaderParameter: (s: object, p: number): boolean => {
+            rec("getShaderParameter", s, p);
             if (p === ENUMS.COMPILE_STATUS) {
                 return state.compileSuccess;
             }
             return false;
         },
-        getShaderInfoLog: (): string => "mock compile error",
+        getShaderInfoLog: (s: object): string => {
+            rec("getShaderInfoLog", s);
+            return "mock compile error";
+        },
         deleteShader: (s: object): void => {
             rec("deleteShader", s);
         },
-        createProgram: (): object => {
+        createProgram: (): object | null => {
+            rec("createProgram");
+            if (!state.programAllocationSuccess) {
+                return null;
+            }
             const p = handle("program");
             programs.push({ compileStatus: true, linkStatus: state.linkSuccess, infoLog: "mock link error" });
-            rec("createProgram");
             return p;
         },
         attachShader: (p: object, s: object): void => {
@@ -225,16 +287,20 @@ export function createMockGL(): MockGL {
         linkProgram: (p: object): void => {
             rec("linkProgram", p);
         },
-        getProgramParameter: (_p: object, q: number): boolean | number => {
+        getProgramParameter: (p: object, q: number): boolean | number => {
+            rec("getProgramParameter", p, q);
             if (q === ENUMS.LINK_STATUS) {
-                return state.linkSuccess;
+                return state.linkSuccess && state.compileSuccess;
             }
             if (q === PARALLEL_EXT.COMPLETION_STATUS_KHR) {
                 return state.parallelComplete;
             }
             return 0;
         },
-        getProgramInfoLog: (): string => "mock link error",
+        getProgramInfoLog: (p: object): string => {
+            rec("getProgramInfoLog", p);
+            return "mock link error";
+        },
         deleteProgram: (p: object): void => {
             rec("deleteProgram", p);
         },
@@ -283,6 +349,9 @@ export function createMockGL(): MockGL {
         },
         texImage2D: (...args: unknown[]): void => {
             rec("texImage2D", ...args);
+        },
+        texImage3D: (...args: unknown[]): void => {
+            rec("texImage3D", ...args);
         },
         texParameteri: (target: number, p: number, v: number): void => {
             rec("texParameteri", target, p, v);
@@ -333,9 +402,15 @@ export function createMockGL(): MockGL {
         // ──── blend state (setBlendMode) ───────────────────────────────
         enable: (cap: number): void => {
             rec("enable", cap);
+            state.enabled.add(cap);
         },
         disable: (cap: number): void => {
             rec("disable", cap);
+            state.enabled.delete(cap);
+        },
+        isEnabled: (cap: number): boolean => {
+            rec("isEnabled", cap);
+            return state.enabled.has(cap);
         },
         blendFuncSeparate: (srcRGB: number, dstRGB: number, srcAlpha: number, dstAlpha: number): void => {
             rec("blendFuncSeparate", srcRGB, dstRGB, srcAlpha, dstAlpha);
@@ -361,6 +436,12 @@ export function createMockGL(): MockGL {
         uniform1fv: (loc: object, value: unknown): void => {
             rec("uniform1fv", loc, value);
         },
+        uniform2fv: (loc: object, value: unknown): void => {
+            rec("uniform2fv", loc, value);
+        },
+        uniform3fv: (loc: object, value: unknown): void => {
+            rec("uniform3fv", loc, value);
+        },
         uniform4fv: (loc: object, value: unknown): void => {
             rec("uniform4fv", loc, value);
         },
@@ -377,6 +458,12 @@ export function createMockGL(): MockGL {
         },
         bindFramebuffer: (target: number, f: object | null): void => {
             rec("bindFramebuffer", target, f);
+            if (target !== ENUMS.READ_FRAMEBUFFER) {
+                state.drawFramebuffer = f;
+            }
+        },
+        blitFramebuffer: (...args: unknown[]): void => {
+            rec("blitFramebuffer", ...args);
         },
         framebufferTexture2D: (...args: unknown[]): void => {
             rec("framebufferTexture2D", ...args);
@@ -438,8 +525,44 @@ export function createMockGL(): MockGL {
         clearDepth: (d: number): void => {
             rec("clearDepth", d);
         },
+        clearStencil: (s: number): void => {
+            rec("clearStencil", s);
+        },
+        blendColor: (r: number, g: number, b: number, a: number): void => {
+            rec("blendColor", r, g, b, a);
+        },
+        frontFace: (mode: number): void => {
+            rec("frontFace", mode);
+        },
+        depthRange: (near: number, far: number): void => {
+            rec("depthRange", near, far);
+        },
+        bindSampler: (unit: number, sampler: object | null): void => {
+            rec("bindSampler", unit, sampler);
+        },
         clear: (mask: number): void => {
             rec("clear", mask);
+        },
+        // ──── queries ───────────────────────────────────────────────────
+        createQuery: (): object => {
+            rec("createQuery");
+            return handle("query");
+        },
+        deleteQuery: (q: object): void => {
+            rec("deleteQuery", q);
+        },
+        beginQuery: (target: number, q: object): void => {
+            rec("beginQuery", target, q);
+        },
+        endQuery: (target: number): void => {
+            rec("endQuery", target);
+        },
+        getQueryParameter: (q: object, p: number): unknown => {
+            rec("getQueryParameter", q, p);
+            if (p === ENUMS.QUERY_RESULT_AVAILABLE) {
+                return state.timerQuery.available;
+            }
+            return p === ENUMS.QUERY_RESULT ? state.timerQuery.result : null;
         },
     } as unknown as WebGL2RenderingContext;
 
@@ -457,6 +580,9 @@ export function createMockGL(): MockGL {
         setLinkSuccess: (ok) => {
             state.linkSuccess = ok;
         },
+        setProgramAllocationSuccess: (ok) => {
+            state.programAllocationSuccess = ok;
+        },
         setParallelComplete: (ok) => {
             state.parallelComplete = ok;
         },
@@ -468,6 +594,9 @@ export function createMockGL(): MockGL {
         },
         setExtensionAvailable: (name, ok) => {
             state.extensions[name] = ok;
+        },
+        setTimerQuery: (opts) => {
+            Object.assign(state.timerQuery, opts);
         },
     };
 }

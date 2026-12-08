@@ -13,24 +13,14 @@ import type { SceneContext } from "../scene/scene-core.js";
 
 /** Reusable typed-array pair for writing a u32 count as its float32 bit pattern.
  *  Avoids allocating a Uint32Array view on every fillLightsData call. */
-const _countU32 = new U32(1);
-const _countF32 = new F32(_countU32.buffer);
+const _countU32 = /* @__PURE__ */ new U32(1);
+const _countF32 = /* @__PURE__ */ new F32(_countU32.buffer);
 
 /** @internal
  * Total byte size of the lights UBO (header + MAX_LIGHTS entries).
  * Recomputed dynamically because MAX_LIGHTS is mutable via `setMaxLights`. */
 export function getLightsUboSize(): number {
     return 16 + MAX_LIGHTS * LIGHT_ENTRY_FLOATS * 4;
-}
-
-/** Compute a composite version from all lights (sum of _lightVersion).
- *  Returns 0 for lights without version tracking (always refresh). */
-function computeLightsVersion(lights: readonly LightBase[]): number {
-    let v = 0;
-    for (const light of lights) {
-        v += light._lightVersion ?? 0;
-    }
-    return v;
 }
 
 /** Fill a Float32Array with standard light data. Reused by create and refresh
@@ -60,16 +50,10 @@ function fillLightsData(data: Float32Array, lights: readonly LightBase[]): void 
 export interface SceneLightGpuState {
     /** @internal */
     _buffer: GPUBuffer;
-    /** @internal */
+    /** @internal Light data currently held by `_buffer`. */
     _scratch: Float32Array;
-    /** @internal */
-    _version: number;
-    /** @internal Scene light-list version the UBO was written at. Tracked SEPARATELY from `_version`:
-     *  summing it into the per-light version sum lets the two cancel out (a removed light's version can
-     *  offset the list bump), which would leave the removed light's data uploaded. */
-    _listVersion: number;
-    /** @internal */
-    _lightCount: number;
+    /** @internal Packing target for the next refresh; swapped with `_scratch` after an upload. */
+    _next: Float32Array;
     /** @internal */
     _byteSize: number;
 }
@@ -89,9 +73,7 @@ export function ensureSceneLightState(engine: EngineContext, scene: SceneContext
     state = {
         _buffer: createUniformBuffer(engine, scratch),
         _scratch: scratch,
-        _version: computeLightsVersion(scene.lights) + (engine._lightFoVersion?.(scene) ?? 0),
-        _listVersion: scene._lightListVersion ?? 0,
-        _lightCount: scene.lights.length,
+        _next: new F32(byteSize / 4),
         _byteSize: byteSize,
     };
     scene._lightGpuState = state;
@@ -107,18 +89,20 @@ export function ensureSceneLightState(engine: EngineContext, scene: SceneContext
 /** @internal */
 export function refreshSceneLightsUBO(engine: EngineContext, scene: SceneContext): GPUBuffer {
     const state = ensureSceneLightState(engine, scene);
-    const version = computeLightsVersion(scene.lights) + (engine._lightFoVersion?.(scene) ?? 0);
-    // The per-light version sum alone cannot see a light being SWAPPED for another (same count, and the two
-    // sums can match), which left the UBO holding the removed light's data. The list version is compared
-    // separately rather than summed in, so the two counters can never cancel each other out.
-    const listVersion = scene._lightListVersion ?? 0;
-    if (version !== state._version || listVersion !== state._listVersion || scene.lights.length !== state._lightCount) {
-        state._version = version;
-        state._listVersion = listVersion;
-        state._lightCount = scene.lights.length;
-        fillLightsData(state._scratch, scene.lights);
-        engine._applyLightFoOffset?.(state._scratch, scene);
-        engine._device.queue.writeBuffer(state._buffer, 0, state._scratch as Float32Array<ArrayBuffer>);
+    // Packing the few scene lights is cheaper than tracking every way their data can change (property
+    // assignments, in-place color writes, animation pointers, parent transforms, list edits, floating-origin
+    // camera moves), so re-pack each pass and upload only when the packed data differs.
+    const next = state._next;
+    const current = state._scratch;
+    fillLightsData(next, scene.lights);
+    engine._applyLightFoOffset?.(next, scene);
+    for (let i = 0; i < next.length; i++) {
+        if (next[i] !== current[i]) {
+            engine._device.queue.writeBuffer(state._buffer, 0, next as Float32Array<ArrayBuffer>);
+            state._scratch = next;
+            state._next = current;
+            break;
+        }
     }
     return state._buffer;
 }

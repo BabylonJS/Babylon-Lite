@@ -45,11 +45,24 @@ export const VERTEX_ALPHA = 1 << 24;
 export const HAS_SKELETON = 1 << 26;
 /** Skinned mesh has a second JOINTS/WEIGHTS set. */
 export const HAS_SKELETON_8 = 1 << 27;
+// Bit 28 is rect-area-light-local (fragments/rect-area-light-fragment.ts).
+// Bit 29 is rect-area-light-emission-local (fragments/rect-area-light-emission-fragment.ts).
+// Bit 30 is reserved by mesh/opacity (feature-local constant).
+// Bit 31 is reserved by STD_HAS_PARALLAX_OCCLUSION in the opt-in
+// fragments/std-parallax-occlusion-fragment.ts module.
 
 // ─── Standard Scene Features ───────────────────────────────────────
 
 /** Scene contributes Standard fog WGSL. Kept separate from material/mesh bits. */
 export const STD_SCENE_FOG = 1 << 0;
+// Scene bits 1 and 2 belong to solid and textured rect-area lights.
+export const STD_SCENE_LINEAR = 1 << 3;
+/** @internal Nullable scalar shader-source transport, installed by scene-lighting enablers only. */
+export let _stdSceneLightingSource: ((source: string | undefined) => string | undefined) | null = null;
+/** @internal No scene or branch-gating shader context crosses this seam. */
+export function _installStandardLightingSource(): void {
+    _stdSceneLightingSource = (source) => source;
+}
 
 // ─── Standard Material Extension Registry ───────────────────────────
 
@@ -82,6 +95,8 @@ export interface StdExt {
     _bindVertexBuffers?(mesh: Mesh, pass: GPURenderPassEncoder | GPURenderBundleEncoder, slot: number): number;
     /** @internal Enumerate textures for acquire/release. */
     _textures?(mat: StandardMaterialProps, out: Texture2D[]): void;
+    /** @internal Write extension-owned material UBO state. */
+    _writeUbo?(data: Float32Array, mat: StandardMaterialProps): void;
 }
 
 export interface ShadowLightSlotLite {
@@ -91,10 +106,20 @@ export interface ShadowLightSlotLite {
 
 /** @internal Optional material-specific shader identity, installed by opt-in extensions. */
 export let _stdMaterialVariantKey: ((material: StandardMaterialProps) => string) | null = null;
+let _stdVariantResolvers: Set<(material: StandardMaterialProps) => string> | null = null;
 
-/** @internal Install material-variant cache keying without adding an extension scan to the core. */
+/** @internal Install material-variant cache keying without adding an extension scan to the core.
+ *  Resolvers accumulate (deduplicated by identity) so independent opt-ins compose. */
 export function _installStdMaterialVariantKey(resolve: (material: StandardMaterialProps) => string): void {
-    _stdMaterialVariantKey = resolve;
+    const resolvers = (_stdVariantResolvers ??= new Set());
+    resolvers.add(resolve);
+    _stdMaterialVariantKey = (material) => {
+        let key = "";
+        for (const resolver of resolvers) {
+            key += resolver(material);
+        }
+        return key;
+    };
 }
 
 // Lazy-init: avoids a module-level `new Map()` that defeats tree-shaking for
@@ -125,3 +150,31 @@ export const NEEDS_UV = HAS_DIFFUSE_TEXTURE | HAS_EMISSIVE_TEXTURE | HAS_BUMP_TE
 
 /** Derived: mesh needs UV2 attribute. */
 export const NEEDS_UV2 = LIGHTMAP_USES_UV2 | AMBIENT_USES_UV2 | DIFFUSE_USES_UV2 | SPECULAR_USES_UV2;
+
+/** @internal Compute material-only bits; registered extensions own optional feature detection.
+ *  Lives with the flags (already shared by the renderable and the lazy shadow-view factories) so the
+ *  factories reuse it without the bundler splitting a separate shared chunk. */
+export function _computeStandardMaterialFeatures(material: StandardMaterialProps): number {
+    let features = 0;
+    if (material.diffuseTexture) {
+        features |= HAS_DIFFUSE_TEXTURE;
+        if (material.diffuseCoordIndex === 1) {
+            features |= DIFFUSE_USES_UV2;
+        }
+    }
+    if (!material.backFaceCulling) {
+        features |= DOUBLE_SIDED;
+    }
+    if (material.disableLighting) {
+        features |= DISABLE_LIGHTING;
+    }
+    if (material.alpha < 1) {
+        features |= MATERIAL_ALPHA_BLEND;
+    }
+    for (const extension of _getStdExts().values()) {
+        if (extension._detect) {
+            features |= extension._detect(material);
+        }
+    }
+    return features;
+}

@@ -3,8 +3,43 @@ import { polynomialToPreScaledHarmonics } from "./load-env.js";
 import type { EngineContext } from "../engine/engine.js";
 import { getBilinearSampler, getTrilinearSampler } from "../resource/samplers.js";
 
-/** Fetch and decode the BRDF lookup texture with URL-specific diagnostics. */
-export async function loadBrdfImage(url: string): Promise<ImageBitmap> {
+const RAW_RGBD_DECODE: ImageBitmapOptions = { premultiplyAlpha: "none", colorSpaceConversion: "none" };
+
+/**
+ * Join two independently prepared inputs. Rejects as soon as either input fails, keeps the other
+ * branch's rejection observed, and releases resources a successful branch produces after a failure.
+ */
+export function joinOwned<A, B>(a: Promise<A>, b: Promise<B>, releaseA: (value: A) => void, releaseB: (value: B) => void): Promise<[A, B]> {
+    return Promise.all([a, b]).catch((error: unknown) => {
+        a.then(releaseA, () => {});
+        b.then(releaseB, () => {});
+        throw error;
+    });
+}
+
+/**
+ * Decode `.env` face images with raw RGBD bytes. Rejects on the first failed face and closes every
+ * other face as it decodes, so a corrupt face neither waits for its siblings nor leaks their bitmaps.
+ */
+export function decodeEnvFaces(blobs: readonly Blob[]): Promise<ImageBitmap[]> {
+    const decodes = blobs.map((blob) => createImageBitmap(blob, RAW_RGBD_DECODE));
+    return Promise.all(decodes).catch((error: unknown) => {
+        for (const decode of decodes) {
+            decode.then(
+                (bitmap) => bitmap.close(),
+                () => {}
+            );
+        }
+        throw error;
+    });
+}
+
+/** Decode the bundled BRDF lookup texture, or fetch and decode an override with URL-specific diagnostics. */
+export async function loadBrdfImage(url?: string): Promise<ImageBitmap> {
+    if (url === undefined) {
+        const { loadDefaultBrdfBlob } = await import("./default-brdf.js");
+        return createImageBitmap(await loadDefaultBrdfBlob(), RAW_RGBD_DECODE);
+    }
     const response = await fetch(url);
     // A non-OK status is rejected without reading the body, so a 404 placeholder image cannot
     // silently stand in for the LUT and an SPA error page is never buffered just for diagnostics.
@@ -13,7 +48,7 @@ export async function loadBrdfImage(url: string): Promise<ImageBitmap> {
             // A bare `createImageBitmap` rejects as an opaque `InvalidStateError` naming nothing, so
             // every decode failure — SPA 200 HTML fallback, text/plain, corrupt PNG — funnels into
             // the diagnostic below.
-            return await createImageBitmap(await response.blob(), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+            return await createImageBitmap(await response.blob(), RAW_RGBD_DECODE);
         } catch {
             // Fall through to the shared diagnostic.
         }

@@ -11,18 +11,21 @@ import {
     PhysicsMotionType,
     PhysicsPrestepType,
     PhysicsShapeType,
+    setParent,
     setPhysicsBodyCollisionEventsEnabled,
     setPhysicsBodyMotionType,
     setPhysicsBodyMass,
     setPhysicsBodyPrestepType,
     setPhysicsBodyShape,
     setPhysicsShapeMaterial,
+    setShadowOnly,
     setThinInstanceColors,
     setThinInstanceCount,
     setThinInstances,
     releasePhysicsShape,
     removeFromScene,
     removePhysicsBody,
+    setMeshVisible,
 } from "babylon-lite";
 import { capturePhysicsBodyInstanceResetState, resetPhysicsBodyInstances } from "./physics-instances.js";
 import type { EngineContext, Mesh, PhysicsShape, PhysicsWorld, SceneContext } from "babylon-lite";
@@ -192,6 +195,14 @@ function addGroundAndWalls(engine: EngineContext, scene: SceneContext, world: Ph
     ground.position.y = 0.05;
     ground.material = assets.rugMaterial;
     ground.receiveShadows = true;
+    const shadowReceiver = createGround(engine, { width: 40, height: 40 });
+    shadowReceiver.name = "playroom-ground-shadows";
+    shadowReceiver.position.y = ground.position.y + 0.001;
+    shadowReceiver.receiveShadows = true;
+    shadowReceiver.pickable = false;
+    shadowReceiver.material = createPbrMaterial({});
+    setShadowOnly(shadowReceiver.material, { opacity: 0.65 });
+    setParent(shadowReceiver, ground);
     addToScene(scene, ground);
     state.meshes.push(ground);
     const groundShape = createPhysicsShape(world, {
@@ -280,7 +291,7 @@ export function resetPlayroomWorld(physics: PhysicsWorld, state: WorldState): vo
         const wasActive = record.active !== false;
         record.active = true;
         record.resetGeneration = (record.resetGeneration ?? 0) + 1;
-        record.mesh.visible = true;
+        setMeshVisible(record.mesh, true);
         if (!wasActive) {
             setPhysicsBodyMotionType(physics, record.body, PhysicsMotionType.DYNAMIC);
             setPhysicsBodyCollisionEventsEnabled(physics, record.body, true);

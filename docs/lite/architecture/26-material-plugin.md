@@ -159,6 +159,12 @@ Only **existing** template slots are reused — no new `/*XX*/` markers are adde
 variable is named `color` in both PBR (`vec3<f32>`) and Standard (`vec4<f32>`),
 so per-component writes (`color.r = …`) work for both families.
 
+For PBR, `CUSTOM_FRAGMENT_UPDATE_DIFFUSE` runs after normal reconstruction
+and before view-dependent terms, Fresnel and lighting. Plugins may update
+`baseColor` (linear RGB), `N` (world-space shading normal) and `roughness`.
+Roughness is mutable for both metallic-roughness and specular-glossiness
+materials; its final value feeds direct lighting and IBL consistently.
+
 The `RegisterMaterialPlugin` global auto-attach from BJS is intentionally **not**
 implemented — it would require module-level side effects (forbidden, GUIDANCE §4).
 Use per-instance `material.plugins = [...]`.

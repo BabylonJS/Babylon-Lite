@@ -33,6 +33,7 @@ import {
     startStaticServer,
     measurementBrowserArgs,
     measurePage,
+    readyTimeoutForScene,
     LITE_BUNDLE_TARGET,
     NAME_POLYFILL,
     litePackageResolverPlugin,
@@ -56,6 +57,7 @@ const RACER_SRC = resolve(labDir, "public/racer");
 const ANTIGRAVITY_RACER_SRC = resolve(labDir, "public/antigravity-racer");
 const PLAYROOM_SRC = resolve(labDir, "public/playroom");
 const SCREEN_SPACE_EFFECTS_SRC = resolve(labDir, "public/screen-space-effects");
+const MESH_LOD_SRC = resolve(labDir, "public/mesh-lod");
 const DRACO_FILES = ["draco_decoder.js", "draco_decoder.wasm"];
 
 const _demoRequire = createRequire(import.meta.url);
@@ -78,6 +80,8 @@ interface DemoConfigEntry {
     slug: string;
     name: string;
     description: string;
+    /** Optional hosted thumbnail; otherwise use the demo's relative JPG path. */
+    thumbnailUrl?: string;
     tags?: string[];
     /** When false, the demo is hidden on mobile-oriented demo listings. */
     mobile?: boolean;
@@ -122,7 +126,7 @@ function escapeHtml(value: string): string {
 }
 
 function rewriteDemoHtmlForBundle(html: string): string {
-    return html.replace(/(["'])\/(?:lite\/)?bundle\/demos\//g, "$1./");
+    return html.replace(/(["'])\.?\/(?:lite\/)?bundle\/demos\//g, "$1./");
 }
 
 /**
@@ -144,11 +148,12 @@ function renderCard(demo: DemoConfigEntry, size: DemoManifestEntry | undefined):
         ? `<div class="size" title="Engine + demo code only — excludes external assets (textures, game data, etc.)"><strong>${size.rawKB} KB</strong> · ${size.gzipKB} KB gzip</div>`
         : "";
     const sourceHref = `${DEMO_SOURCE_BASE_URL}${encodeURIComponent(demo.slug)}.ts`;
+    const thumbnailUrl = demo.thumbnailUrl ?? `thumbnails/demo-${demo.slug}.jpg`;
     return [
         `<article class="card" data-tags="${escapeHtml(tagList.join(" "))}" data-mobile="${demo.mobile === false ? "false" : "true"}">`,
         `<a class="card-main" href="./demo-${demo.slug}.html" aria-label="Open ${escapeHtml(demo.name)} demo">`,
         `<div class="card-image">`,
-        `<img src="thumbnails/demo-${demo.slug}.jpg" alt="${escapeHtml(demo.name)} thumbnail" loading="lazy" decoding="async" onerror="this.remove()" />`,
+        `<img src="${escapeHtml(thumbnailUrl)}" alt="${escapeHtml(demo.name)} thumbnail" loading="lazy" decoding="async" onerror="this.remove()" />`,
         `</div>`,
         `<div class="card-body">`,
         `<h2>${escapeHtml(demo.name)}</h2>`,
@@ -206,6 +211,9 @@ function copyRequiredDir(source: string, target: string, label: string): void {
 }
 
 function copyDemoRuntimeAssets(demos: DemoConfigEntry[]): void {
+    if (demos.some((demo) => demo.slug === "navcat")) {
+        copyRequiredDir(resolve(labDir, "public", "navcat"), resolve(demosDir, "navcat"), "Navcat");
+    }
     if (demos.some((demo) => demo.slug === "ocean")) {
         cpSync(resolve(labDir, "lite", "demo-ocean-reference.html"), resolve(demosDir, "demo-ocean-reference.html"));
     }
@@ -274,6 +282,12 @@ function copyDemoRuntimeAssets(demos: DemoConfigEntry[]): void {
         copyRequiredDir(PLAYROOM_SRC, resolve(demosDir, "playroom"), "The Playroom");
     }
 
+    if (demos.some((demo) => demo.slug === "mesh-lod")) {
+        // The demo fetches its source GLB from BabylonJS/Assets; only the
+        // committed `.mlod` primitives and stats are served locally.
+        copyRequiredDir(MESH_LOD_SRC, resolve(demosDir, "mesh-lod"), "MeshLoD");
+    }
+
     if (demos.some((demo) => demo.slug === "bath-day")) {
         const glb = resolve(labDir, "public", "bath_day.glb");
         if (existsSync(glb)) {
@@ -317,12 +331,22 @@ function writeDemoHtml(demos: DemoConfigEntry[], manifest: Record<string, DemoMa
         const rawKB = manifest[demo.slug]?.rawKB;
         writeFileSync(resolve(demosDir, `demo-${demo.slug}.html`), rawKB != null ? injectDemoEngineSize(html, rawKB) : html);
     }
+    writeDemoIndex(demos, manifest);
+}
+
+function writeDemoIndex(demos: DemoConfigEntry[], manifest: Record<string, DemoManifestEntry>): void {
     copyDemoIndexAssets(demos);
     writeFileSync(resolve(demosDir, "index.html"), renderDemoIndex(demos, manifest));
 }
 
 function demoRequiresReady(slug: string): boolean {
-    return slug === "racer" || slug === "ocean" || slug === "playroom";
+    return slug === "racer" || slug === "ocean" || slug === "playroom" || slug === "navcat" || slug === "volumetric-fog";
+}
+
+/** @internal Measure a demo's runtime-fetched JS, with its readiness requirement and budget (`demo-<slug>`). */
+export function measureDemoPage(browser: unknown, port: number, slug: string): ReturnType<typeof measurePage> {
+    const page = `demo-${slug}`;
+    return measurePage(browser, port, page, `lite/${page}.html`, "/bundle/demos/", demoRequiresReady(slug), readyTimeoutForScene(page));
 }
 
 export async function buildDemo(slug: string, options: { debug?: boolean } = {}): Promise<void> {
@@ -450,7 +474,7 @@ export async function buildSingleDemo(slug: string, options: { measure?: boolean
         try {
             const browser = await chromium.launch({ channel: "chrome", headless: true, args: measurementBrowserArgs() });
             try {
-                const { rawKB, gzipKB } = await measurePage(browser, port, `demo-${slug}`, `lite/demo-${slug}.html`, "/bundle/demos/", demoRequiresReady(slug));
+                const { rawKB, gzipKB } = await measureDemoPage(browser, port, slug);
                 const manifest: Record<string, DemoManifestEntry> = existsSync(DEMOS_MANIFEST_FILE)
                     ? (JSON.parse(readFileSync(DEMOS_MANIFEST_FILE, "utf-8")) as Record<string, DemoManifestEntry>)
                     : {};
@@ -473,6 +497,7 @@ export async function buildSingleDemo(slug: string, options: { measure?: boolean
             : {};
         const rawKB = manifest[slug]?.rawKB;
         writeFileSync(resolve(demosDir, `demo-${slug}.html`), rawKB != null ? injectDemoEngineSize(html, rawKB) : html);
+        writeDemoIndex(demos, manifest);
     }
 
     console.log(`Demo "${slug}" ready → lab/public/bundle/demos/${slug}.js`);
@@ -512,7 +537,7 @@ export async function buildDemoBundles(): Promise<void> {
         const browser = await chromium.launch({ channel: "chrome", headless: true, args: measurementBrowserArgs() });
         try {
             for (const demo of demos) {
-                const { rawKB, gzipKB } = await measurePage(browser, port, `demo-${demo.slug}`, `lite/demo-${demo.slug}.html`, "/bundle/demos/", demoRequiresReady(demo.slug));
+                const { rawKB, gzipKB } = await measureDemoPage(browser, port, demo.slug);
                 manifest[demo.slug] = { rawKB, gzipKB };
                 writeFileSync(DEMOS_MANIFEST_FILE, JSON.stringify(manifest, null, 2));
                 console.log(`  measured ${demo.slug}: ${rawKB} KB raw, ${gzipKB} KB gzip`);

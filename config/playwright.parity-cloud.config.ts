@@ -2,7 +2,7 @@
  * Playwright Config — Parity Tests via BrowserStack (CDP, sharded)
  *
  * Connects directly to remote Chrome on BrowserStack using Playwright's built-in
- * `connectOptions.wsEndpoint` — NO browserstack-node-sdk and NO browserstack.yml.
+ * `connectOptions.wsEndpoint` without an SDK wrapper.
  * Each Playwright worker opens its own BrowserStack session, so the parity specs
  * shard across `workers` parallel cloud browsers instead of running serially on
  * one. That parallelism is the CI-time win for the parity job.
@@ -23,12 +23,10 @@
  * Falls back to local Chrome (SwiftShader on CI) when BrowserStack credentials
  * are not available.
  */
-import { config as loadEnv } from "dotenv";
 import { defineConfig } from "@playwright/test";
-import { buildBrowserStackEndpoint } from "./browserstack-cdp";
+import { buildBrowserStackEndpoint, loadBrowserStackEnv } from "./browserstack-cdp";
 
-loadEnv({ path: "../.env.local" });
-loadEnv({ path: "../.env" }); // also load .env if present
+loadBrowserStackEnv();
 
 const isCI = !!process.env.CI;
 const useBrowserStack = !!(process.env.BROWSERSTACK_USERNAME && process.env.BROWSERSTACK_ACCESS_KEY);
@@ -45,8 +43,11 @@ const swiftShaderArgs =
         : [];
 
 export default defineConfig({
-    testDir: "../tests/lite/parity/scenes",
-    ...(selectedSceneIds?.length ? { testMatch: selectedSceneIds.map((id) => `scene${id}-*.spec.ts`) } : {}),
+    testDir: "../tests/lite/parity",
+    testMatch: [
+        ...(selectedSceneIds?.length ? selectedSceneIds.map((id) => `**/scenes/scene${id}-*.spec.ts`) : ["**/scenes/*.spec.ts"]),
+        "**/regressions/sprite-instance-params.spec.ts",
+    ],
     timeout: 120_000,
     retries: 1,
     workers: ciWorkers ?? (useBrowserStack ? 1 : 2),
@@ -77,6 +78,6 @@ export default defineConfig({
         command: "pnpm --filter @babylon-lite/lab dev",
         port: 5174,
         reuseExistingServer: true,
-        timeout: 15_000,
+        timeout: 180_000,
     },
 });

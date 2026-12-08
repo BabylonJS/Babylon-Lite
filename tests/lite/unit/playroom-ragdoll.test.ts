@@ -44,7 +44,7 @@ function rotateByQuaternion(rotation: Quat, vector: { x: number; y: number; z: n
 function makeLifecycleFixture(): { physics: PhysicsWorld; ragdoll: RagdollState; hknp: ReturnType<typeof makeHavok>; events: string[] } {
     const events: string[] = [];
     const hknp = makeHavok(events);
-    const physics = createHavokWorld({ _beforeRender: [], fixedDeltaMs: 1000 / 60 } as unknown as SceneContext, hknp);
+    const physics = createHavokWorld({ _beforeRender: [], _disposables: [], fixedDeltaMs: 1000 / 60 } as unknown as SceneContext, hknp);
     const launch = { x: 0, y: 0.9, z: 0 };
     const records = rig.joints.map((joint, index) => {
         const position = ragdollBodyPosition(joint, launch);
@@ -127,13 +127,13 @@ describe("The Playroom ragdoll bind conversion", () => {
     it("rotates configured collider offsets by each bone bind-world orientation", () => {
         const armRight = rig.joints.find((joint) => joint.name === "arm_r")!;
         const armLeft = rig.joints.find((joint) => joint.name === "arm_l")!;
-        expect(colliderOffsetWorld(armRight).x).toBeCloseTo(-0.06, 5);
-        expect(colliderOffsetWorld(armLeft).x).toBeCloseTo(0.06, 5);
-        expect(ragdollBodyPosition(armRight, { x: 0, y: 0.9, z: 0 }).x).toBeCloseTo(armRight.bindWorldPosition[0] - 0.06, 5);
+        expect(colliderOffsetWorld(armRight).x).toBeCloseTo(0.06, 5);
+        expect(colliderOffsetWorld(armLeft).x).toBeCloseTo(-0.06, 5);
+        expect(ragdollBodyPosition(armRight, { x: 0, y: 0.9, z: 0 }).x).toBeCloseTo(-armRight.bindWorldPosition[0] + 0.06, 5);
     });
 
     it("submits every configured joint as one absolute world-pose batch", () => {
-        const bones = rig.joints.map((joint, index) => ({ name: joint.name, _nodeIndex: index }) satisfies Bone);
+        const bones = rig.joints.map((joint, index) => ({ name: joint.name, parent: null, _nodeIndex: index }) satisfies Bone);
         const bake = vi.fn();
         const skeleton = {
             bones,
@@ -165,7 +165,7 @@ describe("The Playroom ragdoll bind conversion", () => {
                             : rotateByQuaternion(
                                   { x: -parentRotation.x, y: -parentRotation.y, z: -parentRotation.z, w: parentRotation.w },
                                   {
-                                      x: joint.bindWorldPosition[0] - parent.bindWorldPosition[0],
+                                      x: parent.bindWorldPosition[0] - joint.bindWorldPosition[0],
                                       y: joint.bindWorldPosition[1] - parent.bindWorldPosition[1],
                                       z: joint.bindWorldPosition[2] - parent.bindWorldPosition[2],
                                   }

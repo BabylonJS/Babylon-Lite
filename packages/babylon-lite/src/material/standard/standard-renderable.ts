@@ -11,7 +11,6 @@ import type { Mesh } from "../../mesh/mesh.js";
 import type { Renderable, MeshGroupBuildResult, MeshRebuildResources } from "../../render/renderable.js";
 import { collectStdBoundTextures } from "./collect-std-bound-textures.js";
 import type { StandardMaterialProps, StandardSceneShaderContext } from "./standard-material.js";
-import { _computeStandardMaterialFeatures } from "./standard-material-features.js";
 import { acquireTexture } from "../../resource/texture-acquire.js";
 import { releaseTexture } from "../../resource/texture-release.js";
 import { createUniformBuffer } from "../../resource/uniform-buffer.js";
@@ -32,6 +31,7 @@ import {
     HAS_DIFFUSE_TEXTURE,
     MATERIAL_ALPHA_BLEND,
     VERTEX_ALPHA,
+    _computeStandardMaterialFeatures,
     _getStdExtsSorted,
     _stdMaterialVariantKey,
 } from "./standard-flags.js";
@@ -104,7 +104,7 @@ export function buildStandardMeshRenderables(scene: SceneContext, meshes: Mesh[]
         const mat = (materialOverride ?? mesh.material) as StandardMaterialProps;
         const renderFeatures = (mat._renderFeatures ??= { features: _computeStandardMaterialFeatures(mat) }) as MaterialRenderFeatures;
         const isOverride = materialOverride != null;
-        let features = renderFeatures.features;
+        let features = renderFeatures.features | (sceneShader?._materialFeatures ?? 0);
         const shadowOutput = (features & (NO_COLOR_OUTPUT | ESM_SHADOW_OUTPUT)) !== 0;
         const receiveShadows = !shadowOutput && mesh.receiveShadows && rc._hasSomeShadows;
         const meshFeatures = _computeMeshFeatures(mesh, receiveShadows);
@@ -209,7 +209,7 @@ export function buildStandardMeshRenderables(scene: SceneContext, meshes: Mesh[]
         const needsUV = (features & NEEDS_UV) !== 0;
         const needsUV2 = (features & NEEDS_UV2) !== 0;
         const hasThinInstances = (meshFeatures & MSH_HAS_THIN_INSTANCES) !== 0;
-        const isTransparent = !shadowOutput && ((features & HAS_OPACITY_TEXTURE) !== 0 || mat.alpha < 1 || colorAlphaBlend);
+        const isTransparent = !shadowOutput && ((features & (HAS_OPACITY_TEXTURE | MATERIAL_ALPHA_BLEND)) !== 0 || mat.alpha < 1);
 
         const boundTextures = collectStdBoundTextures(mat);
         for (const t of boundTextures) {
@@ -297,7 +297,7 @@ export function buildStandardMeshRenderables(scene: SceneContext, meshes: Mesh[]
             } else if (ti && thinDrawArgs) {
                 pass.drawIndexedIndirect(thinDrawArgs, 0);
             } else {
-                pass.drawIndexed(g.indexCount, ti?.count ?? 1, 0, g._baseVertex);
+                pass.drawIndexed(g.indexCount, ti?.count ?? 1, g._firstIndex ?? 0, g._baseVertex);
             }
             return 1;
         };

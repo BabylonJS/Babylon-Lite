@@ -55,6 +55,7 @@ This guide shows how to translate a Babylon.js (BJS) scene to Babylon Lite, side
 | `new ShadowGenerator(size, light)` with a directional light and ESM | `createEsmDirectionalShadowGenerator(engine, light, opts)`                                                  |
 | `sg.usePercentageCloserFiltering = true` with a spotlight           | `createPcfSpotlightShadowGenerator(engine, light, opts)`                                                    |
 | `sg.usePercentageCloserFiltering = true` with a directional light   | `createPcfDirectionalShadowGenerator(engine, light, opts)`                                                  |
+| `new ShadowGenerator(size, light)` with a point light               | `createPcfPointLightShadowGenerator(engine, light, opts)`                                                   |
 | `mesh.thinInstanceSetBuffer("matrix", data, 16)`                    | `setThinInstances(mesh, data, count)`                                                                       |
 | `mesh.thinInstanceSetBuffer("color", data, 4)`                      | `setThinInstanceColors(mesh, data)`                                                                         |
 | `new Vector3(x, y, z)`                                              | `{ x, y, z }` or `[x, y, z]`                                                                                |
@@ -67,10 +68,16 @@ This guide shows how to translate a Babylon.js (BJS) scene to Babylon Lite, side
 
 ## Key Differences
 
+For rectangular emitters, see [Rectangular Area Lights](06-area-lights.md).
+Create the light with `createRectAreaLight(position, width, height)`, add it to
+the scene, and await `enableRectAreaLights(scene)` before `registerScene(scene)`.
+Dimensions are local-space full extents; emission points along local **-Z**.
+
 ### 1. No Scene in Constructors
 
 BJS objects take `scene` in their constructor and auto-register. Lite objects are plain data — you create them, then `addToScene()` them explicitly.
 
+<!-- docs-check:skip Side-by-side alternatives, not one module. -->
 ```typescript
 // ❌ Babylon.js
 const light = new HemisphericLight("light", new Vector3(0, 1, 0), scene);
@@ -84,6 +91,7 @@ addToScene(scene, light);
 
 BJS uses `runRenderLoop` with a callback. Lite uses a single `startEngine(engine)` that returns a promise resolving after the first frame.
 
+<!-- docs-check:skip Side-by-side alternatives, not one module. -->
 ```typescript
 // ❌ Babylon.js
 const engine = new WebGPUEngine(canvas);
@@ -103,6 +111,7 @@ await startEngine(engine);
 
 Lite uses plain objects, arrays, and `Float32Array` instead of BJS classes like `Vector3`, `Color3`, `Matrix`.
 
+<!-- docs-check:skip Side-by-side alternatives, not one module. -->
 ```typescript
 // ❌ Babylon.js
 light.direction = new Vector3(0, -1, 0);
@@ -117,6 +126,7 @@ light.diffuse = [1, 0, 0];
 
 BJS cameras have `attachControl` as a method. Lite separates camera data from input handling.
 
+<!-- docs-check:skip Side-by-side alternatives, not one module. -->
 ```typescript
 // ❌ Babylon.js
 const camera = new ArcRotateCamera("cam", -Math.PI / 2, Math.PI / 2, 5, Vector3.Zero(), scene);
@@ -132,6 +142,7 @@ attachControl(camera, canvas, scene);
 
 Babylon.js `Vector3.Project` returns render pixels and leaves visibility checks and CSS scaling to the caller. Lite's generic helper returns backing pixels, CSS pixels, reverse-Z NDC depth, and explicit behind/clipped/offscreen flags:
 
+<!-- docs-check:skip Uses an existing scene, camera, world point, and HTML overlay. -->
 ```typescript
 import {
     getFloatingOriginOffset,
@@ -170,6 +181,7 @@ or pan math. The defaults stay primary-button rotate and secondary-button pan;
 set either mapping independently when the application uses a different
 interaction convention:
 
+<!-- docs-check:skip Alternate settings for the earlier attachControl call. -->
 ```typescript
 attachControl(camera, canvas, scene, {
     pointerMappings: {
@@ -186,6 +198,10 @@ and two-finger pinch zoom, and wheel input remains zoom.
 
 `loadEnvironment()` adds its environment data/renderables to the scene internally. `loadGltf()` returns an asset container; pass it to `addToScene()` so transform-node hierarchies, meshes, and animation groups are registered explicitly.
 
+The BRDF lookup PNG is bundled and loaded automatically. The `brdfUrl` values below
+demonstrate optional self-hosted overrides; omit them to use the bundled default.
+
+<!-- docs-check:skip Side-by-side alternatives, not one module. -->
 ```typescript
 // ❌ Babylon.js
 await SceneLoader.ImportMeshAsync("", baseUrl, "model.glb", scene);
@@ -202,10 +218,17 @@ await loadEnvironment(scene, envUrl, {
 });
 ```
 
+The asset container keeps the glTF node hierarchy: each glTF node is a transform node and each primitive is a mesh under it,
+where Babylon.js returns one `Mesh` for a single-primitive node. Through `@babylonjs/lite-compat`, `ImportMeshAsync(...).meshes`
+is a flattened view of that hierarchy, so reparent loaded meshes with `setParent()` rather than assigning `.parent` to every
+entry, or transforms inherited from glTF nodes are lost. See
+[glTF import hierarchy and reparenting](https://github.com/BabylonJS/Babylon-Lite/blob/master/packages/babylon-lite-compat/README.md#gltf-import-hierarchy-and-reparenting).
+
 ### 6. Shadows Attach to Lights
 
 BJS creates a `ShadowGenerator` separately. Lite assigns it directly to the light.
 
+<!-- docs-check:skip Side-by-side alternatives, not one module. -->
 ```typescript
 // ❌ Babylon.js
 const sg = new ShadowGenerator(1024, light);
@@ -226,6 +249,7 @@ await registerSceneWithShadowSupport(scene);
 
 For PCF shadows:
 
+<!-- docs-check:skip Side-by-side alternatives, not one module. -->
 ```typescript
 // ❌ Babylon.js
 const sg = new ShadowGenerator(1024, spotLight);
@@ -239,10 +263,24 @@ setShadowTaskCasterMeshes(spotLight.shadowGenerator, [mesh]);
 await registerSceneWithShadowSupport(scene);
 ```
 
+For transparent casters (`sg.transparencyShadow = true; sg.enableSoftTransparentShadow = true`), opt each caster material in with the setter of its family. This works with PCF, CSM and ESM; the material's own rendering is unchanged:
+
+<!-- docs-check:skip Side-by-side alternatives using existing shadow casters. -->
+```typescript
+// ❌ Babylon.js
+sg.transparencyShadow = true;
+sg.enableSoftTransparentShadow = true;
+
+// ✅ Babylon Lite (call before the scene is first built)
+setPbrSoftTransparentShadow(pbrMaterial); // or setStandardSoftTransparentShadow(standardMaterial)
+setNodeSoftTransparentShadow(nodeMaterial);
+```
+
 ### 7. Thin Instances Use Raw Arrays
 
 No `Matrix` class needed. Pass raw `Float32Array` with 16 floats per instance.
 
+<!-- docs-check:skip Side-by-side alternatives, not one module. -->
 ```typescript
 // ❌ Babylon.js
 const matrices = new Float32Array(count * 16);
@@ -262,6 +300,7 @@ addToScene(scene, mesh);
 
 BJS mesh builders take `scene`. Lite mesh factories take `engine` (for GPU buffer creation) and return plain mesh data.
 
+<!-- docs-check:skip Side-by-side alternatives, not one module. -->
 ```typescript
 // ❌ Babylon.js
 const sphere = MeshBuilder.CreateSphere("sphere", { diameter: 2 }, scene);
@@ -278,28 +317,29 @@ addToScene(scene, sphere);
 PBR materials consume mesh vertex colors automatically. Standard materials use an explicit opt-in so scenes without vertex colors retain no feature code. Supply a tightly packed RGBA buffer (four floats per vertex), call `enableStandardVertexColors()` once, then register the scene.
 
 ```typescript
-import { enableStandardVertexColors } from "babylon-lite";
+import { addToScene, createMeshFromData, createStandardMaterial, enableStandardVertexColors, type EngineContext, type SceneContext } from "@babylonjs/lite";
 
-const vertexCount = positions.length / 3;
-const colors = new Float32Array(vertexCount * 4);
-for (let i = 0; i < vertexCount; i++) {
-    const offset = i * 4;
-    colors[offset] = 1;
-    colors[offset + 3] = 1;
+function addColoredMesh(engine: EngineContext, scene: SceneContext, positions: Float32Array, normals: Float32Array, indices: Uint32Array) {
+    const vertexCount = positions.length / 3;
+    const colors = new Float32Array(vertexCount * 4);
+    for (let i = 0; i < vertexCount; i++) {
+        const offset = i * 4;
+        colors[offset] = 1;
+        colors[offset + 3] = 1;
+    }
+
+    const mesh = createMeshFromData(engine, "colored", positions, normals, indices, undefined, undefined, undefined, colors);
+    mesh.material = createStandardMaterial();
+    addToScene(scene, mesh);
+    enableStandardVertexColors();
 }
-
-const mesh = createMeshFromData(engine, "colored", positions, normals, indices, undefined, undefined, undefined, colors);
-mesh.material = createStandardMaterial();
-addToScene(scene, mesh);
-
-enableStandardVertexColors();
-await registerScene(scene);
 ```
 
 ### 10. StandardMaterial Optional Textures Are Opt-In
 
 Only `diffuseTexture` is built into `StandardMaterialProps`. The other eight texture slots live behind `setStandardXTexture()` functions so scenes that don't use them retain none of the corresponding shader code. Assigning the backing property directly is a compile error — the fields are `@internal` (underscore-prefixed) precisely because a direct write would skip extension registration and silently render nothing.
 
+<!-- docs-check:skip Side-by-side alternatives, not one module. -->
 ```typescript
 // ❌ Babylon.js
 const mat = new StandardMaterial("mat", scene);
@@ -329,6 +369,7 @@ Companion scalars (`bumpLevel`, `lightmapCoordIndex`, `opacityFromRGB`, `reflect
 
 Cube reflection takes a `CubeTexture`, which only `loadCubeTexture()` produces:
 
+<!-- docs-check:skip Uses the engine and material from the preceding example. -->
 ```typescript
 import { loadCubeTexture, setStandardReflectionCubeTexture } from "@babylonjs/lite";
 
@@ -347,14 +388,17 @@ and before `registerScene()` — when you mirror a Standard-material mesh, a pro
 change a mesh's mirroring after load.
 
 ```typescript
-import { enableMirroredMeshes } from "babylon-lite";
+import { addToScene, createBox, createStandardMaterial, enableMirroredMeshes, registerScene, type EngineContext, type SceneContext } from "@babylonjs/lite";
 
-const box = createBox(engine, 2);
-box.scaling.set(-1, 1, 1); // mirrored — winding is reversed for you
-addToScene(scene, box);
+async function addMirroredBox(engine: EngineContext, scene: SceneContext) {
+    const box = createBox(engine, 2);
+    box.material = createStandardMaterial();
+    box.scaling.set(-1, 1, 1); // mirrored — winding is reversed for you
+    addToScene(scene, box);
 
-await enableMirroredMeshes(scene);
-await registerScene(scene);
+    await enableMirroredMeshes(scene);
+    await registerScene(scene);
+}
 ```
 
 It also keeps working when the mirroring changes at runtime: each frame the watcher only looks at
@@ -370,6 +414,7 @@ renderables are built unless you call it for them too.
 
 BJS uses `mesh.dispose()` on individual objects. Lite uses `removeFromScene()` which removes the mesh from the scene and destroys all its GPU resources (buffers, textures, skeleton data).
 
+<!-- docs-check:skip Side-by-side teardown alternatives. -->
 ```typescript
 // ❌ Babylon.js
 sphere.dispose();
@@ -380,6 +425,7 @@ removeFromScene(scene, sphere);
 
 For full teardown:
 
+<!-- docs-check:skip Uses the app's existing engine and scene. -->
 ```typescript
 // ✅ Babylon Lite — tear down everything
 disposeScene(scene); // releases all meshes, renderables, disposables
@@ -392,6 +438,7 @@ disposeEngine(engine); // destroys GPU device, render targets, swapchain
 
 ### Babylon.js
 
+<!-- docs-check:skip Omits Babylon.js imports and app-provided asset URLs. -->
 ```typescript
 const engine = new WebGPUEngine(canvas);
 await engine.initAsync();
@@ -412,12 +459,20 @@ engine.runRenderLoop(() => scene.render());
 
 ### Babylon Lite
 
+The asset URLs below assume you have served the model, environment and background textures with the app.
+
 ```typescript
+import {
+    addToScene, attachControl, createDefaultCamera, createEngine, createHemisphericLight,
+    createSceneContext, loadEnvironment, loadGltf, registerScene, startEngine,
+} from "@babylonjs/lite";
+
+const canvas = document.getElementById("renderCanvas") as HTMLCanvasElement;
 const engine = await createEngine(canvas);
 const scene = createSceneContext(engine);
 
 addToScene(scene, await loadGltf(engine, "BoomBox.glb"));
-await loadEnvironment(scene, envUrl, {
+await loadEnvironment(scene, "environment.env", {
     skyboxUrl: "skybox.dds",
     skyboxSize: 1000,
     groundTextureUrl: "ground.png",
@@ -428,6 +483,7 @@ const cam = createDefaultCamera(scene);
 attachControl(cam, canvas, scene);
 addToScene(scene, createHemisphericLight([0, 1, 0], 1.0));
 
+await registerScene(scene);
 await startEngine(engine);
 ```
 
@@ -443,6 +499,7 @@ await startEngine(engine);
 | **Materials are optional**      | `createStandardMaterial()` / `createPbrMaterial()` return props objects. Assign to `mesh.material`.                                                                                                                        |
 | **Standard vertex colors**      | Supply four floats (RGBA) per vertex and call `enableStandardVertexColors()` before `registerScene()`. PBR vertex colors remain automatic.                                                                                 |
 | **Mirrored meshes**             | Call `await enableMirroredMeshes(scene)` before `registerScene()` when you give a mesh (or an ancestor) a negative scale, so its triangle winding is reversed. glTF negative-scale nodes are already handled at load time. |
+| **Right-handed scenes**         | `scene.useRightHandedSystem = true` becomes a build option: add the `babylon-lite-rh` resolve condition to your bundler. See [Right-Handed Coordinate System](07-right-handed-system.md).                                  |
 | **WebGPU only**                 | No WebGL fallback. `createEngine()` throws if WebGPU is unavailable.                                                                                                                                                       |
 | **No `dispose()` on meshes**    | Use `removeFromScene(scene, mesh)` to remove a single mesh and destroy its GPU resources. Use `disposeScene(scene)` + `disposeEngine(engine)` to tear down everything.                                                     |
 | **Tree-shakable imports**       | Import only what you use. Unused features are stripped from the bundle.                                                                                                                                                    |
@@ -455,10 +512,13 @@ await startEngine(engine);
 
 Babylon Lite supports animating material properties at runtime (e.g. changing colors, alpha, anisotropy intensity per frame). Two approaches are available:
 
+For Standard material fades, set the initial `alpha` below `1` before registering the scene so Lite builds a transparent pipeline. Changing `alpha` after registration updates the uniform but does not enable blending on an opaque pipeline.
+
 ### Manual (default — zero overhead)
 
 Mutate the property, then call `markMaterialUboDirty()`:
 
+<!-- docs-check:skip Uses the app's scene, material, and animation time. -->
 ```typescript
 import { markMaterialUboDirty } from "@babylonjs/lite";
 
@@ -472,27 +532,27 @@ This works for both PBR and Standard materials. Zero runtime cost when nothing c
 
 ### Automatic tracking (opt-in)
 
-Call `enableMaterialTracking()` once on a material to install property setters that auto-detect changes — including in-place array mutations like `material.diffuseColor[0] = 0.5`:
+Await `enableMaterialTracking()` once on a material to install property setters that auto-detect changes — including in-place array mutations on Standard colors like `material.diffuseColor[0] = 0.5`:
 
 ```typescript
-import { enableMaterialTracking, setPbrAnisotropy, setPbrEmissive } from "@babylonjs/lite";
+import { createStandardMaterial, enableMaterialTracking, onBeforeRender, type SceneContext } from "@babylonjs/lite";
 
-const mat = createPbrMaterial({});
-setPbrAnisotropy(mat, { isEnabled: true, intensity: 1.0 });
-setPbrEmissive(mat, [0, 0, 0]);
-enableMaterialTracking(mat);
+async function createAnimatedMaterial(scene: SceneContext) {
+    const mat = createStandardMaterial();
+    mat.alpha = 0.5;
+    await enableMaterialTracking(mat);
 
-// Now mutations auto-mark the material UBO dirty — no manual call needed:
-onBeforeRender(scene, () => {
-    mat._anisotropy!.intensity = Math.cos(a) * 0.5 + 0.5; // auto-dirty
-    mat._emissiveColor![0] = 0.5; // auto-dirty (index write)
-});
+    // Now mutations auto-mark the material UBO dirty — no manual call needed.
+    onBeforeRender(scene, () => {
+        mat.alpha = Math.sin(performance.now() / 1000) * 0.5 + 0.5;
+        mat.diffuseColor[0] = mat.alpha;
+    });
+    return mat;
+}
 ```
 
-Opt-in features live behind `setPbrX()` functions so unused shader code tree-shakes away; the
-properties they stamp are `@internal` (underscore-prefixed) precisely so that assigning them
-directly — which would skip extension registration and silently render nothing — is a compile
-error. Once the setter has run, in-place mutation of the stamped value is supported.
+Configure opt-in PBR features through their public `setPbrX()` functions. Their underscore-prefixed
+backing fields are not part of the published API.
 
 `enableMaterialTracking` is fully tree-shakable — scenes that don't import it pay zero bundle cost.
 
@@ -512,6 +572,7 @@ like portals and decals (one material **writes** the stencil buffer where it dra
 fragments where the stencil was written). It is an explicit opt-in so stencil-free scenes stay
 byte-near-identical:
 
+<!-- docs-check:skip Uses the app's existing scene. -->
 ```typescript
 import { createStandardMaterial, enableMaterialStencil, registerScene } from "@babylonjs/lite";
 
@@ -544,9 +605,9 @@ feature is tree-shakable: scenes that don't use it pay no bundle cost.
 | Extension / Feature                           | Support | Notes                                                                                                                                                                                                                  |
 | --------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `KHR_materials_pbrSpecularGlossiness`         | ✅      | Auto-detected by `loadGltf()`                                                                                                                                                                                          |
-| `KHR_materials_clearcoat`                     | ✅      | Auto-detected; or `createPbrMaterial({ clearCoat: { ... } })`                                                                                                                                                          |
-| `KHR_materials_sheen`                         | ✅      | Auto-detected (BJS-spec albedo scaling for glTF); or `createPbrMaterial({ sheen: { ... } })`                                                                                                                           |
-| `KHR_materials_anisotropy`                    | ✅      | Auto-detected; or `createPbrMaterial({ anisotropy: { ... } })`                                                                                                                                                         |
+| `KHR_materials_clearcoat`                     | ✅      | Auto-detected; manual: `setPbrClearCoat(material, clearCoat)`                                                                                                                                                          |
+| `KHR_materials_sheen`                         | ✅      | Auto-detected (BJS-spec albedo scaling for glTF); manual: `setPbrSheen(material, sheen)`                                                                                                                                |
+| `KHR_materials_anisotropy`                    | ✅      | Auto-detected; manual: `setPbrAnisotropy(material, anisotropy)`                                                                                                                                                        |
 | `KHR_materials_variants`                      | ✅      | `selectVariant(scene, name)`, `getVariantNames(scene)`, `resetVariant(scene)`                                                                                                                                          |
 | `KHR_materials_ior`                           | ✅      | Auto-detected; index of refraction for dielectrics (Scene 30)                                                                                                                                                          |
 | `KHR_materials_specular`                      | ✅      | Auto-detected; dielectric specular intensity + color (Scene 30)                                                                                                                                                        |
@@ -567,7 +628,7 @@ feature is tree-shakable: scenes that don't use it pay no bundle cost.
 | `KHR_xmp_json_ld`                             | ✅      | Auto-detected; JSON-LD metadata packets surfaced on `AssetContainer.xmpMetadata` with zero render impact (Scene 210)                                                                                                   |
 | `ExtrasAsMetadata`                            | ✅      | Promotes glTF node, mesh, primitive, and material `extras` to `metadata.gltf.extras`                                                                                                                                   |
 | Interleaved vertex buffers                    | ✅      | Genuine GPU-level interleave: a strided `bufferView` is uploaded once and bound to each attribute slot via `arrayStride`/offset — no CPU de-interleave or asset rewrite (Scene 210)                                    |
-| Subsurface translucency + thickness           | ✅      | `createPbrMaterial({ subsurface: { translucency, thickness } })`                                                                                                                                                       |
+| Subsurface translucency + thickness           | ✅      | `setPbrSubsurface(material, { translucency, thickness })`                                                                                                                                                              |
 | Specular anti-aliasing                        | ✅      | Auto-on for glTF; manual: `createPbrMaterial({ enableSpecularAA: true })`                                                                                                                                              |
 | Morph targets                                 | ✅      | PBR meshes only (not `StandardMaterial`)                                                                                                                                                                               |
 | Skeletal animation (4 or 8 bones)             | ✅      | Driven by `createAnimationController(scene)`                                                                                                                                                                           |
@@ -583,4 +644,49 @@ feature is tree-shakable: scenes that don't use it pay no bundle cost.
 | Device-lost recovery                          | ✅      | Opt-in SceneContext, SpriteRenderer, and TextRenderer recovery via the corresponding `enableDeviceLost*Recovery` API (Scene 164 covers SceneContext)                                                                   |
 | Screen-space SSS (PrePass)                    | ❌      | Not implemented — only BRDF-layer translucency                                                                                                                                                                         |
 
+For ShaderMaterial scenes with hidden meshes, call
+`enableShaderMaterialVisiblePacketUpdates(material)` to defer hidden packet system-uniform
+and resource updates, including members of grouped opaque bindings. Shared custom uniforms
+and transparent sorting remain active. Always hide and restore with `setMeshVisible(mesh, visible)`
+so cached bundles are invalidated; pending packet changes refresh before the restored draw.
+The default update policy is unchanged.
+
 See `lab/lite/src/lite/scene*.ts` for end-to-end examples of each extension in action.
+
+## Raw gameplay input
+
+`DeviceSourceManager` gameplay polling can use independent native input helpers.
+Camera `attachControl` remains separate. Use physical key codes instead of
+Babylon.js numeric key constants, DOM button masks instead of pointer enums,
+and check a gamepad's mapping before interpreting its axes/buttons.
+
+<!-- docs-check:skip Uses the app's existing canvas. -->
+```ts
+import { createKeyboardInput, createPointerInput, isKeyboardKeyDown, readGamepad, resetPointerInput, disposeKeyboardInput, disposePointerInput } from "@babylonjs/lite";
+
+canvas.tabIndex = 0; // The application decides when the canvas receives focus.
+const keyboard = createKeyboardInput(canvas);
+const pointer = createPointerInput(canvas);
+// In your frame callback:
+const forward = isKeyboardKeyDown(keyboard, "KeyW");
+const lookX = pointer.deltaX;
+const gamepad = readGamepad(0);
+const stickX = gamepad?.mapping === "standard" ? (gamepad.axes[0] ?? 0) : 0;
+resetPointerInput(pointer); // Clear accumulated deltas after reading the frame.
+// During application teardown:
+disposeKeyboardInput(keyboard);
+disposePointerInput(pointer);
+```
+
+Wheel deltas keep their DOM units in `wheelDeltaMode`; normalize pixels, lines,
+or pages in your application. If modes change before a frame reads the state,
+only the latest contiguous mode batch is retained. No input helper captures pointers, prevents
+browser defaults, or installs scene callbacks. Dispose input explicitly, or
+register a disposer through `onSceneDispose`. Gamepads are copied snapshots;
+null means the slot is unavailable, disconnected, or access is denied.
+
+The Playground's **Input — Keyboard, pointer and gamepad** example combines
+WASD movement, pointer look and a standard gamepad. See the
+[device input specification](architecture/60-device-input.md) for focus,
+iframe, primary-touch, reset, and cleanup contracts. This native API does not
+add a `DeviceSourceManager` class to lite-compat or promise Babylon Native support.

@@ -7,7 +7,8 @@ import { BUILD_LIB_DIR, cleanupTempDirs, ensureLibBuilt, isExternalRequest, LIB_
 beforeAll(ensureLibBuilt, 300_000);
 afterAll(cleanupTempDirs);
 
-async function initialViteCode(source: string): Promise<string> {
+/** Code reachable from the entry through static imports; with `includeDynamic`, lazily imported chunks too. */
+async function initialViteCode(source: string, includeDynamic = false): Promise<string> {
     const entry = makeTempEntry(source);
     const result = await build({
         root: dirname(entry),
@@ -44,7 +45,7 @@ async function initialViteCode(source: string): Promise<string> {
         }
         visited.add(chunk.fileName);
         initialCode += chunk.code;
-        for (const imported of chunk.imports) {
+        for (const imported of includeDynamic ? [...chunk.imports, ...chunk.dynamicImports] : chunk.imports) {
             const dependency = chunks.get(imported);
             if (dependency) {
                 pending.push(dependency);
@@ -55,6 +56,97 @@ async function initialViteCode(source: string): Promise<string> {
 }
 
 describe("rendering opt-in boundaries", () => {
+    it("keeps bounded fog-volume implementation out of legacy fog and plain volume data", async () => {
+        const plain = await initialViteCode(`import { enableVolumetricFog } from ${JSON.stringify(LIB_ENTRY)}; console.log(enableVolumetricFog);`);
+        expect(plain).not.toContain("fogVolumeDensityAt");
+        expect(plain).not.toContain("projectFogVolume");
+        const data = await initialViteCode(`import { createFogVolume } from ${JSON.stringify(LIB_ENTRY)}; console.log(createFogVolume);`);
+        expect(data).not.toContain("fogVolumeDensityAt");
+        expect(data).not.toContain("fog-selected-lights");
+        const integrated = await initialViteCode(`import { enableVolumetricFogVolumes } from ${JSON.stringify(LIB_ENTRY)}; console.log(enableVolumetricFogVolumes);`);
+        expect(integrated).toContain("fogVolumeDensityAt");
+    });
+
+    it("keeps selected and clustered fog-light code isolated until explicitly imported", async () => {
+        const plain = await initialViteCode(`import { enableVolumetricFog } from ${JSON.stringify(LIB_ENTRY)}; console.log(enableVolumetricFog);`);
+        expect(plain).not.toContain("fog-selected-lights");
+        expect(plain).not.toContain("enableVolumetricFogLights");
+        expect(plain).not.toContain("fog-cluster-control");
+        const selected = await initialViteCode(`import { enableVolumetricFogLights } from ${JSON.stringify(LIB_ENTRY)}; console.log(enableVolumetricFogLights);`);
+        expect(selected).toContain("fog-selected-lights");
+        expect(selected).not.toContain("fog-cluster-control");
+        const clustered = await initialViteCode(
+            `import { enableVolumetricFogClusteredLights } from ${JSON.stringify(LIB_ENTRY)}; console.log(enableVolumetricFogClusteredLights);`
+        );
+        expect(clustered).toContain("fog-cluster-control");
+    });
+
+    it("keeps task-owned fog resources and material binding work out of ordinary PBR", async () => {
+        const code = await initialViteCode(`import { buildPbrRenderables } from ${JSON.stringify(join(BUILD_LIB_DIR, "material", "pbr", "pbr-renderable.js"))};
+console.log(buildPbrRenderables);`);
+        expect(code).not.toContain("volumetric-fog-surface");
+        expect(code).not.toContain("fog-surface-control");
+        expect(code).not.toContain("_prepareBindGroup");
+        expect(code).not.toContain("_resolvePbrTaskExtension");
+    });
+
+    it("keeps fog out of every chunk the ordinary PBR path can load lazily", async () => {
+        // Material preparation resolves shader modules through dynamic imports; none of them may pull fog code in.
+        const source = `import { buildPbrRenderables } from ${JSON.stringify(join(BUILD_LIB_DIR, "material", "pbr", "pbr-renderable.js"))};
+console.log(buildPbrRenderables);`;
+        const code = await initialViteCode(source, true);
+        // The lazy graph must really be traversed: it is larger than the static one.
+        expect(code.length).toBeGreaterThan((await initialViteCode(source)).length);
+        expect(code).not.toContain("volumetric-fog-surface");
+        expect(code).not.toContain("fog-surface-control");
+        expect(code).not.toContain("fogVolumeDensityAt");
+        expect(code).not.toContain("fog-selected-lights");
+    });
+
+    it.each([false, true])("retains the custom post-process adapter only when requested (%s)", async (custom) => {
+        const result = await runRollup({
+            entrySource: `export { ${custom ? "createCustomPostProcessTask" : "createBlackAndWhitePostProcessTask"} } from ${JSON.stringify(LIB_ENTRY)};`,
+            format: "es",
+            minify: false,
+        });
+        expect(result.errors).toEqual([]);
+        expect(result.significantWarnings).toEqual([]);
+        expect(result.code.includes("function createCustomPostProcessTask")).toBe(custom);
+    });
+
+    it("emits identical built-in post-process code when the custom adapter is imported but unused", async () => {
+        const source = `export { createBlackAndWhitePostProcessTask } from ${JSON.stringify(LIB_ENTRY)};`;
+        const baseline = await runRollup({ entrySource: source, format: "es", minify: false });
+        const unused = await runRollup({
+            entrySource: `import { createCustomPostProcessTask } from ${JSON.stringify(LIB_ENTRY)}; ${source}`,
+            format: "es",
+            minify: false,
+        });
+        expect(baseline.errors).toEqual([]);
+        expect(unused.errors).toEqual([]);
+        expect(unused.code).toBe(baseline.code);
+    });
+
+    it.each([false, true])("retains hidden ShaderMaterial policy only with its explicit enabler (%s)", async (enabled) => {
+        const code = await initialViteCode(`import { createShaderMaterial${enabled ? ", enableShaderMaterialVisiblePacketUpdates" : ""} } from ${JSON.stringify(LIB_ENTRY)};
+console.log(createShaderMaterial${enabled ? ", enableShaderMaterialVisiblePacketUpdates" : ""});`);
+        expect(code.includes("function enableShaderMaterialVisiblePacketUpdates")).toBe(enabled);
+        expect(code.includes("function isHidden")).toBe(enabled);
+    });
+
+    it("emits byte-identical code when the visible-packet enabler is imported but unused", async () => {
+        const source = `import { createShaderMaterial } from ${JSON.stringify(LIB_ENTRY)}; console.log(createShaderMaterial);`;
+        const baseline = await runRollup({ entrySource: source, format: "es", minify: false });
+        const unused = await runRollup({
+            entrySource: `import { enableShaderMaterialVisiblePacketUpdates } from ${JSON.stringify(LIB_ENTRY)}; ${source}`,
+            format: "es",
+            minify: false,
+        });
+        expect(baseline.errors).toEqual([]);
+        expect(unused.errors).toEqual([]);
+        expect(unused.code).toBe(baseline.code);
+    });
+
     it.each([false, true])("keeps Node implementations out of storage-only Shader graphs (%s)", async (node) => {
         const code = await initialViteCode(`import { createMeshFromStorageBuffer, createShaderMaterial } from ${JSON.stringify(LIB_ENTRY)};
 ${
@@ -151,6 +243,16 @@ console.log(createRenderTargetTexture(globalThis.engine, {
         ["createSurfaceRenderTargetTexture, onRenderTargetTextureResize", "_resizeCallbacks", true],
         ["createRenderTargetTexture, cloneTexture2D", "RenderTargetTexture resize callbacks failed.", false],
         ["createSurfaceRenderTargetTexture, onRenderTargetTextureResize", "RenderTargetTexture resize callbacks failed.", true],
+        ["createRenderTarget, createRenderTask", "function createMipMappedRenderTarget", false],
+        ["createRenderTarget, createRenderTask", "function createClearTextureTask", false],
+        ["createRenderTarget, createRenderTask", "function createGenerateMipMapsTask", false],
+        ["createClearTextureTask", "function createClearTextureTask", true],
+        ["createClearTextureTask", "function prepareMipmaps", false],
+        ["createGenerateMipMapsTask", "function prepareMipmaps", true],
+        ["createGenerateMipMapsTask", "function createMipMappedRenderTarget", false],
+        ["createGenerateMipMapsTask", "function prepareTentMipmaps", false],
+        ["createGenerateMipMapsTask, tentMipmapFilter", "function prepareTentMipmaps", true],
+        ["createMipMappedRenderTarget", "function createMipMappedRenderTarget", true],
     ] as const)("keeps only requested capabilities for %s", async (imports, marker, retained) => {
         const result = await runRollup({
             entrySource: `import { ${imports} } from ${JSON.stringify(LIB_ENTRY)};\nconsole.log(${imports});\n`,
@@ -160,6 +262,20 @@ console.log(createRenderTargetTexture(globalThis.engine, {
         expect(result.errors).toEqual([]);
         expect(result.significantWarnings).toEqual([]);
         expect(result.code.includes(marker)).toBe(retained);
+    });
+
+    it.each([
+        ["createRenderTask", false],
+        ["createMipMappedRenderTarget", true],
+    ] as const)("retains render-target mip allocation only for %s", async (imports, retained) => {
+        const result = await runRollup({
+            entrySource: `import { ${imports} } from ${JSON.stringify(LIB_ENTRY)};\nconsole.log(${imports});\n`,
+            format: "es",
+            minify: false,
+        });
+        expect(result.errors).toEqual([]);
+        expect(result.significantWarnings).toEqual([]);
+        expect(result.code.includes("mipLevelCount")).toBe(retained);
     });
 
     it.each([
@@ -187,6 +303,23 @@ console.log(createRenderTargetTexture(globalThis.engine, {
         });
         expect(result.errors).toEqual([]);
         expect(result.significantWarnings).toEqual([]);
+        expect(result.code.includes("function createEngineWithFeatures")).toBe(retained);
         expect(result.code.includes("_installDeviceFeaturesResolver")).toBe(retained);
+    });
+
+    it("keeps device-only bootstrap independent of engine and surface initialization", async () => {
+        const result = await runRollup({
+            entrySource: `import { createDevice } from ${JSON.stringify(LIB_ENTRY)};\nvoid createDevice();\n`,
+            format: "es",
+            minify: false,
+        });
+        expect(result.errors).toEqual([]);
+        expect(result.significantWarnings).toEqual([]);
+        expect(result.code).toContain("requestAdapter");
+        expect(result.code).toContain("requestDevice");
+        expect(result.code).not.toContain("getContext");
+        expect(result.code).not.toContain("getPreferredCanvasFormat");
+        expect(result.code).not.toContain("requestAnimationFrame");
+        expect(result.code).not.toContain("GPU resource retirement failed.");
     });
 });

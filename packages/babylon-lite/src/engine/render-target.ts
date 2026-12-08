@@ -78,8 +78,12 @@ export interface RenderTarget {
     _resolveSize?(descriptor: Pick<RenderTargetDescriptor, "size">): ResolvedRenderTargetSize;
     /** @internal */
     _colorTexture: GPUTexture | null;
+    /** @internal Selected color attachment subresource for raw-copy sources and destinations. */
+    _colorSubresource?: { readonly layer: number; readonly mipLevel: number };
     /** @internal */
     _colorView: GPUTextureView | null;
+    /** @internal Optional full-chain sampling view when the color attachment view selects only mip 0. */
+    _colorSamplingView?: GPUTextureView | null;
     /** @internal */
     _depthTexture: GPUTexture | null;
     /** @internal */
@@ -113,9 +117,14 @@ function resolveDirectRenderTargetSize(descriptor: Pick<RenderTargetDescriptor, 
 
 /** @internal Construct a render target whose size is known not to use a scaled surface descriptor. */
 export function _createDirectRenderTarget(descriptor: DirectRenderTargetDescriptor): RenderTarget {
+    return _createRenderTargetState(descriptor);
+}
+
+/** @internal Allocate target state, optionally reusing another attachment's size resolver. */
+export function _createRenderTargetState(descriptor: RenderTargetDescriptor, resolveSize = resolveDirectRenderTargetSize): RenderTarget {
     return {
         _descriptor: descriptor,
-        _resolveSize: resolveDirectRenderTargetSize,
+        _resolveSize: resolveSize,
         _colorTexture: null,
         _colorView: null,
         _depthTexture: null,
@@ -127,7 +136,7 @@ export function _createDirectRenderTarget(descriptor: DirectRenderTargetDescript
 
 /** Create a render target descriptor (GPU textures allocated by `buildRenderTarget`). */
 export function createRenderTarget(descriptor: RenderTargetDescriptor): RenderTarget {
-    const rt = _createDirectRenderTarget(descriptor as DirectRenderTargetDescriptor);
+    const rt = _createRenderTargetState(descriptor);
     if ("surface" in descriptor.size) {
         _resolveRenderTargetSize(descriptor);
         rt._resolveSize = _resolveRenderTargetSize;
@@ -147,32 +156,38 @@ export function buildRenderTarget(rt: RenderTarget, engine: EngineContext): void
     disposeRenderTarget(rt);
 
     const desc = rt._descriptor;
-    const { width, height } = (rt._resolveSize ?? resolveDirectRenderTargetSize)(desc);
-    rt._width = width;
-    rt._height = height;
+    const size = (rt._resolveSize ?? resolveDirectRenderTargetSize)(desc);
+    rt._width = size.width;
+    rt._height = size.height;
 
     const device = engine._device;
     if (desc.format) {
-        rt._colorTexture = device.createTexture({
-            label: desc.lbl,
-            size: { width, height },
-            format: desc.format,
-            sampleCount: desc.samples,
-            usage: TU.RENDER_ATTACHMENT | TU.TEXTURE_BINDING | TU.COPY_SRC | TU.COPY_DST,
-        });
+        rt._colorTexture = device.createTexture(
+            _createRenderTargetTextureDescriptor(desc, size, desc.format, TU.RENDER_ATTACHMENT | TU.TEXTURE_BINDING | TU.COPY_SRC | TU.COPY_DST)
+        );
         rt._colorView = rt._colorTexture.createView();
     }
 
     if (desc.dFormat) {
-        rt._depthTexture = device.createTexture({
-            label: desc.lbl,
-            size: { width, height },
-            format: desc.dFormat,
-            sampleCount: desc.samples,
-            usage: TU.RENDER_ATTACHMENT | TU.TEXTURE_BINDING,
-        });
+        rt._depthTexture = device.createTexture(_createRenderTargetTextureDescriptor(desc, size, desc.dFormat, TU.RENDER_ATTACHMENT | TU.TEXTURE_BINDING));
         rt._depthView = rt._depthTexture.createView();
     }
+}
+
+/** @internal Shared attachment allocation descriptor; opt-in factories add their own texture settings. */
+export function _createRenderTargetTextureDescriptor(
+    descriptor: RenderTargetDescriptor,
+    size: ResolvedRenderTargetSize,
+    format: GPUTextureFormat,
+    usage: GPUTextureUsageFlags
+): GPUTextureDescriptor {
+    return {
+        label: descriptor.lbl,
+        size,
+        format,
+        sampleCount: descriptor.samples,
+        usage,
+    };
 }
 
 /** Free owned attachments, including sampled eager targets with an explicit owner hook.

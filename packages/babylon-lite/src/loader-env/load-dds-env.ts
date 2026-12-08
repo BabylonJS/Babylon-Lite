@@ -4,7 +4,7 @@ import type { SceneContext } from "../scene/scene.js";
 import type { EnvironmentTextures } from "./load-env.js";
 import { acquireGPUTexture } from "../resource/gpu-texture-acquire.js";
 import { releaseGPUTexture } from "../resource/gpu-texture-release.js";
-import { assembleEnvironmentTextures, loadBrdfImage } from "./env-helpers.js";
+import { assembleEnvironmentTextures, joinOwned, loadBrdfImage } from "./env-helpers.js";
 import { shToPolynomial } from "../math/spherical-harmonics.js";
 import { registerEnvSceneUniforms } from "../scene/scene-ubo-extras.js";
 
@@ -199,23 +199,40 @@ function computeSH(raw: Uint8Array, width: number, mipCount: number): Float32Arr
  * Uploads ALL mip levels (prefiltered data) and computes spherical harmonics
  * from mip 0 face data for irradiance lighting.
  */
-export async function loadDdsEnvironment(scene: SceneContext, url: string, options: { brdfUrl: string; skipSkybox?: boolean; skipGround?: boolean }): Promise<EnvironmentTextures> {
+export async function loadDdsEnvironment(
+    scene: SceneContext,
+    url: string,
+    options: {
+        /** Override the bundled pre-baked BRDF lookup PNG. */
+        brdfUrl?: string;
+        skipSkybox?: boolean;
+        skipGround?: boolean;
+    } = {}
+): Promise<EnvironmentTextures> {
     const engine = scene.surface.engine;
     const device = engine._device;
 
-    // Fetch DDS and BRDF PNG in parallel
-    const ddsPromise = fetch(url).then((r) => r.arrayBuffer());
-    const brdfPromise = loadBrdfImage(options.brdfUrl);
-
-    const buf = await ddsPromise;
-
-    // ── Parse DDS header ──────────────────────────────────────────────────────
-    const header = new I32(buf, 0, 32);
-    const width = header[3]!;
-    const height = header[4]!;
-    const mipCount = Math.max(header[7]!, 1);
-    const dataOffset = header[21] === 0x30315844 /* 'DX10' */ ? 128 + 20 : 128;
-    const raw = new U8(buf, dataOffset);
+    // Fetch and parse the DDS (including CPU SH) while the BRDF LUT loads independently. Both
+    // branches are observed immediately, and no GPU resource is allocated until both succeed.
+    const ddsPromise = fetch(url)
+        .then((r) => r.arrayBuffer())
+        .then((buf) => {
+            // ── Parse DDS header ──────────────────────────────────────────────────
+            const header = new I32(buf, 0, 32);
+            const width = header[3]!;
+            const mipCount = Math.max(header[7]!, 1);
+            const dataOffset = header[21] === 0x30315844 /* 'DX10' */ ? 128 + 20 : 128;
+            const raw = new U8(buf, dataOffset);
+            // ── Compute spherical harmonics from mip 0 ───────────────────────────
+            return { width, height: header[4]!, mipCount, raw, irradianceSH: computeSH(raw, width, mipCount) };
+        });
+    const [{ width, height, mipCount, raw, irradianceSH }, brdfImage] = await joinOwned(
+        ddsPromise,
+        loadBrdfImage(options.brdfUrl),
+        () => {},
+        (image) => image.close()
+    );
+    const { decodeBrdfPng } = await import("./rgbd-decode.js");
 
     // ── Create cubemap texture with all mip levels ────────────────────────────
     const specularCube = device.createTexture({
@@ -241,12 +258,7 @@ export async function loadDdsEnvironment(scene: SceneContext, url: string, optio
         }
     }
 
-    // ── Compute spherical harmonics from mip 0 ───────────────────────────────
-    const irradianceSH = computeSH(raw, width, mipCount);
-
-    // ── Load BRDF LUT ────────────────────────────────────────────────────────
-    const brdfImage = await brdfPromise;
-    const { decodeBrdfPng } = await import("./rgbd-decode.js");
+    // ── Decode BRDF LUT ──────────────────────────────────────────────────────
     const brdfLut = decodeBrdfPng(engine, brdfImage);
     brdfImage.close();
 

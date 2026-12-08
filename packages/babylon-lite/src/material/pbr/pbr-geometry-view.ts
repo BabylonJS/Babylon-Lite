@@ -20,10 +20,12 @@ import type { Renderable } from "../../render/renderable.js";
 import type { MaterialView } from "../material.js";
 import type { GeometryTextureType } from "../../frame-graph/geometry-types.js";
 import type { Camera } from "../../camera/camera.js";
-import { PBR_HAS_ALPHA_BLEND, PBR2_ESM_SHADOW_OUTPUT, PBR2_NO_COLOR_OUTPUT } from "./pbr-flags.js";
+import { PBR_HAS_ALPHA_BLEND, PBR2_ESM_SHADOW_OUTPUT, PBR2_HAS_REFRACTION, PBR2_NO_COLOR_OUTPUT } from "./pbr-flags.js";
+export { _computePbrMaterialFeatures } from "./pbr-flags.js";
 import type { PbrMaterialProps } from "./pbr-material.js";
 import { _pbrMeshRequest, getPbrGeometryGroupBuilder } from "./pbr-geometry-renderable.js";
 import { _ensurePbrGeometryExt } from "./pbr-geometry-output-shader.js";
+import type { GeometryDeformationVelocity } from "../geometry-deformation-velocity.js";
 
 const PBR2_GEOMETRY_OUTPUT = 1 << 21;
 
@@ -52,10 +54,14 @@ export interface PbrGeometryViewConfig {
      *  invalidation must use THIS camera so they share the same origin as the task's
      *  view-projection. Falls back to `scene.camera` when unset. */
     readonly camera?: Camera | null;
+    /** Meshes whose geometry-motion history should be excluded. */
+    readonly velocityExclusions?: ReadonlySet<Mesh>;
 }
 
 /** PBR material view that emits geometry textures instead of shaded colour. */
 export interface PbrGeometryMaterialView extends MaterialView {
+    /** @internal Present only on views created for an explicitly enabled velocity task. */
+    _geometryVelocity?: boolean;
     /** @internal Ordered MRT attachment list — index = `@location(i)`. */
     readonly _geometryAttachments: PbrGeometryAttachments;
     /** @internal Geometry pipeline carries an extra `@location(N)` color attachment. */
@@ -69,11 +75,19 @@ export interface PbrGeometryMaterialView extends MaterialView {
      *  `null` when the task uses the scene's active camera. A plain reference — no
      *  GPU resource, so nothing to dispose. */
     readonly _camera: Camera | null;
+    /** @internal Per-renderable previous-world binding, absent on the shared view. */
+    readonly _previousWorldUBO?: GPUBuffer | null;
+    /** @internal Per-renderable previous skeletal/morph state, never on a shared view. */
+    readonly _deformationVelocity?: GeometryDeformationVelocity | null;
+    /** @internal Velocity exclusions, installed with `_geometryVelocity` by the explicit velocity enabler. */
+    _velocityExclusions?: ReadonlySet<Mesh>;
     /** @internal Shared per-view resources cache populated lazily by the renderable
      *  factory. Opaque to callers. PBR's cached per-variant resources are composed
-     *  WGSL, bind-group layouts, pipeline layouts, shader modules and pipelines — all
-     *  GC-reclaimed when the owning geometry tasks drop this view. Per-mesh
-     *  mesh/material UBOs are retained directly by each task-owned renderable. */
+     *  WGSL, bind-group layouts, pipeline layouts and pipelines, one set per forward
+     *  PBR context (weakly keyed; the view outlives scene PBR rebuilds) — all
+     *  GC-reclaimed when the owning geometry tasks drop this view or the context goes
+     *  away. Per-mesh mesh/material UBOs and references on the shared shader modules
+     *  are retained directly by each task-owned renderable. */
     _geometry?: unknown;
 }
 
@@ -138,7 +152,9 @@ export function createPbrGeometryMaterialView(source: PbrMaterialProps, config: 
     const baseFeatures2 = source._renderFeatures?.features2 ?? 0;
     const view = createMaterialView(source, {
         features: baseFeatures & ~PBR_HAS_ALPHA_BLEND,
-        features2: baseFeatures2 | PBR2_GEOMETRY_OUTPUT,
+        // The geometry task grabs no scene colour, so refraction is dropped as in the depth views: kept, the bind group
+        // would wait for a refraction texture the task never provides.
+        features2: (baseFeatures2 & ~PBR2_HAS_REFRACTION) | PBR2_GEOMETRY_OUTPUT,
     }) as PbrGeometryMaterialView;
     Object.defineProperty(view, "_geometryAttachments", { value: config.attachments, enumerable: false });
     Object.defineProperty(view, "_emitColor", { value: config.emitColor, enumerable: false });

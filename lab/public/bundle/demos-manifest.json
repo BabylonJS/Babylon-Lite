@@ -70,5 +70,9 @@
   "antigravity-racer": {
     "rawKB": 230.9,
     "gzipKB": 89.2
+  },
+  "volumetric-fog": {
+    "rawKB": 289.1,
+    "gzipKB": 114.7
   }
 }

@@ -29,7 +29,7 @@ import type { MeshGroupBuilder, MeshRebuildResources, Renderable } from "../../r
 import { packMat4IntoF32 } from "../../math/pack-mat4-into-f32.js";
 import type { SceneContext } from "../../scene/scene-core.js";
 import type { Material } from "../material.js";
-import { GeometryTextureType, _geometryOutputExtension } from "../../frame-graph/geometry-types.js";
+import { GeometryTextureType, _geometryOutputExtension, _geometryOutputWriters, _geometryColorTargets } from "../../frame-graph/geometry-types.js";
 import type { NodeExpr, NodeBuildState, NodeGraph, NodeMeshFeatureWriter } from "./node-types.js";
 import { emitGraph } from "./node-emitter.js";
 import { findBlockByClassName } from "./node-parser.js";
@@ -39,6 +39,7 @@ import { sanitize, bjsTypeToNodeType, floatCount, extractDefault } from "./node-
 import { getAttrBuffer, writeAttributeFlags } from "./node-renderable.js";
 import type { NodeGeometryMaterialView } from "./node-geometry-view.js";
 import { wgsl } from "../../shader/wgsl.js";
+import { _rightHanded } from "#coordinate-system";
 
 /** Lazily-created singleton {@link MeshGroupBuilder} that node geometry views point
  *  at via their overridden `_buildGroup`. The async builder body is unreachable —
@@ -89,22 +90,9 @@ interface NodeGeometryViewResources {
 
 const ZERO = (wg: string): string => wgsl`vec4<f32>(0.0, 0.0, 0.0, ${wg})`;
 
-function geometryColorTarget(format: GPUTextureFormat, blend: GPUBlendState | undefined, device: GPUDevice): GPUColorTargetState {
-    if (!blend) {
-        return { format };
-    }
-    if (format.endsWith("uint") || format.endsWith("sint")) {
-        throw new Error(`Transparent geometry output cannot blend integer format "${format}".`);
-    }
-    if (format.endsWith("32float") && !device.features.has("float32-blendable")) {
-        throw new Error(`Transparent geometry output format "${format}" requires the float32-blendable WebGPU feature or a blendable format override.`);
-    }
-    return { format, blend };
-}
-
 /** Build the per-attachment WGSL write for one geometry texture type, reading a
- *  connected graph input when present and falling back to the engine default. */
-function geomWrite(type: GeometryTextureType, inputs: Map<GeometryTextureType, NodeExpr>, gpRef: { needsGp: boolean }): string {
+ *  connected graph input when present and falling back to the engine default. @internal Exported for tests. */
+export function geomWrite(type: GeometryTextureType, inputs: Map<GeometryTextureType, NodeExpr>, gpRef: { needsGp: boolean }): string {
     const wg = "1.0"; // opaque node materials: writeGeometryInfo gate is always 1.
     const v = inputs.get(type);
     const wp = inputs.get(GeometryTextureType.WORLD_POSITION);
@@ -130,13 +118,19 @@ function geomWrite(type: GeometryTextureType, inputs: Map<GeometryTextureType, N
             if (v) {
                 return wgsl`vec4<f32>(${v.expr}, 0.0, 0.0, ${wg})`;
             }
-            return wp ? wgsl`vec4<f32>((scene.view * vec4<f32>(${wp.expr}, 1.0)).z, 0.0, 0.0, ${wg})` : ZERO(wg);
+            // Babylon.js's right-handed view depth is the negated z of the Z-mirrored scene view.
+            return wp
+                ? _rightHanded
+                    ? wgsl`vec4<f32>(-(scene.view * vec4<f32>(${wp.expr}, 1.0)).z, 0.0, 0.0, ${wg})`
+                    : wgsl`vec4<f32>((scene.view * vec4<f32>(${wp.expr}, 1.0)).z, 0.0, 0.0, ${wg})`
+                : ZERO(wg);
         case GeometryTextureType.NORMALIZED_VIEW_DEPTH:
             if (v) {
                 return wgsl`vec4<f32>(${v.expr}, 0.0, 0.0, ${wg})`;
             }
             if (wp) {
                 gpRef.needsGp = true;
+                // The engine's view z is the positive distance in both builds, like the positive near/far bounds: [0, 1].
                 return wgsl`vec4<f32>(((scene.view * vec4<f32>(${wp.expr}, 1.0)).z - nmeGeom.cameraNearFar.x) / (nmeGeom.cameraNearFar.y - nmeGeom.cameraNearFar.x), 0.0, 0.0, ${wg})`;
             }
             return ZERO(wg);
@@ -181,12 +175,10 @@ function ensureGeometryResources(view: NodeGeometryMaterialView): NodeGeometryVi
 
     const inputs = state._geometryInputs ?? new Map<GeometryTextureType, NodeExpr>();
     const attachments = view._geometryAttachments;
-    const extension = _geometryOutputExtension && attachments.includes(_geometryOutputExtension.type) ? _geometryOutputExtension : null;
-    extension?.validateNode(source);
     const gpRef = { needsGp: false };
-    const structLines = attachments.map((type, i) => (type === extension?.type ? extension.field(i) : wgsl`@location(${i}) f${i}: vec4<f32>,`));
+    const structLines = attachments.map((type, i) => _geometryOutputWriters[type]?.field(i) ?? wgsl`@location(${i}) f${i}: vec4<f32>,`);
     const struct = wgsl`struct FragmentOutput {\n${structLines.join("\n")}\n};`;
-    const writeLines = attachments.map((type, i) => (type === extension?.type ? extension.nodeWrite(i) : wgsl`out.f${i} = ${geomWrite(type, inputs, gpRef)};`));
+    const writeLines = attachments.map((type, i) => _geometryOutputWriters[type]?.nodeWrite(i) ?? wgsl`out.f${i} = ${geomWrite(type, inputs, gpRef)};`);
     // Pre-indent the full return body here (one level + trailing newline) so the
     // node pipeline just splices the string — no geometry WGSL assembly in the
     // always-loaded compileNodePipeline.
@@ -222,7 +214,8 @@ function ensureGeometryCompile(view: NodeGeometryMaterialView, res: NodeGeometry
         throw new Error("node-geometry: render target has no color attachments");
     }
     const cullMode: GPUCullMode = source._graph.backFaceCulling ? (view._reverseCulling ? "front" : "back") : "none";
-    // Geometry attachments store data, so transparent Node materials use opacity/replacement blending even when their forward color pass is additive.
+    // Transparent Node materials write no depth and no geometry output; their real color uses opacity blending even when
+    // their forward color pass is additive.
     const alphaMode = source._needsAlphaBlending ? 2 : 0;
     const blend = _nodeAlphaModeToBlend(alphaMode);
     // All geometry-specific WGSL object-literals + the MRT pipeline descriptor
@@ -244,10 +237,10 @@ function ensureGeometryCompile(view: NodeGeometryMaterialView, res: NodeGeometry
             label: "node-material-geometry",
             layout: device.createPipelineLayout({ bindGroupLayouts: [a._sceneBGL, a._meshBGL] }),
             vertex: { module: a._shaderModule, entryPoint: "vs_main", buffers: [...a._vertexBuffers] },
-            fragment: { module: a._shaderModule, entryPoint: "fs_main", targets: colorFormats.map((format) => geometryColorTarget(format, blend, device)) },
+            fragment: { module: a._shaderModule, entryPoint: "fs_main", targets: _geometryColorTargets(colorFormats, view._geometryAttachments.length, blend, device) },
             depthStencil: { format: a._depthFormat, depthCompare: a._depthCompare, depthWriteEnabled: !source._needsAlphaBlending },
             multisample: { count: a._msaaSamples },
-            primitive: { topology: "triangle-list", cullMode, frontFace: "ccw" },
+            primitive: { topology: "triangle-list", cullMode, frontFace: _rightHanded ? "cw" : "ccw" },
         }),
     };
     const compile = compileNodePipeline(res._geomState, res._vertexWgsl, res._fragmentWgsl, {
@@ -433,10 +426,18 @@ export function buildNodeGeometryRenderable(scene: SceneContext, mesh: Mesh, vie
                 }
                 pass.setIndexBuffer(g.indexBuffer, g.indexFormat);
                 pass.setBindGroup(1, bindGroup!);
-                pass.drawIndexed(g.indexCount, 1, 0, g._baseVertex);
+                pass.drawIndexed(g.indexCount, 1, g._firstIndex ?? 0, g._baseVertex);
                 return 1;
             };
-            return { renderable: r, pipeline: compile._pipelineForMesh(mesh._gpu), update, draw };
+            return {
+                renderable: r,
+                pipeline:
+                    _rightHanded && ((mesh as Mesh & { _primitiveFeatures?: number })._primitiveFeatures ?? 0) & (1 << 11)
+                        ? compile._pipelineForCcwMesh!(mesh._gpu)
+                        : compile._pipelineForMesh(mesh._gpu),
+                update,
+                draw,
+            };
         },
     };
     r._worldCenter = sortCenter;

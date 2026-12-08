@@ -2,11 +2,24 @@
  *  Tiny shared module imported by both pbr-pipeline and PBR fragments. */
 
 import type { ShaderFragment } from "../../shader/fragment-types.js";
+import type { PbrBindingDraw } from "./pbr-binding-decorator.js";
 import type { Texture2D } from "../../texture/texture-2d.js";
 import type { EngineContext } from "../../engine/engine.js";
-import type { SceneContext } from "../../scene/scene.js";
 import type { Mesh } from "../../mesh/mesh.js";
 import type { WgslSource } from "../../shader/wgsl.js";
+import type { PbrMaterialProps } from "./pbr-material.js";
+import {
+    PBR2_HAS_BASE_COLOR_FACTOR,
+    PBR2_HAS_UV2,
+    PBR_HAS_ALPHA_BLEND,
+    PBR_HAS_DOUBLE_SIDED,
+    PBR_HAS_EMISSIVE,
+    PBR_HAS_NORMAL_MAP,
+    PBR_HAS_OCCLUSION,
+    PBR_HAS_SPECULAR_AA,
+    PBR_HAS_SPEC_GLOSS,
+} from "./pbr-flag-bits.js";
+import type { RenderTargetSignature } from "../../engine/render-target.js";
 
 export * from "./pbr-flag-bits.js";
 
@@ -20,6 +33,10 @@ export type PbrExtPhase = "vertex" | "base-tex" | "ibl" | "fragment";
 
 /** @internal Fragment creation context threaded through `PbrExt.frag`. */
 export interface _PbrFragCtx {
+    /** @internal Scene-owned extension feature bits. */
+    readonly _sceneFeatures?: number;
+    /** @internal Effective per-mesh light path; zero means no light declarations are emitted. */
+    readonly _lightMode?: number;
     /** @internal */
     readonly _features: number;
     /** @internal */
@@ -46,6 +63,10 @@ export interface _PbrFragCtx {
 
 /** @internal Bind-group entry build context threaded through `PbrExt.bind`. */
 export interface _PbrBindCtx {
+    /** @internal Opaque scene resource identity. */
+    _lightingId?: number;
+    /** @internal Binding-owned cleanup, including auxiliary material generations. */
+    _disposers?: (() => void)[];
     /** @internal */
     readonly _engine: EngineContext;
     /** @internal */
@@ -56,8 +77,8 @@ export interface _PbrBindCtx {
     readonly _meshFeatures: number;
     /** @internal */
     readonly _material: unknown;
-    /** @internal Populated for "vertex" phase (skeleton, morph). */
-    readonly _mesh?: { skeleton?: { boneTexture: GPUTexture } | null; morphTargets?: { deltasBuffer: GPUBuffer; weightsBuffer?: GPUBuffer } | null } | null;
+    /** @internal Mesh whose binding is being built, including vertex-phase resources. */
+    readonly _mesh?: Mesh | null;
     /** @internal Scene environment, or an active extension's fallback when the scene has none. */
     readonly _env?: { brdfLutView: GPUTextureView; brdfSampler: GPUSampler; specularCubeView: GPUTextureView; cubeSampler: GPUSampler } | null;
     /** @internal Per-render-task scene-color snapshot for transmissive RTT refraction. */
@@ -83,6 +104,25 @@ export interface PbrExt {
     textures?(mat: unknown, out: Texture2D[]): void;
 }
 
+/** @internal Material-owned extension whose bindings depend on the active render task. Produced by the
+ *  per-scene task-extension multiplexer (`pbr-task-extensions.ts`) from one or more contributors. */
+export interface _PbrTaskExtension extends PbrExt {
+    /** @internal Adapt the deferred task draw to the resource lifecycle used by the PBR plugin decorator. */
+    _bindDraw(target: RenderTargetSignature, createBindGroup: () => GPUBindGroup, draw: PbrBindingDraw["_drawResource"], prepare: () => void): PbrBindingDraw;
+    /** @internal Own deferred binding and generation caching outside the shared renderer. */
+    _createDraw(
+        target: RenderTargetSignature,
+        createBindGroup: () => GPUBindGroup,
+        draw: (pass: GPURenderPassEncoder | GPURenderBundleEncoder, group: GPUBindGroup) => number
+    ): (pass: GPURenderPassEncoder | GPURenderBundleEncoder) => number;
+}
+
+/** @internal One opt-in, task-dependent PBR feature, composed into a `_PbrTaskExtension` by the multiplexer. */
+export interface _PbrTaskContributor extends PbrExt {
+    /** @internal Prepare live resources for `target` and return their stable bind-group generation. */
+    _prepareBindGroup(target: RenderTargetSignature): object;
+}
+
 // Lazy-init: a module-level `new Map()` would defeat tree-shaking for any
 // consumer that imports from pbr-flags.ts without actually registering or
 // iterating extensions. See GUIDANCE.md §4 ("Zero module-level side effects").
@@ -106,28 +146,41 @@ export function _getPbrExtsSorted(): readonly PbrExt[] {
     return _pbrExtsSorted;
 }
 
-// ─── Scene-level PBR setup hooks ────────────────────────────────────
-/** @internal A PBR feature that must mutate the *scene* (not just contribute a
- *  `PbrExt`) before renderables are built — e.g. transmission, which retargets the
- *  render task's colour buffer and appends a frame-graph task.
- *
- *  An opt-in setter runs at material-creation time and has no scene, so it registers
- *  the hook instead of calling it; `buildPbrRenderables` drains the list with the
- *  `scene`/`engine`/`meshes` it already holds. This is the same inversion `PbrExt`
- *  uses for per-material work, and it keeps the feature's trigger predicate and
- *  `import()` specifier out of the renderable's shared chunk.
- *
- *  The registry is per-runtime, so a hook fires for every mesh group once any material
- *  opts in — each hook MUST re-check `meshes` and return early when its feature is
- *  absent. */
-export type PbrSceneHook = (scene: SceneContext, engine: EngineContext, meshes: readonly Mesh[]) => void | Promise<void>;
+export { _registerPbrSceneHook, _getPbrSceneHooks } from "./pbr-scene-hooks.js";
+export type { PbrSceneHook } from "./pbr-scene-hooks.js";
 
-let _pbrSceneHooks: Set<PbrSceneHook> | null = null;
-/** @internal Register a scene-setup hook. Idempotent (keyed by function identity). */
-export function _registerPbrSceneHook(hook: PbrSceneHook): void {
-    (_pbrSceneHooks ??= new Set()).add(hook);
-}
-/** @internal Iterate the registered scene-setup hooks. */
-export function _getPbrSceneHooks(): Iterable<PbrSceneHook> {
-    return _pbrSceneHooks ?? [];
+/** @internal Compute PBR material-only feature bits. Mesh/pass bits are added per renderable.
+ *  Lives with the flags (already shared by the renderable and the lazy shadow-view factories) so the
+ *  factories reuse it without the bundler splitting a separate shared chunk. */
+export function _computePbrMaterialFeatures(mat: PbrMaterialProps): { features: number; features2: number } {
+    let features =
+        (mat.emissiveTexture ? PBR_HAS_EMISSIVE : 0) |
+        (mat.normalTexture ? PBR_HAS_NORMAL_MAP : 0) |
+        (mat.alphaBlend === true || ((mat._alphaCutOff ?? 0) <= 0 && mat.alpha! < 1) ? PBR_HAS_ALPHA_BLEND : 0) |
+        (mat.specGlossTexture ? PBR_HAS_SPEC_GLOSS : 0) |
+        (mat.doubleSided ? PBR_HAS_DOUBLE_SIDED : 0);
+    if ((mat.occlusionStrength ?? 1.0) > 0) {
+        features |= PBR_HAS_OCCLUSION;
+    }
+    if (mat.enableSpecularAA) {
+        features |= PBR_HAS_SPECULAR_AA;
+    }
+
+    let features2 = 0;
+    for (const ext of _getPbrExts().values()) {
+        if (ext.detect) {
+            const d = ext.detect(mat);
+            features |= d.f;
+            features2 |= d.f2;
+        }
+    }
+    // gltf-pbr-builder-ext precomputes every texture channel that requires UV2,
+    // including occlusion in bit 32; any set bit enables the shared UV2 attribute.
+    if ((mat as { _uv2Mask?: number })._uv2Mask) {
+        features2 |= PBR2_HAS_UV2;
+    }
+    if (mat.baseColorFactor) {
+        features2 |= PBR2_HAS_BASE_COLOR_FACTOR;
+    }
+    return { features, features2 };
 }

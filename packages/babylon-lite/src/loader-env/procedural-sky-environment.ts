@@ -10,6 +10,7 @@ import { mipLevelCount } from "../texture/mip-count.js";
 import { prepareMipmaps, recordPreparedMipmaps, type PreparedMipmapLevel } from "../texture/mipmap-preparation.js";
 import { _invalidateSceneUboCaches, registerEnvSceneUniforms } from "../scene/scene-ubo-extras.js";
 import { wgsl } from "../shader/wgsl.js";
+import { _rightHanded } from "#coordinate-system";
 
 const FACE_SIZE = 128;
 
@@ -105,9 +106,9 @@ export interface ProceduralSkyEnvironmentOptions {
     readonly mieDirectionalG: number;
 }
 
-/** Initial procedural-sky parameters plus the BRDF lookup texture URL. */
+/** Initial procedural-sky parameters plus a BRDF lookup texture override. */
 export interface ProceduralSkyEnvironmentLoadOptions extends ProceduralSkyEnvironmentOptions {
-    /** URL of the BRDF lookup texture used by PBR environment lighting. */
+    /** URL of the BRDF lookup texture used by PBR environment lighting, overriding the bundled pre-baked PNG. */
     readonly brdfUrl: string;
     /** @internal Test hook for deterministic asynchronous chunk scheduling. */
     readonly _yield?: () => Promise<void>;
@@ -344,6 +345,13 @@ export async function _computeProceduralSkyIrradiance(
     return polynomial;
 }
 
+/** @internal A right-handed engine samples the environment cube with Z negated (Babylon.js's reflection probe swaps its
+ *  ±Z faces), so the cube is generated around the mirrored sun to keep the sun at its world direction. */
+export function _toCubeSpaceSun<T extends ProceduralSkyEnvironmentOptions>(options: T): T {
+    const [x, y, z] = options.sunDirection;
+    return { ...options, sunDirection: [x, y, -z] };
+}
+
 function validateOptions(options: ProceduralSkyEnvironmentOptions): void {
     const directionLength = Math.hypot(options.sunDirection[0], options.sunDirection[1], options.sunDirection[2]);
     const sunY = options.sunDirection[1] / directionLength;
@@ -424,6 +432,9 @@ export async function updateProceduralSkyEnvironment(environment: ProceduralSkyE
     assertEnvironmentActive(environment);
     options = { ...options, sunDirection: [...options.sunDirection] };
     validateOptions(options);
+    if (_rightHanded !== null) {
+        options = _toCubeSpaceSun(options);
+    }
     const revision = ++environment._revision;
     const irradiance = await _computeProceduralSkyIrradiance(
         options,
@@ -457,8 +468,22 @@ function assertEnvironmentActive(environment: ProceduralSkyEnvironment): void {
     }
 }
 
-/** Create, publish, and own a procedural PBR environment for an unregistered scene without an existing environment. */
-export async function loadProceduralSkyEnvironment(scene: SceneContext, options: ProceduralSkyEnvironmentLoadOptions): Promise<ProceduralSkyEnvironment> {
+/**
+ * Create, publish, and own a procedural PBR environment for an unregistered scene without an existing environment.
+ * Pass {@link ProceduralSkyEnvironmentOptions} to use the bundled BRDF lookup texture, or
+ * {@link ProceduralSkyEnvironmentLoadOptions} to override it with `brdfUrl`.
+ */
+export function loadProceduralSkyEnvironment(
+    scene: SceneContext,
+    options: Omit<ProceduralSkyEnvironmentLoadOptions, "brdfUrl"> & { readonly brdfUrl?: string }
+): Promise<ProceduralSkyEnvironment>;
+/** Create a procedural sky environment with an explicit BRDF lookup texture override. */
+export function loadProceduralSkyEnvironment(scene: SceneContext, options: ProceduralSkyEnvironmentLoadOptions): Promise<ProceduralSkyEnvironment>;
+export async function loadProceduralSkyEnvironment(
+    scene: SceneContext,
+    options: Omit<ProceduralSkyEnvironmentLoadOptions, "brdfUrl"> & { readonly brdfUrl?: string }
+): Promise<ProceduralSkyEnvironment> {
+    const { brdfUrl, _yield } = options;
     if (scene._z) {
         throw new Error("loadProceduralSkyEnvironment cannot load into a disposed scene.");
     }
@@ -474,6 +499,9 @@ export async function loadProceduralSkyEnvironment(scene: SceneContext, options:
     }
     options = { ...options, sunDirection: [...options.sunDirection] };
     validateOptions(options);
+    if (_rightHanded !== null) {
+        options = _toCubeSpaceSun(options);
+    }
     const generation: SkySceneGeneration = { _current: null, _disposed: false };
     states.set(scene, generation);
     const engine = scene.surface.engine;
@@ -529,7 +557,7 @@ export async function loadProceduralSkyEnvironment(scene: SceneContext, options:
     };
     scene._disposables.push(dispose);
     try {
-        const imageReady = loadBrdfImage(options.brdfUrl).then((image) => {
+        const imageReady = loadBrdfImage(brdfUrl).then((image) => {
             if (!isPending()) {
                 image.close();
                 assertPending();
@@ -537,7 +565,7 @@ export async function loadProceduralSkyEnvironment(scene: SceneContext, options:
             brdfImage = image;
             return image;
         });
-        const [irradiance, image] = await Promise.all([_computeProceduralSkyIrradiance(options, options._yield ?? createYieldTask(), isPending), imageReady]);
+        const [irradiance, image] = await Promise.all([_computeProceduralSkyIrradiance(options, _yield ?? createYieldTask(), isPending), imageReady]);
         assertPending();
         if (!irradiance) {
             throw new Error("Procedural sky environment initialization was cancelled.");
@@ -585,7 +613,7 @@ export async function loadProceduralSkyEnvironment(scene: SceneContext, options:
             _textures: textures,
             _disposed: false,
             _revision: 0,
-            _yield: options._yield,
+            _yield,
         };
         assertPending();
         submitSkyCube(environment, options);

@@ -17,7 +17,7 @@ import { retireGpuResources } from "../../engine/gpu-resource-retirement.js";
 import type { StdExt } from "../standard/standard-flags.js";
 import { _installStdMaterialVariantKey } from "../standard/standard-flags.js";
 import type { StandardMaterialProps } from "../standard/standard-material.js";
-import { _computeStandardMaterialFeatures } from "../standard/standard-material-features.js";
+import { _computeStandardMaterialFeatures } from "../standard/standard-flags.js";
 import { getStandardGroupBuilder } from "../standard/standard-group-builder.js";
 import { getMaterialSource } from "../material-view.js";
 import type { SceneContext } from "../../scene/scene.js";
@@ -297,11 +297,15 @@ export function registerStdPlugins(scene: SceneContext, register: (ext: StdExt) 
     return refresh;
 }
 
+function stdPluginVariantKey(mat: StandardMaterialProps): string {
+    return mat._pi ? `:p${mat._pi}` : "";
+}
+
 /** Register the Standard bridge and obtain this scene's refresh callback without
  * walking or rebaking its materials. Runtime reconciliation uses this before
  * targeting one changed material. */
 export function registerStdPluginBridge(scene: SceneContext, register: (ext: StdExt) => void): (deltaMs: number) => void {
-    _installStdMaterialVariantKey((mat) => (mat._pi ? `:p${mat._pi}` : ""));
+    _installStdMaterialVariantKey(stdPluginVariantKey);
     register(stdPluginExt);
     return _sceneState(scene)._refresh;
 }

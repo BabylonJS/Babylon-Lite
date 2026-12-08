@@ -18,10 +18,26 @@ import {
     setAnimationAdditive,
     addAnimationGroup,
     removeAnimationGroup,
+    evaluateAnimationTrack,
+    getAnimationGroupTracks,
+    setAnimationTrackKeys,
 } from "babylon-lite";
-import type { AnimationGroup as LiteAnimationGroup, AnimationManager, EngineContext, PropertyAnimationInterpolation, PropertyAnimationTrackOptions } from "babylon-lite";
+import type {
+    AnimationCurveKey,
+    AnimationCurveTrack,
+    AnimationGroup as LiteAnimationGroup,
+    AnimationManager,
+    EngineContext,
+    PropertyAnimationInterpolation,
+    PropertyAnimationTrackOptions,
+} from "babylon-lite";
 
 import type { IEasingFunction } from "./easing.js";
+import { Observable } from "../misc/observable.js";
+import { splitSafePropertyPath } from "../misc/property-path.js";
+import { unsupported } from "../error.js";
+import { Vector2, Vector3 } from "../math/vector.js";
+import { Quaternion } from "../math/quaternion.js";
 
 /** Structural vector/quaternion value accepted by Babylon.js animation keys. */
 export interface IAnimationVectorValue {
@@ -38,8 +54,21 @@ export type AnimationValue = number | number[] | IAnimationVectorValue;
 export interface IAnimationKey {
     frame: number;
     value: AnimationValue;
+    inTangent?: AnimationValue;
+    outTangent?: AnimationValue;
     /** Babylon.js per-key interpolation hint (`AnimationKeyInterpolation`). */
     interpolation?: number;
+    lockedTangent?: boolean;
+    /** Easing for the segment starting at this key; overrides animation-level easing. */
+    easingFunction?: IEasingFunction;
+}
+
+interface LoadedTrackBinding {
+    readonly group: LiteAnimationGroup;
+    readonly trackIndex: number;
+    readonly componentIndex?: number;
+    readonly source: AnimationCurveTrack["source"];
+    readonly interpolation: AnimationCurveTrack["interpolation"];
 }
 
 /**
@@ -81,6 +110,8 @@ export class Animation {
 
     private _keys: IAnimationKey[] = [];
     private _easingFunction: IEasingFunction | null = null;
+    /** @internal Loaded Lite sampler edited by this Babylon.js-shaped animation. */
+    private _liteTrack?: LoadedTrackBinding;
 
     public constructor(
         public name: string,
@@ -90,29 +121,65 @@ export class Animation {
         public loopMode: number = AnimationLoopModes.ANIMATIONLOOPMODE_CYCLE
     ) {}
 
-    public setKeys(keys: IAnimationKey[]): void {
-        this._keys = keys.slice().sort((a, b) => a.frame - b.frame);
+    public setKeys(keys: IAnimationKey[], dontClone = false, cloneKeys = false): void {
+        const nextKeys = this._liteTrack ? (cloneKeys ? keys.map(cloneAnimationKey) : keys.slice()) : dontClone ? keys : cloneKeys ? keys.map(cloneAnimationKey) : keys.slice();
+        nextKeys.sort((left, right) => left.frame - right.frame);
+        if (this._liteTrack) {
+            setLoadedTrackKeys(this, this._liteTrack, nextKeys);
+            this._keys = loadedTrackKeys(this._liteTrack, this.framePerSecond, this.dataType);
+            for (let index = 0; index < this._keys.length; index++) {
+                this._keys[index]!.lockedTangent = nextKeys[index]?.lockedTangent;
+            }
+            return;
+        }
+        this._keys = nextKeys;
     }
 
     public getKeys(): IAnimationKey[] {
-        return this._keys;
+        return this._liteTrack ? this._keys.map(cloneLoadedAnimationKey) : this._keys;
+    }
+
+    /** @internal Build a Babylon.js animation over one Lite sampler (or one morph-weight component). */
+    public static _fromLiteTrack(group: LiteAnimationGroup, trackIndex: number, track: AnimationCurveTrack, componentIndex?: number): Animation {
+        const targetProperty = liteTargetProperty(track.target.path, track.source);
+        const dataType = componentIndex !== undefined ? AnimationTypes.ANIMATIONTYPE_FLOAT : liteTrackDataType(track, targetProperty);
+        const animation = new Animation(`${group.name}_channel${trackIndex}_${componentIndex ?? 0}`, targetProperty, group.frameRate ?? 60, dataType);
+        animation._liteTrack = { group, trackIndex, componentIndex, source: track.source, interpolation: track.interpolation };
+        animation._keys = liteTrackKeys(track, animation.framePerSecond, dataType, componentIndex);
+        animation._easingFunction = track.easing ? { ease: track.easing } : null;
+        return animation;
+    }
+
+    /** @internal Reason this loaded track must use compat evaluation when replayed directly. */
+    public _nativePlaybackFallbackReason(): string | undefined {
+        return this._liteTrack?.interpolation === "cubicSpline" ? `native property animation track "${this.targetProperty}" cannot preserve cubic-spline tangents` : undefined;
     }
 
     public getHighestFrame(): number {
         return this._keys.length > 0 ? this._keys[this._keys.length - 1]!.frame : 0;
     }
 
+    /** @internal Read the first stored key frame without creating a public snapshot. */
+    public _firstFrame(): number | undefined {
+        return this._keys[0]?.frame;
+    }
+
     /**
-     * Assigns the easing function used to transform each non-STEP segment's normalized progress.
-     * @param easingFunction - A Babylon.js-shaped easing object, or `null` to restore linear progress.
+     * Assigns default easing for non-STEP segments without a key-specific easing function.
+     * @param easingFunction - A Babylon.js-shaped easing object, or `null` to use linear progress on keys without an override.
      */
     public setEasingFunction(easingFunction: IEasingFunction | null): void {
+        if (this._liteTrack) {
+            // Loaded easing is owned by Lite's runtime track. Supporting mutation would
+            // require changing the already-bundled playback path rather than an additive export.
+            unsupported("Animation.setEasingFunction on loaded animations needs a Lite runtime-track easing setter");
+        }
         this._easingFunction = easingFunction;
     }
 
     /**
      * Gets the easing function currently assigned to this animation.
-     * @returns The assigned easing object, or `null` when interpolation uses linear progress.
+     * @returns The assigned default easing object, or `null` when keys without an override use linear progress.
      */
     public getEasingFunction(): IEasingFunction | null {
         return this._easingFunction;
@@ -120,6 +187,10 @@ export class Animation {
 
     /** Evaluate the animated value at `frame`, clamped to the key range. */
     public evaluate(frame: number): AnimationValue {
+        if (this._liteTrack) {
+            const values = evaluateAnimationTrack(this._liteTrack.group, this._liteTrack.trackIndex, frame / this.framePerSecond);
+            return fromLiteComponents(values, this.dataType, this._liteTrack.componentIndex);
+        }
         const keys = this._keys;
         if (keys.length === 0) {
             return 0;
@@ -142,7 +213,8 @@ export class Animation {
                     return a.value;
                 }
                 const gradient = (frame - a.frame) / (b.frame - a.frame);
-                return interpolateValue(a.value, b.value, this._easingFunction?.ease(gradient) ?? gradient, this.dataType);
+                const easing = a.easingFunction ?? this._easingFunction;
+                return interpolateValue(a.value, b.value, easing?.ease(gradient) ?? gradient, this.dataType);
             }
         }
         return keys[keys.length - 1]!.value;
@@ -157,6 +229,170 @@ export class Animation {
         ]);
         return anim;
     }
+}
+
+function cloneLoadedAnimationValue(value: AnimationValue): AnimationValue {
+    return typeof value === "number" ? value : Array.isArray(value) ? value.slice() : value.clone();
+}
+
+function cloneAnimationKey(key: IAnimationKey): IAnimationKey {
+    return {
+        frame: key.frame,
+        value: typeof key.value === "number" || Array.isArray(key.value) ? key.value : key.value.clone(),
+        inTangent: key.inTangent === undefined || typeof key.inTangent === "number" || Array.isArray(key.inTangent) ? key.inTangent : key.inTangent.clone(),
+        outTangent: key.outTangent === undefined || typeof key.outTangent === "number" || Array.isArray(key.outTangent) ? key.outTangent : key.outTangent.clone(),
+        interpolation: key.interpolation,
+        lockedTangent: key.lockedTangent,
+        easingFunction: key.easingFunction,
+    };
+}
+
+function cloneLoadedAnimationKey(key: IAnimationKey): IAnimationKey {
+    return {
+        frame: key.frame,
+        value: cloneLoadedAnimationValue(key.value),
+        inTangent: key.inTangent === undefined ? undefined : cloneLoadedAnimationValue(key.inTangent),
+        outTangent: key.outTangent === undefined ? undefined : cloneLoadedAnimationValue(key.outTangent),
+        interpolation: key.interpolation,
+        lockedTangent: key.lockedTangent,
+        easingFunction: key.easingFunction,
+    };
+}
+
+function liteTargetProperty(path: string, source: AnimationCurveTrack["source"]): string {
+    if (source !== "gltf") {
+        return path;
+    }
+    return path === "translation" ? "position" : path === "rotation" ? "rotationQuaternion" : path === "scale" ? "scaling" : path === "weights" ? "influence" : path;
+}
+
+function liteTrackDataType(track: AnimationCurveTrack, _targetProperty: string): number {
+    if (track.quaternion) {
+        return AnimationTypes.ANIMATIONTYPE_QUATERNION;
+    }
+    return track.componentCount === 1
+        ? AnimationTypes.ANIMATIONTYPE_FLOAT
+        : track.componentCount === 2
+          ? AnimationTypes.ANIMATIONTYPE_VECTOR2
+          : track.componentCount === 3
+            ? AnimationTypes.ANIMATIONTYPE_VECTOR3
+            : AnimationTypes.ANIMATIONTYPE_COLOR4;
+}
+
+function fromLiteComponents(values: readonly number[], dataType: number, componentIndex?: number): AnimationValue {
+    if (componentIndex !== undefined) {
+        return values[componentIndex]!;
+    }
+    switch (dataType) {
+        case AnimationTypes.ANIMATIONTYPE_FLOAT:
+            return values[0]!;
+        case AnimationTypes.ANIMATIONTYPE_VECTOR2:
+            return new Vector2(values[0]!, values[1]!);
+        case AnimationTypes.ANIMATIONTYPE_VECTOR3:
+            return new Vector3(values[0]!, values[1]!, values[2]!);
+        case AnimationTypes.ANIMATIONTYPE_QUATERNION:
+            return new Quaternion(values[0]!, values[1]!, values[2]!, values[3]!);
+        case AnimationTypes.ANIMATIONTYPE_COLOR4:
+            return Array.from(values);
+        default:
+            return Array.from(values);
+    }
+}
+
+function liteTrackKeys(track: AnimationCurveTrack, framePerSecond: number, dataType: number, componentIndex?: number): IAnimationKey[] {
+    return track.keys.map((key) => ({
+        frame: key.time * framePerSecond,
+        value: fromLiteComponents(key.value, dataType, componentIndex),
+        inTangent: key.inTangent
+            ? fromLiteComponents(
+                  key.inTangent.map((value) => value / framePerSecond),
+                  dataType,
+                  componentIndex
+              )
+            : undefined,
+        outTangent: key.outTangent
+            ? fromLiteComponents(
+                  key.outTangent.map((value) => value / framePerSecond),
+                  dataType,
+                  componentIndex
+              )
+            : undefined,
+        interpolation: track.interpolation === "step" ? AnimationKeyInterpolation.STEP : undefined,
+    }));
+}
+
+function toLiteComponents(value: AnimationValue, componentCount: number): number[] {
+    const components = typeof value === "number" ? [value] : Array.isArray(value) ? value : value.asArray();
+    if (components.length !== componentCount) {
+        throw new Error(`Animation key requires ${componentCount} components`);
+    }
+    return components.slice();
+}
+
+function loadedTrackKeys(binding: LoadedTrackBinding, framePerSecond: number, dataType: number): IAnimationKey[] {
+    const track = getAnimationGroupTracks(binding.group)[binding.trackIndex];
+    if (!track) {
+        throw new Error("Animation track index is out of range");
+    }
+    return liteTrackKeys(track, framePerSecond, dataType, binding.componentIndex);
+}
+
+function setLoadedTrackKeys(animation: Animation, binding: LoadedTrackBinding, keys: readonly IAnimationKey[]): void {
+    const track = getAnimationGroupTracks(binding.group)[binding.trackIndex];
+    if (!track) {
+        throw new Error("Animation track index is out of range");
+    }
+    const cubic = track.interpolation === "cubicSpline";
+    const componentIndex = binding.componentIndex;
+    if (track.sharedSampler) {
+        unsupported(
+            "Animation.setKeys",
+            "This glTF sampler is referenced by multiple channels; independently editable Babylon.js Animation objects require a loader-owned sampler-splitting and controller-retargeting policy."
+        );
+    }
+    if (cubic && keys.some((key) => key.inTangent === undefined || key.outTangent === undefined)) {
+        unsupported("Animation.setKeys", "Loaded cubic-spline tracks must preserve both tangents because Lite's key editor does not change sampler interpolation modes.");
+    }
+    if (!cubic && keys.some((key) => key.inTangent !== undefined || key.outTangent !== undefined)) {
+        unsupported("Animation.setKeys", "Loaded linear and STEP tracks cannot add tangents because Lite's key editor does not change sampler interpolation modes.");
+    }
+    if (keys.some((key) => key.easingFunction !== undefined)) {
+        unsupported("Animation.setKeys", "Loaded per-key easing cannot be forwarded because Lite runtime tracks expose only one track-level easing function.");
+    }
+    if (
+        componentIndex !== undefined &&
+        (keys.length !== track.keys.length || keys.some((key, index) => Math.fround(key.frame / animation.framePerSecond) !== track.keys[index]!.time))
+    ) {
+        unsupported(
+            "Animation.setKeys",
+            "Lite stores a morph channel's target weights in one shared sampler; changing one Babylon.js morph-target animation's key times independently needs a sampler-splitting and retargeting policy."
+        );
+    }
+    const converted: AnimationCurveKey[] = keys.map((key, index) => {
+        const source = track.keys[index];
+        const merge = (value: AnimationValue, original: readonly number[] | undefined, tangent: boolean): number[] => {
+            if (componentIndex === undefined) {
+                const values = toLiteComponents(value, track.componentCount);
+                return tangent ? values.map((component) => component * animation.framePerSecond) : values;
+            }
+            const values = Array.from(original ?? source?.value ?? []);
+            values[componentIndex] = (value as number) * (tangent ? animation.framePerSecond : 1);
+            return values;
+        };
+        if (track.interpolation === "step" && key.interpolation !== AnimationKeyInterpolation.STEP) {
+            throw new Error("Loaded STEP animation keys must preserve STEP interpolation");
+        }
+        if (track.interpolation !== "step" && key.interpolation === AnimationKeyInterpolation.STEP) {
+            throw new Error("Changing a loaded animation track's interpolation is not supported");
+        }
+        return {
+            time: key.frame / animation.framePerSecond,
+            value: merge(key.value, source?.value, false),
+            inTangent: cubic ? merge(key.inTangent!, source?.inTangent, true) : undefined,
+            outTangent: cubic ? merge(key.outTangent!, source?.outTangent, true) : undefined,
+        };
+    });
+    setAnimationTrackKeys(binding.group, binding.trackIndex, converted, { detachPropertyTrack: true });
 }
 
 function interpolateValue(a: AnimationValue, b: AnimationValue, t: number, dataType: number): AnimationValue {
@@ -297,7 +533,10 @@ function snapshotValue(value: AnimValue): AnimValue {
 
 /** @internal Assign an animated value to `target` following a dotted property path (e.g. `"position.x"`). */
 function applyAnimatedValue(target: unknown, path: string, value: AnimationValue): void {
-    const parts = path.split(".");
+    const parts = splitSafePropertyPath(path);
+    if (!parts) {
+        return;
+    }
     let obj = target as Record<string, unknown>;
     for (let i = 0; i < parts.length - 1; i++) {
         const next = obj[parts[i]!];
@@ -348,6 +587,13 @@ interface AnimatableNativeState {
  */
 export class Animatable {
     public masterFrame = 0;
+    /** Babylon.js `onAnimationEnd`: called when the animatable ends, on its own or through `stop()`. */
+    public onAnimationEnd: (() => void) | null = null;
+    /** Babylon.js `onAnimationEndObservable`: notified right after `onAnimationEnd`. */
+    public readonly onAnimationEndObservable = new Observable<Animatable>();
+    /** Babylon.js `disposeOnEnd`: when the animatable completes on its own, its end callback and observers are cleared once
+     *  they ran (default true). Unlike Babylon.js, compat keeps it in `scene.animatables`. */
+    public disposeOnEnd = true;
     /** @internal Lite group backing a natively-delegated property animation. */
     public readonly _lite?: LiteAnimationGroup;
     /** @internal Reason all or part of this animatable retained the compat CPU evaluator. */
@@ -356,6 +602,12 @@ export class Animatable {
     private _speedRatio: number;
     private _paused = false;
     private _stopped = false;
+    /** @internal This frame's `_advance` reached the end, which `_completeFrame` reports. */
+    private _frameEnded = false;
+    /** @internal This frame's `_advance` stepped the fallback tracks, whose values `_applyFrame` writes. */
+    private _frameStepped = false;
+    /** @internal The animatable was playing when this frame started, before any of the frame's user code ran. */
+    private _framePlaying = false;
     private readonly _nativeManager: AnimationManager | undefined;
     private readonly _fallbackAnimations: readonly Animation[];
     private readonly _fallbackFrames = new Map<Animation, number>();
@@ -438,30 +690,68 @@ export class Animatable {
         }
     }
 
-    /** @internal Advance the animation by `deltaMs`, called once per scene frame. */
+    /** @internal Advance the animation by `deltaMs` and report its end if it reached it: one standalone frame. The scene
+     *  runs the steps separately, each for all its animatables: `_beginFrame`, then (after Lite's manager update)
+     *  `_advance`, `_applyFrame` and `_completeFrame`. */
     public _tick(deltaMs: number): void {
-        if (this._paused || this._stopped) {
+        this._beginFrame();
+        this._advance(deltaMs);
+        this._applyFrame();
+        this._completeFrame();
+    }
+
+    /** @internal Note whether the animatable plays this frame, before the frame's user code can resume it. */
+    public _beginFrame(): void {
+        this._framePlaying = !this._paused && !this._stopped;
+    }
+
+    /** @internal Step the fallback tracks by `deltaMs` (Lite steps the native group in its manager update) and note whether
+     *  the animatable reached its end, without reporting it yet. Runs no user code. */
+    public _advance(deltaMs: number): void {
+        this._frameEnded = false;
+        this._frameStepped = false;
+        // Resumed during the frame: its native group was not attached for the manager update either.
+        if (!this._framePlaying || this._paused || this._stopped) {
             return;
         }
+        this._frameStepped = true;
+        const fallbackRunning = this._advanceFallback(deltaMs);
         if (this._lite) {
             this.masterFrame = this._lite.currentTime * (this._animations[0]?.framePerSecond ?? 60);
-            const fallbackRunning = this._advanceFallback(deltaMs);
-            this._applyFallback();
-            if (!this._loop && this._lite._stopped && !fallbackRunning) {
-                this._detachLite();
-                this._stopped = true;
-            }
-            return;
-        }
-        const anyFallbackRunning = this._advanceFallback(deltaMs);
-        this.masterFrame = this._fallbackFrames.get(this._animations[0]!) ?? this._from;
-        this._applyFallback();
-        if (!this._loop && !anyFallbackRunning) {
-            this._stopped = true;
+            this._frameEnded = !this._loop && this._lite._stopped && !fallbackRunning;
+        } else {
+            this.masterFrame = this._fallbackFrames.get(this._animations[0]!) ?? this._from;
+            this._frameEnded = !this._loop && !fallbackRunning;
         }
     }
 
+    /** @internal Write the values this frame's `_advance` stepped to. Easing functions and property setters run here, after
+     *  the end was noted, so a stop, pause, seek or restart they make clears it. */
+    public _applyFrame(): void {
+        if (this._frameStepped) {
+            this._frameStepped = false;
+            this._applyFallback();
+        }
+    }
+
+    /** @internal Report the end that this frame's `_advance` reached. A pause, restart, seek or stop since then (from an
+     *  end callback raised earlier in the frame) has cleared it. */
+    public _completeFrame(): void {
+        if (!this._frameEnded) {
+            return;
+        }
+        this._frameEnded = false;
+        if (this._lite) {
+            this._detachLite();
+        }
+        this._stopped = true;
+        this._raiseOnCompletion();
+    }
+
     public goToFrame(frame: number): void {
+        // The seek writes its own pose below, which replaces the one this frame stepped to.
+        this._frameStepped = false;
+        this._frameEnded = false;
         this._completedFallbackAnimations.clear();
         for (const animation of this._fallbackAnimations) {
             this._resetFallbackAnimation(animation, frame);
@@ -479,6 +769,9 @@ export class Animatable {
     }
 
     public pause(): void {
+        // The pose this frame stepped to is written now, so what the code writes after the pause stays.
+        this._applyFrame();
+        this._frameEnded = false;
         this._paused = true;
         if (this._lite) {
             pauseAnimation(this._lite);
@@ -487,6 +780,7 @@ export class Animatable {
     }
 
     public restart(): void {
+        this._frameEnded = false;
         const restartFromBeginning = this._stopped;
         this._paused = false;
         this._stopped = false;
@@ -509,17 +803,54 @@ export class Animatable {
         }
     }
 
-    public stop(): void {
+    /**
+     * Babylon.js `stop(animationName?, targetMask?, useGlobalSplice?, skipOnAnimationEnd?)`: stops the animatable and raises
+     * its end unless `skipOnAnimationEnd`. Stopping only the tracks matching `animationName` or `targetMask` is not supported.
+     */
+    public stop(animationName?: string, targetMask?: (target: unknown) => boolean, _useGlobalSplice = false, skipOnAnimationEnd = false): void {
+        if (animationName || targetMask) {
+            unsupported("Animatable.stop(animationName | targetMask)", "Only the whole animatable can be stopped: call `stop()`.");
+        }
+        // The pose this frame stepped to is written before the end is reported, so what the end callback writes stays.
+        this._applyFrame();
+        const ended = !this._stopped && !skipOnAnimationEnd;
+        this._frameEnded = false;
         this._paused = false;
         this._stopped = true;
         if (this._lite) {
             stopAnimation(this._lite);
             this._detachLite();
         }
+        if (ended) {
+            this._raiseOnAnimationEnd();
+        }
+    }
+
+    /** Babylon.js `waitAsync()`: resolves with this animatable when it next ends. */
+    public waitAsync(): Promise<Animatable> {
+        return new Promise((resolve) => this.onAnimationEndObservable.addOnce(() => resolve(this)));
+    }
+
+    /** @internal Whether this animatable animates `target`. */
+    public _animates(target: unknown): boolean {
+        return this._target === target;
     }
 
     public get animationStarted(): boolean {
         return !this._paused && !this._stopped;
+    }
+
+    private _raiseOnAnimationEnd(): void {
+        this.onAnimationEnd?.();
+        this.onAnimationEndObservable.notifyObservers(this);
+    }
+
+    private _raiseOnCompletion(): void {
+        this._raiseOnAnimationEnd();
+        if (this.disposeOnEnd) {
+            this.onAnimationEnd = null;
+            this.onAnimationEndObservable.clear();
+        }
     }
 
     private _applyFallback(): void {
@@ -671,6 +1002,10 @@ function getGlobalNativeFallbackReason(animations: readonly Animation[], from: n
 }
 
 function getTrackNativeFallbackReason(target: unknown, animation: Animation, from: number, to: number): string | undefined {
+    const loadedReason = animation._nativePlaybackFallbackReason();
+    if (loadedReason) {
+        return loadedReason;
+    }
     if (animation.loopMode !== AnimationLoopModes.ANIMATIONLOOPMODE_CYCLE) {
         return `native property animation track "${animation.targetProperty}" requires cycle loop mode`;
     }
@@ -694,6 +1029,9 @@ function getTrackNativeFallbackReason(target: unknown, animation: Animation, fro
     }
     if (!uniformInterpolation(keys)) {
         return `native property animation track "${animation.targetProperty}" mixes STEP and LINEAR segments`;
+    }
+    if (keys.some((key, index) => index < keys.length - 1 && key.interpolation !== AnimationKeyInterpolation.STEP && key.easingFunction)) {
+        return `native property animation track "${animation.targetProperty}" uses per-key easing`;
     }
     if (!supportsNativeBinding(target, animation.targetProperty, stride)) {
         return `native property animation path "${animation.targetProperty}" is not writable by the native binding`;
@@ -787,20 +1125,19 @@ function isAnimationBinding(binding: AnimationBinding | undefined): binding is A
 }
 
 function clampAnimationFrame(animation: Animation | undefined, frame: number): number {
-    const keys = animation?.getKeys();
-    if (!keys || keys.length === 0) {
+    const min = animation?._firstFrame();
+    if (min === undefined || !animation) {
         return frame;
     }
-    return Math.min(Math.max(frame, keys[0]!.frame), keys[keys.length - 1]!.frame);
+    return Math.min(Math.max(frame, min), animation.getHighestFrame());
 }
 
 function animationPlaybackRange(animation: Animation, from: number, to: number): readonly [number, number] {
-    const keys = animation.getKeys();
-    if (keys.length === 0) {
+    const min = animation._firstFrame();
+    if (min === undefined) {
         return [from, to];
     }
-    const min = keys[0]!.frame;
-    const max = keys[keys.length - 1]!.frame;
+    const max = animation.getHighestFrame();
     return [from < min || from > max ? min : from, to < min || to > max ? max : to];
 }
 
@@ -821,8 +1158,8 @@ function trackInterpolation(keys: readonly IAnimationKey[]): PropertyAnimationIn
 }
 
 function supportsNativeBinding(target: unknown, path: string, stride: number): boolean {
-    const parts = path.split(".");
-    if (parts.length === 0 || parts.some((part) => part.length === 0)) {
+    const parts = splitSafePropertyPath(path);
+    if (!parts || parts.some((part) => part.length === 0)) {
         return false;
     }
     let owner: unknown = target;
@@ -878,6 +1215,21 @@ export interface LoadedAnimationBlendHost {
     _enableLoadedBlend(): void;
 }
 
+let nextTargetedAnimationId = 0;
+
+/** Babylon.js association between one animation and the object it drives. */
+export class TargetedAnimation {
+    public animation!: Animation;
+    public target: unknown;
+    public readonly uniqueId = ++nextTargetedAnimationId;
+
+    public constructor(public readonly parent: AnimationGroup) {}
+
+    public getClassName(): string {
+        return "TargetedAnimation";
+    }
+}
+
 /**
  * Babylon.js `AnimationGroup` — a named collection of targeted animations with
  * playback state. This is the **single** `AnimationGroup` type, matching Babylon.js;
@@ -896,7 +1248,7 @@ export interface LoadedAnimationBlendHost {
  *    loaded animation at a deterministic frame.
  */
 export class AnimationGroup {
-    public readonly targetedAnimations: Array<{ animation: Animation; target: unknown }> = [];
+    private readonly _targetedAnimations: TargetedAnimation[] = [];
     public onAnimationGroupEndObservable?: () => void;
 
     /** @internal Babylon Lite loaded-group backing (set only on the loaded path). */
@@ -905,6 +1257,10 @@ export class AnimationGroup {
     private _engine?: EngineContext;
     /** @internal Host scene that owns the loaded-group blend manager (loaded path). */
     private _blendHost?: LoadedAnimationBlendHost;
+    /** @internal Maps a Lite animation target back to its canonical compat wrapper. */
+    private _targetMapper?: (target: object | undefined, path: string, componentIndex?: number) => readonly unknown[];
+    /** @internal Whether loaded Lite sampler metadata has been adapted. */
+    private _loadedTargetsInitialized = false;
 
     private _from = 0;
     private _to = 0;
@@ -926,12 +1282,65 @@ export class AnimationGroup {
     }
 
     /** @internal Build an `AnimationGroup` backed by a Babylon Lite loaded group. */
-    public static _fromLite(lite: LiteAnimationGroup, engine: EngineContext, blendHost?: LoadedAnimationBlendHost): AnimationGroup {
+    public static _fromLite(
+        lite: LiteAnimationGroup,
+        engine: EngineContext,
+        blendHost?: LoadedAnimationBlendHost,
+        targetMapper?: (target: object | undefined, path: string, componentIndex?: number) => readonly unknown[]
+    ): AnimationGroup {
         const group = new AnimationGroup(lite.name);
         group._lite = lite;
         group._engine = engine;
         group._blendHost = blendHost;
+        group._targetMapper = targetMapper;
         return group;
+    }
+
+    /** @internal Rebind a retained loaded wrapper when its detached container is adopted. */
+    public _rebindLiteHost(
+        engine: EngineContext,
+        blendHost: LoadedAnimationBlendHost,
+        targetMapper: (target: object | undefined, path: string, componentIndex?: number) => readonly unknown[]
+    ): void {
+        this._engine = engine;
+        this._blendHost = blendHost;
+        this._targetMapper = targetMapper;
+    }
+
+    /** Babylon.js `AnimationGroup.targetedAnimations`. */
+    public get targetedAnimations(): TargetedAnimation[] {
+        if (this._lite && !this._loadedTargetsInitialized) {
+            const adapted: TargetedAnimation[] = [];
+            for (const [trackIndex, track] of getAnimationGroupTracks(this._lite).entries()) {
+                if (track.source === "gltf" && track.target.path === "pointer") {
+                    unsupported(
+                        "AnimationGroup.targetedAnimations",
+                        "Lite retains KHR_animation_pointer sampler values but does not publish the concrete Babylon.js wrapper target or exact property path needed to construct a BJS TargetedAnimation."
+                    );
+                }
+                const morphTrack = track.source === "gltf" && track.target.path === "weights";
+                const componentCount = morphTrack ? track.componentCount : 1;
+                for (let componentIndex = 0; componentIndex < componentCount; componentIndex++) {
+                    const liteComponentIndex = morphTrack ? componentIndex : undefined;
+                    const targets = this._targetMapper?.(track.target.target, track.target.path, liteComponentIndex) ?? [track.target.target];
+                    if (morphTrack && targets.length > 1) {
+                        unsupported(
+                            "AnimationGroup.targetedAnimations",
+                            "Lite shares one morph-weight sampler across every primitive of a glTF node, while Babylon.js clones independently editable Animation objects per primitive. Splitting and retargeting that sampler needs a loader-owned policy."
+                        );
+                    }
+                    for (const target of targets) {
+                        const targeted = new TargetedAnimation(this);
+                        targeted.animation = Animation._fromLiteTrack(this._lite, trackIndex, track, liteComponentIndex);
+                        targeted.target = target;
+                        adapted.push(targeted);
+                    }
+                }
+            }
+            this._targetedAnimations.push(...adapted);
+            this._loadedTargetsInitialized = true;
+        }
+        return this._targetedAnimations;
     }
 
     /**
@@ -1023,9 +1432,11 @@ export class AnimationGroup {
         return [];
     }
 
-    public addTargetedAnimation(animation: Animation, target: unknown): { animation: Animation; target: unknown } {
-        const entry = { animation, target };
-        this.targetedAnimations.push(entry);
+    public addTargetedAnimation(animation: Animation, target: unknown): TargetedAnimation {
+        const entry = new TargetedAnimation(this);
+        entry.animation = animation;
+        entry.target = target;
+        this._targetedAnimations.push(entry);
         this._from = Math.min(this._from, 0);
         this._to = Math.max(this._to, animation.getHighestFrame());
         return entry;

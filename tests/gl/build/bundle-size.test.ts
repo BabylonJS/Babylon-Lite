@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { build } from "esbuild";
+import { resolve } from "path";
 import { loadSceneConfig, liteGlAlias, measureSceneBundle, repoRoot } from "../../../scripts/bundle-scenes-gl-core";
 
 /**
@@ -21,6 +22,58 @@ describe("babylon-lite-gl bundle size ceilings", () => {
         const missing = allScenes.filter((s) => s.maxRawKB == null).map((s) => s.slug);
         expect(missing, `scenes missing a maxRawKB ceiling in scene-config-webgl.json: ${missing.join(", ")}`).toEqual([]);
     });
+
+    it("keeps 3D bindings out of byte-stable 2D-only texture bundles", async () => {
+        const bundle = async (name: string) =>
+            (
+                await build({
+                    stdin: { contents: `export { ${name} } from "babylon-lite-gl";`, resolveDir: repoRoot, sourcefile: "texture-entry.ts" },
+                    bundle: true,
+                    minify: true,
+                    treeShaking: true,
+                    format: "esm",
+                    target: "esnext",
+                    platform: "browser",
+                    legalComments: "none",
+                    alias: liteGlAlias,
+                    write: false,
+                })
+            ).outputFiles[0]!;
+
+        // Pre-3D budgets measured with this same esbuild configuration.
+        for (const [name, maxBytes] of [
+            ["createRawTexture", 1755],
+            ["bindTexture", 317],
+            ["setEffectTexture", 419],
+        ] as const) {
+            const output = await bundle(name);
+            expect(output.contents.byteLength, `${name} grew beyond its 2D-only budget`).toBeLessThanOrEqual(maxBytes);
+            expect(output.text).not.toMatch(/texImage3D|TEXTURE_3D|_boundTextures3D/);
+        }
+        expect((await bundle("createTexture3DFromPixels")).text).toContain("texImage3D");
+    });
+
+    for (const [sceneId, baselineBytes] of [
+        [1, 11801],
+        [3, 16843],
+        [6, 14850],
+    ] as const) {
+        it(`keeps 2D-only scene${sceneId} within its byte budget`, async () => {
+            const result = await build({
+                entryPoints: [resolve(repoRoot, `lab/gl/src/scene${sceneId}.ts`)],
+                bundle: true,
+                minify: true,
+                treeShaking: true,
+                format: "esm",
+                target: "esnext",
+                platform: "browser",
+                legalComments: "none",
+                alias: liteGlAlias,
+                write: false,
+            });
+            expect(result.outputFiles[0]!.contents.byteLength).toBeLessThanOrEqual(baselineBytes);
+        });
+    }
 
     it("shared stencil consumers do not retain two-sided stencil code", async () => {
         const result = await build({
@@ -44,6 +97,105 @@ describe("babylon-lite-gl bundle size ceilings", () => {
         expect(output).not.toContain("stencilOpSeparate");
         expect(output).not.toContain("invalid face");
         expect(output).not.toContain("Float64Array(52)");
+    });
+
+    it("keeps opt-in readiness scheduling out of manual effect bundles", async () => {
+        const bundle = async (exports: string) =>
+            (
+                await build({
+                    stdin: { contents: `export { ${exports} } from "babylon-lite-gl";`, resolveDir: repoRoot, sourcefile: "effect-entry.ts" },
+                    bundle: true,
+                    minify: true,
+                    treeShaking: true,
+                    format: "esm",
+                    target: "esnext",
+                    platform: "browser",
+                    legalComments: "none",
+                    alias: liteGlAlias,
+                    write: false,
+                })
+            ).outputFiles[0]!.text;
+        const manual = await bundle("createEffect, isEffectReady, getEffectCompilationError, executeWhenCompiled");
+        expect(manual).not.toMatch(/requestAnimationFrame|cancelAnimationFrame|new Promise|addEventListener/);
+        const waiting = await bundle("waitForEffect");
+        expect(waiting).toContain("requestAnimationFrame");
+        expect(waiting).toContain("cancelAnimationFrame");
+        expect(waiting).toContain("new Promise");
+    });
+
+    it("fails fast on incomplete framebuffers by default", async () => {
+        const bundle = async (exports: string) =>
+            (
+                await build({
+                    stdin: { contents: `export { ${exports} } from "babylon-lite-gl";`, resolveDir: repoRoot, sourcefile: "framebuffer-entry.ts" },
+                    bundle: true,
+                    minify: true,
+                    treeShaking: true,
+                    format: "esm",
+                    target: "esnext",
+                    platform: "browser",
+                    legalComments: "none",
+                    alias: liteGlAlias,
+                    write: false,
+                })
+            ).outputFiles[0]!.text;
+        const defaults = await bundle("createGLEngine, createRenderTarget, generateRenderTargetStencil");
+        expect(defaults).toContain("checkFramebufferStatus");
+        expect(defaults).toContain("framebuffer incomplete");
+    });
+
+    it("keeps decoded-source creation out of raw-texture-only bundles", async () => {
+        const bundle = async (name: string) =>
+            (
+                await build({
+                    stdin: { contents: `export { ${name} } from "babylon-lite-gl";`, resolveDir: repoRoot, sourcefile: "source-entry.ts" },
+                    bundle: true,
+                    minify: true,
+                    treeShaking: true,
+                    format: "esm",
+                    target: "esnext",
+                    platform: "browser",
+                    legalComments: "none",
+                    alias: liteGlAlias,
+                    write: false,
+                })
+            ).outputFiles[0]!.text;
+        expect(await bundle("createRawTexture")).not.toMatch(/retainSource|source texture dimensions|naturalWidth|videoWidth|displayWidth/);
+        const source = await bundle("createTextureFromSource");
+        expect(source).toContain("retainSource");
+        expect(source).toContain("source texture dimensions");
+        expect(source).not.toMatch(/fetch\(|createImageBitmap\(|_dynSource|samplingMode/);
+    });
+
+    it("keeps opt-in HTML-in-Canvas textures out of bundles that do not import them", async () => {
+        const bundle = async (exports: string) =>
+            (
+                await build({
+                    stdin: { contents: `export { ${exports} } from "babylon-lite-gl";`, resolveDir: repoRoot, sourcefile: "html-in-canvas-entry.ts" },
+                    bundle: true,
+                    minify: true,
+                    treeShaking: true,
+                    format: "esm",
+                    target: "esnext",
+                    platform: "browser",
+                    legalComments: "none",
+                    alias: liteGlAlias,
+                    write: false,
+                })
+            ).outputFiles[0]!;
+        const htmlInCanvas = /texElementSubImage2D|requestPaint|captureElementImage|getElementImageDefaultSize|GLHtmlInCanvasError/;
+        for (const exports of [
+            "createHtmlElementTexture, updateHtmlElementTexture",
+            "createGLEngine, createRawTexture, createSpriteRenderer, renderSprites, disposeTexture, onContextLost, onContextRestored",
+        ]) {
+            expect((await bundle(exports)).text, exports).not.toMatch(htmlInCanvas);
+        }
+        const all = await bundle(
+            "isHtmlInCanvasSupported, createHtmlInCanvasTexture, createHtmlInCanvasAtlas, setHtmlInCanvasAtlasElement, removeHtmlInCanvasAtlasElement, requestHtmlInCanvasTextureUpdate, whenHtmlInCanvasTextureReady, disposeHtmlInCanvasTexture"
+        );
+        expect(all.text).toContain("texElementSubImage2D");
+        // Measured with this esbuild configuration, including the engine helpers it imports.
+        expect(all.contents.byteLength, "HTML-in-Canvas textures grew beyond their budget").toBeLessThanOrEqual(9700);
     });
 
     for (const scene of scenes) {

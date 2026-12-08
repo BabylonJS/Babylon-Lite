@@ -13,11 +13,6 @@ import {
 } from "../../../packages/babylon-lite/src/mesh/thin-instance";
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh";
 
-const gpuGlobals = globalThis as Omit<typeof globalThis, "GPUBufferUsage"> & {
-    GPUBufferUsage?: { VERTEX: number; COPY_DST: number; STORAGE: number; INDIRECT: number };
-};
-gpuGlobals.GPUBufferUsage ??= { VERTEX: 0x20, COPY_DST: 0x8, STORAGE: 0x80, INDIRECT: 0x100 } as unknown as GPUBufferUsage;
-
 function makeThinInstances(count: number): ThinInstanceData {
     return {
         matrices: new Float32Array(count * 16),
@@ -103,6 +98,8 @@ describe("thin-instance stable draw arguments", () => {
         syncThinInstanceDrawArgs(engine, ti, gpu);
         expect(writes[4]).toEqual([36, 3, 0, 0xfffffff4, 0]);
         expect(engine._device.createBuffer).toHaveBeenCalledTimes(2);
+        syncThinInstanceDrawArgs(engine, ti, { ...gpu, _firstIndex: 6 });
+        expect(writes[5]).toEqual([36, 3, 6, 0xfffffff4, 0]);
     });
 
     it("retries a failed argument upload even when its CPU words already match", () => {

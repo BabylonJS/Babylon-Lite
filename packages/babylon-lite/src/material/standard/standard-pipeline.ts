@@ -20,6 +20,7 @@ import type { ResolvedStencil } from "../stencil-state.js";
 import type { StencilState } from "../material.js";
 import { getSceneBindGroupLayout } from "../../render/scene-helpers.js";
 import { createStandardTemplate } from "./standard-template.js";
+import { _stdSceneLightingSource } from "./standard-flags.js";
 import { composeShader } from "../../shader/shader-composer.js";
 import type { ComposedShader, ShaderFragment } from "../../shader/fragment-types.js";
 import { createUniformBuffer } from "../../resource/uniform-buffer.js";
@@ -41,6 +42,7 @@ import {
 } from "./standard-flags.js";
 import { MSH_HAS_MORPH_TARGETS, MSH_RECEIVE_SHADOWS } from "../mesh-features.js";
 import { _getAlphaToCoverageResolver } from "../../render/alpha-to-coverage-hook.js";
+import { _rightHanded } from "#coordinate-system";
 
 /** Stencil resolver, installed only by `enableMaterialStencil`. Module-local with a single exported setter:
  *  when `enableMaterialStencil` is absent from the bundle the setter tree-shakes, the bundler proves this is
@@ -108,6 +110,7 @@ export function composeStandardShader(
             _noColorOutput: has(NO_COLOR_OUTPUT),
             _esmShadowOutput: has(ESM_SHADOW_OUTPUT),
             _hasMorph: !!(_meshFeatures & MSH_HAS_MORPH_TARGETS),
+            _lightingFunction: _stdSceneLightingSource?.(sceneShader?._lightingFunction),
         },
         esmShadowDepthCode
     );
@@ -307,7 +310,11 @@ export function getOrCreateStandardPipeline(
         multisample: useAlphaToCoverage ? { count: sig._sampleCount, alphaToCoverageEnabled: true } : { count: sig._sampleCount },
         primitive: _stdPrimitiveResolver
             ? _stdPrimitiveResolver(bindings._meshFeatures, (features & DOUBLE_SIDED) !== 0)
-            : { topology: "triangle-list", cullMode: features & DOUBLE_SIDED ? "none" : "back", frontFace: "ccw" },
+            : {
+                  topology: "triangle-list",
+                  cullMode: features & DOUBLE_SIDED ? "none" : "back",
+                  frontFace: _rightHanded ? (bindings._meshFeatures & (1 << 11) ? "ccw" : "cw") : "ccw",
+              },
     });
 
     bindings._pipelines.set(key, pipeline);
@@ -439,4 +446,7 @@ export function writeStdMaterialData(data: Float32Array, mat: StandardMaterialPr
     data[19] = mat.alphaCutOff;
     data[20] = mat.reflectionLevel;
     data[21] = mat.reflectionCoordMode;
+    for (const ext of _getStdExtsSorted()) {
+        ext._writeUbo?.(data, mat);
+    }
 }

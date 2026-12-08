@@ -6,6 +6,17 @@ import type { StdExt } from "./standard-flags.js";
 import type { StandardSceneShaderContext } from "./standard-material.js";
 import type * as StdShadow from "./fragments/std-shadow-fragment.js";
 import type { MeshGPU } from "../../mesh/mesh.js";
+import type { SceneContext } from "../../scene/scene.js";
+
+interface StandardSceneHooks {
+    prepare(scene: SceneContext): Promise<void>;
+    context(scene: SceneContext, fog: ShaderFragment | null): StandardSceneShaderContext | undefined;
+}
+let sceneHooks: StandardSceneHooks | null = null;
+/** @internal Explicitly installed scene contributions disappear from consumers without the enabler. */
+export function _installStandardSceneHooks(hooks: StandardSceneHooks): void {
+    sceneHooks = hooks;
+}
 
 // ─── Durable opt-in mesh-feature preload seam ───────────────────────
 //
@@ -39,11 +50,23 @@ export function _preloadStdMeshExt(load: () => Promise<unknown>, key: string): P
  *  keeps the module free of top-level side effects so a scene that uses no standard
  *  material tree-shakes the builder (and its renderable graph) away. */
 let _standardGroupBuilder: MeshGroupBuilder | null = null;
+
+/** Linear-output scene shader, null unless `enableLinearStandardMaterials` installs it, so ordinary bundles fold it away. */
+let linearSceneShader: ((scene: SceneContext, context: StandardSceneShaderContext | null) => StandardSceneShaderContext | undefined) | null = null;
+
+/** @internal Install the linear-output scene shader; called only by `enableLinearStandardMaterials`. */
+export function _installStdLinearSceneShader(resolve: NonNullable<typeof linearSceneShader>): void {
+    linearSceneShader = resolve;
+}
+
 export function getStandardGroupBuilder(): MeshGroupBuilder {
     if (_standardGroupBuilder) {
         return _standardGroupBuilder;
     }
     const builder: MeshGroupBuilder = async (scene, meshes) => {
+        if (sceneHooks) {
+            await sceneHooks.prepare(scene);
+        }
         const hasTI = meshes.some((m) => !!m.thinInstances);
         const hasCulling = meshes.some((m) => !!m.thinInstances?._gpuCullingEnabled);
         const hasShadow = meshes.some((m) => m.receiveShadows) && scene.lights.some((l: { shadowGenerator?: unknown }) => !!l.shadowGenerator);
@@ -111,7 +134,9 @@ export function getStandardGroupBuilder(): MeshGroupBuilder {
         }
 
         const renderableMod = await import("./standard-renderable.js");
-        const sceneShader: StandardSceneShaderContext | null = scene.fog ? { _features: STD_SCENE_FOG, _fragments: [fogFragment!] } : null;
+        let sceneShader: StandardSceneShaderContext | null =
+            sceneHooks?.context(scene, fogFragment) ?? (fogFragment ? { _features: STD_SCENE_FOG, _fragments: [fogFragment] } : null);
+        sceneShader = linearSceneShader?.(scene, sceneShader) ?? sceneShader;
         const result = renderableMod.buildStandardMeshRenderables(scene, meshes, { tiSync, tiUpdate, tiFragment, shadow, morphFragment, cull, sceneShader });
         // Wire the per-mesh rebuild closure used by material swap + per-pass override.
         builder._rebuildSingle = result.rebuildSingle;

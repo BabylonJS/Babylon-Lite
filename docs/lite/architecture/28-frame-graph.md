@@ -20,13 +20,56 @@ The first implementation is intentionally small:
 
 This gives Babylon Lite enough structure for offscreen RTT passes, per-pass cameras, and per-pass material overrides while keeping scheduling explicit, data-oriented, and tree-shakable. If Lite ever gets a node render graph, that higher-level authoring layer may be a DAG, but the executable frame graph remains an ordered list of tasks.
 
+## Mandatory explicit output textures (PR acceptance gate)
+
+**Every rendering frame-graph task MUST provide an explicit output parameter/field identifying the texture(s) it actually rendered into. This rule is mandatory for PR acceptance.**
+
+The contract applies to scene rendering, fullscreen/post-process passes, overlays, depth rendering, copy/resolve destinations and composite tasks, in both native and compat code. Publish typed resources such as `RenderTarget`; do not expose raw GPU handles to user code. A downstream task must be able to consume the producer's declared output directly, without searching a graph, inspecting private passes, or assuming that the input texture still contains the final result.
+
+### Caller-provided destinations and task-owned allocation are both valid
+
+**A destination texture does NOT always have to be supplied as an input.** Both of these models are valid:
+
+1. The caller supplies the target, and the task renders into and publishes that target.
+2. The task allocates and owns its output textures according to its documented configuration, and publishes those textures.
+
+`GeometryRendererTask` is a valid instance of the second model: it allocates its requested G-buffer attachments and exposes the results through `geometryDepthTexture`, `geometryWorldNormalTexture`, and its other typed output accessors. It does not need caller-provided textures for all those attachments. Private intermediate/history allocation is also allowed.
+
+The task API must document allocation, ownership, resizing, load/clear behavior, and resolve semantics. An optional target with a documented allocation/default mode is not inherently a violation; however, the task must still publish the actual result in every supported mode. Caller-provided destinations must be honored rather than silently replaced for compatibility.
+
+**Self-allocation does not authorize heuristic discovery of another task's destination.** Do not select an attachment by searching for the "last active resolver", by task names or registration order, or through a callback hiding the same heuristic. A documented default destination alone does not satisfy the output contract: the actual target must still be exposed.
+
+Reading the current view of a declared output after resize/device recovery, or replacing a task-owned allocation, is valid. Keep the published output current and let the composition owner rewire dependent tasks when required. For borrowed overlay color, `createRenderTask({ name: "overlay", rt: finalColor, rst: screen, ... }, engine, scene)` remains an explicit-destination model; replacing `finalColor` with `findLastResolver(scene)` is not valid.
+
+### Explicit produced-texture results
+
+Distinguish source inputs from rendering destinations: a task may read `inputTexture`, accept or allocate a destination, and publish the produced texture as `outputTexture` (names are illustrative, not a new common wrapper API). The published output must identify the actual destination used. It may alias a source input when the GPU operation permits in-place work, or be a different texture for an out-of-place/ping-pong pass. This does not authorize sampling a texture while it is simultaneously bound as a render attachment.
+
+For multiple attachments or an MSAA resolve, expose the corresponding outputs explicitly and distinguish the multisample color from its resolved result. Never publish an earlier intermediate, a historical attachment, or a requested target that the task silently stopped using.
+
+Publish typed resource handles on the factory's returned task/result or through an explicit output binding. Keep them current when resource identity changes, and let the composition owner rewire dependents explicitly. This contract does not require per-frame result-object allocations or changing the draw-count return value of `Task.execute()`.
+
+For `RenderTask`, the returned task's public `config` is also its explicit live output binding: `config.rt` identifies the primary rendered target, `config.rst` its optional resolved result, and `config.depth` an optional separate depth output. These are the canonical destinations consumed by pass encoding, not an independently cached copy of the input arguments. Post-process tasks expose their actual result through `outputTexture` and their declared resolve output. Reusing an existing typed output binding is valid; adding another wrapper or an output-discovery callback is not required.
+
+### Blocking review checklist
+
+1. Does the task explicitly publish every texture it actually produced so downstream tasks can consume the results directly?
+2. Is the destination either supplied by the caller or selected/allocated according to the task's documented contract, without heuristic discovery of other tasks' attachments?
+3. Are color/depth/resolve outputs distinguished, with ownership and any in-place aliases clearly defined?
+4. Do output handles remain current across allocation changes, with dependent bindings updated explicitly rather than through discovery or stale handles?
+
+**If any answer is no, request changes: the PR MUST NOT be approved or merged until the output contract is corrected.** Passing tests, screenshot parity, compatibility requirements and small bundle size do not override this gate. Not requiring a destination input is not, on its own, a reason to reject a task that manages and publishes its own outputs.
+
+Existing APIs that do not publish their actual results remain migration debt. Their migration belongs in a separate PR; this documentation-only policy update does not claim that every historical task has already been migrated.
+
 ## Public API Surface
 
 ```typescript
 export type { FrameGraph } from "./frame-graph/frame-graph.js";
 export type { Task } from "./frame-graph/task.js";
 export { getFrameGraph } from "./scene/scene.js";
-export { addRenderPass, addTask, addTaskAtStart, addTaskBefore, addTaskAfter } from "./frame-graph/frame-graph-actions.js";
+export { getFrameGraphTasks } from "./frame-graph/frame-graph.js";
+export { addRenderPass, addTask, addTaskAtStart, addTaskBefore, addTaskAfter, removeTask } from "./frame-graph/frame-graph-actions.js";
 
 export type { Pass } from "./frame-graph/pass.js";
 export { addPassDependencies } from "./frame-graph/pass.js";
@@ -34,7 +77,7 @@ export type { RenderPass } from "./frame-graph/render-pass.js";
 export type { RenderPassExecuteFunc } from "./frame-graph/pass.js";
 
 export type { RenderTask, RenderTaskConfig } from "./frame-graph/render-task.js";
-export { createRenderTask, addMeshToTask, removeMeshFromTask } from "./frame-graph/render-task.js";
+export { createRenderTask, addMeshToTask, addMeshesToTask, removeMeshFromTask, removeMeshesFromTask } from "./frame-graph/render-task.js";
 export { enableRenderTaskMeshRefresh } from "./frame-graph/render-task-mesh-refresh.js";
 export type { OverdrawCostMeasure } from "./engine/gpu-task-timing.js";
 export { measureRenderTaskOverdrawCost } from "./engine/gpu-task-timing.js";
@@ -70,11 +113,67 @@ export interface FrameGraph {
 
 `_currentProcessedTask` is `null` outside of phase 1; calling `addRenderPass(...)` outside `record()` throws.
 
+`RenderDrawTask` retains direct execution but records one internal texture-task pass for phase-2 initialization.
+After all tasks have recorded, its initializer synchronizes the current eager target through a member-bound
+`_syncEager` call and refreshes its cached attachments. It never rebuilds ordinary targets. A borrowing wrapper
+can therefore observe a surface RTT replacement even when the source allocation task records later. Both phases
+remain synchronous. `buildFrameGraphTask()` initializes only its selected task, not other producers. Execute
+order and content dependencies remain the caller's responsibility. Re-recording replaces the initializer pass;
+task disposal clears it without releasing the borrowed target.
+
+### Task discovery
+
+```typescript
+export function getFrameGraphTasks(frameGraph: FrameGraph): readonly Task[];
+```
+
+The root-package function returns `frameGraph._tasks` directly, without allocating,
+filtering, or validating the typed argument. The array is a **live view**, not a
+snapshot: repeated calls return the same instance throughout the graph's lifetime.
+Later `addTask()`, `addTaskAtStart()`, `addTaskBefore()`, `addTaskAfter()`, and
+`removeTask()` calls mutate that same array in place. `frameGraph.dispose()` disposes
+the tasks still registered and empties the same array.
+
+```typescript
+const sceneTasks = getFrameGraphTasks(getFrameGraph(scene));
+const standaloneTasks = getFrameGraphTasks(frameGraphContext.frameGraph);
+const snapshot = sceneTasks.slice(); // copy membership/order when a stable snapshot is needed
+```
+
+For scene graphs, use `getFrameGraph(scene)`. For scene-less graphs, use
+`FrameGraphContext.frameGraph`; registered contexts can be found through
+`getRenderingContexts(surface)` and identified with
+`getRenderingContextKind(context) === "frame-graph-context"`.
+
+Every registered top-level task is listed in build/execution order, including
+the default scene render task, system tasks such as the leading shadow task, and
+tasks whose `executionEnabled` is `false`. A composite such as bloom appears once
+per registration; its privately owned extraction, blur, and merge sub-tasks are
+not separate entries. Duplicate registrations remain duplicate entries. Names
+are neither unique nor stable identifiers. Indexes shift after insertion or
+removal, so a polling consumer must re-read the list and associate the current
+index with each task object's identity.
+
+The caller must not mutate the returned array; `readonly` is a TypeScript-only
+restriction, not a runtime freeze. Discovery transfers no ownership: the graph
+continues to own registered tasks and their disposal. A copied snapshot also
+borrows the task objects, whose resources may later be disposed. Explicit removal
+transfers cleanup responsibility as described in **Task removal and ownership**.
+
+The effective execution gate is `task.executionEnabled !== false`: both `true`
+and `undefined` mean enabled, and consumers should write booleans when toggling.
+Setting it to `false` keeps recording/resources intact but skips the task entirely,
+not a disabled passthrough pass; downstream consumers may therefore sample stale
+targets. This is independent of task-specific `enabled` settings. One-shot compute
+tasks also write their own `executionEnabled`, so a consumer's toggle may be
+overwritten by that scheduler. Discovery does not change any of these semantics.
+
 ### `Task`
 
 ```typescript
 export interface Task {
     readonly name: string;
+    executionEnabled?: boolean;
     readonly engine: EngineContext;
     readonly scene?: SceneContext;
     _passes: Pass[];
@@ -174,6 +273,7 @@ addTask(sceneOrGraph, task); // append at end
 addTaskAtStart(sceneOrGraph, task); // insert at start of user work, after built-in system tasks such as ShadowTask
 addTaskBefore(sceneOrGraph, task, beforeTask);
 addTaskAfter(sceneOrGraph, task, afterTask); // insert immediately after afterTask
+removeTask(sceneOrGraph, task); // detach every registration of this task; returns whether any were removed
 ```
 
 Rules:
@@ -184,6 +284,34 @@ Rules:
 - `addTaskAfter()` inserts immediately after `afterTask`, and appends if it is not found.
 - If tasks are added or inserted outside the startup/resize path, caller code must rebuild the graph before the next frame.
 - If a task uses `addMeshToTask()` before `registerScene()`, defer the explicit `build()` call until after `registerScene()` so deferred material builders have run.
+
+### Task removal and ownership
+
+```typescript
+export function removeTask(target: FrameGraph | SceneContext, task: Task): boolean;
+```
+
+`removeTask()` matches task object identity, removes every occurrence from the
+existing ordered task array, and preserves the order of all other tasks. It
+returns `true` when membership changed and `false` when the task was absent.
+Another task with the same name is unaffected. Both a scene and its graph select
+the same list. Perform this operation between graph builds/executions, such as
+in the scene's before-render update; mutation from task/pass callbacks is outside
+the scheduling contract.
+
+Removal transfers lifetime responsibility to the caller. It preserves recorded
+passes and task state and does not call `dispose()`, rebuild surviving tasks,
+rewire resource consumers, or cancel in-flight asynchronous preload work. The
+removed task is skipped by future graph builds, execution and graph disposal.
+A still-valid recorded task may be added back without rebuilding; an unrecorded
+or changed task uses `buildFrameGraphTask()` after re-addition. The owner releases
+a removed task only after its consumers and encoded/submitted GPU work no longer
+use its resources. Producer/consumer ordering remains the caller's responsibility.
+
+Validation covers direct and pass-backed tasks, graph/scene targets, absent and
+same-named tasks, duplicate registrations, retained pass state, disposal ownership
+and re-addition. Public declarations and tree shaking verify root access and
+absence of removal/renderer code from unrelated imports.
 
 ### Internal Shadow Adapter Task
 
@@ -394,6 +522,14 @@ wrappers preserve the target receiver when forwarding attachment release.
 and builds its cached `GPURenderPassDescriptor`; `_passes` remains empty. Per frame, `execute()` runs
 UBO/light/binding updates, patches live clear/resolve views, opens the render pass, draws, and ends it.
 
+`task.config` is the public live `RenderTaskConfig` object, identical to the internal `_config`.
+Changing clear state affects the next execution; changing target layout requires recreating the task
+and dependent pipelines. `scene.defaultRenderTask` provides the factory-created default producer by
+identity, including the task installed by `createOverlayScene`; it is absent for a scene created with
+`defaultRenderTask: false` until a factory installs such a task. An overlay receives explicit color
+and resolve targets, not a discovered "last resolver". Borrowed attachments use their current views
+at execution, while overlay-owned depth retains independent clear and disposal semantics.
+
 ```typescript
 export interface RenderTaskConfig {
     name: string;
@@ -425,6 +561,184 @@ export interface RenderTaskConfig {
 | `cs`           | Canvas-sized aspect flag. When true, scene UBO aspect uses canvas dimensions instead of RTT dimensions. This is useful for RTTs that are later sampled as a material texture but should preserve canvas aspect.                                           |
 | `transmission` | Optional scene-texture transmission settings. `copyCount: 0` refreshes before every transmissive draw; otherwise the default is one refresh. `generateMipmaps` defaults to `true`; set `false` to allocate only mip 0 and skip refraction mip generation. |
 | `autoMirror`   | Set `false` for an explicit render list that remains empty until populated with `addMeshToTask()`.                                                                                                                                                        |
+
+### Clear and Generate Mipmaps Tasks
+
+```typescript
+export interface ClearTextureTaskConfig {
+    name?: string;
+    targetTexture?: RenderTarget | RenderTarget[];
+    depthTexture?: RenderTarget;
+    color?: GPUColorDict;
+    clearColor?: boolean;
+    convertColorToLinearSpace?: boolean;
+    clearDepth?: boolean;
+    clearStencil?: boolean;
+    stencilValue?: number;
+}
+
+export interface ClearTextureTask extends Task {
+    targetTexture: RenderTarget | RenderTarget[] | undefined;
+    depthTexture: RenderTarget | undefined;
+    color: GPUColorDict;
+    clearColor: boolean;
+    convertColorToLinearSpace: boolean;
+    clearDepth: boolean;
+    clearStencil: boolean;
+    stencilValue: number;
+    readonly outputTexture: RenderTarget | undefined;
+    readonly outputDepthTexture: RenderTarget | undefined;
+}
+
+export function createClearTextureTask(config: ClearTextureTaskConfig, engine: EngineContext, scene?: SceneContext): ClearTextureTask;
+
+export interface MipmapFilter {
+    /** @internal */ _prepare(engine: EngineContext, texture: GPUTexture, face?: number): PreparedMipmapLevel[];
+}
+export const tentMipmapFilter: MipmapFilter;
+
+export interface GenerateMipMapsTaskConfig<T extends RenderTarget | Texture2D = RenderTarget | Texture2D> {
+    name?: string;
+    targetTexture: T;
+    filter?: MipmapFilter; // default: 2x2 box
+}
+
+export interface GenerateMipMapsTask<T extends RenderTarget | Texture2D = RenderTarget | Texture2D> extends Task {
+    targetTexture: T;
+    filter?: MipmapFilter;
+    readonly outputTexture: T;
+}
+
+export function createGenerateMipMapsTask<T extends RenderTarget | Texture2D>(
+    config: GenerateMipMapsTaskConfig<T>,
+    engine: EngineContext,
+    scene?: SceneContext
+): GenerateMipMapsTask<T>;
+export function createMipMappedRenderTarget(descriptor: RenderTargetDescriptor): RenderTarget;
+```
+
+These factories are root-package exports and require no scene for standalone frame graphs.
+Inputs and outputs follow `FrameGraphClearTextureTask` / `FrameGraphGenerateMipMapsTask`;
+Lite uses concrete resources instead of dangling texture handles. Outputs alias the inputs;
+the clear color output aliases the first target when clearing multiple color attachments.
+The tasks borrow all input textures and never dispose their allocations. Mipmap
+output typing preserves the concrete input type for wiring subsequent consumers.
+
+Clear defaults are `color = { r: 0.2, g: 0.2, b: 0.3, a: 1 }`,
+`clearColor = true`, `convertColorToLinearSpace = false`, `clearDepth = false`,
+`clearStencil = false`, and `stencilValue = 0`. At least one nonempty color-target
+list or explicit depth target is required. A color target's implicit depth attachment
+is not used: pass `depthTexture` explicitly. Each bound attachment must have matching
+dimensions and sample count. Depth-only, stencil-only, and combined formats are
+supported; absent aspects are ignored, and unselected aspects use `load` / `store`.
+Depth clears use the depth target's `depthClearValue`, defaulting to reverse-Z `0`.
+Color conversion applies Babylon.js's default gamma-2.2 linearization to RGB only;
+alpha and the input color object are preserved. Color state is read and converted
+only when a color attachment is actually selected for clearing.
+
+`record()` prepares borrowed targets before downstream consumers record: it
+synchronizes eager targets, allocates missing ordinary attachments, and rebuilds
+ordinary attachments when their resolved dimensions change. Allocation remains
+caller-owned; disposing the clear task never destroys its borrowed targets.
+The record phase then creates one pass with dependencies on all referenced targets.
+Its phase-2 initializer synchronizes each color and depth target's `_syncEager`
+hook before validating and caching the final attachment views after all producer
+records, including an owning render task that may replace an allocation.
+This refreshes borrowing texture wrappers even when their source was resized
+later in the same record or by a later task. Ordinary targets are not rebuilt
+again during initialization; their allocation remains in the record phase.
+Standalone clear-to-copy chains therefore work on their first build and resize
+without a separate allocation task or manual target build.
+Execution patches live attachment views and scalar clear settings, begins and ends
+one drawless render pass, and returns zero draws. If no selected aspect exists,
+execution emits no GPU work. Runtime settings may change without rebuilding;
+changing target identities or attachment layouts requires a graph rebuild.
+MSAA clears do not resolve automatically.
+
+The mipmap pass also defers preparation to phase 2. It requires a single-sample,
+filterable, renderable color texture with `TEXTURE_BINDING | RENDER_ATTACHMENT`
+usage and allocated mip levels. Swapchain targets, depth/integer/compressed
+textures, and 1D/3D textures are rejected with explicit errors. A one-level 1x1
+texture is a valid no-op; larger one-level textures are rejected. Texture arrays
+and cube allocations regenerate each layer independently with 2D views.
+Preparation reuses `prepareMipmaps()` for mip-specific views, pipelines, bind
+groups, and descriptors, or `filter._prepare` when a filter is set (read at build).
+The default kernel is Babylon.js's 2×2 box: one bilinear tap at the destination
+texel centre. `tentMipmapFilter` (`src/texture/tent-mipmaps.ts`,
+`prepareTentMipmaps()`) takes four bilinear taps 0.75 source texels from the centre
+on both axes, the separable binomial `[1 3 3 1] / 8`; its own lazily created
+shader, layout and per-format pipelines are tree-shaken unless the filter is
+imported. Box levels keep hard edges within one texel, so a level read between
+texels shows its grid and coarse levels change abruptly as content moves by a
+pixel; consumers reading coarse levels under camera motion (rough screen-space
+reflections) shimmer. The binomial kernel attenuates what a level cannot hold
+before decimating. Read trilinearly, a level blurs by about `σ = 0.62·2^lod`
+level-0 texels instead of the box chain's `0.5·2^lod` (both measured by 1D
+impulse responses). It costs four taps per generated texel instead of one. Execution calls `recordPreparedMipmaps()` on the current
+frame encoder, returns one draw per generated level per layer, and creates no
+views, bind groups, descriptors, shaders, or auxiliary command submissions.
+Rebuilding releases the previous prepared CPU state and rebinds the live allocation.
+The `texture-formats-tier1` feature enables render-based mip generation for 8-bit
+snorm formats only. Its six 16-bit normalized formats are not filterable and are
+rejected even when the feature is enabled.
+Execution checks the recorded allocation identity once before encoding the chain.
+Replacing or disposing a render-target allocation, or replacing a Texture2D's
+backing texture, requires rebuilding; otherwise the task throws before encoding
+stale GPU bindings. Direct destruction of a GPU texture outside its owning API
+remains subject to WebGPU's own validation.
+
+`createMipMappedRenderTarget()` is an opt-in factory, not a flag added to ordinary
+targets. It requires a color format and `samples: 1`; optional depth remains single
+level. It uses the existing eager synchronization and attachment-disposal hooks,
+so ordinary targets retain none of its format validation or lifecycle policy.
+Resolved dimensions must be positive integers no larger than the current device's
+`maxTextureDimension2D`. Rejecting oversized dimensions before GPU allocation
+preserves rollback: WebGPU validation failures need not throw synchronously.
+The attachment allocation descriptor is shared with ordinary targets and fixed/surface
+RTTs through `_createRenderTargetTextureDescriptor(descriptor, resolvedSize, format, usage)`.
+Both color and depth allocations reuse resolved dimensions rather than creating
+separate size dictionaries.
+The ordinary allocator uses that descriptor unchanged. Only the opt-in factory adds
+`mipLevelCount`, so ordinary scenes retain no optional mip-count parameter or
+descriptor property. Depth allocation uses `buildRenderTarget(rt, engine)` on a
+temporary depth-only descriptor and remains single-level. The common allocator
+creates default views and imports no mipmap-generation code. Ordinary single-level
+targets use one view for both rendering and sampling.
+
+On first build or a size/device/format change, the mipmapped factory creates a
+temporary ordinary depth target, then adds a color texture using the shared
+color descriptor with `floor(log2(max(width, height))) + 1` levels.
+Its default, full-chain color view becomes `_colorSamplingView`; an additional mip-0-only view becomes
+`_colorView` for render attachments. Copy blits and generic post-process samplers
+use `_colorSamplingView ?? _colorView`, so explicit and derivative-based LODs
+can reach generated mips while attachment views remain valid. Extra post-process
+textures follow the same rule. Only a complete build publishes
+its attachments, views, and dimensions to the live target. Failure disposes the temporary
+target and preserves the previous allocation. Unchanged builds reuse the allocation.
+Disposal destroys the owned attachments once and prevents rebuilding. The factory
+returns a render target (not an RTT sampled facade); post-process and copy tasks can
+consume it directly. A rendering task normally owns its lifetime.
+
+```typescript
+const target = createMipMappedRenderTarget({
+    format: "rgba8unorm",
+    samples: 1,
+    size: scene.surface,
+});
+const clear = createClearTextureTask({ targetTexture: target }, engine, scene);
+const render = createRenderTask({ name: "producer", rt: target, clr: false }, engine, scene);
+const mips = createGenerateMipMapsTask({ targetTexture: target }, engine, scene);
+addTaskAtStart(scene, clear);
+addTaskAfter(scene, render, clear);
+addTaskAfter(scene, mips, render);
+```
+
+Focused tests cover defaults/output aliases, MRT/depth/stencil selection and
+preservation, live clear settings and swapchain views, attachment compatibility,
+phase-2 allocation ordering, execution gating, ownership/disposal, mip-level and
+array-layer coverage, current-encoder ordering, zero per-frame GPU-object
+creation, unsupported resources, stale-allocation rejection, full-chain consumer
+sampling, rebuilding, and opt-in allocation/tree-shaking.
 
 ### Image Processing Task
 
@@ -509,6 +823,29 @@ A render task can be explicitly populated with:
 addMeshToTask(task, mesh);
 addMeshToTask(task, mesh, { material: overrideMaterialOrView });
 ```
+
+For large editor selections, use the root-exported batch APIs:
+
+```typescript
+addMeshesToTask(task: RenderTask, meshes: readonly Mesh[], opts?: { material?: Material }): void;
+removeMeshesFromTask(task: RenderTask, meshes: readonly object[]): void;
+```
+
+Batch addition preserves input order and skips meshes without a material unless an override is
+provided. Before recording it only queues requests; on a live task it builds one candidate generation
+and binds once, not once per mesh. If building or binding fails, the live generation and the original
+pending queue remain unchanged: none of that batch is retained for retry. This differs from a failed
+single addition, which retains its request for retry. Refresh-enabled tasks also roll back newly
+tracked meshes and refresh dirtiness; their batch hook deduplicates tracked meshes just like single
+adds, while override requests retain duplicates. Task-specific population strategies supply a matching
+batch hook so refresh and material-view semantics are preserved.
+
+Batch removal uses a membership set and stable in-place compaction of the pending, renderable, and
+three binding lists. It retires removed owned resources and binding batches, then selects/releases
+the update-batch state once and invalidates bundles only if an active entry was removed. Source-list
+removal hooks still run in input order; refresh tracking has its own set-based batch removal hook.
+Repeated or absent meshes are harmless. Empty arrays do nothing (without enabling population), and
+both batch APIs reject disposed tasks.
 
 **Breaking API migration:** replace `task.addMesh(mesh, options)` with
 `addMeshToTask(task, mesh, options)`, imported from `@babylonjs/lite`. The constructor and
@@ -635,8 +972,8 @@ explicit recording share target, descriptor, and dimension preparation; the expl
 updates the task-owned context only after binding and scene-BG refresh succeed.
 
 An explicit task normally keeps the renderables resolved by `addMeshToTask()`. Applications that replace
-mesh geometry or change mesh materials at runtime can opt a task into following the corresponding
-scene-renderable rebuilds:
+mesh geometry, change mesh materials, or change mesh opacity across 1 (`1 ↔ <1`) at runtime can opt
+a task into following the corresponding scene-renderable rebuilds:
 
 ```typescript
 const task = createRenderTask({ name: "dynamic", rt, autoMirror: false }, engine, scene);
@@ -840,12 +1177,15 @@ Fixed-size eager RTTs are not reallocated by graph rebuilds because their GPU te
 | Babylon.js concept              | Babylon Lite                                               |
 | ------------------------------- | ---------------------------------------------------------- |
 | Frame graph                     | Ordered `FrameGraph._tasks`                                |
+| `frameGraph.tasks`              | `getFrameGraphTasks(frameGraph)` (readonly live view)      |
 | Frame graph task                | `Task` (with `_passes: Pass[]`)                            |
 | `IFrameGraphPass`               | `Pass`                                                     |
 | `FrameGraphRenderPass`          | `RenderPass` (no shared render context)                    |
 | `frameGraph.addRenderPass`      | `addRenderPass(target, name)`                              |
 | `addDependencies`               | `addPassDependencies(pass, deps)` (lifted onto base)       |
 | Render pass task                | `RenderTask`                                               |
+| `FrameGraphClearTextureTask`    | `createClearTextureTask()`                                 |
+| `FrameGraphGenerateMipMapsTask` | `createGenerateMipMapsTask()`                              |
 | Texture/resource handle         | Concrete `RenderTarget` for now                            |
 | Task record/build phase         | `Task.record()` via `FrameGraph.build()` (phase 1)         |
 | Pass post-record initialization | `Pass._initialize()` via `FrameGraph.build()` (phase 2)    |
@@ -854,6 +1194,15 @@ Fixed-size eager RTTs are not reallocated by graph rebuilds because their GPU te
 | Render target texture           | `createRenderTargetTexture()`                              |
 | Pass-specific camera/scene UBO  | `RenderTaskConfig.cam` + task-owned `_sceneUBO`            |
 
+## Task Discovery Test Specification
+
+- Root import and emitted declarations expose exactly `getFrameGraphTasks(frameGraph: FrameGraph): readonly Task[]`; no internal task storage or GPU types leak through this API.
+- Graph and scene `addTask()` calls preserve insertion/build/execution order, including the scene's default render task and leading shadow adapter.
+- The live array keeps its identity through append, start/before/after insertion, removal (including duplicates), and graph disposal.
+- Disabled tasks remain visible. A real bloom composite appears once without exposing its privately owned sub-tasks.
+- Standalone `FrameGraphContext.frameGraph` is enumerable. Disposal empties the retained array and disposes only tasks still owned by the graph.
+- Focused frame-graph unit and public-API build tests enforce the contract; a filtered scene1 runtime bundle comparison verifies zero bytes when discovery is unused. CI owns visual/parity and wider scene coverage.
+
 ## File Manifest
 
 | File                                         | Purpose                                                                                       |
@@ -861,13 +1210,19 @@ Fixed-size eager RTTs are not reallocated by graph rebuilds because their GPU te
 | `src/frame-graph/task.ts`                    | Polymorphic task interface (now with `_passes: Pass[]`)                                       |
 | `src/frame-graph/pass.ts`                    | `Pass` base interface, `addPassDependencies`                                                  |
 | `src/frame-graph/render-pass.ts`             | `RenderPass` interface, `createRenderPass`, `setRenderPass*` setters                          |
-| `src/frame-graph/frame-graph.ts`             | Ordered task list and two-phase build/execute/dispose lifecycle                               |
+| `src/frame-graph/frame-graph.ts`             | Ordered task list, readonly live discovery, and two-phase build/execute/dispose lifecycle     |
 | `src/frame-graph/frame-graph-actions.ts`     | Public task-insertion + `addRenderPass` actions                                               |
 | `src/frame-graph/render-task-base.ts`        | Direct RenderTask target preparation, scene UBO/bindings, draw buckets, descriptor, execution |
 | `src/frame-graph/render-task.ts`             | Public task factory plus lazily installed explicit mesh population seam                       |
 | `src/frame-graph/render-task-transaction.ts` | Typed off-task population/binding staging, rollback, and known-field publication              |
 | `src/frame-graph/overdraw-probe-run.ts`      | Timestamp-query replay implementation loaded only by the public GPU timing diagnostics probe  |
 | `src/frame-graph/image-processing-task.ts`   | Reusable fullscreen image-processing task for swapchain output                                |
+| `src/frame-graph/clear-texture-task.ts`      | Drawless color/MRT, depth, and stencil clears with live settings                              |
+| `src/frame-graph/generate-mipmaps-task.ts`   | Prepared in-place mip generation in the frame encoder                                         |
+| `src/texture/tent-mipmaps.ts`                | Opt-in binomial `[1 3 3 1] / 8` mip downsampling (`tentMipmapFilter`, `prepareTentMipmaps`)   |
+| `src/frame-graph/texture-task-pass.ts`       | Deferred texture-pass initialization and shared pass lifecycle                                |
+| `src/engine/render-target-mipmaps.ts`        | Opt-in full-mip-chain render-target allocation through existing target hooks                  |
+| `src/texture/mipmap-format.ts`               | Device-feature-aware filterable/renderable color-format predicate                             |
 | `src/frame-graph/shadow-task.ts`             | Internal adapter task that schedules existing shadow generators through `Task.execute()`      |
 | `src/engine/render-target.ts`                | Render target/signature state plus attachment allocation and disposal                         |
 | `src/engine/render-target-signature.ts`      | Pipeline-cache key serialization for a `RenderTargetSignature`                                |

@@ -20,7 +20,7 @@ The design requirements are:
 
 ## 2. Package-root API
 
-`packages/babylon-lite/src/index.ts` exports exactly twenty-five node-particle functions and twelve node-particle types.
+`packages/babylon-lite/src/index.ts` exports exactly twenty-seven node-particle functions and twelve node-particle types.
 
 ### 2.1 Functions
 
@@ -50,12 +50,14 @@ function parseNodeParticleSetFromSnippet(engine: EngineContext, scene: SceneCont
 
 function startParticleSystem(system: ParticleSystem): void;
 function stopParticleSystem(system: ParticleSystem): void;
+function isParticleSystemStarted(system: ParticleSystem): boolean;
 function animateParticleSystem(system: ParticleSystem, scaledRatio: number): void;
 
 function createParticleBillboard(system: ParticleSystem): FacingBillboardSpriteSystem;
 function syncParticleBillboard(system: ParticleSystem, billboard: FacingBillboardSpriteSystem): void;
 
 function registerNodeParticleSet(scene: SceneContext, set: NodeParticleSet, options?: RegisterNodeParticleOptions): void;
+function getParticleSystems(scene: SceneContext): readonly ParticleSystem[];
 
 function createParticleSprite2DBridge(system: ParticleSystem, options?: ParticleSprite2DBridgeOptions): ParticleSprite2DBridge;
 function syncParticleSprite2DBridge(bridge: ParticleSprite2DBridge): void;
@@ -68,7 +70,19 @@ function registerNodeParticleSet2DWithBlendModes(renderer: SpriteRenderer, set: 
 function disposeNodeParticleSet2DBlendModesBinding(binding: NodeParticleSet2DBlendModesBinding): void;
 ```
 
-All twenty-five functions listed above, including the graph normalizer, build-options helper, and blend-mode enabler, are public package-root exports. `ParticleGraph` is returned by `parseNodeParticleSource` and accepted and returned by `normalizeNodeParticleGraph`, but it is not a named node-particle type export from the package root. TypeScript infers the graph type through the parser/normalizer chain, and the rolled-up declaration represents it the same way as the existing parser API without adding a casual named export.
+`buildNodeParticleSetWithFlowMaps`, `buildNodeParticleSetWithNoiseTextures`, and `buildNodeParticleSetWithTextureUpdates` are `@deprecated` functions that forward their arguments unchanged to `buildNodeParticleSet`. They were explicit opt-in builders before the block manifest (section 7.4). `UpdateFlowMapBlock` and `UpdateNoiseBlock` now load through the manifest like every other class, so every builder supports them. The wrappers remain exported as function declarations with their original signatures, so the public API is unchanged, and they carry no separate implementation.
+
+All twenty-seven functions listed above, including the graph normalizer, build-options helper, and blend-mode enabler, are public package-root exports. `ParticleGraph` is returned by `parseNodeParticleSource` and accepted and returned by `normalizeNodeParticleGraph`, but it is not a named node-particle type export from the package root. TypeScript infers the graph type through the parser/normalizer chain, and the rolled-up declaration represents it the same way as the existing parser API without adding a casual named export.
+
+### Scene discovery
+
+`ParticleSystem.name?: string` retains a non-empty NPE `SystemBlock` name for both inline JSON and snippet builds. Unnamed systems omit the property. `isParticleSystemStarted(system)` returns `_started && !_stopped`: stopped systems can still contain draining particles in `buffer.alive`. Capacity remains available through `buffer.capacity`; start/stop use the existing standalone functions.
+
+`getParticleSystems(scene)` enumerates only systems registered through the 3D `registerNodeParticleSet`, in first-registration order, deduped by identity. It returns the live readonly array; copy it for a snapshot. `SceneContext` declares an optional `@internal _particleSystems?: ParticleSystem[]` with a type-only import; this adds no emitted code, and the field is stripped from published declarations. The particle module owns allocation and cleanup. In the existing per-system registration loop, the first system lazily allocates the list and installs exactly one scene disposer that clears it with `length = 0`; each system is appended only when not already included. Registration only appends and skips an already-disposed system. Apart from a disposed system, which removes itself after its next frame (section 5.9), the list changes only when scene disposal clears it, and existing references observe the clear. Without a list, the getter returns a fresh `[]`.
+
+Enumeration dedupe does **not** dedupe rendering: each registration still builds its billboard and pushes its own frame callback. Existing callback order, mid-frame registration, pick registration, and `autoStart` behavior are unchanged. There is no public unregister or scheduler consolidation; only a disposed system removes its own registrations (section 5.9). 2D bindings are not enumerated, and all listed systems are CPU systems. Costs are a lazy array and cleanup closure per particle scene, an identity `includes` check per registration, and a name reference per named system; non-particle scenes create no such storage.
+
+Focused tests cover ordered membership, duplicates with duplicate rendering preserved, `autoStart: false`, callback ordering and mid-frame registration, scene isolation, disposal, retained names, and started/stopped state with draining particles.
 
 ### 2.2 Types
 
@@ -165,7 +179,7 @@ The default-builder convenience remains `buildNodeParticleSetWithEmitterProvider
 
 ### 2.4 Phase 3 graph migration
 
-Direct `parseNodeParticleSource` users opt in to Teleport, LocalVariable, Elbow, and Debug support explicitly before invoking any builder. One normalized graph composes with the default, flow-map, noise, combined texture-update, blend-mode, and provider-backed builder families:
+Direct `parseNodeParticleSource` users opt in to Teleport, LocalVariable, Elbow, and Debug support explicitly before invoking any builder. One normalized graph composes with the default, blend-mode, and provider-backed builders, including the deprecated texture-update aliases of the default builder:
 
 ```ts
 const graph = await normalizeNodeParticleGraph(parseNodeParticleSource(source));
@@ -190,7 +204,7 @@ The following symbols are implementation APIs and are not node-particle package-
 - Sprite features: `SpriteSheetConfig`, `SpriteSheet`, `useSpriteSheet`, and `useRandomSpriteSheet`.
 - Snippet transport: `fetchNodeParticleSnippet`.
 - Graph-plumbing runtime: `normalizeNodeParticleGraphRuntime` and the internal `_isGraphPlumbingNormalized` marker.
-- Contextual factories, local-position helpers, evaluator values, and registry loaders.
+- Contextual factories, local-position helpers, evaluator values, and the block manifest loader `loadNpeBlock`.
 
 ## 3. Modules, ownership, and data flow
 
@@ -203,9 +217,6 @@ serialized value
     -> for a Teleport graph: explicit normalizeNodeParticleGraph
      -> buildNodeParticleSet
          or buildNodeParticleSetWithBlendModes for exact billboard Multiply/MultiplyAdd rendering
-         or buildNodeParticleSetWithFlowMaps for UpdateFlowMapBlock graphs
-         or buildNodeParticleSetWithNoiseTextures for UpdateNoiseBlock graphs
-         or buildNodeParticleSetWithTextureUpdates for graphs containing both
          with options from withNodeParticleEmitterProvider for a live emitter matrix on any builder
          or buildNodeParticleSetWithEmitterProvider as the default-builder convenience form
      -> optional enableNodeParticleBlendModes for exact billboard blending on a set from any builder
@@ -213,7 +224,7 @@ serialized value
     -> startParticleSystem / stopParticleSystem / animateParticleSystem
         -> billboard target:
                  createParticleBillboard + syncParticleBillboard
-                 -> addFacingBillboardSystem or registerNodeParticleSet
+                 -> addBillboardSystemToScene or registerNodeParticleSet
              or pure-2D target:
                  createParticleSprite2DBridge + syncParticleSprite2DBridge
                  -> addSpriteRendererLayer or registerNodeParticleSet2D
@@ -259,13 +270,15 @@ node/npe-emitter-provider.ts
 node/npe-value.ts        indexed getter and step contracts
 node/npe-texture-content.ts
                          pay-for-use CPU RGBA texture decoding
-node/npe-texture-update-runtime.ts
-                         shared lazy graph walk for one CPU texture update family
+node/npe-flow-map.ts, node/npe-noise.ts, node/npe-texture-updates.ts
+                         deprecated aliases of buildNodeParticleSet
 node/npe-contextual*.ts  contextual source getters and optional columns
 node/npe-local-position.ts
                          local birth seeding and world-position conversion
-node/npe-registry*.ts    side-effect-free dynamic evaluator dispatch
-node/blocks/*.ts         supported block classes, variants, and helpers
+node/npe-manifest.ts     base class-name to lazy block-module table and loadNpeBlock
+node/npe-manifest-extra.ts
+                         extension class table, fetched on a base-table miss
+node/blocks/*.ts         supported block classes, block-local optional paths, and helpers
 ```
 
 `particle-billboard.ts` produces a `FacingBillboardSpriteSystem`; the billboard subsystem owns atlas interpretation, normal pipeline selection, GPU instance data, and base renderable construction. The particle package owns only the lazy Multiply fragment body and the MultiplyAdd wrapper around that base renderable. It does not duplicate billboard geometry or instance-buffer implementations.
@@ -283,7 +296,7 @@ The private Multiply shader keeps its vertex WGSL local while reusing `makeBillb
 - Texture: `texture/texture-2d.ts`.
 - Sprite: `sprite/shared/sprite-atlas.ts`, `sprite/billboard-sprite.ts`, `sprite/billboard-blend.ts`, `sprite/billboard-scene.ts`, `sprite/billboard-custom-shader.ts`, `sprite/billboard-pipeline.ts`, `sprite/billboard-renderable.ts`, `sprite/sprite-2d.ts`, `sprite/sprite-blend.ts`, `sprite/sprite-custom-shader.ts`, and `sprite/sprite-renderer.ts`.
 
-`billboard-scene.ts` registers the billboard as a scene-owned deferred renderable and pick source. It dynamically imports `sprite/billboard-renderable.ts` when scene renderables are built and `picking/billboard-pick-pipeline.ts` when picking first needs that source.
+`billboard-scene.ts` registers the billboard as a scene-owned deferred renderable and pick source. It dynamically imports `sprite/billboard-renderable.ts` when scene renderables are built and `picking/billboard-pick-pipeline.ts` when picking first needs that source. `registerNodeParticleSet` also imports its `removeBillboardSystemFromScene` to release ended dispose-on-stop systems (section 5.9).
 
 The Sprite2D dependency is one-way: the opt-in particle bridges import sprite modules, while static Sprite2D code never imports particle code. The baseline bridge does not import the advanced bridge. Consequently, scenes that do not import either bridge pay no particle-bridge bytes, and scenes that import only the baseline bridge pay no exact descriptor, custom-shader, or two-pass bytes.
 
@@ -373,7 +386,7 @@ Only these columns are allocated in addition to the base and standard columns:
 - `LocalPositionUpdated` source `0x18`: `localPosition.x`, `.y`, and `.z` as `Float32Array`, `localPosition.id` as `Uint32Array`, and `localPosition.valid` as `Uint8Array`.
 - Scalar OncePerParticle random cache for block `B`: `random.B.id` as `Uint32Array`, `random.B.valid` as `Uint8Array`, and `random.B.value0` as `Float64Array`.
 - Vector or color OncePerParticle cache for block `B`: the same id and valid arrays plus `random.B.value0...N` as `Float64Array`. The component count is two for Vector2 and other non-Vector3/non-Color4 tags, three for Vector3, and four for Color4. The block id is part of the column key; the current particle id stored in the id column invalidates a recycled slot. Cache memory is bounded by particle capacity.
-- Sprite animation: `sprite.cellIndex` as `Uint16Array`.
+- Sprite animation: `sprite.cellIndex` as `Int32Array`.
 - Random-start sprite animation: `sprite.randomOffset` as `Float32Array` in addition to `sprite.cellIndex`.
 
 ## 5. ParticleSystem and simulation
@@ -384,7 +397,9 @@ Only these columns are allocated in addition to the base and standard columns:
 interface ParticleSpriteHandle {
     readonly cellWidth: number;
     readonly cellHeight: number;
-    readonly cellIndex: Uint16Array;
+    readonly startCellID: number;
+    readonly endCellID: number;
+    readonly cellIndex: Int32Array;
     readonly update: (i: number) => void;
 }
 
@@ -416,10 +431,18 @@ interface ParticleSystem {
     _emitRateGetter?: () => number;
     _prepareFrame?: () => void;
     _spriteSheet?: ParticleSpriteHandle;
+    _resetParticle?: ParticleStep;
     _writeColorDead?: (i: number, color: Color4) => void;
     _suppressInitialDirectionCapture?: boolean;
     _seedLocalPosition?: ParticleStep;
     _registerBillboard?: (scene: SceneContext, billboard: FacingBillboardSpriteSystem) => void;
+    _manualEmitCount: number;
+    _preWarmCycles: number;
+    _preWarmStepOffset: number;
+    _startDelay: number;
+    _disposeOnStop: boolean;
+    _doNoStart: boolean;
+    _disposed?: boolean;
 }
 ```
 
@@ -440,14 +463,20 @@ interface ParticleSystem {
 | `_newPartsExcess`         | `0`              |
 | `_started`, `_stopped`    | `false`, `false` |
 | `_actualFrame`            | `0`              |
+| `_manualEmitCount`        | `-1`             |
+| `_preWarmCycles`          | `0`              |
+| `_preWarmStepOffset`      | `1`              |
+| `_startDelay`             | `0`              |
+| `_disposeOnStop`          | `false`          |
+| `_doNoStart`              | `false`          |
 
-Optional internal fields are absent until a feature installs them.
+The six lifecycle fields are the Babylon.js defaults; a SystemBlock copies its serialized settings over them (section 5.9). `_disposed` is absent until a dispose-on-stop system ends or an owner, such as the compat `ParticleSystem.dispose`, sets it. Other optional internal fields are absent until a feature installs them.
 
 ### 5.2 Start and stop
 
-`startParticleSystem(system)` sets `_started = true`, `_stopped = false`, and `_actualFrame = 0`. It does not clear live particles, ids, columns, creation/update steps, `_newPartsExcess`, texture, or feature handles.
+`startParticleSystem(system)` returns without effect when `_doNoStart` is true. When `_startDelay` is nonzero, it schedules one `setTimeout` of `_startDelay` milliseconds that begins the system and changes nothing else now; every start is deferred, including a restart. Otherwise it begins the system at once. Beginning does nothing for a `_disposed` system, which covers a delayed start whose system was disposed while it waited. Otherwise beginning sets `_started = true`, `_stopped = false`, and `_actualFrame = 0`, then runs `_preWarmCycles` calls of `animateParticleSystem(system, _preWarmStepOffset)`. It does not clear live particles, ids, columns, creation/update steps, `_newPartsExcess`, texture, or feature handles.
 
-`stopParticleSystem(system)` sets `_stopped = true`. It does not set `_started = false` and does not clear live particles. Calls to `animateParticleSystem` continue to update and expire live particles while suppressing creation.
+`stopParticleSystem(system)` sets `_stopped = true`. It does not set `_started = false` and does not clear live particles. Calls to `animateParticleSystem` continue to update and expire live particles while suppressing creation, until the end check of a later call sets `_started = false` (section 5.4, step 12).
 
 Starting a stopped system resets simulated time and permits emission while retaining all live particles and fractional emission carry.
 
@@ -455,7 +484,7 @@ Starting a stopped system resets simulated time and permits emission while retai
 
 `_prepareFrame` is one optional zero-argument callback. A normal static system leaves it absent. `animateParticleSystem` invokes it after the `_started` guard and before scaled-speed, dynamic emit-rate, existing-particle, or birth work. The public animation signature remains exactly `(system, scaledRatio)`; camera and target dimensions are not simulation inputs.
 
-The base particle system has no camera or target-size preparation API. Camera-dependent optional features own their preparation behind their enabler. UpdateFlowMap appends a scene callback that snapshots the current view-projection matrix after camera-control callbacks and before live particle simulation. Manual simulation can use the build-time snapshot when the camera is static, or invoke the registered scene callback after changing the camera or target size.
+The base particle system has no camera or target-size preparation API. Camera-dependent optional features own their preparation behind their enabler. Once its flow map decodes, UpdateFlowMap composes a callback into `_prepareFrame`, with the same previous-then-new ordering, and that callback snapshots the current view-projection matrix at the start of every simulation call. Because the system owns the callback, a failed decode or a discarded or rejected build leaves no frame work behind, and manual `animateParticleSystem` calls re-snapshot after the camera or target size changes. The callback reaches the scene only through a per-scene projection source that scene disposal detaches, so a system stepped after its scene is disposed keeps its last snapshot and retains no scene.
 
 `withNodeParticleEmitterProvider(provider, options)` is the build-time opt-in. It samples and validates the provider immediately, returns a shallow copy of the supplied options with one internal `_setupEmitter` callback, and preserves extension-specific option fields through its generic intersection return type. The result can be passed to every node-particle builder or to `parseNodeParticleSetFromSnippet`. Each builder calls the callback with its temporary `NpeBuildState` immediately after constructing that state and before evaluator traversal. The callback replaces any caller-owned static matrix reference with a fresh provider-owned stable matrix, copies the initial matrix and translation into stable evaluator references, assigns a fresh provider-owned inverse list, and installs frame preparation on that system. Provider setup does not mutate the original options or their `emitterWorldMatrix`.
 
@@ -476,13 +505,16 @@ One wrapped options object may be reused across builds without coupling them. It
 1. Return when `_started` is false.
 2. Invoke `_prepareFrame?.()` when present.
 3. Compute `scaledUpdateSpeed = updateSpeed * scaledRatio` and assign it to `_scaledUpdateSpeed`.
-4. Evaluate `_emitRateGetter()` when present; otherwise read `emitRate`. A connected getter observes the current `_actualFrame` before this call advances it.
-5. Compute `emission = emitRate * scaledUpdateSpeed` and `newParticles = emission >> 0`.
-6. Add `emission - newParticles` to `_newPartsExcess`. Only when `_newPartsExcess > 1.0`, take `extra = _newPartsExcess >> 0`, add `extra` to `newParticles`, and subtract `extra` from `_newPartsExcess`. Equality with `1.0` does not release a particle.
-7. If `_stopped` was already true, set `newParticles = 0`. The rate getter and fractional-carry calculation have already run.
-8. If `_stopped` was false, add `scaledUpdateSpeed` to `_actualFrame`. When `targetStopDuration` is truthy and `_actualFrame >= targetStopDuration`, call `stopParticleSystem`. The `newParticles` count computed for this call is retained, so the threshold call still creates its computed cohort.
-9. Update all particles that were live at the start of the update loop.
-10. Create up to `newParticles`, subject to capacity.
+4. When `_manualEmitCount > -1`, it is this call's emission count: set `_manualEmitCount = 0` and `_newPartsExcess = 0`, and skip steps 5 and 6, so neither the rate getter nor the fractional carry runs. Otherwise take the emit-rate path.
+5. Evaluate `_emitRateGetter()` when present; otherwise read `emitRate`. A connected getter observes the current `_actualFrame` before this call advances it. Compute `emission = emitRate * scaledUpdateSpeed` and `newParticles = emission >> 0`.
+6. Add `emission - newParticles` to `_newPartsExcess`.
+7. Only when `_newPartsExcess > 1.0`, take `extra = _newPartsExcess >> 0`, add `extra` to `newParticles`, and subtract `extra` from `_newPartsExcess`. Equality with `1.0` does not release a particle. A manual count zeroes the carry first, so this step adds nothing to it.
+8. If `_stopped` was already true, set `newParticles = 0`. The manual count or the rate getter and fractional-carry calculation for this call have already run.
+9. If `_stopped` was false, add `scaledUpdateSpeed` to `_actualFrame`. When `targetStopDuration` is truthy and `_actualFrame >= targetStopDuration`, call `stopParticleSystem`. The `newParticles` count computed for this call is retained, so the threshold call still creates its computed cohort.
+10. Record whether any particle is alive, then update all particles that were live at the start of the update loop.
+11. Create up to `newParticles`, subject to capacity.
+12. When `_stopped` is true and no particle was alive in step 10, set `_started = false`, and with `_disposeOnStop` set `_disposed = true`. A stopped system therefore ends on the call after its last particle dies, matching Babylon.js's pre-update `_alive` check; later calls return at step 1.
+13. When `_manualEmitCount === 0` and `_disposeOnStop` is true, call `stopParticleSystem`.
 
 The `| 0` and `>> 0` operations use JavaScript signed 32-bit conversion. Rates, ratios, and speeds are not clamped or validated.
 
@@ -509,9 +541,9 @@ Update steps run once on the death boundary before the slot is recycled. `_scale
 
 ### 5.6 Creation
 
-For every requested birth, `spawnParticle` is called. A `-1` result stops the creation loop, so no creation getter and no creation random draw runs for that birth or any remaining requested birth.
+For every requested birth, `spawnParticle` is called. A `-1` result stops the creation loop, so no reset, no creation getter and no creation random draw runs for that birth or any remaining requested birth.
 
-Successful births run non-null slots in this fixed order:
+A successful birth first runs `_resetParticle` when it is installed, then runs non-null slots in this fixed order:
 
 1. `createLifeTime`
 2. `createPosition`
@@ -522,15 +554,66 @@ Successful births run non-null slots in this fixed order:
 7. `createColor`
 8. `createColorDead`
 
-This order is independent of graph traversal and is part of the random-consumption contract. Sprite birth initialization is attached to `createColorDead` and runs after its captured color-dead step.
+This order is independent of graph traversal and is part of the random-consumption contract.
+
+`_resetParticle` is the birth reset, matching Babylon.js `Particle._reset` before its creation queue. `createNew` calls it on the spawned slot before the first creation slot, so it runs before every creation getter and still runs when a caller replaces a public creation slot such as `createLifeTime`. Each system has at most one, and section 5.8 lists which reset state it owns. Today that is the sprite cell: the final sprite sheet assigns its birth (section 9.21), replacing any fallback, and a `SpriteCellIndex` read without a sheet installs a zero-cell fallback only when no reset exists yet (section 8.2). Builds without a sprite cell leave it absent. It consumes no random draw.
 
 ### 5.7 Determinism requirements
 
 - Shape emitters use `randomRange(min, max)`. It returns `min` without calling `Math.random()` when `min === max`; otherwise it returns `Math.random() * (max - min) + min`.
 - `ParticleRandomBlock` always consumes a draw per output component, including equal bounds.
 - The fixed creation order, ordered `updateSteps`, update-before-create order, emission carry threshold, target-stop timing, and death-step clamp must remain exact.
-- Position, direction, standard render fields, and most feature values are stored at Float32 precision. Age, lifetime, and OncePerParticle cached values use Float64 storage. Sprite cells use Uint16 storage and ids use Uint32 storage.
+- Position, direction, standard render fields, and most feature values are stored at Float32 precision. Age, lifetime, and OncePerParticle cached values use Float64 storage. Sprite cells use signed Int32 storage and ids use Uint32 storage.
 - Vector and color getters may return shared scratch values. A consumer must copy all needed components from one getter before calling another getter that can share or overwrite that scratch.
+
+### 5.8 Particle lifecycle and reset
+
+Every dense slot follows one lifecycle:
+
+1. Spawn: `spawnParticle` claims the next dense slot, assigns a fresh `id`, and sets `age` to `0`. Every other column keeps the values of the slot's previous occupant.
+2. Reset: `createNew` runs `_resetParticle` when it is installed (section 5.6).
+3. Creation: the non-null creation slots run in their fixed order (section 5.6).
+4. Update: each later call ages the particle and runs `updateSteps` in graph order (section 5.5).
+5. Death: the final update runs on the lifetime boundary, then swap-remove copies the last live slot across every `buffer._all` column into the freed slot.
+
+Babylon.js resets a recycled `Particle` object in `_reset`, before its creation queue. Lite gives each piece of that state one owner:
+
+| Babylon.js `_reset` state                                                                 | Lite owner                                                                                                                             |
+| ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `age`, `id`                                                                               | `spawnParticle`.                                                                                                                       |
+| `cellIndex`, set to the system's `startSpriteCellID`                                      | `_resetParticle`: the final sprite sheet's birth (section 9.21), or the `SpriteCellIndex` zero fallback without a sheet (section 8.2). |
+| `randomCellOffset`, cleared by `_properties.reset()`                                      | The random sprite sheet's birth, which writes `-1` so the first update draws a new offset (section 9.21).                              |
+| `randomNoiseCoordinates1` and `randomNoiseCoordinates2`, cleared by `_properties.reset()` | UpdateNoise id and validity columns, which redraw all six coordinates on the first update of a new id (section 9.25).                  |
+| `onReset`, installed by a Particle-scope LocalVariable                                    | The LocalVariable id and validity columns, which re-evaluate on the first read for a new id (section 9.31.6).                          |
+| `metadata` and the classic gradient caches                                                | Not used by any supported block.                                                                                                       |
+
+`_resetParticle` holds the sprite cell, which a renderer or creation getter can observe before the first update step. A random sheet's birth also writes `-1` to its `sprite.randomOffset` column. Nothing reads that offset before the first update, but the column has no id column beside it, so without the birth reset a recycled slot would keep the previous particle's offset and skip the new draw. A lazily filled per-particle cache instead stamps its owner's particle id beside its data, so a new id invalidates it without a spawn callback and systems without the cache pay nothing at spawn. This is the column form of Babylon.js's own caches: OncePerParticle `ParticleRandomBlock` values and Particle-scope LocalVariable snapshots live in maps keyed by particle id, and UpdateNoise draws its coordinates on first use after `_reset` clears them. OncePerParticle random caches use the same id and validity columns (section 9.11).
+
+### 5.9 SystemBlock lifecycle settings
+
+Babylon.js `SystemBlock` serializes six lifecycle fields:
+
+| Field               | Default | Meaning                                                             |
+| ------------------- | ------- | ------------------------------------------------------------------- |
+| `manualEmitCount`   | `-1`    | One-shot birth count that replaces the emit rate when `>= 0`.       |
+| `preWarmCycles`     | `0`     | Frames simulated when a start goes ahead.                           |
+| `preWarmStepOffset` | `1`     | Animation ratio of each pre-warm frame.                             |
+| `startDelay`        | `0`     | Milliseconds by which every start is deferred.                      |
+| `disposeOnStop`     | `false` | Removes the system from its scene once it ends.                     |
+| `doNoStart`         | `false` | Suppresses every start; Babylon.js sets `canStart` to its negation. |
+
+The SystemBlock evaluator copies each numeric `manualEmitCount`, `preWarmCycles`, `preWarmStepOffset`, and `startDelay` onto the matching `_`-prefixed system field, leaving the `createParticleSystem` default for a missing one. It assigns `_disposeOnStop` and `_doNoStart` from the truthiness of the serialized flags. The settings live inline in the shared particle runtime rather than in a lazily loaded module. Babylon.js's own particle presets and its classic-to-node converter set them often, so a lazy split would usually cost an extra fetch and a chunk boundary on top of the same code.
+
+The fields implement these Babylon.js semantics:
+
+- **Start.** A `doNoStart` system ignores every start. With `startDelay`, every start, including a restart, is deferred by one `setTimeout`, as Babylon.js `start(delay = startDelay)` does (section 5.2). Disposal is terminal: beginning a `_disposed` system does nothing, so a delayed start that fires after disposal neither starts nor pre-warms it.
+- **Pre-warm.** Beginning a system runs `preWarmCycles` calls of `animateParticleSystem(system, preWarmStepOffset)`, so each cycle advances `updateSpeed * preWarmStepOffset`, as Babylon.js `animate(true)` does. Each cycle is a whole animation call, including frame preparation, emission, and the end check.
+- **Emission.** A non-negative manual count is emitted by the next started animation call, which sets the count to `0` and zeroes `_newPartsExcess`, so later calls emit nothing (section 5.4, step 4). This path never evaluates the emit-rate graph and consumes no random draw for it.
+- **End.** Every stopped system ends on the call after its last particle dies (section 5.4, step 12), with or without lifecycle settings. A dispose-on-stop system is also marked `_disposed`. When the manual count has been consumed and `disposeOnStop` is set, the call then stops the system. A dispose-on-stop burst therefore stops on its first frame, drains, ends, and is released.
+- **Visibility.** Babylon.js neither animates nor renders a system that is not started ([`scene.pure.ts`](https://github.com/BabylonJS/Babylon.js/blob/087c79263b3709f0eb2c23ea0232345accbf370f/packages/dev/core/src/scene.pure.ts#L5049), [render](https://github.com/BabylonJS/Babylon.js/blob/087c79263b3709f0eb2c23ea0232345accbf370f/packages/dev/core/src/scene.pure.ts#L5639)). A stopped system ends when nothing was alive before the frame's update, even when that update creates a final cohort ([`thinParticleSystem.pure.ts`](https://github.com/BabylonJS/Babylon.js/blob/087c79263b3709f0eb2c23ea0232345accbf370f/packages/dev/core/src/Particles/thinParticleSystem.pure.ts#L2147), [end](https://github.com/BabylonJS/Babylon.js/blob/087c79263b3709f0eb2c23ea0232345accbf370f/packages/dev/core/src/Particles/thinParticleSystem.pure.ts#L2161)). The `registerNodeParticleSet` frame callback therefore syncs the billboard only while `_started` is true and `_disposed` is unset, and otherwise clears its sprites, so an ended system draws nothing even when its buffer still holds that cohort. A system that was never started holds no particles, so hiding it changes nothing.
+- **Release.** The frame callback animates the system only while `_disposed` is unset, and clears the billboard of a disposed system, then checks `_disposed` again. For a disposed system the callback queues one `queueMicrotask` release, because the scene walks `scene._beforeRender` with a live loop and an immediate removal would skip the next callback. The release returns at once when the callback is no longer in `scene._beforeRender`, so repeated queues release once. Otherwise it removes the callback, then the system from `scene._particleSystems`, then the billboard with `removeBillboardSystemFromScene`. The billboard goes last because its removal publishes to scene listeners, and a throwing listener must not leave the callback or the system entry behind. A system an owner disposes between frames draws nothing on its next frame and is released after that frame. Registration skips a system that is already disposed, for example a dispose-on-stop burst that ended by manual stepping: it attaches no billboard, pick source, system entry, or callback, so nothing is left behind in a paused or not-yet-started scene.
+
+Babylon.js disposes a dispose-on-stop system through the scene's deferred disposal list. Lite unregisters it and treats it as terminal: it can never start again, but the system object, its buffer, and the caller-owned texture remain valid to read.
 
 ## 6. Serialized graph and parser
 
@@ -613,34 +696,35 @@ For each root:
 - `createParticleSystem(capacity)` runs before any block evaluator.
 - `isLocal` is true only when `systemBlock.serialized.isLocal === true`.
 - `options.emitterWorldMatrix` has precedence over `options.emitter`. The public build options contain no provider field. Their one internal extension point is an optional `_setupEmitter(state)` callback whose declaration is trimmed from the public package types.
-- With a static matrix, the matrix reference is retained and its indices 12, 13, and 14 are copied into a fresh emitter `Vec3` exactly once, preserving the existing static contract.
-- Without a matrix, the emitter option or an explicit zero vector is copied into the stable emitter value and a translation matrix.
+- The builder copies the static emitter position once, synchronously, before its first await: indices 12, 13, and 14 of a static matrix, otherwise the emitter option, otherwise zero. A caller that reuses one scratch vector across builds therefore cannot move a pending build. Every root gets a fresh emitter `Vec3` from that copy.
+- A static matrix keeps its reference, because shape evaluators read it while emitting. Without a matrix, every root gets its own translation matrix built from the copy.
 - Immediately after constructing `NpeBuildState`, the builder calls `options._setupEmitter?.(state)` and then begins the graph walk. With ordinary options this call does nothing and the system retains no emitter state or provider handle. Provider setup copies its validated initial sample before any evaluator captures the stable emitter references.
 - Every implicit Cylinder evaluator computes its static inverse normally and optionally appends its stable `{ inverse }` state through `state.emitterInverseWorldMatrices?.push(...)`. Explicit-direction cylinders append nothing. A static build leaves the field absent and allocates no collection array. Provider setup installs the fresh list before traversal, so it collects every reachable implicit cylinder in one system without evaluator imports or provider-specific branching.
 - `scene` and `textureBaseUrl` are carried only during the graph walk in `NpeBuildState`.
-- The ordinary, flow-map, noise-texture, and combined texture-update walks make the same pre-traversal optional setup call. They do not allocate a containing emitter-state object, import provider code, branch on provider behavior, or retain `NpeBuildState` after the walk.
-- Each standard-builder root gets its own output map and block-id set. Every standard `ParticleTextureSourceBlock` stays on the base registry; its existing evaluator prefers a nonempty string `url` and otherwise accepts a string `textureDataUrl`, without importing an optional evaluator. The flow-map, noise-texture, and combined texture-update builders dynamically import feature runtimes only through their explicit public functions. Their shared specialized walk additionally keys dependency overrides by parsed block object, allowing one texture source to be evaluated once for billboard upload and once for CPU decoding.
+- The single walk makes the pre-traversal optional setup call. It does not allocate a containing emitter-state object, import provider code, branch on provider behavior, or retain `NpeBuildState` after the walk.
+- Before the first root is created, `loadReachableBlocks(graph)` walks every connected input from every root id, collects the distinct reachable class names, and resolves each through `loadNpeBlock` in parallel. Each block class is its own lazy chunk, so preloading costs at most two parallel rounds of fetches instead of one sequential fetch per class during the depth-first build: base-table blocks and, when a reachable class is outside the base table, the extension table first, then the extension blocks (section 7.4). An unsupported reachable class rejects this preload, so no system is built for a graph that cannot be fully built.
+- Each root gets its own output map and block-id set. `ParticleTextureSourceBlock` only publishes a static texture descriptor on its `texture` output. Its consumers own loading: `SystemBlock` schedules the GPU upload, and `UpdateFlowMapBlock` and `UpdateNoiseBlock` schedule CPU decoding. One source connected to both a system and a CPU texture update is therefore evaluated once, uploaded once, and decoded once.
 - `enableNodeParticleBlendModes(set)` installs an `_registerBillboard` callback on every system in any already-built set and returns that same set. The callback reads the system's current mutable `blendMode` when registration occurs, applies the exact Babylon.js descriptor, attaches the private Multiply shader for modes `3` and `4`, and selects one or two passes. `buildNodeParticleSetWithBlendModes` accepts provider-wrapped options, so both opt-ins compose without changing the evaluator walk.
 - `buildNodeParticleSetWithBlendModes` is the convenience form `enableNodeParticleBlendModes(await buildNodeParticleSet(...))`. Importing either public enabler is the opt-in boundary for exact particle blend state and advanced rendering; ordinary builders have no runtime import edge to the optional modules.
-- `withNodeParticleEmitterProvider(provider, options)` is synchronous and validates its initial provider sample before building. It returns options carrying the provider-owned setup callback. `buildNodeParticleSetWithEmitterProvider` is the default-builder convenience form `buildNodeParticleSet(engine, scene, graph, withNodeParticleEmitterProvider(provider, options))`. Snippet, flow-map, noise-texture, combined texture-update, and exact blend-mode composition pass the wrapped options to their existing builder entry points. There is no post-build enabler or replacement path.
-- Build promises are accumulated for the whole set and awaited together after all roots have been traversed.
+- `withNodeParticleEmitterProvider(provider, options)` is synchronous and validates its initial provider sample before building. It returns options carrying the provider-owned setup callback. `buildNodeParticleSetWithEmitterProvider` is the default-builder convenience form `buildNodeParticleSet(engine, scene, graph, withNodeParticleEmitterProvider(provider, options))`. Snippet and exact blend-mode composition pass the wrapped options to their existing builder entry points. There is no post-build enabler or replacement path.
+- Build promises are accumulated for the whole set and awaited together after all roots have been traversed. Each promise gets a rejection observer when it is added, so a rejection that settles before that aggregate, or after a later block throws and the aggregate is never reached, is not reported as unhandled. The aggregate still rejects with it.
 
 `CreateParticleBlock` does not create the system. `SystemBlock` does not set capacity or locality; the builder consumes those serialized fields before DFS.
 
 ### 7.2 Reachability and traversal
 
-Only blocks reachable by following input connections from a root are built. Detached blocks load no evaluator and allocate no columns.
+Only blocks reachable by following input connections from a root are built. Detached blocks load no block module and allocate no columns.
 
-The standard asynchronous `buildBlock(id)` algorithm is exact:
+The asynchronous `buildBlock(id)` algorithm is exact:
 
 1. Return when `id` is already in `built`, then add it before recursion.
 2. Return when the map has no block for `id`.
 3. Traverse every connected input named exactly `particle`, in serialized input order.
 4. Traverse every other connected input in serialized input order.
-5. Select and dynamically import one evaluator.
-6. Run `evaluator.build(block, ctx)`.
+5. Look up the evaluator that `loadReachableBlocks` preloaded for the block's class.
+6. Run and await `evaluator.build(block, ctx)`. A block whose optional implementation path is a block-local lazy import returns a promise, so downstream blocks build only after that path is installed.
 
-The CPU texture-update builder mirrors this walk in its dynamically loaded feature module. Each thin feature runtime supplies one class, one texture input name, its update evaluator, and `cpuTextureSourceBlock`. Flow maps select `UpdateFlowMapBlock.flowMap`; noise selects `UpdateNoiseBlock.noiseTexture`. Every other block follows the standard registry. The ordinary builder and every shared registry remain unchanged for scenes that do not call an opt-in texture-update builder.
+Every builder uses this one walk. There is no specialized texture-update walk, dependency override, or per-feature evaluator substitution.
 
 Marking before recursion terminates cycles. A cycle can still fail when an evaluator asks for an output that has not been installed.
 
@@ -648,20 +732,23 @@ An input is connected only when both `targetBlockId != null` and `targetConnecti
 
 The output map key is `${blockId}:${connectionName}`. Getter outputs are:
 
-- `output`: `ParticleInputBlock`, `ParticleRandomBlock`, `ParticleMathBlock`, `ParticleLerpBlock`, `ParticleGradientBlock`, `ParticleGradientValueBlock`, `ParticleConditionBlock`, `ParticleFloatToIntBlock`, and `ParticleVectorLengthBlock`.
+- `output`: `ParticleInputBlock`, `ParticleRandomBlock`, `ParticleMathBlock`, `ParticleNumberMathBlock`, `ParticleVectorMathBlock`, `ParticleTrigonometryBlock`, `ParticleLerpBlock`, `ParticleNLerpBlock`, `ParticleClampBlock`, `ParticleStepBlock`, `ParticleSmoothStepBlock`, `ParticleGradientBlock`, `ParticleGradientValueBlock`, `ParticleConditionBlock`, `ParticleFloatToIntBlock`, and `ParticleVectorLengthBlock`.
 - `color`, `xyz`, `xy`, `zw`, `x`, `y`, `z`, and `w`: `ParticleConverterBlock`.
-- `texture`: `cpuTextureSourceBlock`, reachable only through a CPU texture-update builder's dependency override.
 
-`SystemBlock`, `CreateParticleBlock`, all six shape classes, `SetupSpriteSheetBlock`, `BasicSpriteUpdateBlock`, and all seven update classes install no getter output. Their `particle` connections control reachability and ordering only. Update blocks do not publish flow outputs.
+`ParticleTextureSourceBlock` publishes its `texture` output through `ctx.setTexture` into a separate texture map with the same key form. The value is one static `NpeTextureValue { url, invertY }` descriptor, not a per-particle getter.
+
+`SystemBlock`, `CreateParticleBlock`, all six shape classes, `SetupSpriteSheetBlock`, `BasicSpriteUpdateBlock`, `UpdateSpriteCellIndexBlock`, and all seven other update classes install no getter output. Their `particle` connections control reachability and ordering only. Update blocks do not publish flow outputs.
 
 ### 7.3 Input resolution and literals
 
 `ctx.input(block, name, fallback)` finds the first input with that name.
 
-- A connected input must find its exact output-map key. Otherwise the call throws `NodeParticle: unresolved connection <ClassName>.<inputName>`.
+- A connected input must find its exact output-map key. A key found only in the texture map throws `NodeParticle: <ClassName>.<inputName> does not accept a texture`; any other miss throws `NodeParticle: unresolved connection <ClassName>.<inputName>`.
 - An unconnected input with a parsed literal returns a closure over that literal.
 - If there is no parsed literal, the supplied fallback is returned.
 - Without a fallback, the getter returns `null` cast to the graph value type.
+
+`ctx.texture(block, name)` is the texture-port counterpart, used by `SystemBlock.texture`, `UpdateFlowMapBlock.flowMap`, and `UpdateNoiseBlock.noiseTexture`. An unconnected input returns `null`. A connected input returns the descriptor from the texture map, or throws `NodeParticle: <ClassName>.<inputName> expects a texture` when the source is not a texture output. Both kinds of cross-wiring are rejected once, during the build walk, so no per-particle type check exists. Babylon.js restores serialized connections without type constraints, so it would accept such a graph and evaluate the wrong kind of value; Lite rejects it.
 
 Literal parsing is:
 
@@ -671,30 +758,56 @@ Literal parsing is:
 - `BABYLON.Color4` arrays become `{ r: value[0] ?? 0, g: value[1] ?? 0, b: value[2] ?? 0, a: value[3] ?? 1 }`.
 - Other literal forms are ignored.
 
-### 7.4 Lazy registry structure
+`ctx.isConnected(block, name)` applies the two-field connection rule without resolving a getter. Blocks that Babylon.js leaves without output when a required input is unconnected use it to skip `setOutput`, so a consuming connection fails with the unresolved-connection error.
 
-Evaluators are not preloaded. Selection and dynamic import occur when DFS reaches each block.
+Babylon.js `Int` typing is build-time metadata. `ctx.setOutput(blockId, name, getter, isInt)` records an output as `Int` when `isInt` is true, and `ctx.isInt(block, name)` is true only for a connected input whose exact source output was recorded as `Int`. Unconnected inputs and literals are never `Int`. Typing changes values only where Babylon.js does: `ParticleMathBlock` and `ParticleNumberMathBlock` truncate with `| 0` when their `left` input is `Int`. The `Int` sources are `Int` typed `ParticleInputBlock` constants, the three sprite-cell contextual sources, and `ParticleFloatToIntBlock`. Other value outputs take their typing from inputs, mirroring Babylon.js `_typeConnectionSource` and `_linkConnectionTypes`:
 
-- `npe-registry.ts` handles System, Create, Box, UpdatePosition, UpdateColor, TextureSource, Input, compact Math, Lerp, Converter, and ordinary Random.
-- Shape names that miss the Box arm route to `npe-registry-extra-emitters.ts`, which handles Point, Sphere, Cone, Cylinder, and Mesh.
-- `npe-registry-extra.ts` handles UpdateSize, Gradient, GradientValue, SetupSpriteSheet, and BasicSpriteUpdate. Every other optional miss goes to `npe-registry-extra-remaining.ts`.
-- `npe-registry-extra-remaining.ts` handles UpdateAttractor, forwards Particle-prefixed names to `npe-registry-extra-values.ts`, and sends non-Particle names to `npe-registry-extra-basic.ts` for UpdateDirection and UpdateAngle.
-- `npe-registry-extra-values.ts` handles Condition, FloatToInt, VectorLength, and LocalVariable. Unknown Particle names retain the unsupported-value diagnostic. UpdateFlowMap and UpdateNoise are owned by dynamically loaded feature builders and are absent from shared registries.
-- `npe-registry-local-shapes.ts` selects separate local implementations for all six shape classes when `state.isLocal` is true.
-- `npe-registry-variants.ts` selects extra contextual Input, source `0x18` Input, alias-safe Math, typed OncePerParticle Random, dynamic-emit-rate System, and random-start SetupSpriteSheet evaluators.
-- Scalar OncePerParticle Random imports its evaluator directly from the builder.
+| Block                                                                | Output is `Int` when         |
+| -------------------------------------------------------------------- | ---------------------------- |
+| `ParticleMathBlock`                                                  | `left` and `right` are `Int` |
+| `ParticleNumberMathBlock`, `ParticleLerpBlock`, `ParticleNLerpBlock` | `left` is `Int`              |
+| `ParticleClampBlock`, `ParticleStepBlock`, `ParticleSmoothStepBlock` | `value` is `Int`             |
+| `ParticleTrigonometryBlock`, `ParticleLocalVariableBlock`            | `input` is `Int`             |
+| `ParticleConditionBlock`                                             | `ifTrue` is `Int`            |
+| `ParticleRandomBlock`                                                | `min` is `Int`               |
+| `ParticleGradientValueBlock`                                         | `value` is `Int`             |
+| `ParticleGradientBlock`                                              | `value0` is `Int`            |
 
-Variant selection uses serialized data and connection identity:
+Every other output is never `Int`. Babylon.js derives the Math output type when a connection changes; Lite derives it once at build from the connected sources, which gives the same result for a serialized graph.
 
-- Input uses a variant for every nonzero contextual source outside Position, Age, Lifetime, Color, ScaledDirection, and ScaledColorStep.
-- Random lock mode `3` uses the scalar evaluator when the `min` or `max` value type selected by first availability is exactly `number`; all other tags use the typed evaluator.
-- Math uses the alias-safe evaluator when left and right have equal target ids and equal target connection names, including two absent or equivalently unconnected targets.
-- System uses the dynamic variant when `emitRate` is connected.
-- SetupSpriteSheet uses the random variant only when `randomStartCell === true`.
+### 7.4 Block manifest
+
+The block manifest maps every supported serialized Babylon.js class name to one lazy block module through two tables split by class, and `loadNpeBlock(className)` in `npe-manifest.ts` resolves it:
+
+- Each table is one object literal with a `null` prototype. Each entry is `ClassName: () => import("./blocks/<file>.js")`, where every block module has the uniform export `npeBlock: NpeBlockEvaluator`. The null prototype keeps serialized class names such as `constructor` or `toString` from resolving to inherited `Object.prototype` members.
+- The base table in `npe-manifest.ts` lists exactly the 11 classes that Babylon.js `ConvertToNodeParticleSystemSetAsync` emits for a default box-emitter `ParticleSystem` without gradients: `SystemBlock`, `CreateParticleBlock`, `BoxShapeBlock`, `UpdatePositionBlock`, `UpdateColorBlock`, `ParticleTextureSourceBlock`, `ParticleInputBlock`, `ParticleMathBlock`, `ParticleLerpBlock`, `ParticleConverterBlock`, and `ParticleRandomBlock`. The set also covers the editor's default graph (`NodeParticleSystemSet.setToDefault`). `npe-particle-build.test.ts` checks the table against the converted scene 262 graph.
+- The extension table `NPE_EXTRA_BLOCKS` in `npe-manifest-extra.ts` lists the other 31 classes, including `ParticleLocalVariableBlock`. Every newly supported class is added there. Table membership follows this rule, never a per-class size measurement.
+- `loadNpeBlock` reads the base table first and imports the extension table only on a miss. A graph whose reachable classes are all in the base table never fetches the extension chunk. Any other graph fetches it once, then fetches its extension block chunks. The `OPTIONAL_FEATURES` table of `npe-particle-bundle-content.test.ts` lists the canonical scenes allowed to fetch it.
+- `ParticleTeleportInBlock`, `ParticleTeleportOutBlock`, `ParticleElbowBlock`, and `ParticleDebugBlock` have no entry in either table, because `normalizeNodeParticleGraph` removes them before a builder runs (section 9.31).
+- Every class name without an entry in either table throws `NodeParticle: unsupported block "<ClassName>"`. `loadReachableBlocks` calls the loader for every reachable class before the first root is built (section 7.1), so an unsupported class fails the build before any system is created.
+- One manifest entry owns every serialized property of its Babylon.js class. The builder never routes on properties, connection identity, or system locality. A heavy optional path that only some instances of a class need is a lazy import inside that class's block module, behind the serialized property that selects it. Instances that do not select it never fetch it.
+
+The block-local lazy paths are:
+
+| Block module                  | Selecting condition                                                                | Lazy module                                                                                                |
+| ----------------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Each of the six shape blocks  | `state.isLocal === true`                                                           | `blocks/<shape>-shape-local.ts`                                                                            |
+| `particle-input-block.ts`     | Contextual source `0x0018` (LocalPositionUpdated)                                  | `blocks/particle-input-local-position.ts`                                                                  |
+| `particle-input-block.ts`     | Any other nonzero contextual source that `npe-contextual.ts` does not build inline | `npe-contextual-extra.ts`                                                                                  |
+| `particle-random-block.ts`    | Lock mode `3` (OncePerParticle)                                                    | `blocks/particle-random-once.ts` for value type `number`; otherwise `blocks/particle-random-once-typed.ts` |
+| `setup-sprite-sheet-block.ts` | `randomStartCell === true`                                                         | `particle/sprite-columns-random.ts`                                                                        |
+
+Inline contextual sources are Position, Age, Lifetime, Color, ScaledDirection, and ScaledColorStep. The OncePerParticle value type is the `valueType` of the first available `min` or `max` input, defaulting to `number`.
+
+Shared helpers that several blocks need, such as `npe-texture-content.ts` for `UpdateFlowMapBlock` and `UpdateNoiseBlock`, are ordinary static imports of those block modules. The bundler emits them as shared chunks fetched only by scenes that reach one of those classes.
+
+Adding a block therefore takes one new module that exports `npeBlock`, one line in the extension table of `npe-manifest-extra.ts`, and, when the block is optional for existing scenes, one row in the `OPTIONAL_FEATURES` isolation table of `npe-particle-bundle-content.test.ts`. No registry tier, variant module, feature bit, builder family, or builder branch is involved.
+
+Every block module is side-effect free and imports only `import type` declarations from `npe-build.ts`, so loading a block never pulls the builder into another chunk.
 
 ### 7.5 Asynchronous texture work
 
-Texture evaluators add promises to the build-promise array. A builder traverses every root, then awaits `Promise.all(buildPromises)`, and returns the set. It does not run a texture-resolution pass. The ordinary GPU-upload-only texture evaluator schedules that upload. A CPU texture-update builder separately publishes a CPU-readable value for its connected source, and the update evaluator schedules decoding. Both settle before the specialized set is returned.
+Texture consumers add promises to the build-promise array. A builder traverses every root, then awaits `Promise.all(buildPromises)`, and returns the set. It does not run a texture-resolution pass. `SystemBlock` schedules the GPU upload of its connected `texture` descriptor. `UpdateFlowMapBlock` and `UpdateNoiseBlock` schedule CPU decoding of their connected descriptors. All of these settle before the set is returned.
 
 ## 8. Values and sources
 
@@ -708,7 +821,7 @@ type ParticleStep = (i: number) => void;
 
 Scalar getters return a number. Vector and color getters generally fill one value captured by the getter and return that same value on every call. Consumers copy components before invoking another volatile getter.
 
-The flow-map and noise features internally carry one build-local texture value through their dependency override (cast across the scalar/vector getter contract and consumed only by the matching update block):
+Texture ports carry a build-time descriptor instead of a getter, through `ctx.setTexture` and `ctx.texture` (section 7.3):
 
 ```ts
 interface NpeTextureContent {
@@ -739,6 +852,9 @@ interface NpeTextureValue {
 | `0x0007` | Scale                | scratch `Vec2` from standard scale columns                                                                                                |
 | `0x0008` | AgeGradient          | `age[i] / lifeTime[i]`, without a zero guard                                                                                              |
 | `0x0009` | Angle                | `number` from the standard angle column                                                                                                   |
+| `0x0010` | SpriteCellIndex      | `Int` `number` from the shared `sprite.cellIndex` column, allocating it when no sprite feature has; installs a zero-cell fallback (below) |
+| `0x0011` | SpriteCellStart      | `Int` `number`; the sprite sheet's `startCellID`, read lazily so a sheet built later applies, otherwise `0`                               |
+| `0x0012` | SpriteCellEnd        | `Int` `number`; the sprite sheet's `endCellID`, read lazily so a sheet built later applies, otherwise `0`                                 |
 | `0x0013` | InitialColor         | scratch `Color4`; requests four initial-color columns and wraps `createColorDead` to copy current color before invoking the captured step |
 | `0x0014` | ColorDead            | scratch `Color4`; requests four dead-color columns and installs `_writeColorDead`                                                         |
 | `0x0015` | InitialDirection     | scratch `Vec3`; normally requests three columns and wraps `createEmitPower` to copy direction before invoking the captured step           |
@@ -747,6 +863,8 @@ interface NpeTextureValue {
 | `0x0018` | LocalPositionUpdated | scratch world `Vec3` and a write to base position, as specified below                                                                     |
 | `0x0019` | Size                 | `number` from the standard size column                                                                                                    |
 | `0x0020` | DirectionScale       | `number` equal to `system._scaledStep`                                                                                                    |
+
+SpriteCellIndex installs a `_resetParticle` (section 5.6) that writes `0` only when the system has no reset yet, so several readers share one. A sprite sheet owns the reset and writes its `startCellID`: one built before the source keeps its birth, and one built after replaces the fallback. Either way a creation getter never observes a recycled slot's stale cell.
 
 InitialColor captures the current `createColorDead` function when its getter is built. Its installed function copies standard RGBA into `initialColor.*` and then calls the captured function when non-null. ColorDead installs a writer that copies the supplied RGBA to `colorDead.*`; `CreateParticleBlock.createColorDead` invokes it before deriving standard color steps.
 
@@ -797,11 +915,11 @@ When both contextual and system source ids are zero, the block reads `serialized
 | `0x0080` Color4  | array RGB with missing entries `0`, alpha with missing entry `1` |
 | any other id     | numeric serialized value or `0`                                  |
 
-Contextual source has precedence over system source, and system source has precedence over a constant. The block installs `output`.
+Contextual source has precedence over system source, and system source has precedence over a constant. The block installs `output`, typed `Int` for an `Int` constant and for the three sprite-cell contextual sources (section 7.3). System sources and every other source are not `Int`.
 
 ## 9. Supported blocks
 
-Builders support exactly 34 block class names after graph normalization. The 29 ordinary classes work on a directly parsed graph; `ParticleTeleportInBlock`, `ParticleTeleportOutBlock`, `ParticleLocalVariableBlock`, `ParticleElbowBlock`, and `ParticleDebugBlock` are supported only at the normalized boundary. The parser itself can represent arbitrary serialized class names.
+Builders support exactly 46 block class names after graph normalization. The 41 ordinary classes work on a directly parsed graph; `ParticleTeleportInBlock`, `ParticleTeleportOutBlock`, `ParticleLocalVariableBlock`, `ParticleElbowBlock`, and `ParticleDebugBlock` are supported only at the normalized boundary. The parser itself can represent arbitrary serialized class names.
 
 ```text
 SystemBlock                         CreateParticleBlock
@@ -809,21 +927,27 @@ BoxShapeBlock                       PointShapeBlock
 SphereShapeBlock                    ConeShapeBlock
 CylinderShapeBlock                  MeshShapeBlock
 ParticleInputBlock                  ParticleRandomBlock
-ParticleMathBlock                   ParticleLerpBlock
-ParticleConverterBlock              ParticleGradientBlock
-ParticleGradientValueBlock          ParticleConditionBlock
-ParticleFloatToIntBlock             ParticleVectorLengthBlock
-ParticleTextureSourceBlock          SetupSpriteSheetBlock
-BasicSpriteUpdateBlock              UpdatePositionBlock
+ParticleMathBlock                   ParticleNumberMathBlock
+ParticleVectorMathBlock             ParticleTrigonometryBlock
+ParticleLerpBlock                   ParticleNLerpBlock
+ParticleClampBlock                  ParticleStepBlock
+ParticleSmoothStepBlock             ParticleConverterBlock
+ParticleGradientBlock               ParticleGradientValueBlock
+ParticleConditionBlock              ParticleFloatToIntBlock
+ParticleVectorLengthBlock           ParticleTextureSourceBlock
+SetupSpriteSheetBlock               BasicSpriteUpdateBlock
+UpdateSpriteCellIndexBlock          UpdatePositionBlock
 UpdateColorBlock                    UpdateDirectionBlock
 UpdateAngleBlock                    UpdateSizeBlock
 UpdateAttractorBlock                UpdateFlowMapBlock
-UpdateNoiseBlock                    ParticleTeleportInBlock
+UpdateNoiseBlock                    UpdateAgeBlock
+UpdateScaleBlock                    BasicPositionUpdateBlock
+BasicColorUpdateBlock               ParticleTeleportInBlock
 ParticleTeleportOutBlock            ParticleLocalVariableBlock
 ParticleElbowBlock                   ParticleDebugBlock
 ```
 
-Local shape modules and serialized variants retain their class name from this list.
+Each class has exactly one manifest entry (section 7.4). Local shape modules and the other block-local lazy paths are implementation paths of their class's block module and retain that class name.
 
 ### 9.1 SystemBlock
 
@@ -832,8 +956,10 @@ The builder has created the system before this evaluator runs. The evaluator:
 - Assigns `serialized.updateSpeed` only when it is a number.
 - Assigns `serialized.blendMode` only when it is a number.
 - For an unconnected `emitRate`, evaluates the input once at build with fallback `10` and assigns a numeric result.
-- For a connected `emitRate`, the dynamic evaluator installs `_emitRateGetter`. Each call evaluates the graph at particle index `0` and returns its number result, or the system's constant `emitRate` when the result is not numeric. It is not evaluated during build.
+- For a connected `emitRate`, installs `_emitRateGetter`. Each call evaluates the graph at particle index `0` and returns its number result, or the system's constant `emitRate` when the result is not numeric. It is not evaluated during build.
 - Evaluates `targetStopDuration` once at build with fallback `0` and assigns a numeric result.
+- Copies the six lifecycle settings onto the system, keeping the Babylon.js default for each missing numeric setting (section 5.9). They schedule no build promise.
+- For a connected `texture`, reads the `NpeTextureValue` descriptor once at build. A nonempty URL adds a build promise that dynamically imports `loadTexture2D`, calls `loadTexture2D(engine, url, { invertY: !descriptor.invertY })`, and assigns the result to `system.texture`. The loader import lives inside that promise, so the block chunk holds no static cross-chunk import and a graph without a texture never requests the loader. A failed loader-module import rejects the build like any other block-local lazy import (section 11). Every rejection from `loadTexture2D` itself is caught and leaves `system.texture` unchanged: image fetch, decode, and upload failures, and also a failure of its own lazy mipmap-generator import, which cannot be reliably told apart from a fetch failure. An empty URL schedules nothing.
 
 `capacity` and `isLocal` are builder fields. `billBoardMode` and `isBillboardBased` are ignored. The evaluator installs no output getter.
 
@@ -855,7 +981,7 @@ Input defaults are:
 
 The slots are:
 
-- `createLifeTime`: writes `lifeTime[i]` and evaluates `emitPower` into `_emitPower`.
+- `createLifeTime`: writes `lifeTime[i]` and evaluates `emitPower` into `_emitPower`. The birth reset runs in `createNew` before this slot (section 5.6), so replacing it does not skip the reset.
 - `createEmitPower`: when `_emitPower === 0`, writes all direction components to zero. Otherwise it multiplies each direction component by `_emitPower`. An installed InitialDirection wrapper captures direction before this step runs.
 - `createSize`: writes a numeric size, using `1` for a non-number. An object scale writes `.x` and `.y`; a scalar scale is copied to both components.
 - `createAngle`: writes the numeric angle through typed-array coercion.
@@ -997,6 +1123,8 @@ The serialized mesh `worldSpace` field is not read. Only `emitterWorldMatrix` tr
 
 The block selects a contextual source when `serialized.contextualValue` is a nonzero number. Otherwise it selects a system source when `serialized.systemSource` is a nonzero number. Otherwise it creates the constant specified in section 8.5. Unsupported source ids fail during build as specified in section 8. It installs `output`.
 
+Position, Age, Lifetime, Color, ScaledDirection, and ScaledColorStep build inline through `npe-contextual.ts`. Source `0x0018` (LocalPositionUpdated) lazy-loads `blocks/particle-input-local-position.ts`. Every other nonzero contextual source lazy-loads `npe-contextual-extra.ts`, which owns the optional columns and the unsupported-source diagnostic. System sources build inline.
+
 ### 9.11 ParticleRandomBlock
 
 Defaults are `min = 0`, `max = 1`, and `lockMode = 1`. The draw function selects shape from the evaluated minimum, copies all minimum components, evaluates maximum, and computes `min + Math.random() * (max - min)` per component. It does not use `randomRange` and does not skip equal bounds. A mismatched maximum shape supplies zero for unavailable components.
@@ -1010,7 +1138,7 @@ Lock modes are:
 | `2` PerSystem       | use lock id `0`; the first getter call draws and all calls share that value                                                                                                                                                    |
 | `3` OncePerParticle | use per-block typed-array id, valid, and Float64 component caches at particle slots; draw once for each particle id, including id zero and slot reuse                                                                          |
 
-Mode 3 scalar results use `value0`. Typed mode uses two, three, or four value columns according to the serialized value type and returns a reused Vector2, Vector3, or Color4 scratch value. Numeric modes outside 0 through 3 reach the ordinary evaluator but never satisfy its draw condition, so the initialized stored scalar `0` is returned. The block installs `output`.
+Mode 3 lazy-loads its per-particle cache. When the `valueType` of the first available `min` or `max` input is `number` (also the default), it loads `blocks/particle-random-once.ts` and results use `value0`. Otherwise it loads `blocks/particle-random-once-typed.ts`, which uses two, three, or four value columns according to the serialized value type and returns a reused Vector2, Vector3, or Color4 scratch value. Numeric modes outside 0 through 3 reach the ordinary getter but never satisfy its draw condition, so the initialized stored scalar `0` is returned. The block installs `output`.
 
 ### 9.12 ParticleMathBlock
 
@@ -1018,9 +1146,9 @@ Operations are `0 Add`, `1 Subtract`, `2 Multiply`, `3 Divide`, `4 Max`, and `5 
 
 Two scalars produce a scalar. A scalar and Vector2, Vector3, or Color4 splat the scalar across the other shape. Two non-scalars use the left shape and operate component-wise.
 
-The compact evaluator is selected when left and right do not reference the same source pair. It evaluates left and right, selects the non-scalar shape or left shape, and reads that shape's component properties directly. Graph type compatibility is assumed; incompatible shapes can supply `undefined` and produce `NaN`.
+The one evaluator is alias-safe for every graph. Left and right may both read a getter that rewrites one shared scratch value on every call, such as a lock-mode-0 `ParticleRandomBlock`, without a separate variant. It evaluates left first. A scalar left selects the result shape from right: Color4 when it has `r`, Vector3 when it has `z`, otherwise Vector2. A non-scalar left copies all its components into the result scratch before right is evaluated. For a non-scalar left, a scalar right is splatted, a matching right supplies components, and an incompatible right supplies zero. Results use one reused scratch value per shape. The block installs `output`.
 
-The alias-safe evaluator is selected when both inputs have equal target ids and equal target connection names. It evaluates left first and copies all non-scalar components before evaluating right. For a non-scalar left, a scalar right is splatted, a matching right supplies components, and an incompatible right supplies zero. Results use one reused scratch value per shape. Both variants install `output`.
+When `left` is `Int` (section 7.3), a scalar result is truncated with `| 0`, and the output is `Int` only when `right` is also `Int`. Babylon.js applies `| 0` to an `Int` left with a vector or color right as well, which collapses that result to the number `0`; Lite leaves such non-scalar results untruncated.
 
 ### 9.13 ParticleLerpBlock
 
@@ -1075,7 +1203,7 @@ Unknown test ids select false. The block installs `output`.
 
 ### 9.18 ParticleFloatToIntBlock
 
-Input defaults to `0`. Operation ids are `0 Math.round`, `1 Math.ceil`, `2 Math.floor`, and `3 Math.trunc`. Missing and unknown operation ids use `Math.round`. The block installs `output`.
+Input defaults to `0`. Operation ids are `0 Math.round`, `1 Math.ceil`, `2 Math.floor`, and `3 Math.trunc`. Missing and unknown operation ids use `Math.round`. The block installs an `Int` typed `output`.
 
 ### 9.19 ParticleVectorLengthBlock
 
@@ -1083,17 +1211,13 @@ The block installs scalar `output`: `abs(value)` for a scalar, Euclidean length 
 
 ### 9.20 ParticleTextureSourceBlock
 
-The ordinary evaluator retains GPU-upload-only behavior. It prefers a nonempty string `serialized.url`, otherwise uses a string `serialized.textureDataUrl`, and otherwise uses the empty string. Babylon serialization clears `url` when `textureDataUrl` is set, so a serialized cached payload selects the data URL. If hand-authored input supplies both values as nonempty strings, Lite deliberately prefers `url`; Babylon's serializer never emits that shape. The `serializedCachedData` flag alone has no effect because it carries no pixels.
+The block performs no loading. It publishes one static `NpeTextureValue { url, invertY }` descriptor on its `texture` output through `ctx.setTexture` (section 7.2).
 
-The ordinary and specialized embedded evaluators treat HTTP(S), protocol-relative, and root-relative URLs as absolute and resolve any other nonempty source against `textureBaseUrl` when supplied. They schedule `loadTexture2D` with `{ invertY: serialized.invertY === false }`, store the result on `system.texture`, and catch load failures. An omitted `invertY` applies Lite's block class default of `true` and therefore passes loader `invertY: false`. This differs from Babylon's `_deserialize` fallback for a missing field, but Babylon's serializer always emits the field.
+- `url` is a nonempty string `serialized.textureDataUrl`, otherwise a nonempty string `serialized.url`, otherwise the empty string. This matches Babylon.js `_deserialize`, where an embedded data URL takes precedence over the serialized URL. Babylon serialization clears `url` when `textureDataUrl` is set, so serializer output carries only one of them. The `serializedCachedData` flag alone has no effect because it carries no pixels.
+- HTTP(S), protocol-relative, and root-relative URLs are kept as written. Any other nonempty source is resolved with `new URL(source, textureBaseUrl).href` when `textureBaseUrl` is supplied; `data:` and `blob:` URLs are absolute and resolve to themselves.
+- `invertY` is `!!serialized.invertY`, matching Babylon.js `_deserialize`: an omitted field is `false`. The Babylon.js class default of `true` applies only to a block created in the editor, and its serializer always emits the field.
 
-The two semantically matching evaluators intentionally remain import-independent so the specialized walk does not emit or fetch the base `texture-source-block` evaluator. URL-only standard graphs retain the base texture chunk set and never fetch `embedded-texture-source-block`; only the noise-capable specialized path may fetch that evaluator.
-
-`buildNodeParticleSetWithFlowMaps` dynamically imports a dedicated flow-only walker. It retains the ordinary evaluator for the system texture and selects `cpuTextureSourceBlock` only for the flow-map input. Keeping this walker specialized prevents flow-only graphs from retaining multi-feature dispatch or embedded render-texture handling.
-
-`buildNodeParticleSetWithNoiseTextures` dynamically imports the texture-update walker with noise enabled. `buildNodeParticleSetWithTextureUpdates` uses the same walker with both flow and noise enabled for graphs produced from classic systems that use both updates. In these noise-capable builders, ordinary texture-source evaluation uses `embeddedParticleTextureSourceBlock`, which prefers `url` and falls back to `textureDataUrl`; CPU texture inputs use `cpuTextureSourceBlock`. The CPU evaluator gives `textureDataUrl` precedence over `url`, accepts only explicit `http`, `https`, `data`, and `blob` schemes, resolves relative URLs against `textureBaseUrl`, and installs `texture` as an `NpeTextureValue`. It performs no GPU upload.
-
-The ordinary and dependency roles use distinct built keys in the specialized builder. A single serialized source can therefore feed both the system texture and a CPU update input: ordinary evaluation performs the GPU upload once, dependency evaluation publishes the CPU value once, and neither role replaces the other.
+Consumers own the loading. `SystemBlock` uploads the descriptor with `loadTexture2D` (section 9.1); a `false` or omitted `invertY` passes loader `invertY: true` because Lite's billboard V convention is the opposite of Babylon's. `UpdateFlowMapBlock` and `UpdateNoiseBlock` decode it with `loadNpeTextureContent` (sections 9.24 and 9.25). Decoding caches its promise on the descriptor, so one source that feeds a system and a CPU texture update is uploaded once and decoded once, and neither consumer replaces the other.
 
 ### 9.21 SetupSpriteSheetBlock
 
@@ -1108,7 +1232,7 @@ Configuration defaults are:
 | `width`, `height`       | `0`                              |
 | `randomStartCell`       | non-random unless exactly `true` |
 
-The ordinary variant allocates `sprite.cellIndex`. Birth writes `startCellID`. Update computes:
+The ordinary path allocates `sprite.cellIndex`. Birth writes `startCellID`. Update computes:
 
 ```text
 distance = endCellID - startCellID + 1
@@ -1119,15 +1243,17 @@ ratio = loop
 cellIndex = (startCellID + ratio * distance) | 0
 ```
 
-`clamp01(value)` returns 0 below zero, 1 above one, and the input otherwise. Assignment to Uint16 applies Uint16 conversion.
+`clamp01(value)` returns 0 below zero, 1 above one, and the input otherwise. Assignment to Int32 applies Int32 conversion.
 
-The random-start variant also allocates `sprite.randomOffset`. Birth writes offset `-1` and the start cell. On an update with a negative offset, it writes `Math.random() * lifeTime`. With zero `changeSpeed`, progress is the offset; otherwise progress is `(age + offset) * changeSpeed`. Ratio and cell math then match the ordinary variant.
+The random-start path lazy-loads `particle/sprite-columns-random.ts` and also allocates `sprite.randomOffset`. Birth writes offset `-1` and the start cell. On an update with a negative offset, it writes `Math.random() * lifeTime`. With zero `changeSpeed`, progress is the offset; otherwise progress is `(age + offset) * changeSpeed`. Ratio and cell math then match the ordinary path.
 
-Both variants set `_spriteSheet` with cell dimensions, the cell array, and the update function. They capture the current `createColorDead` and assign a wrapper so sprite birth runs after that function when non-null; when it is null, sprite birth becomes the slot. They install no output getter.
+Both paths set `_spriteSheet` with cell dimensions, the configured start and end cells, the cell array, and the update function. They assign sprite birth to `_resetParticle`, taking ownership of the reset and replacing any `SpriteCellIndex` zero fallback, so `createNew` writes the cell once per spawn before every creation getter (section 5.6). Birth consumes no random draw; the random offset is still sampled on the first update. They install no output getter.
+
+A system has one sheet. Babylon.js `SetupSpriteSheetBlock` writes the system-wide sheet configuration, so the last block built wins. Lite likewise replaces `_spriteSheet` and `_resetParticle` wholesale, so the final block's range, loop, speed, and random-start mode drive every birth and update. If the final sheet is fixed, an earlier random sheet's `sprite.randomOffset` column stays allocated but unused. If the final sheet is also random, both blocks request the same `sprite.randomOffset` column, so the final sheet uses that one shared array.
 
 ### 9.22 BasicSpriteUpdateBlock
 
-The block requires `_spriteSheet` during build or throws `NodeParticle: BasicSpriteUpdateBlock requires SetupSpriteSheetBlock`. It appends one `updateSteps` function that calls the captured sheet update. It installs no output getter.
+The block shares the `sprite.cellIndex` column and appends one `updateSteps` function. The step reads `_spriteSheet` when it runs, as Babylon.js `Particle.updateCellIndex` reads the system configuration, so the final sheet drives it whether that `SetupSpriteSheetBlock` builds before or after this block (section 9.21). Without any sheet the step writes cell `0`: Babylon.js cell math then reads unset sheet fields, and its `NaN` result truncates to `0`. Only `SpriteCellIndex` can observe that cell, because a system without a sheet renders no cells. It installs no output getter.
 
 ### 9.23 UpdateAttractorBlock
 
@@ -1150,11 +1276,13 @@ The block observes position and direction as left by earlier `updateSteps`, and 
 
 ### 9.24 UpdateFlowMapBlock
 
-Inputs are `particle`, `flowMap`, and `strength`; `strength` defaults to `1`. The block allocates no particle columns and appends one direction-only update step. `flowMap` accepts the `texture` output of a `ParticleTextureSourceBlock`. An absent or non-texture value leaves the update step installed with no loaded map, so it has no effect.
+Inputs are `particle`, `flowMap`, and `strength`; `strength` defaults to `1`. The block allocates no particle columns and appends one direction-only update step. `flowMap` accepts the `texture` output of a `ParticleTextureSourceBlock` through `ctx.texture`. An unconnected input leaves the update step installed with no loaded map, so it has no effect; a non-texture source rejects the build.
 
-During build, the first CPU request for a texture value calls `loadNpeTextureContent`. It fetches the resolved URL and rejects a non-OK response, decodes an `ImageBitmap` with `premultiplyAlpha: "none"` and `colorSpaceConversion: "none"`, and draws it into an `OffscreenCanvas` when available or an HTML canvas otherwise. For `invertY === true`, the canvas transform vertically flips the bitmap before `getImageData`; false preserves source row order. The resulting `{ width, height, data: Uint8ClampedArray }` promise is cached on the texture value. The evaluator catches decode failures and retains a null map, making every update a no-op.
+During build, a descriptor with a nonempty URL adds a build promise that calls `loadNpeTextureContent`. A URL with an explicit scheme other than `http`, `https`, `data`, or `blob` resolves to a null map without fetching; relative and scheme-less URLs are fetched as resolved by `ParticleTextureSourceBlock`. The loader fetches the URL and rejects a non-OK response, decodes an `ImageBitmap` with `premultiplyAlpha: "none"` and `colorSpaceConversion: "none"`, and draws it into an `OffscreenCanvas` when available or an HTML canvas otherwise. For `invertY === true`, the canvas transform vertically flips the bitmap before `getImageData`; false preserves source row order. The resulting `{ width, height, data: Uint8ClampedArray }` promise is cached on the texture value. The evaluator catches decode failures and retains a null map, making every update a no-op.
 
-During build, the block derives the camera view-projection matrix with the effective viewport aspect, copies all 16 components into an evaluator-owned matrix from `allocateMat4()`, and appends that preparation callback to `scene._beforeRender`. Its storage therefore follows the process-wide F32/F64 matrix policy and never aliases camera-owned matrix storage. A missing camera marks the prepared matrix unavailable. Canvas width and height are normalized independently to finite positive values before aspect calculation.
+After a successful decode, the block composes a preparation callback into the system's `_prepareFrame` (section 5.3), keeping any earlier callback first. Each call derives the camera view-projection matrix with the effective viewport aspect and copies all 16 components into an evaluator-owned matrix from `allocateMat4()`. Its storage therefore follows the process-wide F32/F64 matrix policy and never aliases camera-owned matrix storage. A missing camera marks the prepared matrix unavailable. Canvas width and height are normalized independently to finite positive values before aspect calculation. A map that fails to decode or resolves to null installs no callback, so a failed decode or a discarded or rejected build leaves no per-frame work. Babylon.js reads the scene transform matrix inside its update queue; one snapshot per simulation call is equivalent because the camera cannot move during an update.
+
+The callback does not capture the scene. At build time, a descriptor with a nonempty URL obtains the scene's projection source: one `{ scene }` record per scene, held in a lazily created module `WeakMap` and shared by every flow-map system built against that scene. Creating the source adds its only scene registration: it chains a release that sets `scene` to null onto the scene's internal `_earlyDispose` callback (see the disposal contract in `01-scene.md`). It is not frame work, and later builds on the same scene reuse it. Scene disposal runs `_earlyDispose` before any `_disposables` entry, so a throwing resource teardown cannot skip the release, and a set retained for manual stepping after disposal holds no scene. The release stays out of `_disposables`, so a first flow-map build that overlaps a material-group rebuild cannot move the disposer boundary the rebuild saved for deduplication. Disposal marks the scene `_z` before running the release, so a scene already disposed when its first flow-map build runs, for example while the build awaited block loads, gets a source that starts detached and installs nothing. A detached source leaves the prepared matrix and its availability unchanged, so the system keeps applying its last projection. A build still decoding at disposal, or one that never prepared a matrix, applies no force. Babylon.js keeps reading the disposed scene's last transform matrix; keeping the last snapshot matches that without retaining a Lite scene.
 
 For each particle update, a missing prepared matrix or map returns immediately without evaluating strength. Otherwise the evaluator transforms the current particle position through the prepared matrix including perspective divide and samples nearest-neighbor RGBA data:
 
@@ -1177,7 +1305,7 @@ direction.z += (data[index + 2] / 255 * 2 - 1) * alphaStrength
 
 `strength` is evaluated for every particle after the map and prepared-matrix checks and before the bounds check. `scaledStep` is the particle's lifetime-clamped `system._scaledStep`. RGB byte value `127.5` is neutral; integer bytes therefore have no exact zero except through alpha or strength. Alpha zero produces no force. Coordinates at `screen.x === 1` or `screen.y === -1` map to the exclusive upper edge and are rejected.
 
-The block uses one reused screen-position scratch and allocates nothing per particle. It observes position and direction from earlier update steps; later steps observe its direction change. It does not integrate position. Local systems use the same evaluator and current stored position; there is no separate local flow-map variant. Camera controls append their update callback before flow-map build; flow preparation appends next; live particle registration appends simulation last, producing controls → matrix preparation → simulation even when the set is built after scene registration.
+The block uses one reused screen-position scratch and allocates nothing per particle. It observes position and direction from earlier update steps; later steps observe its direction change. It does not integrate position. Local systems use the same evaluator and current stored position; there is no separate local flow-map variant. Preparation runs inside the system's own simulation call, so a live set registered after its camera controls always runs controls → matrix preparation → simulation, whenever the set was built.
 
 ### 9.25 UpdateNoiseBlock
 
@@ -1228,18 +1356,18 @@ This section began as the Phase 3A contract for five serialized class names: `Pa
 
 #### 9.31.1 Executive summary
 
-| Concern                | Hybrid behavior                                                                                                                                                                   |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Direct parser users    | Ordinary graphs go straight to any builder at zero feature bytes. Graphs containing a Phase 3 candidate explicitly call `normalizeNodeParticleGraph` before any builder.          |
-| Snippet users          | `parseNodeParticleSetFromSnippet` automatically invokes the helper for inline and fetched content because it is already asynchronous and arbitrary-content-aware.                 |
-| Teleports              | Reachable TeleportOut outputs are rewritten to their TeleportIn source before evaluator traversal. An omitted direct opt-in preserves the existing unsupported-value-block error. |
-| Elbow                  | Copy-on-write source rewrite for every connection role; no evaluator and no runtime call.                                                                                         |
-| Debug                  | Copy-on-write `NpeValue` pass-through; `stackSize`, logs, and observables remain editor-only and add no simulation state.                                                         |
-| Particle local         | Float64 component snapshot per particle id, stored in swap-remove-aware optional columns.                                                                                         |
-| Loop local             | Snapshot per started `animateParticleSystem` call and system, shared by updates and births in that call.                                                                          |
-| Detached candidate     | A helper hit fetches the runtime, whose root-only walk returns a marked graph sharing parsed storage with no diagnostic or feature storage.                                       |
-| Repeated normalization | A normalized candidate graph carries an internal marker, so a second helper call returns the exact graph without rescanning or refetching.                                        |
-| Candidate-free helper  | The thin helper scans once, returns the exact graph reference, and never executes the dynamic import.                                                                             |
+| Concern                | Hybrid behavior                                                                                                                                                             |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Direct parser users    | Ordinary graphs go straight to any builder at zero feature bytes. Graphs containing a Phase 3 candidate explicitly call `normalizeNodeParticleGraph` before any builder.    |
+| Snippet users          | `parseNodeParticleSetFromSnippet` automatically invokes the helper for inline and fetched content because it is already asynchronous and arbitrary-content-aware.           |
+| Teleports              | Reachable TeleportOut outputs are rewritten to their TeleportIn source before evaluator traversal. An omitted direct opt-in preserves the existing unsupported-block error. |
+| Elbow                  | Copy-on-write source rewrite for every connection role; no evaluator and no runtime call.                                                                                   |
+| Debug                  | Copy-on-write `NpeValue` pass-through; `stackSize`, logs, and observables remain editor-only and add no simulation state.                                                   |
+| Particle local         | Float64 component snapshot per particle id, stored in swap-remove-aware optional columns.                                                                                   |
+| Loop local             | Snapshot per started `animateParticleSystem` call and system, shared by updates and births in that call.                                                                    |
+| Detached candidate     | A helper hit fetches the runtime, whose root-only walk returns a marked graph sharing parsed storage with no diagnostic or feature storage.                                 |
+| Repeated normalization | A normalized candidate graph carries an internal marker, so a second helper call returns the exact graph without rescanning or refetching.                                  |
+| Candidate-free helper  | The thin helper scans once, returns the exact graph reference, and never executes the dynamic import.                                                                       |
 
 The requirements are:
 
@@ -1253,7 +1381,7 @@ The requirements are:
 - **GP-REQ-08 — loop snapshot:** Loop scope evaluates the input at most once per started animation call for one system. Existing-particle updates, system getters, and births in that call observe the same snapshot.
 - **GP-REQ-09 — scratch safety and precision:** scalar and component snapshots use Float64 storage. Vector and color outputs use block-owned reused scratch values and therefore retain the existing copy-on-read consumer rule.
 - **GP-REQ-10 — deterministic merge remapping:** a future graph-merge operation must remap ordinary connection ids and TeleportOut `entryPoint` ids through the same source-local id map before normalization. Raw id collisions never create cross-source teleport pairs.
-- **GP-REQ-11 — builder parity:** one explicitly normalized graph composes with default, flow-map, noise, combined texture-update, blend-mode, and provider-backed builders. Inline and fetched snippet builds normalize automatically before their default root walk.
+- **GP-REQ-11 — builder parity:** one explicitly normalized graph composes with the default, blend-mode, and provider-backed builders, including the deprecated texture-update aliases of the default builder. Inline and fetched snippet builds normalize automatically before their default root walk.
 - **GP-REQ-12 — oracle and isolation coverage:** implementation requires state fixtures, malformed-graph fixtures, inline/fetched snippet coverage, an official Teleport parity graph, and fetched-module assertions proving that direct non-users load neither helper nor runtime.
 
 #### 9.31.2 Current data flow
@@ -1265,7 +1393,7 @@ serialized blocks
     -> parseNodeParticleSource
     -> readonly block map
     -> root DFS
-    -> registry lookup for reachable class
+    -> manifest lookup for reachable class
     -> unsupported block error
 ```
 
@@ -1286,9 +1414,9 @@ serialized blocks
                                     -> copy-on-write proxy source resolution
                                     -> cycle / endpoint validation
                                     -> marked normalized graph
-    -> existing root DFS and lazy evaluator registry
+    -> parallel block-manifest preload and existing root DFS
          Teleport / Elbow / Debug are no longer reachable
-         LocalVariable alone loads its evaluator and storage
+         LocalVariable alone loads its block module and storage
 ```
 
 The snippet path is the automatic half of the hybrid:
@@ -1342,7 +1470,7 @@ The helper and runtime use this exact path:
 3. The thin helper first returns an already marked normalized graph. Otherwise it scans `graph.blocks.values()` for TeleportOut, LocalVariable, Elbow, or Debug. No hit returns the exact graph and never executes the dynamic import. A hit dynamically imports side-effect-free `npe-graph-plumbing-runtime.ts`, even when every candidate is detached.
 4. The heavy runtime seeds domain-mask traversal from `systemBlockIds` only. Detached malformed candidates are never visited, so normalization returns a marked graph that shares the original block map and root ids and emits no diagnostic or feature storage. Reachable routes are validated and rewritten before evaluator traversal.
 
-TeleportIn is not a thin-helper trigger because it has no usable output and is semantically traversed only through a TeleportOut `entryPoint`. A source containing TeleportIn without TeleportOut therefore returns exactly from the helper; if malformed hand-authored input directly connects to it, the existing unsupported-value registry error is intentional. LocalVariable, Elbow, and Debug are candidate triggers. No parser or builder detector is added.
+TeleportIn is not a thin-helper trigger because it has no usable output and is semantically traversed only through a TeleportOut `entryPoint`. A source containing TeleportIn without TeleportOut therefore returns exactly from the helper; if malformed hand-authored input directly connects to it, the existing `NodeParticle: unsupported block "ParticleTeleportInBlock"` manifest error is intentional. LocalVariable, Elbow, and Debug are candidate triggers. No parser or builder detector is added.
 
 The runtime performs root-seeded reachability with a two-bit domain map. It starts only from `systemBlockIds`, records the OR of every incoming particle/system domain on each block, and revisits a shared block's inputs only when that block gains a new bit.
 
@@ -1364,9 +1492,9 @@ Connection roles are derived from consumers using this fixed internal table rath
 | gradient metadata | a `ParticleGradientBlock` input whose name starts with `value`; its separate `gradient` input remains an ordinary scalar `NpeValue` |
 | `NpeValue`        | every other input accepted by the current evaluator contracts                                                                       |
 
-The role is carried unchanged through every proxy. Teleport and Elbow accept every role. Debug and LocalVariable reject every role except `NpeValue` before evaluator traversal. A future supported block that adds a non-value connection must extend this table in the same PR; unknown unsupported classes still fail their ordinary registry diagnostic after normalization.
+The role is carried unchanged through every proxy. Teleport and Elbow accept every role. Debug and LocalVariable reject every role except `NpeValue` before evaluator traversal. A future supported block that adds a non-value connection must extend this table in the same PR; unknown unsupported classes still fail the ordinary manifest diagnostic after normalization.
 
-Preserving the consumer input is required for specialized dependencies. The flow-map and texture-update walks continue to choose their CPU/embedded texture evaluator override from the unchanged consumer input name after normalization, then apply that override to the resolved terminal source block. The terminal `targetConnectionName` is likewise retained for output lookup. A texture routed through Teleport or Elbow therefore remains a texture dependency rather than becoming a generic `output` value.
+Preserving the consumer input keeps each consumer's role intact. `SystemBlock.texture`, `UpdateFlowMapBlock.flowMap`, and `UpdateNoiseBlock.noiseTexture` keep their unchanged input names after normalization and read the texture descriptor from the resolved terminal source. The terminal `targetConnectionName` is likewise retained for output lookup. A texture routed through Teleport or Elbow therefore remains a texture dependency rather than becoming a generic `output` value.
 
 The proxy resolver recognizes:
 
@@ -1452,7 +1580,7 @@ There is no direct Babylon oracle for Lite's Loop boundary. Babylon requires a n
 
 #### 9.31.8 Elbow and Debug behavior
 
-Elbow and Debug use the same recursive source resolver as TeleportOut. After normalization no reachable consumer targets either block, so neither class needs a registry entry or evaluator file.
+Elbow and Debug use the same recursive source resolver as TeleportOut. After normalization no reachable consumer targets either block, so neither class needs a manifest entry or block module.
 
 Elbow preserves every serialized connection role, including particle/system flow, texture, and gradient routes, by rewriting only the opaque source pair. Debug preserves only `NpeValue` flow and deliberately omits Babylon's diagnostic side effects: there is no log array, string formatting, observable, or `stackSize`-limited collection. Those are editor instrumentation over runtime values, not serialized simulation output. Ignoring them prevents per-particle strings and observer notifications from entering the Lite hot path.
 
@@ -1472,7 +1600,7 @@ All implemented graph-plumbing and LocalVariable diagnostics are listed once in 
 - Any TeleportOut, LocalVariable, Elbow, or Debug candidate in an explicit/snippet helper call fetches the heavy runtime. A detached malformed candidate remains semantically inert because root-only normalization returns a marked graph sharing parsed storage without a diagnostic or feature storage. TeleportIn alone does not trigger the runtime and remains unsupported if malformed input targets it directly.
 - Teleport, Elbow, and Debug add no evaluator file, output getter, update step, creation slot, particle column, or per-animation callback. Their validation and rewrite live only in the normalizer.
 - Particle local storage is allocated only for a reachable Particle-scope block. Loop local state and its one preparation closure are allocated only for a reachable Loop-scope block.
-- The local-variable evaluator is reached through the existing optional value registry. Graphs without LocalVariable do not fetch its module.
+- The local-variable evaluator is reached through its own `ParticleLocalVariableBlock` manifest entry. Graphs without LocalVariable do not fetch its module.
 - Production bundle assertions inspect generated bundle-info under the current CI-published baseline workflow; no generated manifest belongs in the PR.
 - Existing canonical direct particle scenes reject both graph-plumbing modules and the local-variable evaluator. Scene 305 explicitly calls the helper and must fetch the thin helper, heavy runtime, and local evaluator. Teleport, Elbow, and Debug evaluator modules do not exist.
 
@@ -1534,7 +1662,88 @@ Phase 3C changes the shared Scene 305 graph to thread Elbow, Debug, and a Partic
 
 Phase 3C raises the normalized-builder class count from 31 to 34 and block evaluator/helper files from 46 to 47. Node infrastructure stays at 29 and particle root files stay at 11 because the thin helper/runtime and frame-preparation composition extend existing files.
 
-The current descriptive sections are synchronized at 34 normalized-builder classes, 11 particle root files, 29 node infrastructure files, and 47 evaluator/helper files.
+The block manifest (section 7.4) later replaced the registry chain described in these historical slices. `ParticleLocalVariableBlock` now loads through its own manifest entry rather than `npe-registry-extra-values.ts`, the flow-map, noise, and combined texture-update builders became deprecated aliases of the default builder, and `embedded-texture-source-block.ts` and every other registry, variant, and specialized-walk module was removed or folded into its class's block module. That refactor added no Phase 3 behavior and changed no graph-plumbing contract.
+
+The current descriptive sections are synchronized at 46 normalized-builder classes, 11 particle root files, 20 node infrastructure files, and 52 block evaluator/helper files.
+
+### 9.32 ParticleClampBlock
+
+An unconnected `value` installs no output. `min` defaults to `0` and `max` to `1`. Each component becomes `Math.max(min, Math.min(component, max))`, for scalar, Vector2, Vector3, and Color4 values. The getter makes one shape dispatch: it reads the `value` components into locals, then evaluates the bounds, then writes the result once into block-owned scratch. A bound that rewrites the same shared scratch therefore cannot change the operand, and a scalar needs no copy. It installs `output`, typed like `value`.
+
+### 9.33 ParticleStepBlock
+
+An unconnected `value` installs no output. `edge` defaults to `0`. Each component becomes `0` when it is below `edge` and `1` otherwise. Shape support, operand copying, and output typing match section 9.32.
+
+### 9.34 ParticleSmoothStepBlock
+
+An unconnected `value` installs no output. `edge0` defaults to `0` and `edge1` to `1`. Each component computes `x = Math.max(0, Math.min((component - edge0) / (edge1 - edge0), 1))` and returns `x * x * (3 - 2 * x)`, without guarding equal edges. Shape support, operand copying, and output typing match section 9.32.
+
+### 9.35 ParticleTrigonometryBlock
+
+The serialized `operation` indexes this table; a missing operation is `0`:
+
+| Id  | Operation | Id  | Operation | Id  | Operation  |
+| --- | --------- | --- | --------- | --- | ---------- |
+| 0   | Cos       | 7   | Ceiling   | 14  | Sign       |
+| 1   | Sin       | 8   | Sqrt      | 15  | Negate     |
+| 2   | Abs       | 9   | Log       | 16  | OneMinus   |
+| 3   | Exp       | 10  | Tan       | 17  | Reciprocal |
+| 4   | Exp2      | 11  | ArcTan    | 18  | ToDegrees  |
+| 5   | Round     | 12  | ArcCos    | 19  | ToRadians  |
+| 6   | Floor     | 13  | ArcSin    | 20  | Fract      |
+
+Each operation uses the matching JavaScript `Math` function or arithmetic expression. Fract keeps the sign: `value - Math.floor(value)` for non-negative values and `value - Math.ceil(value)` otherwise. An unknown operation or an unconnected `input` installs no output, as in Babylon.js. The getter maps every component of scalar, Vector2, Vector3, and Color4 inputs into reused scratch and installs `output`, typed like `input` without truncation.
+
+### 9.36 ParticleNLerpBlock
+
+Both `left` and `right` must be connected or the block installs no output. `gradient` defaults to `0`. The getter reads left, copies its components, then reads right, then gradient, matching Babylon.js evaluation order. It computes `(1 - gradient) * left + gradient * right` per component. A scalar result is returned unnormalized. Vector2, Vector3, and Color4 results are divided by their length when that length is nonzero; a zero-length result is returned as is. Results use reused scratch, and the block installs `output`, typed like `left`.
+
+### 9.37 ParticleNumberMathBlock
+
+Operations are `0 Modulo` (default) and `1 Pow`, computing JavaScript `left % right` and `Math.pow(left, right)` on scalars. Both operands must be connected. A missing operand or an unknown operation installs no output, so a consuming connection fails with the unresolved-connection error. When `left` is `Int`, the result is truncated with `| 0` and the output is `Int`; otherwise it is Float.
+
+### 9.38 ParticleVectorMathBlock
+
+Operations are `0 Dot` (default) and `1 Distance` on two Vector3 operands. Both operands must be connected. A missing operand or an unknown operation installs no output. The getter copies the left components before reading right. It installs a Float `output`.
+
+### 9.39 UpdateSpriteCellIndexBlock
+
+An unconnected `cellIndex` input makes the block a no-op: it allocates no column and adds no step. Otherwise it allocates or shares the `sprite.cellIndex` column and appends one `updateSteps` function that stores `Math.floor(cellIndex)`. The column is signed Int32, so a negative intermediate written by one update block keeps its value for a later block that reads `SpriteCellIndex`, as Babylon.js's number does. The atlas validates the final cell when it renders and throws for an out-of-range frame.
+
+Babylon.js `Particle._reset` sets a recycled particle's cell to the sprite sheet's start cell, which is `0` without a sheet. The column's readers own that reset through `_resetParticle`: the sprite sheet (section 9.21) assigns it, and a `SpriteCellIndex` source (section 8.2) installs a zero fallback without a sheet. A column that only this block writes, with neither reader, is never observed. The block installs no output getter.
+
+### 9.40 UpdateAgeBlock
+
+An unconnected `age` input makes the block a no-op. Otherwise it appends one `updateSteps` function that writes the evaluated scalar to `age[i]`, as Babylon.js assigns `particle.age`. The step runs after the frame's age advance and before the death check (section 5.5), so the written age decides whether the particle dies this frame: a graph can extend or shorten particle lives. The block installs no output getter.
+
+### 9.41 UpdateScaleBlock
+
+An unconnected `scale` input makes the block a no-op. Otherwise it appends one `updateSteps` function that evaluates a Vector2 and writes `.x` to `scaleX[i]` and `.y` to `scaleY[i]`, as Babylon.js copies into `particle.scale`. The block installs no output getter.
+
+### 9.42 BasicPositionUpdateBlock
+
+The block has no value input and always appends one `updateSteps` function:
+
+```ts
+posX[i] += dirX[i] * system._scaledStep; // likewise y and z
+```
+
+`_scaledStep` is Babylon.js `_directionScale`, the particle's own step, which is shortened on the step where the particle dies (section 5.5). The block installs no output getter.
+
+On an emitter-local system (`isLocal`), the block adds the local, unrotated direction to the world-space position written at birth, exactly as Babylon.js does: its `isLocal` birth step transforms `particle.position` to world space, and BasicPositionUpdateBlock adds `particle.direction` to that position without applying the emitter matrix. Babylon.js's own classic-to-node converter emits `LocalPositionUpdated` (section 8.3) for local systems instead, and a graph that wants emitter-relative motion uses it.
+
+### 9.43 BasicColorUpdateBlock
+
+The block has no value input and always appends one `updateSteps` function:
+
+```ts
+colorR[i] += colorStepR[i] * system._scaledUpdateSpeed; // likewise g and b
+colorA[i] = Math.max(0, colorA[i] + colorStepA[i] * system._scaledUpdateSpeed);
+```
+
+It uses the frame's `_scaledUpdateSpeed`, which unlike position is never shortened on the dying step, and clamps only a negative alpha, as Babylon.js does. CreateParticle writes the color step (section 9.2). The block installs no output getter.
+
+These four blocks read and write only built-in columns (section 4.1), so they allocate no feature column. They load through the extension table.
 
 ## 10. Rendering and live registration
 
@@ -1579,7 +1788,7 @@ return vec4f(baseColor.rgb * sourceAlpha + vec3f(1.0) * (1.0 - sourceAlpha), bas
 
 Interpolating toward white before destination-color blending makes a zero-alpha texel leave the framebuffer unchanged. The Add pass uses the stock billboard fragment (`sampled * tint * opacityMul`).
 
-The internal particle-blend registrar configures the freshly created facing-billboard representation in place. Modes without `_particlePasses` delegate to `addFacingBillboardSystem`. Advanced modes attach the private Multiply shader, register picking, and register a deferred particle renderable builder entirely from the opt-in particle module.
+The internal particle-blend registrar configures the freshly created facing-billboard representation in place. Modes without `_particlePasses` delegate to `addBillboardSystemToScene`. Advanced modes attach the private Multiply shader and join the same scene billboard collection (membership, picking, removal, discovery) with a particle-owned deferred renderable builder, all from the opt-in particle module.
 
 The generic `buildBillboardRenderable(engine, system)` API and its ordinary scene registrar remain unchanged. The optional particle path attaches its static shader before calling that base builder. A single lazily created descriptor and per-device/orientation shader-module cache are shared by every particle system, so identical systems share shader modules and pipeline-cache keys.
 
@@ -1589,7 +1798,7 @@ Mode `3` uses the resulting normal billboard renderable unchanged. Mode `4` wrap
 
 Mode `4` draws the normal Multiply binding first. The primary draw leaves its instance and index buffers bound, so the wrapper then binds only the Add pipeline and Add bind group before issuing the second indexed draw over the same instances. It restores the primary Multiply pipeline so the render task's consecutive-pipeline cache remains correct. The draw reports two GPU draw calls when particles are visible and zero when the system is hidden or empty.
 
-`registerNodeParticleSet` invokes each system's installed `_registerBillboard` callback, falling back to `addFacingBillboardSystem`. Enriched systems therefore resolve all five modes exactly from the current `system.blendMode`; ordinary builders retain the stock live-registration path and Add fallback.
+`registerNodeParticleSet` invokes each system's installed `_registerBillboard` callback, falling back to `addBillboardSystemToScene`. Enriched systems therefore resolve all five modes exactly from the current `system.blendMode`; ordinary builders retain the stock live-registration path and Add fallback.
 
 ### 10.2 Billboard synchronization
 
@@ -1613,24 +1822,25 @@ The billboard path uses the transient allocations above and the billboard subsys
 
 ### 10.3 Billboard scene registration
 
-`registerNodeParticleSet(scene, set, options = {})` uses `autoStart = options.autoStart ?? true`. For each system, in `set.systems` order, it:
+`registerNodeParticleSet(scene, set, options = {})` uses `autoStart = options.autoStart ?? true`. It skips a system that is already `_disposed` (section 5.9). For each other system, in `set.systems` order, it:
 
 1. Creates the particle billboard.
-2. Calls `(system._registerBillboard ?? addFacingBillboardSystem)(scene, billboard)`. Only the explicit blend-mode builder installs the particle-blend registrar, and only for descriptors carrying `_particlePasses`.
+2. Calls `(system._registerBillboard ?? addBillboardSystemToScene)(scene, billboard)`. Only the explicit blend-mode builder installs the particle-blend registrar, and only for descriptors carrying `_particlePasses`.
 3. Calls `startParticleSystem` when auto-start is true.
-4. Appends one internal callback to `scene._beforeRender`.
+4. Appends one internal callback to `scene._beforeRender`. After each animation and sync, the callback releases a disposed system from the scene (section 5.9).
 
 Each callback computes:
 
 ```ts
 const ratio = deltaMs > 0 ? deltaMs / (1000 / 60) : 1;
-animateParticleSystem(system, ratio);
-syncParticleBillboard(system, billboard);
+if (!system._disposed) animateParticleSystem(system, ratio);
+if (system._started && !system._disposed) syncParticleBillboard(system, billboard);
+else clearBillboardSprites(billboard);
 ```
 
 There is no synchronization during registration; the first registered callback performs the first live animation and upload. Internal callbacks append, so camera controls and feature preparation registered before the set run first, and callbacks for a multi-system set preserve system-registration order.
 
-The registration function returns `void`, exposes no billboard, and supplies no callback-unregister handle. With auto-start false, the callback is still registered; animation is a no-op until the system is started, while synchronization still runs every frame.
+The registration function returns `void`, exposes no billboard, and supplies no callback-unregister handle; only a disposed system releases its own registration. With auto-start false, the callback is still registered; until the system is started, animation is a no-op and the callback keeps the billboard empty. Register sets before `registerScene`: like every scene billboard ([01-scene.md](01-scene.md), scene renderable collections), a billboard added to a registered scene builds only at the scene's next registration, so a set registered into a running scene animates but is not drawn until then.
 
 ### 10.4 Sprite2D bridge creation and mapping
 
@@ -1742,7 +1952,7 @@ The implementation preserves these explicit failures:
 - Parser: `NodeParticle: invalid source — expected a \`blocks\` array`.
 - Parser: `NodeParticle: block missing numeric id (name=<stringified name>)`.
 - Parser: `NodeParticle: graph has no SystemBlock`.
-- Direct builder with an unnormalized reachable TeleportOut: `NodeParticle: unsupported value block "ParticleTeleportOutBlock"`.
+- Direct builder with an unnormalized reachable TeleportOut: `NodeParticle: unsupported block "ParticleTeleportOutBlock"`.
 - Teleport endpoint value: `NodeParticle: ParticleTeleportOutBlock <outId> has invalid entryPoint`.
 - Missing Teleport endpoint: `NodeParticle: ParticleTeleportOutBlock <outId> references missing entryPoint <entryId>`.
 - Wrong Teleport endpoint class: `NodeParticle: ParticleTeleportOutBlock <outId> entryPoint <entryId> is not ParticleTeleportInBlock`.
@@ -1756,17 +1966,14 @@ The implementation preserves these explicit failures:
 - LocalVariable runtime shape change: `NodeParticle: ParticleLocalVariableBlock <id> changed value type`.
 - Snippet HTTP response: `NodeParticle: snippet fetch failed (<status>)`.
 - Connected value with no installed getter: `NodeParticle: unresolved connection <ClassName>.<inputName>`.
-- Unsupported world shape: `NodeParticle: unsupported emitter block "<ClassName>"`.
-- Unsupported local shape: `NodeParticle: unsupported local shape "<ClassName>"`.
-- Unsupported name beginning with `Particle`: `NodeParticle: unsupported value block "<ClassName>"`.
-- Other unsupported names routed through the basic registry: `NodeParticle: unsupported Basic Properties block "<ClassName>"`.
-- Unsupported direct variant-loader request: `NodeParticle: unsupported block variant "<ClassName>"`.
+- Texture output wired into a value input: `NodeParticle: <ClassName>.<inputName> does not accept a texture`.
+- Value output wired into a texture input: `NodeParticle: <ClassName>.<inputName> expects a texture`.
+- Any reachable class without a block-manifest entry: `NodeParticle: unsupported block "<ClassName>"`. The parallel preload throws it before any system is built.
 - Unsupported contextual source: `NodeParticle: unsupported contextual source 0x<lowercase hex>`.
 - Unsupported system source: `NodeParticle: unsupported system source <decimal id>`.
 - Invalid local source use: `NodeParticle: LocalPositionUpdated requires SystemBlock.isLocal`.
 - Invalid local source timing or recycled slot: `NodeParticle: LocalPositionUpdated read before local shape position creation`.
 - Invalid emitter provider result: `NodeParticle: emitter provider must return a finite 16-element matrix`.
-- Sprite update without setup: `NodeParticle: BasicSpriteUpdateBlock requires SetupSpriteSheetBlock`.
 - Billboard creation without texture: `createParticleBillboard: the particle system has no texture`.
 - Sprite2D bridge creation without texture: `createParticleSprite2DBridge: the particle system has no texture`.
 - Invalid Sprite2D scale at creation: `createParticleSprite2DBridge: pixelsPerUnit must be a positive finite number, got <value>`.
@@ -1785,24 +1992,26 @@ Additional behavior is observable:
 - `normalizeNodeParticleGraph` reports malformed reachable Phase 3 routes and invalid LocalVariable domains before a builder runs. The snippet API invokes it automatically; direct callers see those diagnostics only after opting in. Omitting direct normalization leaves compile-away classes unsupported and bypasses LocalVariable role/domain validation.
 - A dangling target block id is marked built and skipped. It fails only if a consumer requests its absent getter; a flow-only edge can remain silent.
 - Detached unsupported blocks are ignored because they are unreachable.
-- Dynamic-import failures for reachable evaluator or registry modules propagate from the asynchronous build.
+- Dynamic-import failures for reachable manifest block modules or their block-local lazy paths propagate from the asynchronous build.
 - Exceptions thrown by a `NodeParticleEmitterProvider` propagate unchanged from helper creation, the default convenience build, or animation. A structurally invalid or non-finite result throws the explicit provider error before any stable matrix, translation, inverse, or simulation field is modified. The next valid frame sample can continue normally.
 - Missing mesh positions or indices silently leave the system without mesh creation slots. Malformed or empty arrays can produce `undefined`, `NaN`, out-of-range access, or native errors during creation.
-- Particle texture fetch, decode, and upload failures are caught inside `ParticleTextureSourceBlock`; build resolves with `texture` unchanged. Rendering then fails at billboard or Sprite2D bridge creation when no other texture was assigned.
+- Particle texture fetch, decode, and upload failures, and any other rejection from `loadTexture2D` including its lazy mipmap import, are caught inside `SystemBlock`; build resolves with `texture` unchanged. A failed import of the texture loader module itself is not caught and rejects the build. Rendering then fails at billboard or Sprite2D bridge creation when no other texture was assigned.
 - `registerNodeParticleSet2D` creates and synchronizes every bridge before attachment. Creation or synchronization failure leaves renderer membership unchanged; an attachment failure removes layers already attached by that call and then propagates.
 - `registerNodeParticleSet2DWithBlendModes` provides the same transaction across all systems and pass layers. It removes a just-pushed layer when that layer's pipeline creation throws, then removes every earlier pass layer from the same call.
-- Flow-map fetch or CPU decode failures are caught inside `UpdateFlowMapBlock`; build resolves and the block applies no force.
+- Flow-map fetch or CPU decode failures are caught inside `UpdateFlowMapBlock`; build resolves, the block applies no force, and it installs no frame preparation.
 - Noise-texture fetch or CPU decode failures are caught inside `UpdateNoiseBlock`; build resolves, applies no force, and consumes no coordinate RNG.
 - Invalid relative URL resolution can throw synchronously from `new URL`.
 - Invalid JSON, malformed snippet payloads, invalid typed-array lengths, and wrong runtime value shapes use native JavaScript errors or typed-array coercion.
 - Capacity exhaustion drops all creation requests from the first failed spawn through the rest of that animation call. Emission carry and simulated time are not restored.
 - Numeric fields are not checked for finiteness, sign, integer range, or compatible graph value type.
-- A zero lifetime produces division by zero in color-step creation. Zero lifetime in sprite update produces JavaScript remainder/division results and Uint16 coercion.
+- A zero lifetime produces division by zero in color-step creation. Zero lifetime in sprite update produces JavaScript remainder/division results and Int32 coercion.
 - `_nextId` is an unbounded JavaScript number while the stored particle and cache ids are Uint32 values, so stored ids wrap at Uint32 assignment.
 
 ## 12. Current limitations
 
-- The parser represents arbitrary serialized class names. Builders support the 29 ordinary classes directly and five Phase 3 classes at the required normalized boundary, for 34 supported classes after normalization. Other reachable NPE classes follow the registry errors in section 11.
+- The parser represents arbitrary serialized class names. Builders support the 41 ordinary classes directly and five Phase 3 classes at the required normalized boundary, for 46 supported classes after normalization. Other reachable NPE classes fail with the manifest error in section 11.
+- `Int` typing truncates only scalar `ParticleMathBlock` results. Babylon.js also applies `| 0` to an `Int` left with a vector or color right, which collapses the result to `0`; Lite keeps the untruncated vector.
+- Sprite cells are stored as Int32, so an `UpdateSpriteCellIndexBlock` value outside the signed 32-bit range wraps instead of keeping Babylon.js's unbounded number.
 - Simulation is CPU-only.
 - Rendering is selected explicitly by the caller: camera-facing billboards or pure-2D Sprite2D. Serialized `billBoardMode` and `isBillboardBased` do not select either runtime path.
 - The Sprite2D bridge maps only NPE world XY. It ignores `posZ` and does not support XZ/YZ projection.
@@ -1815,7 +2024,13 @@ Additional behavior is observable:
 - Mesh emission reads only `cachedVertexData`; mesh `worldSpace` is ignored, and mesh data is not structurally validated.
 - A renderable particle system needs a successfully loaded or manually assigned texture. Neither render target has an untextured fallback.
 - Local-position integration is available only through source `0x0018` on a system whose root has `isLocal === true`.
-- Billboard scene registration provides no unregister handle and does not set `_started` false when a stopped system becomes empty. Sprite2D renderer registration returns an idempotently disposable binding but likewise does not stop caller-owned systems.
+- Billboard scene registration provides no unregister handle. Every stopped system ends once it has no live particle and then draws nothing; with `disposeOnStop` the billboard registration releases it from the scene (section 5.9). Sprite2D renderer registration returns an idempotently disposable binding but likewise does not stop caller-owned systems.
+- The Sprite2D registration functions do not check `_disposed` or `_started`. A Sprite2D system that ends still draws the cohort created on its final step, and a Sprite2D dispose-on-stop system keeps its renderer layer and tick until the caller disposes the binding.
+- Disposal removes registrations only and is terminal. It does not dispose the particle system, its buffer, or the caller-owned texture, unlike Babylon.js, which disposes the system.
+- `manualEmitCount` is read from the serialized SystemBlock only. The count lives in the internal `_manualEmitCount` field, so there is no public property for scheduling another burst.
+- Pre-warm runs synchronously inside start, during registration for auto-started systems. An UpdateFlowMap block applies during pre-warm only if the scene already has an active camera at that point.
+- `startDelay` uses a real `setTimeout`. It is not tied to the scene clock and does not pause with rendering.
+- Particle positions are stored as Float32. Billboards subtract the floating-origin offset at upload, but a system simulated far from the world origin has already lost precision in the buffer; Babylon.js keeps particle positions as Float64 numbers.
 - The simulation structure is allocation-free per indexed step. Live emitter refresh copies into stable matrix/vector/inverse storage and also allocates nothing per call. Billboard synchronization allocates transient values; Sprite2D bridge synchronization is allocation-free per particle and update.
 
 ## 13. Verification contract
@@ -1837,16 +2052,20 @@ Snapshots sort live slots by particle id. The scene 262 canonical state test use
 The current unit categories are:
 
 - Buffer and lifecycle: base-only allocation, string-key column sharing, dense spawn/swap-remove, capacity, emission, integration, death clamp, and sprite-column math.
-- Build behavior: inline JSON, root reachability, detached-block isolation, two-field connection criteria, dynamic emit-rate laziness, system-time reevaluation, deliberate URL-over-data precedence for serializer-unreachable hand-authored input, and default-path embedded texture upload with explicit-false mapping and Lite's class default when `invertY` is omitted.
+- Build behavior: inline JSON, root reachability, one parallel load of every reachable block class before any block builds, detached-block isolation, two-field connection criteria, dynamic emit-rate laziness, system-time reevaluation, Babylon.js data-over-URL precedence for dual-source input, and `SystemBlock` embedded texture upload with the explicit-true, explicit-false, and omitted `invertY` mappings, where omitted matches Babylon.js `false`.
 - Canonical graph state: scenes 262, 263, 264, and 276; full Basic Properties; Size; Sphere; and deterministic/random-start sprite variants.
 - Change graphs: Size, Color, Speed, Angular Speed, multi-stop Angular Speed, Drag, Emit Rate, Lifetime, Start Size, and Speed Limit.
 - Emitters: Point, Box, Sphere, directed Sphere, Hemisphere, Cone, directed Cone, Cylinder, directed Cylinder, Mesh, rotated Cylinder, all six transformed local shapes, mesh vertex color, mesh InitialDirection, shared volatile bounds, and local source build/read guards.
-- Moving emitters: translating and rotating provider snapshots, newly returned matrices and in-place mutation, static-option precedence and immutability, world births, all six world/local shape paths, `LocalPositionUpdated`, contextual Emitter, every implicit Cylinder inverse in one system, all builder families, Parse-option preservation, unstarted and stopped-but-started calls, independent multi-system sampling, wrapped-options reuse isolation, and provider exception/invalid-result atomicity across matrix, translation, inverse, and particle state.
+- Moving emitters: translating and rotating provider snapshots, newly returned matrices and in-place mutation, static-option precedence and immutability, world births, all six world/local shape paths, `LocalPositionUpdated`, contextual Emitter, every implicit Cylinder inverse in one system, every builder, Parse-option preservation, unstarted and stopped-but-started calls, independent multi-system sampling, wrapped-options reuse isolation, and provider exception/invalid-result atomicity across matrix, translation, inverse, and particle state.
 - Value correctness: shared-scratch Math, Lerp/Gradient endpoints, Random min/max aliasing, lock modes, Uint32 id edge cases, and capacity-bounded OncePerParticle caches.
+- Value and math blocks: per-component Clamp, Step, and SmoothStep with defaults and no output for an unconnected value; NLerp normalization, zero length, required operands, and alias-safe evaluation order; Trigonometry operations, unknown operations, and unconnected input; VectorMath Dot and Distance; NumberMath Modulo and Pow; shared-scratch aliasing for the multi-input blocks; and `Int` typing from sources through every forwarding block, including scalar-only Math truncation.
+- Core updates: BasicPositionUpdate by direction times the clamped dying step, and by the local, unrotated direction from the world birth position on an emitter-local system; BasicColorUpdate by the unclamped frame update speed with negative alpha clamped to zero; UpdateAge overwriting the age the lifetime check reads; UpdateScale writing both scale columns; and no update step for an unconnected UpdateAge or UpdateScale input.
+- SystemBlock lifecycle: a manual count emitted once without the emit rate or its carry; dispose-on-stop stopping after the burst; no further emission without dispose-on-stop; ending on the frame after the last particle dies; a target-stop frame that still creates its cohort and ends the next frame; pre-warm cycle count and step; doNoStart; startDelay deferring every start, including a restart; dispose-on-stop scene removal after the ending frame; registration of an already-disposed system attaching nothing without a frame; an ended system that stays registered draws nothing; a system disposed between frames drawing nothing on its next frame, before its registration is released; an externally disposed system that a pending delayed start can neither start nor pre-warm; removal of every disposed system's frame callback and system entry even when a billboard listener throws; and SystemBlock copying serialized settings while keeping the Babylon.js defaults for omitted ones.
+- Sprite cells: a recycled slot's birth reset observed by a creation-time `SpriteCellIndex` read without a sheet and with a sheet built before or after the update block, fixed and random start cells still reset at spawn, with the random offset redrawn on the first update, when `createLifeTime` is replaced, the final sheet driving birth, update, and random draws on fresh and recycled slots when a fixed sheet replaces a random one, a random sheet replaces a fixed one, or the sheet builds after BasicSpriteUpdate, cell `0` from BasicSpriteUpdate without a sheet, one reset per system across several readers, signed intermediates between chained UpdateSpriteCellIndex blocks, the unconnected no-op, lazy SpriteCellStart/SpriteCellEnd reads, and `Int` typing of the three sprite-cell sources.
 - Attractors: softened inverse-square attraction, negative-strength repulsion, defaults, coincident-point handling, lifetime-clamped step scaling, and lazy evaluator isolation.
-- Flow maps: projected nearest-neighbor sampling including non-zero row stride, vertical screen mapping, RGBA force decoding, alpha and bounds handling, per-particle strength evaluation, lifetime-clamped step scaling, allocator-selected F32/F64 matrix snapshots, and lazy texture/evaluator isolation.
-- Noise textures: exact three-sample red-channel addressing, six deterministic Float64 random coordinates, coordinate reuse and slot recycling, Vector3 defaults/strength, lifetime-clamped step scaling, extraction failure, parsed graph wiring including ordinary/CPU embedded-texture fan-out, Babylon multi-step state fixtures, and lazy runtime isolation.
-- Graph plumbing: direct unnormalized pass-through failure and explicit success; parser metadata absence; TeleportIn-only exact helper return; candidate-free exact-reference and detached-malformed shared-storage paths; Teleport and Elbow routes for scalar, Vector2, Vector3, Color4, gradient, particle/system flow, and texture roles; Debug value-only routing; two-bit shared-domain revisits; consumer-edge-first diagnostic priority; specialized texture evaluator overrides; endpoint id `0`; malformed endpoints; final-record-wins behavior; mixed cycles; copy-on-write identity, idempotence, and raw-source immutability; all builder families; automatic inline/fetched snippets; no Teleport/Elbow/Debug evaluator body; and thin/runtime chunk/module isolation.
+- Flow maps: projected nearest-neighbor sampling including non-zero row stride, vertical screen mapping, RGBA force decoding, alpha and bounds handling, per-particle strength evaluation, lifetime-clamped step scaling, allocator-selected F32/F64 matrix snapshots, `textureDataUrl` precedence, cached decoding, unsupported-scheme rejection, and lazy texture/evaluator isolation.
+- Noise textures: exact three-sample red-channel addressing, six deterministic Float64 random coordinates, coordinate reuse and slot recycling, Vector3 defaults/strength, lifetime-clamped step scaling, extraction failure, parsed graph wiring including one embedded texture source shared by the system upload and CPU noise decoding, Babylon multi-step state fixtures, and lazy block isolation.
+- Graph plumbing: direct unnormalized pass-through failure and explicit success; parser metadata absence; TeleportIn-only exact helper return; candidate-free exact-reference and detached-malformed shared-storage paths; Teleport and Elbow routes for scalar, Vector2, Vector3, Color4, gradient, particle/system flow, and texture roles; Debug value-only routing; two-bit shared-domain revisits; consumer-edge-first diagnostic priority; texture consumers reading through rewritten edges; endpoint id `0`; malformed endpoints; final-record-wins behavior; mixed cycles; copy-on-write identity, idempotence, and raw-source immutability; every builder; automatic inline/fetched snippets; no Teleport/Elbow/Debug evaluator body; and thin/runtime chunk/module isolation.
 - LocalVariable state: exact shape discrimination and malformed-shape precedence; scalar/Vector2/Vector3/Color4 volatile-scratch snapshots; exact 37-byte Particle slot allocation; id `0`; A-B-A, two-particle, swap-remove, tail reuse, and failure atomicity; Particle system/shared-domain rejection; Loop unstarted/zero-ratio/stopped/restart epochs; dynamic emit-rate/update/birth sharing; multiple blocks; independent systems/builds; provider ordering and errors; and no Loop capacity columns.
 - Feature isolation: runtime chunk manifests and, when bundle-info exists, fetched module contents.
 - Baseline Sprite2D bridge: texture and mapping validation, exact XY/+Y conversion, blend mapping including the additive fallback for modes 3, 4, and unknown values, sprite-sheet mapping and its out-of-range cell error, Handle-API ownership rejection, full-range packed synchronization, stale saved-size clearing, single dirty updates, transactional multi-system registration, auto-start control, idempotent disposal, and renderer-disposal cleanup.
@@ -1876,14 +2095,14 @@ A future limited Loop LocalVariable oracle would be an explicit exception to thi
 
 ### 13.3 Visual scenes
 
-The ten frozen billboard oracle Lite scenes seed after build, synchronize one billboard, and register a frozen scene. Scenes 262 through 281 and Scene 305 use a black clear color; scenes 283 and 284 use the warm destination color specified in section 13.5. Scenes 262, 263, 264, 276, 277, and 305 run 200 ratio-1 steps. Scene 280 runs 300, scene 281 runs 240, scene 283 runs 40, and scene 284 runs 20. Scene 280's Babylon reference calls `scene.updateTransformMatrix(true)` before manual steps because Babylon's UpdateFlowMap reads the scene transform matrix before the first render. Scene 302 is the eleventh billboard oracle and adds a default-live mode plus a deterministic frozen query mode.
+The twelve frozen billboard oracle Lite scenes seed after build, synchronize one billboard per system, and register a frozen scene. Scenes 262 through 281, Scene 305, Scene 359, and Scene 372 use a black clear color; scenes 283 and 284 use the warm destination color specified in section 13.5. Scenes 262, 263, 264, 276, 277, and 305 run 200 ratio-1 steps. Scene 280 runs 300, scene 281 runs 240, scene 283 runs 40, scene 284 runs 20, scene 359 runs 150 followed by one zero-step frame, and scene 372 runs 40 interleaved rounds followed by one zero-step frame. Scene 280's Babylon reference calls `scene.updateTransformMatrix(true)` before manual steps because Babylon's UpdateFlowMap reads the scene transform matrix before the first render. Scene 302 is the thirteenth billboard oracle and adds a default-live mode plus a deterministic frozen query mode.
 
 | Scene                                 | Coverage                                                                      | Camera                                                       | MAD ceiling | Raw ceiling |
 | ------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------ | ----------- | ----------- |
 | 262 `scene262-npe-size`               | Basic Properties - Size, Box                                                  | alpha `-pi/2`, beta `1.2`, radius `4`, target `(0,0.3,0)`    | `0.01`      | `44.1 KB`   |
 | 263 `scene263-npe-sphere`             | Sphere emitter                                                                | alpha `-pi/2`, beta `1.2`, radius `14`, target origin        | `0.01`      | `44.1 KB`   |
 | 264 `scene264-npe-change-size`        | Gradient, GradientValue, UpdateSize                                           | alpha `-pi/2`, beta `1.2`, radius `12`, target `(0,0.7,0)`   | `0.01`      | `44.1 KB`   |
-| 276 `scene276-npe-animations`         | deterministic sprite sheet, cells 0 through 9, 64 by 64 cells, speed 30       | alpha `-pi/2`, beta `1.2`, radius `4`, target `(-1,0,0)`     | `0.01`      | `45.0 KB`   |
+| 276 `scene276-npe-animations`         | deterministic sprite sheet, cells 0 through 9, 64 by 64 cells, speed 30       | alpha `-pi/2`, beta `1.2`, radius `4`, target `(-1,0,0)`     | `0.01`      | `45.5 KB`   |
 | 277 `scene277-npe-attractor`          | UpdateAttractor after position integration, attractor `(0,2,0)`, strength `8` | alpha `-pi/2`, beta `1.2`, radius `5`, target `(0,0.8,0)`    | `0.01`      | `45.0 KB`   |
 | 280 `scene280-npe-flow-map`           | UpdateFlowMap after integration, flipped repel map, strength `15`, size `0.6` | alpha `pi/2`, beta `pi/2`, radius `9`, target `(-5,0,0)`     | `0.01`      | `45.0 KB`   |
 | 281 `scene281-npe-noise-texture`      | UpdateNoise after integration, cached 8x8 noise, strength `(1.5,0.5,1.5)`     | alpha `-pi/2`, beta `1.2`, radius `11`, target `(0,1,0)`     | `0.01`      | `45.0 KB`   |
@@ -1891,12 +2110,32 @@ The ten frozen billboard oracle Lite scenes seed after build, synchronize one bi
 | 284 `scene284-npe-multiply-add-blend` | MultiplyAdd blend with a sparse procedural radial-alpha field                 | alpha `-pi/2`, beta `pi/2`, radius `12`, target origin       | `0.01`      | `45.0 KB`   |
 | 302 `scene302-npe-moving-emitter`     | local Point, moving provider, `LocalPositionUpdated`, live/frozen modes       | alpha `-pi/2`, beta `1.2`, radius `8.5`, target `(0,0.35,0)` | `0.01`      | `61.5 KB`   |
 | 305 `scene305-npe-teleport`           | Teleport/Elbow/Debug routing plus Particle LocalVariable size snapshot        | alpha `-pi/2`, beta `1.2`, radius `4`, target `(0,0.3,0)`    | `0.01`      | `45.0 KB`   |
+| 359 `scene359-npe-values-math`        | Values/math family driving position, color, size, and sprite cell             | alpha `-pi/2`, beta `1.25`, radius `7`, target `(0,2,0)`     | `0.01`      | `46.5 KB`   |
+| 372 `scene372-npe-lifecycle`          | SystemBlock lifecycle settings and the four core update blocks                | alpha `-pi/2`, beta `1.3`, radius `5.5`, target `(0,1.2,0)`  | `0.02`      | `41.2 KB`   |
 
-Each camera uses near plane `0.1` and far plane `100`. The ten always-frozen scenes set both `canvas.dataset.animationFrozen` and `canvas.dataset.ready` to `"true"` after engine start. Scene 302 sets `ready` in both modes and sets `animationFrozen` only for a finite nonnegative `seekTime`.
+Each camera uses near plane `0.1` and far plane `100`. The twelve always-frozen scenes set both `canvas.dataset.animationFrozen` and `canvas.dataset.ready` to `"true"` after engine start. Scene 302 sets `ready` in both modes and sets `animationFrozen` only for a finite nonnegative `seekTime`.
 
-Each parity specification waits for its deterministic ready/frozen flag, allows a short GPU settle, screenshots the canvas, and compares full-image MAD against `reference/lite/<scene-slug>/babylon-ref-golden.png`. Specifications 262, 263, 264, 277, 280, 281, 283, 284, and 305 invoke the shared golden-capture helper before opening the Lite page; specifications 276 and 302 read committed goldens directly. Scene 302's parity test must never navigate to its Babylon.js page at runtime. The pass criterion comes from `scene-config.json` and is `MAD <= 0.01` for all eleven scenes.
+Each parity specification waits for its deterministic ready/frozen flag, allows a short GPU settle, screenshots the canvas, and compares full-image MAD against `reference/lite/<scene-slug>/babylon-ref-golden.png`. Specifications 262, 263, 264, 277, 280, 281, 283, 284, and 305 invoke the shared golden-capture helper before opening the Lite page; specifications 276, 302, 359, and 372 open only the Lite page and compare against committed goldens directly. Scene 302's parity test must never navigate to its Babylon.js page at runtime. The pass criterion comes from `scene-config.json` and is `MAD <= 0.01` for twelve scenes and `MAD <= 0.02` for scene 372.
 
 Scene 305 follows the runtime-capture group, not Scene 302's manual committed-only convention. It is a frozen, non-interactive fixture: its Lite camera intentionally has no controls import or attachment because the Babylon.js oracle also leaves its camera unattached. This does not establish a camera policy for other NPE scenes. Its shared graph retains Teleport fan-out and adds Elbow, Debug, and a Particle LocalVariable on the creation-only random-size path. The wrapped value, random consumption, and 200-step state are unchanged; a focused nonvisual test compares that full state to Scene 262 exactly. No Loop block is used. The existing golden and thumbnail are not modified locally; CI owns visual parity.
+
+Scene 359 (`scene359-npe-values-math`) is the values/math oracle. It is a frozen, non-interactive fixture whose specification compares against the committed golden and never captures one at runtime. Both engines parse the same data-only graph from `scene359-values-math-npe.ts`: a Point-shape sprite-sheet fountain (`player.png`, 64 by 64 cells, cells 0 through 9) whose four update blocks are driven entirely by value/math blocks:
+
+- Position adds `ScaledDirection` plus a Trigonometry Sin wobble of age, multiplied by `DirectionScale` (`0x20`).
+- Color is an NLerp between warm and cool Color4 constants. Its gradient is a SmoothStep of `AgeGradient` raised to a NumberMath Pow.
+- Size is a Clamp of the VectorMath Distance from the origin. It adds an Int-left Math band whose `| 0` truncation quantizes age, then multiplies by a Step of the VectorMath Dot with +X.
+- Sprite cell is an Int NumberMath Modulo of `SpriteCellStart` plus a FloatToInt Floor of scaled age, over `SpriteCellEnd + 1`, applied by UpdateSpriteCellIndex.
+
+Babylon.js keeps calling `animate()` with `updateSpeed = 0` on every rendered frame after the fixture freezes. That call emits nothing and adds no age, but it re-runs every update block. Frozen oracle graphs must therefore be idempotent at a zero step. The wobble is scaled by `DirectionScale` for that reason. The Lite entry also mirrors one zero-step `animateParticleSystem` call after its 150 steps, so the newest particle receives the same absolute size, color, and cell updates. The local parity run measured `MAD = 0.000`.
+
+Scene 372 (`scene372-npe-lifecycle`) is the lifecycle and core-updates oracle. Both engines parse one set of four systems from `scene372-lifecycle-npe.ts`, each derived from the scene 262 graph with its own ids and SystemBlock settings:
+
+- **Pre-warmed fountain:** `preWarmCycles = 50` with `preWarmStepOffset = 2`. Its update chain is BasicPositionUpdate, BasicColorUpdate, an UpdateAge that adds `DirectionScale * 0.5` to the age, and an UpdateScale that lerps from `(1,1)` to `(0.4,1.6)` by `AgeGradient`. The anisotropic death scale makes swapped scale axes visible.
+- **Manual burst:** `manualEmitCount = 150` with `disposeOnStop`. It is still draining when the fixture freezes.
+- **Never started:** `doNoStart`, drawn large and red, so any start shows.
+- **Delayed start:** `startDelay = 600000` ms, drawn magenta, so it never starts within the test.
+
+Both engines seed the generator, start every system, which pre-warms the fountain, then run 40 rounds that step each system once with ratio 1 in set order. Babylon.js resets `preWarmStepOffset` to `1` after `start()` because its `animate(true)` calls reuse that offset. Both then set `updateSpeed = 0`, and Lite mirrors Babylon.js's per-frame zero-step animation once, which the fountain's absolute age and scale updates need. The specification opens only the Lite page, compares against the committed golden, and never captures one at runtime. The local run measured `MAD = 0.000`; the CI renderer measured `0.014`, so the scene's threshold is `0.02`. The start-delay timer, restart deferral, and dispose-on-stop removal are timing paths that unit tests cover instead of pixels.
 
 Scene 300 (`scene300-npe-sprite2d`) is a separate deterministic Lite-native integration fixture. It advances an authored NPE graph for 200 seeded ratio-1 steps, freezes simulation, registers the set through `registerNodeParticleSet2D`, and keeps the renderer hook sampling the stable packed layer. `scene-config.json` marks it `skipParity: true` because Babylon.js has no equivalent pure-2D SpriteRenderer path. Its Playwright specification verifies active binding state, live sampling, equal particle/layer counts, frozen particle age, one renderer layer, draw calls, and visible flare pixels; it does not use a Babylon golden or MAD comparison. The fixture uses a two-cell 128 by 64 atlas. Deterministic slot 0 is isolated as an unrotated 64 px marker sprite centered at canvas coordinates `(96,96)` on cell 1; an upper-versus-lower marker-band assertion detects vertical texture or UV inversion. `demo-npe-sprite2d` is the interactive counterpart and mutates the bridge origin from pointer/touch input while the renderer-managed simulation remains live.
 
@@ -1916,11 +2155,11 @@ The default Lite URL is continuously live. A stable matrix is mutated in place b
 
 Any finite nonnegative `?seekTime=T` selects deterministic frozen mode. Both engines install the same seeded generator, apply the initial pose, and replay poses for steps `1...round(T * 60)` immediately before matching explicit simulation calls. For the committed capture `T=2`, this is exactly 120 calls. Lite manually calls `animateParticleSystem(system, 1)`, sets `updateSpeed = 0`, leaves the provider returning the final stable matrix, and registers with `autoStart: false`. Babylon.js assigns a hidden concrete `AbstractMesh` emitter to `set.systemBlocks[0].emitter` before `buildAsync`, updates its position and `rotation.z`, forces `computeWorldMatrix(true)`, and calls the real `ParticleSystem.animate(true)` path. Its native update therefore refreshes `_emitterWorldMatrix`; no particle position is emulated manually. Both pages stamp `data-animation-frozen="true"` only in seek mode.
 
-The Babylon.js page is a manual golden oracle only. The committed `reference/lite/scene302-npe-moving-emitter/babylon-ref-golden.png` is captured once from `babylon-ref-scene302.html?seekTime=2`; the automated frozen test loads only `scene302.html?seekTime=2`, verifies telemetry, and compares the resulting canvas to that golden. The initial ceiling is `MAD <= 0.01`; changing it requires measured parity evidence and approval. Scene 302 itself adds no package API. Phase 3C adds no package-root API: the public count remains twenty-five functions and twelve types, and the current particle implementation counts are 11 root files, 29 node infrastructure/registry files, and 47 evaluator/helper files.
+The Babylon.js page is a manual golden oracle only. The committed `reference/lite/scene302-npe-moving-emitter/babylon-ref-golden.png` is captured once from `babylon-ref-scene302.html?seekTime=2`; the automated frozen test loads only `scene302.html?seekTime=2`, verifies telemetry, and compares the resulting canvas to that golden. The initial ceiling is `MAD <= 0.01`; changing it requires measured parity evidence and approval. Scene 302 itself adds no package API. Phase 3C adds no package-root API: the public count remains twenty-five functions and twelve types, and the current particle implementation counts are 11 root files, 18 node infrastructure files, and 39 block evaluator/helper files.
 
 ### 13.4 Bundle manifests and conditional content
 
-Bundle output and per-scene manifests are generated and ignored. Before the conflict-driven upstream integration and renumber, one filtered build generated exactly scenes 262, 263, 264, 276, 277, 280, 281, 283, 284, 302, and the NPE graph-plumbing fixture now numbered 305. A detached same-environment build at reviewed Phase 3B checkpoint `37ac466e93b2842337248901955c4fc4b195096e` supplied the comparison totals:
+Bundle output and per-scene manifests are generated and ignored. The table below is the historical Phase 3C measurement: its "Current" columns are Phase 3C totals, not the later flat-block-manifest totals, which the isolation rules below check per chunk instead of through a recorded size table. Before the conflict-driven upstream integration and renumber, one filtered build generated exactly scenes 262, 263, 264, 276, 277, 280, 281, 283, 284, 302, and the NPE graph-plumbing fixture now numbered 305. A detached same-environment build at reviewed Phase 3B checkpoint `37ac466e93b2842337248901955c4fc4b195096e` supplied the comparison totals:
 
 | Scene | Current raw | Current gzip | Phase 3B raw | Phase 3B gzip |  Raw delta | Gzip delta | Ignored graph payload raw |   Ceiling |
 | ----- | ----------: | -----------: | -----------: | ------------: | ---------: | ---------: | ------------------------: | --------: |
@@ -1938,27 +2177,57 @@ Bundle output and per-scene manifests are generated and ignored. Before the conf
 
 Scenes 262, 263, 264, 276, 277, 280, 281, 283, and 284 are raw-byte identical to Phase 3B and fetch neither graph-plumbing module nor the LocalVariable evaluator. Scene 302 is `22` raw bytes larger, remains below ceiling, is gzip-identical, and fetches no graph/local module. Its fetched provider, particle-system, and builder runtime sources are unchanged from Phase 3B; the only shared source delta is an erased internal build-state type field. The raw movement is therefore build-wide error-code/minifier allocation drift rather than retained Phase 3C behavior. No compensating runtime code is added for that incidental movement. The `2` to `6` gzip-byte movements on otherwise raw-identical scenes likewise do not weaken the runtime-module isolation criterion.
 
-Scene 305 fetches the thin helper, heavy runtime, existing optional registry chain, and LocalVariable evaluator as required. It intentionally fetches no `arc-rotate-controls` chunk or module because this frozen fixture mirrors the non-interactive Babylon.js oracle. Its checked-in graph is named `scene305-teleport-npe.ts`, following the standard `*-npe.ts` convention so bundle accounting excludes graph payload rather than charging it as engine runtime. After merging current upstream and moving the fixture from Scene 304 to Scene 305, a focused build measures `42,077` raw bytes and `26.4 KB` gzip, leaving `4,003` bytes below the approved `45.0 KB` (`46,080` byte) ceiling. The historical table retains the same-environment Phase 3B/3C comparison rather than mixing in unrelated upstream runtime reductions.
+Scene 305 fetches the thin helper, heavy runtime, and LocalVariable block module as required. It intentionally fetches no `arc-rotate-controls` chunk or module because this frozen fixture mirrors the non-interactive Babylon.js oracle. Its checked-in graph is named `scene305-teleport-npe.ts`, following the standard `*-npe.ts` convention so bundle accounting excludes graph payload rather than charging it as engine runtime. After merging current upstream and moving the fixture from Scene 304 to Scene 305, a focused build measures `42,077` raw bytes and `26.4 KB` gzip, leaving `4,003` bytes below the approved `45.0 KB` (`46,080` byte) ceiling. The historical table retains the same-environment Phase 3B/3C comparison rather than mixing in unrelated upstream runtime reductions.
 
 The Phase 3B run originally measured `43,936` raw bytes while the same 2,924-byte Scene 305 graph payload had a noncanonical filename and was counted. The comparison column subtracts that payload from the Phase 3B raw result as well (`43,936 - 2,924 = 41,012`) so the `+3,815` raw delta remains an honest engine/runtime comparison. Gzip subsets cannot be removed from a mixed chunk, so the measured gzip values remain unadjusted.
 
-Local `*-npe.ts` graph payload modules are excluded from engine runtime-byte accounting and appear in ignored bytes. The general bundle-size specification identifies scene ids 262, 263, 264, 276, 277, 280, 281, 283, 284, 300, 301, 302, and 305 as sprite users. Scenes 262 through 284, 302, and 305 in that list render through billboard sprite modules. Scene 300 requires `particle-sprite-2d.ts` and `sprite-renderer.ts` while rejecting the exact Sprite2D module, custom-shader path, particle billboard, particle scene-registration, depth-hosted Sprite2D, and billboard rendering paths. Scene 301 requires `particle-sprite-2d-blend-modes.ts`, `particle-blend.ts`, `sprite-custom-shader.ts`, and `sprite-renderer.ts` while rejecting `particle-billboard-renderable.ts`, `particle-billboard-scene.ts`, and the scene-rendered sprite path. Representative unrelated Sprite2D scene 50 also rejects every particle exact-blend and custom-shader module. CI-published baselines and generated bundle-info are comparison inputs, and no per-scene manifest is committed.
+Local `*-npe.ts` graph payload modules are excluded from engine runtime-byte accounting and appear in ignored bytes. The general bundle-size specification identifies scene ids 262, 263, 264, 276, 277, 280, 281, 283, 284, 300, 301, 302, 305, 359, and 372 as sprite users. Scenes 262 through 284, 302, 305, 359, and 372 in that list render through billboard sprite modules. Scene 300 requires `particle-sprite-2d.ts` and `sprite-renderer.ts` while rejecting the exact Sprite2D module, custom-shader path, particle billboard, particle scene-registration, depth-hosted Sprite2D, and billboard rendering paths. Scene 301 requires `particle-sprite-2d-blend-modes.ts`, `particle-blend.ts`, `sprite-custom-shader.ts`, and `sprite-renderer.ts` while rejecting `particle-billboard-renderable.ts`, `particle-billboard-scene.ts`, and the scene-rendered sprite path. Representative unrelated Sprite2D scene 50 also rejects every particle exact-blend and custom-shader module. CI-published baselines and generated bundle-info are comparison inputs, and no per-scene manifest is committed.
 
-Scene 302 is the positive moving-emitter bundle fixture. Its fetched module list must contain `npe-emitter-provider.ts`, `invert-mat4-to-ref-or-identity.ts`, `particle-scene.ts`, `particle-billboard.ts`, `billboard-scene.ts`, and `billboard-renderable.ts`. It must not contain the deleted `npe-live-emitter.ts`, ordinary allocating `invert-mat4.ts`, the flow-map/noise/texture-update runtimes, CPU texture updates, advanced particle blend modules, either graph-plumbing module, or either Sprite2D bridge/render path. The final filtered build measures `56,705` raw bytes (`55.4 KB`) and `22,761` gzip bytes (`22.2 KB`). The shared fixture and scene entry do not match the `*-npe.ts` payload exclusion and are intentionally counted, so this measurement is conservative and not directly comparable to sibling payload-excluded scenes.
+Scene 302 is the positive moving-emitter bundle fixture. Its fetched module list must contain `npe-emitter-provider.ts`, `invert-mat4-to-ref-or-identity.ts`, `particle-scene.ts`, `particle-billboard.ts`, `billboard-scene.ts`, and `billboard-renderable.ts`. It must not contain the deleted `npe-live-emitter.ts`, ordinary allocating `invert-mat4.ts`, `npe-texture-content.ts`, the flow-map and noise update blocks, advanced particle blend modules, either graph-plumbing module, or either Sprite2D bridge/render path. The final filtered build measures `56,705` raw bytes (`55.4 KB`) and `22,761` gzip bytes (`22.2 KB`). The shared fixture and scene entry do not match the `*-npe.ts` payload exclusion and are intentionally counted, so this measurement is conservative and not directly comparable to sibling payload-excluded scenes.
 
-The particle bundle-content test applies the general unused-feature rejection list to the nine canonical billboard parity scenes. Each canonical scene must have a nonempty runtime chunk list, and its fetched chunks are rejected when they match unused variant, extra-basic, extra-emitter, extra-value, local-shape, attractor/flow-map/noise/direction/angle update, CPU or embedded texture source, typed once-random, random sprite, dynamic emit-rate, optional value block, local input/position, or optional emitter patterns. Scene 263 may fetch `npe-registry-extra-emitters` because it uses Sphere, scene 277 must fetch `update-attractor-block`, only scene 280 may fetch `npe-flow-map-runtime`, and only scene 281 may fetch `npe-noise-runtime` and `embedded-texture-source-block`. Each specialized texture runtime contains its evaluator, CPU texture decoder, and the shared texture-update builder after bundling.
+The particle bundle-content test applies one table-driven unused-feature rule to the nine canonical billboard parity scenes. Every block class is its own lazy chunk, so a canonical scene that fetches an optional block or helper its graph does not use is a tree-shaking leak. The `OPTIONAL_FEATURES` table pairs each optional pattern with the scenes allowed to fetch it:
 
-When `lab/public/bundle/bundle-info/sceneN.json` exists, the same test also inspects only modules in fetched runtime chunks. It rejects extra-value and local-shape registries, local-position support, dynamic emit rate, Condition, FloatToInt, VectorLength, every local shape body, `embedded-texture-source-block` outside scene 281, and `math/invert-mat4.ts`. It requires scenes 283 and 284 to fetch `particle-blend`, `npe-blend-modes`, `particle-billboard-scene`, and `particle-billboard-renderable`, whether Rollup emits named chunks or folds them into the scene entry, while rejecting all four modules in every ordinary particle scene. When bundle-info is absent, this module-level branch is skipped while the runtime-chunk assertions still run.
+| Optional chunk or module pattern                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Allowed canonical scenes     |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `particle-blend`, `particle-billboard-renderable`, `particle-billboard-scene`, `npe-blend-modes`                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | 283, 284                     |
+| `update-attractor-block`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | 277                          |
+| `update-flow-map-block`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | 280                          |
+| `update-noise-block`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | 281                          |
+| `npe-texture-content`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 280, 281                     |
+| `npe-manifest-extra` (extension table)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 263, 264, 276, 277, 280, 281 |
+| UpdateDirection, UpdateAngle, UpdateSpriteCellIndex, UpdateAge, UpdateScale, BasicPositionUpdate, and BasicColorUpdate blocks; `npe-contextual-extra`, emitter provider, graph plumbing, live emitter, and local position; typed once-random; random sprite columns; Condition, FloatToInt, LocalVariable, VectorLength, Clamp, Step, SmoothStep, NLerp, NumberMath, VectorMath, Trigonometry, and local-position input modules; the `particle-component-map` helper; every local shape body; the Point, Cone, Cylinder, and Mesh shape blocks; and `math/invert-mat4*` | none                         |
 
-`npe-emitter-provider.ts` is optional content. A separate provider-isolation check requires a nonempty runtime chunk list for scene 12 and every configured particle scene. When bundle-info exists, scene 302 must fetch the provider module. Scene 12 and every other configured particle scene (262, 263, 264, 276, 277, 280, 281, 283, 284, 300, and 301) reject both provider and live-emitter module/chunk names. Filtered bundle builds and the authoritative Bundle Size job measure actual output; generated runtime chunk manifests, fetched-module checks, and provider isolation are the regression guards, without a unit assertion that compares a manifest byte value to a duplicated constant.
+Each canonical scene must have a nonempty runtime chunk list, and every fetched chunk name is checked against the table. Scene 277 must fetch `update-attractor-block`, scene 280 must fetch `update-flow-map-block` and `npe-texture-content`, and scene 281 must fetch `update-noise-block` and `npe-texture-content`. These required features are matched against the module ids inside the fetched runtime chunks when bundle-info exists, because a valid build may fold a required module into another fetched chunk; without bundle-info the check falls back to chunk names. A pure-helper test proves the table accepts an allowed feature chunk and rejects every other optional chunk.
 
-Phase 3 bundle guards filter generated bundle-info through each scene's `runtimeChunks`, because Vite may build a lazy runtime chunk without fetching it. Existing canonical direct scenes and Scene 302 reject both `npe-graph-plumbing.ts` and `npe-graph-plumbing-runtime.ts`, plus `particle-local-variable-block.ts`; Scene 305 requires all three while rejecting `arc-rotate-controls`, the provider, specialized texture-update, exact-blend, and Sprite2D modules. A source guard also rejects any Scene 305 `attachControl` import or call. The detached malformed unit fixture proves marked shared block/root storage and build success but deliberately makes no false no-import assertion after an explicit helper hit. No existing lab scene uses `parseNodeParticleSetFromSnippet`, so no representative snippet scene is added to the filtered bundle list; inline/network unit coverage and the helper's dynamic-import source guard cover that boundary. No bundle may contain a Teleport, Elbow, or Debug evaluator module because those files do not exist.
+Scenes 1 and 12 are non-particle glTF controls. When their manifests exist, each must record a nonempty runtime chunk list, fetch no chunk named `npe-manifest`, and, when bundle-info exists, fetch neither `npe-manifest.ts` nor `npe-manifest-extra.ts`.
 
-The parser, default builder, flow-map runtime, and texture-update runtime contain no graph-plumbing source. The thin helper is retained only by an explicit helper/snippet import; the heavy runtime is reached only by its dynamic import after a candidate hit. Against the exact Phase 3B raw totals, all nine canonical direct graph scenes move by `0 B` and fetch neither graph-plumbing module nor the local evaluator. Scene 264 and Scene 276 do not fetch `npe-registry-extra-remaining`; Scene 277 still fetches it for UpdateAttractor, preserving the Phase 3B optional-registry composition. Scene 305 fetches the thin helper, heavy runtime, optional value route, and LocalVariable evaluator, fetches no camera controls, and remains `4,003` bytes below its approved `45.0 KB` ceiling after excluding checked-in `*-npe.ts` graph payloads.
+When `lab/public/bundle/bundle-info/sceneN.json` exists, the same test also applies the table to every `particle/` and `math/` module inside the scene's fetched runtime chunks, so a feature folded into a shared chunk is still rejected. It requires scenes 283 and 284 to fetch `particle-blend`, `npe-blend-modes`, `particle-billboard-scene`, and `particle-billboard-renderable`, whether Rollup emits named chunks or folds them into the scene entry. When bundle-info is absent, this module-level branch is skipped while the runtime-chunk assertions still run.
+
+`npe-emitter-provider.ts` is optional content. A separate provider-isolation check requires a nonempty runtime chunk list for scene 12 and every configured particle scene. When bundle-info exists, scene 302 must fetch the provider module. Scene 12 and every other configured particle scene (262, 263, 264, 276, 277, 280, 281, 283, 284, 300, 301, 359, and 372) reject both provider and live-emitter module/chunk names. Filtered bundle builds and the authoritative Bundle Size job measure actual output; generated runtime chunk manifests, fetched-module checks, and provider isolation are the regression guards, without a unit assertion that compares a manifest byte value to a duplicated constant.
+
+Phase 3 bundle guards filter generated bundle-info through each scene's `runtimeChunks`, because Vite may build a lazy runtime chunk without fetching it. Existing canonical direct scenes, Scene 302, Scene 359, and Scene 372 reject both `npe-graph-plumbing.ts` and `npe-graph-plumbing-runtime.ts`, plus `particle-local-variable-block.ts`; Scene 305 requires all three while rejecting `arc-rotate-controls`, the provider, `npe-texture-content`, the flow-map and noise update blocks, exact-blend, and Sprite2D modules. A source guard also rejects any Scene 305 `attachControl` import or call. The detached malformed unit fixture proves marked shared block/root storage and build success but deliberately makes no false no-import assertion after an explicit helper hit. No existing lab scene uses `parseNodeParticleSetFromSnippet`, so no representative snippet scene is added to the filtered bundle list; inline/network unit coverage and the helper's dynamic-import source guard cover that boundary. No bundle may contain a Teleport, Elbow, or Debug evaluator module because those files do not exist.
+
+The parser, builder, and block manifest contain no graph-plumbing source. The thin helper is retained only by an explicit helper/snippet import; the heavy runtime is reached only by its dynamic import after a candidate hit. Against the exact Phase 3B raw totals, all nine canonical direct graph scenes moved by `0 B` and fetched neither graph-plumbing module nor the local evaluator. Scene 305 fetches the thin helper, heavy runtime, and LocalVariable block module, fetches no camera controls, and remains below its approved `45.0 KB` ceiling after excluding checked-in `*-npe.ts` graph payloads.
+
+Scene 359 is not a canonical scene. It deliberately fetches value/math block chunks that the `OPTIONAL_FEATURES` table forbids in canonical scenes:
+
+- Trigonometry, NLerp, SmoothStep, Clamp, Step, NumberMath, VectorMath, and FloatToInt
+- UpdateSpriteCellIndex
+- `npe-contextual-extra`
+- `particle-component-map`
+- the Point shape block
+
+It fetches no emitter provider, no graph-plumbing module, no LocalVariable evaluator, and no camera controls. A focused filtered build measures `46,861` raw bytes and `27.3 KB` gzip, below its approved `46.5 KB` (`47,616` byte) ceiling.
+
+Its non-payload runtime is about the same size as Scene 276's: the value/math chunks replace the random, lerp, converter, box-shape, and basic sprite-update chunks. The raw totals still differ because bundle accounting subtracts each `*-npe.ts` payload's unminified esbuild size. That subtraction is larger than the payload's real minified size. Scene 359's graph is therefore a data-only serialized literal, like the other NPE payloads. A helper-function encoding of the same graph is smaller unminified, so it would get a smaller discount and measure about `52.8 KB` raw for identical shipped code.
+
+Scene 372 is not a canonical scene either. It is the only scene that fetches the four core-update block chunks: UpdateAge, UpdateScale, BasicPositionUpdate, and BasicColorUpdate. The table rejects them in the canonical scenes. Scene 372 fetches no emitter provider, no graph-plumbing module, and no LocalVariable evaluator. A focused filtered build measures `41,000` raw bytes, below its `41.2 KB` ceiling.
+
+The lifecycle settings are part of the shared particle runtime, so every billboard NPE scene pays for the field defaults, the start, pre-warm, manual-emission, and end paths, and the SystemBlock copy, about 0.5 KB raw. Scenes that register through `registerNodeParticleSet` also pay about 0.5 KB for the dispose-on-stop release path, including billboard and scene-renderable removal; Sprite2D scenes 300 and 301 already fetch that removal code. Scenes that fetch the extension class table pay about 0.3 KB more for the four core-update entries. Scene 276 needed its ceiling raised from `45.0 KB` to `45.5 KB`; the ceilings of the other scenes absorb the cost.
 
 The provider implementation is synchronous because its public options helper must install the callback before a builder starts. Tree shaking removes the entire module, including its matrix validation and inverse-refresh dependencies, from non-provider scenes.
 
-At module level, scene 281 reciprocally rejects `texture-source-block`, ensuring its specialized path never fetches the base texture evaluator. The Sprite2D loop for scenes 50, 300, and 301 applies the same embedded-texture isolation at both levels: it rejects named `embedded-texture-source` runtime chunks and, when bundle-info exists, fetched `embedded-texture-source-block` modules.
+The Sprite2D blend loop for scenes 50, 300, and 301 requires the exact Sprite2D blend modules only in scene 301 and rejects them in the other two.
 
 ### 13.5 Multiply blend parity scene
 
@@ -2005,86 +2274,79 @@ packages/babylon-lite/src/particle/sprite-columns-random.ts
 packages/babylon-lite/src/particle/sprite-columns.ts
 ```
 
-### 14.2 Node infrastructure and registries: 29 files
+### 14.2 Node infrastructure: 20 files
 
 ```text
 packages/babylon-lite/src/particle/node/node-particle.ts
 packages/babylon-lite/src/particle/node/npe-blend-modes.ts
 packages/babylon-lite/src/particle/node/npe-build.ts
-packages/babylon-lite/src/particle/node/npe-emitter-provider.ts
-packages/babylon-lite/src/particle/node/npe-flow-map-runtime.ts
-packages/babylon-lite/src/particle/node/npe-flow-map.ts
-packages/babylon-lite/src/particle/node/npe-graph-plumbing.ts
-packages/babylon-lite/src/particle/node/npe-graph-plumbing-runtime.ts
-packages/babylon-lite/src/particle/node/npe-noise-runtime.ts
-packages/babylon-lite/src/particle/node/npe-noise.ts
 packages/babylon-lite/src/particle/node/npe-contextual-extra.ts
 packages/babylon-lite/src/particle/node/npe-contextual.ts
+packages/babylon-lite/src/particle/node/npe-emitter-provider.ts
+packages/babylon-lite/src/particle/node/npe-flow-map.ts
+packages/babylon-lite/src/particle/node/npe-graph-plumbing-runtime.ts
+packages/babylon-lite/src/particle/node/npe-graph-plumbing.ts
 packages/babylon-lite/src/particle/node/npe-local-position.ts
+packages/babylon-lite/src/particle/node/npe-manifest-extra.ts
+packages/babylon-lite/src/particle/node/npe-manifest.ts
+packages/babylon-lite/src/particle/node/npe-noise.ts
 packages/babylon-lite/src/particle/node/npe-parser.ts
-packages/babylon-lite/src/particle/node/npe-registry-extra-basic.ts
-packages/babylon-lite/src/particle/node/npe-registry-extra-emitters.ts
-packages/babylon-lite/src/particle/node/npe-registry-extra-remaining.ts
-packages/babylon-lite/src/particle/node/npe-registry-extra-values.ts
-packages/babylon-lite/src/particle/node/npe-registry-extra.ts
-packages/babylon-lite/src/particle/node/npe-registry-local-shapes.ts
-packages/babylon-lite/src/particle/node/npe-registry-variants.ts
-packages/babylon-lite/src/particle/node/npe-registry.ts
 packages/babylon-lite/src/particle/node/npe-snippet.ts
 packages/babylon-lite/src/particle/node/npe-texture-content.ts
-packages/babylon-lite/src/particle/node/npe-texture-update-runtime.ts
-packages/babylon-lite/src/particle/node/npe-texture-updates-runtime.ts
 packages/babylon-lite/src/particle/node/npe-texture-updates.ts
 packages/babylon-lite/src/particle/node/npe-types.ts
 packages/babylon-lite/src/particle/node/npe-value.ts
 ```
 
-Phase 3C extends `npe-graph-plumbing.ts` and `npe-graph-plumbing-runtime.ts` in place and adds a local evaluator under `blocks/`; it adds no node infrastructure file, so this count remains 29.
+The block manifest replaced the eight `npe-registry*.ts` tiers and the flow-map, noise, and texture-update runtime modules with `npe-manifest.ts` and its single extension table `npe-manifest-extra.ts`. `npe-flow-map.ts`, `npe-noise.ts`, and `npe-texture-updates.ts` remain only as `@deprecated` builder aliases.
 
-### 14.3 Block evaluators and helpers: 47 files
+### 14.3 Block evaluators and helpers: 52 files
 
-The 46-file Phase 3B baseline corrected a pre-existing manifest omission: `embedded-texture-source-block.ts` already existed before Phase 3B. Phase 3C adds only `particle-local-variable-block.ts`.
+Forty-two files are manifest block modules that export `npeBlock`. The other ten are block-local helpers and lazy paths: `particle-component-map.ts`, the shared per-component scratch helper statically imported by the Clamp, Step, SmoothStep, and Trigonometry blocks; six `*-shape-local.ts` bodies; `particle-input-local-position.ts`; `particle-random-once.ts`; and `particle-random-once-typed.ts`. The block manifest removed the old variant and wrapper modules: compact math, CPU and embedded texture sources, dynamic emit rate, the extra and local input variants, random-sprite setup, the once-random wrapper blocks, and the `*-shape-local-block.ts` wrappers.
 
 ```text
+packages/babylon-lite/src/particle/node/blocks/basic-color-update-block.ts
+packages/babylon-lite/src/particle/node/blocks/basic-position-update-block.ts
 packages/babylon-lite/src/particle/node/blocks/basic-sprite-update-block.ts
 packages/babylon-lite/src/particle/node/blocks/box-shape-block.ts
-packages/babylon-lite/src/particle/node/blocks/box-shape-local-block.ts
+packages/babylon-lite/src/particle/node/blocks/box-shape-local.ts
 packages/babylon-lite/src/particle/node/blocks/cone-shape-block.ts
-packages/babylon-lite/src/particle/node/blocks/cone-shape-local-block.ts
+packages/babylon-lite/src/particle/node/blocks/cone-shape-local.ts
 packages/babylon-lite/src/particle/node/blocks/create-particle-block.ts
 packages/babylon-lite/src/particle/node/blocks/cylinder-shape-block.ts
-packages/babylon-lite/src/particle/node/blocks/cylinder-shape-local-block.ts
-packages/babylon-lite/src/particle/node/blocks/cpu-texture-source-block.ts
-packages/babylon-lite/src/particle/node/blocks/embedded-texture-source-block.ts
+packages/babylon-lite/src/particle/node/blocks/cylinder-shape-local.ts
 packages/babylon-lite/src/particle/node/blocks/mesh-shape-block.ts
-packages/babylon-lite/src/particle/node/blocks/mesh-shape-local-block.ts
+packages/babylon-lite/src/particle/node/blocks/mesh-shape-local.ts
+packages/babylon-lite/src/particle/node/blocks/particle-clamp-block.ts
+packages/babylon-lite/src/particle/node/blocks/particle-component-map.ts
 packages/babylon-lite/src/particle/node/blocks/particle-condition-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-converter-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-float-to-int-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-gradient-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-gradient-value-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-input-block.ts
-packages/babylon-lite/src/particle/node/blocks/particle-input-extra-block.ts
-packages/babylon-lite/src/particle/node/blocks/particle-input-local-block.ts
+packages/babylon-lite/src/particle/node/blocks/particle-input-local-position.ts
 packages/babylon-lite/src/particle/node/blocks/particle-lerp-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-local-variable-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-math-block.ts
-packages/babylon-lite/src/particle/node/blocks/particle-math-compact-block.ts
+packages/babylon-lite/src/particle/node/blocks/particle-nlerp-block.ts
+packages/babylon-lite/src/particle/node/blocks/particle-number-math-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-random-block.ts
-packages/babylon-lite/src/particle/node/blocks/particle-random-once-block.ts
-packages/babylon-lite/src/particle/node/blocks/particle-random-once-typed-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-random-once-typed.ts
 packages/babylon-lite/src/particle/node/blocks/particle-random-once.ts
+packages/babylon-lite/src/particle/node/blocks/particle-smooth-step-block.ts
+packages/babylon-lite/src/particle/node/blocks/particle-step-block.ts
+packages/babylon-lite/src/particle/node/blocks/particle-trigonometry-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-vector-length-block.ts
+packages/babylon-lite/src/particle/node/blocks/particle-vector-math-block.ts
 packages/babylon-lite/src/particle/node/blocks/point-shape-block.ts
-packages/babylon-lite/src/particle/node/blocks/point-shape-local-block.ts
+packages/babylon-lite/src/particle/node/blocks/point-shape-local.ts
 packages/babylon-lite/src/particle/node/blocks/setup-sprite-sheet-block.ts
-packages/babylon-lite/src/particle/node/blocks/setup-sprite-sheet-random-block.ts
 packages/babylon-lite/src/particle/node/blocks/sphere-shape-block.ts
-packages/babylon-lite/src/particle/node/blocks/sphere-shape-local-block.ts
+packages/babylon-lite/src/particle/node/blocks/sphere-shape-local.ts
 packages/babylon-lite/src/particle/node/blocks/system-block.ts
-packages/babylon-lite/src/particle/node/blocks/system-dynamic-emit-rate-block.ts
 packages/babylon-lite/src/particle/node/blocks/texture-source-block.ts
+packages/babylon-lite/src/particle/node/blocks/update-age-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-angle-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-attractor-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-color-block.ts
@@ -2092,7 +2354,9 @@ packages/babylon-lite/src/particle/node/blocks/update-direction-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-flow-map-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-noise-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-position-block.ts
+packages/babylon-lite/src/particle/node/blocks/update-scale-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-size-block.ts
+packages/babylon-lite/src/particle/node/blocks/update-sprite-cell-index-block.ts
 ```
 
 TeleportIn, TeleportOut, Elbow, and Debug add no evaluator files. Frame-preparation composition remains a function in existing `particle-system.ts`, so section 14.1 stays at 11 root files.
@@ -2147,8 +2411,12 @@ lab/lite/src/lite/scene300.ts
 lab/lite/src/lite/scene301.ts
 lab/lite/src/lite/scene302.ts
 lab/lite/src/lite/scene305.ts
+lab/lite/src/lite/scene359.ts
+lab/lite/src/lite/scene372.ts
 lab/lite/src/bjs/scene302.ts
 lab/lite/src/bjs/scene305.ts
+lab/lite/src/bjs/scene359.ts
+lab/lite/src/bjs/scene372.ts
 lab/lite/src/shared/scene262-npe.ts
 lab/lite/src/shared/scene263-npe.ts
 lab/lite/src/shared/scene264-npe.ts
@@ -2160,10 +2428,14 @@ lab/lite/src/shared/scene283-npe-multiply-blend.ts
 lab/lite/src/shared/scene284-npe-multiply-add-blend.ts
 lab/lite/src/shared/scene302-npe-moving-emitter.ts
 lab/lite/src/shared/scene305-teleport-npe.ts
+lab/lite/src/shared/scene359-values-math-npe.ts
+lab/lite/src/shared/scene372-lifecycle-npe.ts
 lab/lite/src/shared/npe-sprite2d-fixture.ts
 lab/public/thumbnails/scene301.jpg
 lab/public/thumbnails/scene302.jpg
 lab/public/thumbnails/scene305.jpg
+lab/public/thumbnails/scene359.jpg
+lab/public/thumbnails/scene372.jpg
 lab/lite/bundle-scene301.html
 lab/lite/scene301.html
 lab/lite/babylon-ref-scene302.html
@@ -2172,8 +2444,16 @@ lab/lite/scene302.html
 lab/lite/babylon-ref-scene305.html
 lab/lite/bundle-scene305.html
 lab/lite/scene305.html
+lab/lite/babylon-ref-scene359.html
+lab/lite/bundle-scene359.html
+lab/lite/scene359.html
+lab/lite/babylon-ref-scene372.html
+lab/lite/bundle-scene372.html
+lab/lite/scene372.html
 reference/lite/scene302-npe-moving-emitter/babylon-ref-golden.png
 reference/lite/scene305-npe-teleport/babylon-ref-golden.png
+reference/lite/scene359-npe-values-math/babylon-ref-golden.png
+reference/lite/scene372-npe-lifecycle/babylon-ref-golden.png
 tests/lite/parity/scenes/scene262-npe-size.spec.ts
 tests/lite/parity/scenes/scene263-npe-sphere.spec.ts
 tests/lite/parity/scenes/scene264-npe-change-size.spec.ts
@@ -2187,10 +2467,14 @@ tests/lite/parity/scenes/scene300-npe-sprite2d.spec.ts
 tests/lite/parity/scenes/scene301-npe-sprite2d-blend-modes.spec.ts
 tests/lite/parity/scenes/scene302-npe-moving-emitter.spec.ts
 tests/lite/parity/scenes/scene305-npe-teleport.spec.ts
+tests/lite/parity/scenes/scene359-npe-values-math.spec.ts
+tests/lite/parity/scenes/scene372-npe-lifecycle.spec.ts
 tests/lite/parity/bundle-size.spec.ts
 tests/lite/unit/npe-particle-flow-map.test.ts
 tests/lite/unit/npe-particle-noise-texture.test.ts
 tests/lite/unit/npe-particle-bundle-content.test.ts
+tests/lite/unit/npe-particle-core-updates.test.ts
+tests/lite/unit/npe-particle-lifecycle.test.ts
 tests/lite/unit/npe-particle-305-graph.test.ts
 tests/lite/unit/npe-particle-graph-plumbing.test.ts
 tests/lite/unit/npe-particle-graph-plumbing-phase3c.test.ts

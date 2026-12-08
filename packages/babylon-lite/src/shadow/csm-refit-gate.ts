@@ -10,16 +10,23 @@
  *  updates) lives in `csm-shadow-cache.ts`, which drives this gate through the
  *  promote/demote callbacks.
  *
- *  Correctness invariant owned by the caller: cascade matrices, the receiver UBO and
- *  the shadow-camera versions may change ONLY on frames where `update()` returns
- *  `refit: true`. The dynamic overlay is depth-tested against the cached static depth,
- *  so both halves must be rendered with the same cameras or the shadows tear.
+ *  Correctness invariant owned by the caller, per cascade: a cascade's matrix, its receiver UBO slot and its
+ *  shadow-camera version may change ONLY in a frame where that cascade's static layer is re-rendered and its
+ *  dynamic overlay redrawn over it. The dynamic overlay is depth-tested against the cached static depth, so both
+ *  halves must be rendered with the same camera or the shadows tear.
+ *
+ *  Which frames re-render a cascade: every cascade on a frame where `update()` returns `refit: true` (one per frame
+ *  over the next frames when the refit is spread, `CsmStaticRefitScheduler`), and, with the opt-in camera-coverage
+ *  refit (`cascadeCoveragePadding`, see `csm-shadow-cache.ts`), the cascades whose map stopped covering the camera,
+ *  on frames where `update()` returned `refit: false`.
  */
 
 /** Minimal caster shape the gate reads. Matches the fields `casterVersionSum` uses. */
 export interface CsmRefitCaster {
     readonly worldMatrixVersion: number;
     readonly thinInstances?: { readonly _version: number } | null | undefined;
+    /** @internal Visibility version bumped by `setSubtreeVisible`. */
+    readonly _visVersion?: number;
 }
 
 /** Options for {@link createCsmRefitGate}. */
@@ -54,7 +61,8 @@ export interface CsmRefitGate<M extends CsmRefitCaster> {
      *  members does not invalidate the cache. */
     syncCasters(casters: readonly M[]): void;
     /** Force a known caster into the dynamic set (bookkeeping only; the caller owns task
-     *  membership). Used when a caster is re-registered into the dynamic overlay tasks. */
+     *  membership). The engine's static cache no longer calls it (a re-capped caster, or one
+     *  requeued for a material change, keeps its class); it is kept for external users of the gate. */
     markDynamic(caster: M): void;
     /** Current classification, for callers that build task membership from a carried gate. */
     isDynamic(caster: M): boolean;
@@ -81,7 +89,7 @@ export interface CsmRefitGate<M extends CsmRefitCaster> {
 }
 
 interface CasterSlot {
-    /** Version sum (worldMatrixVersion + thin-instance version) seen last frame. */
+    /** Version sum (worldMatrixVersion + thin-instance and visibility versions) seen last frame. */
     _last: number;
     _dynamic: boolean;
     /** Consecutive frames without a version change; only meaningful while dynamic. */
@@ -89,9 +97,9 @@ interface CasterSlot {
 }
 
 function casterVersion(caster: CsmRefitCaster): number {
-    // Same formula as `casterVersionSum`: bitwise coercion maps a missing thin-instance
-    // version to zero without a branch.
-    return caster.worldMatrixVersion + ~~(caster.thinInstances?._version as number);
+    // Same formula as `casterVersionSum`: bitwise coercion maps missing thin-instance and
+    // visibility versions to zero without a branch.
+    return caster.worldMatrixVersion + ~~(caster.thinInstances?._version as number) + ~~(caster._visVersion as number);
 }
 
 /** Create a refit gate. One instance per CSM generator task state. */
@@ -280,6 +288,9 @@ export interface CsmStaticRefitScheduler {
     /** The cascades to re-render now, in round-robin order so no cascade can starve when refits
      *  arrive faster than the budget drains; each returned cascade leaves the pending set. */
     take(): number[];
+    /** Remove one cascade from the pending set because the caller re-renders it outside the budget this frame (the
+     *  static cache's camera-coverage refit). No effect when that cascade is not pending. */
+    claim(cascade: number): void;
     /** The largest number of frames a cascade can lag behind the refit that armed it: 0 when the
      *  spread is disabled, ceil(cascades / budget) - 1 otherwise. */
     maxLagFrames(): number;
@@ -326,6 +337,15 @@ export function createCsmStaticRefitScheduler(cascadeCount: number, cascadesPerF
                 immediate = false;
             }
             return out;
+        },
+        claim(cascade: number): void {
+            if (waiting[cascade]) {
+                waiting[cascade] = false;
+                waitingCount--;
+                if (waitingCount === 0) {
+                    immediate = false;
+                }
+            }
         },
         maxLagFrames(): number {
             return budget === 0 ? 0 : Math.ceil(count / budget) - 1;

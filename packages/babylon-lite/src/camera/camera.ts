@@ -4,6 +4,7 @@ import { multiplyMat4IntoBuffer } from "../math/multiply-mat4-into-buffer.js";
 import { writePerspectiveMat4LHIntoBuffer } from "../math/write-perspective-mat4-lh-into-buffer.js";
 import type { Mat4Storage } from "../math/types.js";
 import type { OrthographicBounds } from "./orthographic.js";
+import { _rightHanded } from "#coordinate-system";
 
 /** Minimal camera contract — any camera that can provide view/projection matrices.
  *  Both ArcRotateCamera and FreeCamera implement this interface.
@@ -45,16 +46,19 @@ export interface Camera {
     /** @internal Marker: when set by an LWR-enabled scene, `getViewMatrix`
      *  zeros the view matrix translation column (the GPU sees the camera at
      *  the origin in the eye-relative frame, matching the mesh-world UBO
-     *  pack that subtracted the camera position). Set by scene `_update` when
-     *  the engine has `useFloatingOrigin: true`; never unset. Non-LWR cameras
-     *  leave the field undefined and `getViewMatrix` produces a standard view
-     *  matrix. */
+     *  pack that subtracted the camera position). Synced to the engine's
+     *  `useFloatingOrigin` by scene `_update` for the active camera every frame,
+     *  in both directions, so a camera moved between engines adopts the
+     *  destination's mode. Fresh cameras on non-LWR engines leave the field
+     *  undefined and `getViewMatrix` produces a standard view matrix. */
     _useFloatingOrigin?: boolean;
     /** @internal Monotonic counter bumped whenever the *projection* changes
      *  independently of the camera transform: by `_cameraChangeKey` when it
      *  observes a `fov` / `nearPlane` / `farPlane` write, and by the orthographic
      *  feature module (`enableOrthographicCamera` / `disableOrthographicCamera`
-     *  and every `ortho` bounds setter).
+     *  and every `ortho` bounds setter). Scene `_update` clears `_projFov` when it
+     *  flips `_useFloatingOrigin` (the view frame changes without moving the
+     *  transform), so the next `_cameraChangeKey` call bumps it.
      *
      *  Projection-dependent per-frame consumers gate their GPU uploads on the
      *  camera's `worldMatrixVersion`, which does not move when only the view
@@ -132,15 +136,23 @@ export function getViewMatrix(camera: Camera): Mat4 {
     v[13] = -(w[4]! * cx + w[5]! * cy + w[6]! * cz);
     v[14] = -(w[8]! * cx + w[9]! * cy + w[10]! * cz);
     v[15] = 1;
+    if (_rightHanded !== null) {
+        // Right-handed: mirror Z into Lite's left-handed view space (V = Sz·V_RH), so the left-handed
+        // projection and every view-space consumer stay unchanged. Folds away in left-handed bundles.
+        v[2] = -v[2]!;
+        v[6] = -v[6]!;
+        v[10] = -v[10]!;
+        v[14] = -v[14]!;
+    }
     camera._viewVer = ver;
     return v as unknown as Mat4;
 }
 
-/** Orthographic projection writer, installed only by `enableOrthographicCamera`. Module-local with a
- *  single exported setter: when `enableOrthographicCamera` is absent from the bundle the setter
+/** @internal Orthographic projection writer, installed only by `enableOrthographicCamera`.
+ *  When `enableOrthographicCamera` is absent from the bundle the setter
  *  tree-shakes, the bundler proves this is always null, and the orthographic branch below folds away —
  *  perspective-only scenes stay byte-identical. */
-let _orthoProjector: ((camera: Camera, aspectRatio: number, out: Mat4Storage) => void) | null = null;
+export let _orthoProjector: ((camera: Camera, aspectRatio: number, out: Mat4Storage) => void) | null = null;
 
 /** @internal Install orthographic projection support (called by `enableOrthographicCamera`). */
 export function _installOrthographicProjector(write: (camera: Camera, aspectRatio: number, out: Mat4Storage) => void): void {
