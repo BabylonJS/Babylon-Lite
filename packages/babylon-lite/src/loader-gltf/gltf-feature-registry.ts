@@ -49,6 +49,7 @@ const _features: [Trigger, Loader][] = [
     [M + "diffuse_transmission", () => import("./gltf-ext-diffuse-transmission.js")],
     [M + "unlit", () => import("./gltf-ext-unlit.js")],
     [M + "pbrSpecularGlossiness", () => import("./gltf-ext-spec-gloss.js")],
+    ["BABYLON_materials_neural_texture", () => import("./gltf-ext-neural-texture.js")],
     // Dielectric cluster (ior/specular/transmission/volume/dispersion) — any of the five triggers the
     // loader; transmission refraction is wired dynamically by the PBR material path when needed.
     [(j) => ["transmission", "volume", "ior", "specular", "dispersion"].some((e) => j.extensionsUsed?.includes(M + e)), () => import("./gltf-ext-dielectric.js")],

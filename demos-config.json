@@ -1,5 +1,12 @@
 [
     {
+        "slug": "neural-texture",
+        "name": "Neural Texture Comparison",
+        "description": "Compare the original, KTX2 and neural-texture versions of five glTF assets, with load-time compute baking, runtime neural sampling, authored close-ups and diff/split diagnostics. Port of playground PV2IKD#7.",
+        "tags": ["compute", "texture", "pbr", "showcase"],
+        "mobile": false
+    },
+    {
         "slug": "volumetric-fog",
         "name": "Volumetric Fog",
         "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/d6d73ba841e1c37d9439a2dc5903c6209ad2ceaf/textures/lite/demo-volumetric-fog.jpg",

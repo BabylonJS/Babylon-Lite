@@ -284,7 +284,20 @@ const png = (source: number) => ({ source });
 
 /** Each scenario: a material feature supplies the subject's `slot` through `extLayers`, and the
  *  bound texture of that slot has `width` (4 = KTX2, 8 = decoded image). */
-const SCENARIOS: [name: string, scenario: Scenario, checks: [slot: "baseColorTexture" | "ormTexture", width: number][]][] = [
+const SCENARIOS: [name: string, scenario: Scenario, checks: [slot: "baseColorTexture" | "ormTexture" | "specGlossTexture", width: number][]][] = [
+    [
+        "KHR_texture_basisu specular-glossiness textures without image fallbacks",
+        {
+            extensionsUsed: [BASISU, SPEC_GLOSS],
+            subject: { extensions: { KHR_materials_pbrSpecularGlossiness: { diffuseTexture: { index: 0 }, specularGlossinessTexture: { index: 1 } } } },
+            textures: [ktx2(0), ktx2(1)],
+            images: ["ktx2", "ktx2"],
+        },
+        [
+            ["baseColorTexture", 4],
+            ["specGlossTexture", 4],
+        ],
+    ],
     [
         "KHR_texture_basisu base color and metallic-roughness (factor fallbacks displaced)",
         {
@@ -341,6 +354,23 @@ const SCENARIOS: [name: string, scenario: Scenario, checks: [slot: "baseColorTex
 ];
 
 describe("glTF material textures displaced by a material feature", () => {
+    it.each(["OPAQUE", "BLEND", "MASK"])("keeps specular-glossiness KTX2 diffuse factors (%s)", async (alphaMode) => {
+        const { subjects } = await load(
+            {
+                extensionsUsed: [BASISU, SPEC_GLOSS],
+                subject: {
+                    alphaMode,
+                    extensions: { KHR_materials_pbrSpecularGlossiness: { diffuseTexture: { index: 0 }, diffuseFactor: [0.5, 0.25, 0.125, 0.75] } },
+                },
+                textures: [ktx2(0)],
+                images: ["ktx2"],
+            },
+            "fast"
+        );
+        expect(subjects[0]!.baseColorFactor).toEqual([0.5, 0.25, 0.125, 1]);
+        expect(subjects[0]!.alpha).toBe(alphaMode === "OPAQUE" ? undefined : 0.75);
+    });
+
     describe.each(SCENARIOS)("%s", (_name, scenario, checks) => {
         it.each(PATHS)("uploads nothing that no material binds (%s path)", async (path) => {
             const { subjects, factors, unowned } = await load(scenario, path);

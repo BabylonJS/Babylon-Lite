@@ -1,0 +1,86 @@
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { PNG } from "pngjs";
+
+const BASE_URL = `http://localhost:${process.env.LAB_TEST_PORT ?? 5179}`;
+
+async function ready(page: Page): Promise<void> {
+    const status = page.locator("#ntStatus");
+    await expect(status).toHaveAttribute("data-state", /ready|error/, { timeout: 120_000 });
+    await expect(status).toHaveText("Ready");
+    const canvas = page.locator("#renderCanvas");
+    const { width, height } = (await canvas.boundingBox()) ?? { width: 0, height: 0 };
+    const image = PNG.sync.read(await page.screenshot({ clip: { x: width / 2, y: height / 4, width: width / 2, height: height / 2 } }));
+    let minimum = 255;
+    let maximum = 0;
+    for (let i = 0; i < image.data.length; i += 4) {
+        minimum = Math.min(minimum, image.data[i]!);
+        maximum = Math.max(maximum, image.data[i]!);
+    }
+    expect(maximum - minimum, "the rendered model must not be a blank or invalid render target").toBeGreaterThan(10);
+}
+
+for (const asset of ["aerobatic_plane", "boombox", "fish", "flightHelmet", "haunted_house"]) {
+    test(`neural demo loads and switches sampling for ${asset}`, async ({ page }) => {
+        test.setTimeout(240_000);
+        const errors: string[] = [];
+        page.on("pageerror", (error) => errors.push(error.message));
+        page.on("console", (message) => {
+            if (message.type() === "error") {
+                errors.push(message.text());
+            }
+        });
+        await page.goto(`${BASE_URL}/lite/demo-neural-texture.html?asset=${asset}`);
+        await ready(page);
+        await expect(page.locator("#ntFilter")).toBeDisabled();
+        await page.selectOption("#ntMode", "runtime");
+        await ready(page);
+        await expect(page.locator("#ntFilter")).toBeEnabled();
+        await page.selectOption("#ntWeights", "uniform");
+        await ready(page);
+        await page.selectOption("#ntFilter", "trilinear");
+        await ready(page);
+        await page.selectOption("#ntMode", "ktx");
+        await ready(page);
+        await page.selectOption("#ntMode", "original");
+        await ready(page);
+        expect(errors).toEqual([]);
+    });
+}
+
+test("neural demo comparison, viewpoints, precision and resize", async ({ page }) => {
+    test.setTimeout(240_000);
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => {
+        if (message.type() === "error") {
+            errors.push(message.text());
+        }
+    });
+    await page.goto(`${BASE_URL}/lite/demo-neural-texture.html?asset=boombox&mode=runtime&compare=1`);
+    await ready(page);
+    await expect(page.locator("#ntStats")).toContainText("PSNR");
+    await page.selectOption("#ntView", "1");
+    await ready(page);
+    await page.selectOption("#ntCompareView", "split");
+    await page.selectOption("#ntFilter", "nearest");
+    await ready(page);
+    await page.selectOption("#ntFilter", "stochastic");
+    await ready(page);
+    if (await page.locator("#ntPrecision option").filter({ hasText: "f16" }).isEnabled()) {
+        await page.selectOption("#ntPrecision", "f16");
+        await ready(page);
+    }
+    await page.setViewportSize({ width: 960, height: 640 });
+    await expect(page.locator("#renderCanvas")).toHaveJSProperty("width", 960);
+    await expect(page.locator("#renderCanvas")).toHaveJSProperty("height", 640);
+    await ready(page);
+    await page.selectOption("#ntMode", "original");
+    await ready(page);
+    await expect(page.locator("#ntStats")).toContainText("MAE  0.00");
+    await expect(page.locator("#ntStats")).toContainText("PSNR inf");
+    await page.uncheck("#ntCompare");
+    await ready(page);
+    await expect(page.locator("#ntCompareView")).toBeDisabled();
+    expect(errors).toEqual([]);
+});

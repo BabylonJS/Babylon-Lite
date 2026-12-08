@@ -46,12 +46,19 @@ export function buildPbrVertexPluginFragment(plugins: readonly MaterialPlugin[],
     const varyings: Varying[] = [];
     const bindings: BindingDecl[] = [];
     let materialUboVertexVisible = false;
+    const patches: NonNullable<ShaderFragment["_pc"]>[] = [];
 
     const append = (bucket: Partial<Record<string, WgslSource>>, key: string, code: string): void => {
         bucket[key] = wgsl`${bucket[key] ?? ""}\n${code}`;
     };
 
     for (const plugin of enabled) {
+        if (plugin._pbrShader) {
+            bindings.push(...plugin._pbrShader._bindings);
+            if (plugin._pbrShader._patch) {
+                patches.push(plugin._pbrShader._patch);
+            }
+        }
         const fragmentCode = plugin.getCustomCode?.("fragment");
         if (fragmentCode) {
             for (const point of Object.keys(fragmentCode) as MaterialPluginPoint[]) {
@@ -100,6 +107,9 @@ export function buildPbrVertexPluginFragment(plugins: readonly MaterialPlugin[],
         }
     }
 
+    if (materialUboVertexVisible) {
+        patches.push(exposeMaterialUboToVertex);
+    }
     return {
         _id: `plugin-${index}`,
         _helperFunctions: helpers || undefined,
@@ -108,7 +118,7 @@ export function buildPbrVertexPluginFragment(plugins: readonly MaterialPlugin[],
         _varyings: varyings.length ? varyings : undefined,
         _uboFields: uboFields.length ? uboFields : undefined,
         _bindings: bindings.length ? bindings : undefined,
-        _pc: materialUboVertexVisible ? exposeMaterialUboToVertex : undefined,
+        _pc: patches.length ? (shader) => patches.reduce((result, patch) => patch(result), shader) : undefined,
     };
 }
 

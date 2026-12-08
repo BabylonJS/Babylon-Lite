@@ -26,6 +26,7 @@
 
 import type { Texture2D } from "../../texture/texture-2d.js";
 import type { DrawUpdateContext } from "../../render/renderable.js";
+import type { BindingDecl, ComposedShader } from "../../shader/fragment-types.js";
 
 /** BJS-compatible injection-point names accepted by {@link MaterialPlugin.getCustomCode}. */
 export type MaterialPluginPoint =
@@ -95,6 +96,17 @@ export interface MaterialPlugin {
     dynamic?: boolean;
     /** @internal Exclude this plugin, including its bindings, outside opaque PBR IBL color passes. */
     _pbrIblOnly?: boolean;
+    /** @internal Native PBR fragment contribution; cache only shader metadata, not per-material bindings. */
+    _pbrShader?: {
+        /** @internal Stable signature for the native binding layout and patch. */
+        readonly _key: string;
+        /** @internal Bind-group layout declarations. */
+        readonly _bindings: readonly BindingDecl[];
+        /** @internal Material instance's bindings, in declaration order. */
+        readonly _resources: readonly GPUBindingResource[];
+        /** @internal Shader patch; must not capture per-material GPU resources. */
+        readonly _patch?: (shader: ComposedShader) => ComposedShader;
+    };
     /** @internal Stable token for the selected texture backing/variant, not its contents. */
     _bindingVersion?(): number;
     /** @internal Select and validate pass-dependent resources before collecting/binding them. */

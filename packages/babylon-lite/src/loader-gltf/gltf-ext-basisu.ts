@@ -44,6 +44,8 @@ interface BasisuMaterialData {
     emissiveTexture?: any;
     specularTexture?: any;
     specularColorTexture?: any;
+    diffuseTexture?: any;
+    specularGlossinessTexture?: any;
     bitmaps?: Map<number, Promise<ImageBitmap>>;
     textures?: Map<string, Texture2D>;
 }
@@ -85,6 +87,11 @@ function prepareBasisuMaterials(json: any, binChunk: DataView, baseUrl: string):
         if (spec) {
             hasBasisu = stripBasisuTexture(json, spec, "specularTexture", data) || hasBasisu;
             hasBasisu = stripBasisuTexture(json, spec, "specularColorTexture", data) || hasBasisu;
+        }
+        const specGloss = mat.extensions?.KHR_materials_pbrSpecularGlossiness;
+        if (specGloss) {
+            hasBasisu = stripBasisuTexture(json, specGloss, "diffuseTexture", data) || hasBasisu;
+            hasBasisu = stripBasisuTexture(json, specGloss, "specularGlossinessTexture", data) || hasBasisu;
         }
         if (hasBasisu) {
             Object.defineProperty(mat, BASISU_MATERIAL_DATA, { value: data });
@@ -296,8 +303,8 @@ const ext: GltfFeature = {
         if (!data) {
             return null;
         }
-        const [baseColorTexture, ormTexture, normalTexture, emissiveTexture, specularTexture, specularColorTexture, reflectanceMod] = await Promise.all([
-            uploadBasisuTexture(data, ctx, data.baseColorTexture, true),
+        const [baseColorTexture, ormTexture, normalTexture, emissiveTexture, specularTexture, specularColorTexture, specGlossTexture, reflectanceMod] = await Promise.all([
+            uploadBasisuTexture(data, ctx, data.diffuseTexture ?? data.baseColorTexture, true),
             uploadOrmTexture(data, ctx),
             uploadBasisuTexture(data, ctx, data.normalTexture, false),
             uploadBasisuTexture(data, ctx, data.emissiveTexture, true),
@@ -306,6 +313,7 @@ const ext: GltfFeature = {
             // sRGB-decode on sample; the reflectance shader applies its own pow(2.2)
             // (BJS toLinearSpace parity). sRGB-format here would gamma-decode twice.
             uploadBasisuTexture(data, ctx, data.specularColorTexture, false),
+            uploadBasisuTexture(data, ctx, data.specularGlossinessTexture, true),
             // `prepareBasisuMaterials` strips the KTX2 specular textures out of the shared
             // json before gltf-ext-dielectric runs, so dielectric's `needsReflectance` never
             // sees them. Gate the opt-in setter here on the source declarations — otherwise a
@@ -317,9 +325,11 @@ const ext: GltfFeature = {
         // stripped, so the factor's RGB travels with the supplied texture (as metallic/roughness do
         // below). Its alpha is forwarded as 1: BLEND/MASK already carry the factor alpha as the
         // material `alpha` the shader multiplies in, and OPAQUE ignores alpha.
-        const f = mat._baseColorFactor;
+        const f = data.diffuseTexture ? (mat._rawMatDef.extensions.KHR_materials_pbrSpecularGlossiness.diffuseFactor ?? [1, 1, 1, 1]) : mat._baseColorFactor;
         const out: Partial<PbrMaterialProps> = {
             ...(baseColorTexture ? { baseColorTexture, ...(f[0] !== 1 || f[1] !== 1 || f[2] !== 1 ? { baseColorFactor: [f[0], f[1], f[2], 1] } : undefined) } : undefined),
+            ...(data.diffuseTexture && mat._alphaMode !== "OPAQUE" ? { alpha: f[3] } : undefined),
+            ...(specGlossTexture ? { specGlossTexture } : undefined),
             ...(ormTexture
                 ? {
                       ormTexture,
@@ -338,7 +348,7 @@ const ext: GltfFeature = {
                 ...(specularColorTexture ? { reflectanceTexture: specularColorTexture } : undefined),
             });
         }
-        if (!out.baseColorTexture && !out.ormTexture && !out.normalTexture && !out.emissiveTexture && !specularTexture && !specularColorTexture) {
+        if (!out.baseColorTexture && !out.ormTexture && !out.normalTexture && !out.emissiveTexture && !out.specGlossTexture && !specularTexture && !specularColorTexture) {
             return null;
         }
         return out;
