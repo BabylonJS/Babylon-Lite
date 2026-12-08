@@ -4,7 +4,7 @@ import { wgsl, type WgslSource } from "../wgsl.js";
 /** Describes one shadow-casting light for a receiver generator. */
 export interface ShadowLightSlot {
     lightIndex: number;
-    shadowType: "esm" | "pcf" | "csm";
+    shadowType: "esm" | "pcf" | "csm" | "omni";
 }
 
 /** @internal Algorithm-owned sampling metadata and WGSL generation. */
@@ -12,6 +12,9 @@ export interface ShadowAlgorithm {
     readonly shadowTexture: Extract<BindingKind, { _kind: "texture" }>;
     readonly shadowSamplerName: "shadowSamp" | "shadowComp";
     readonly shadowSampler: Extract<BindingKind, { _kind: "sampler" }> & { readonly _samplerType: "sampler" | "sampler_comparison" };
+    /** View dimension of an opt-in receiver's shadow texture when it is not `"2d"` (point lights: `"2d-array"`). Read
+     *  only by builders whose layout entries do not derive it from `shadowTexture` (Node). */
+    readonly viewDimension?: GPUTextureViewDimension;
     shadowFragmentLine(lightIndex: number, suffix: string, factors?: "shadowFactors" | "_sf"): WgslSource;
     shadowHelper(suffix: string, projection: WgslSource): WgslSource;
 }

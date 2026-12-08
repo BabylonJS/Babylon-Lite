@@ -466,6 +466,12 @@ exports[`right-handed drift guard > shadow/csm-shadow-task-hooks.ts: right-hande
 }
 `;
 
+exports[`right-handed drift guard > shadow/pcf-point-light-shadow-generator.ts: right-handed branches still differ from their left-handed twins only by the reviewed port 1`] = `
+{
+  "sz ?:": "«» → «-» 1",
+}
+`;
+
 exports[`right-handed drift guard > shadow/shadow-base.ts: right-handed branches still differ from their left-handed twins only by the reviewed port 1`] = `
 {
   "buildLightViewMatrix if-rh": "«» → «rx = - rx ; ry = - ry ; rz = - rz ;»",

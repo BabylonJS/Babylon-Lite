@@ -3429,5 +3429,28 @@
         "description": "Deterministic four-system NPE set exercising the SystemBlock lifecycle settings and the core update blocks: a pre-warmed fountain driven by BasicPositionUpdate, BasicColorUpdate, UpdateAge, and UpdateScale; a manualEmitCount burst with disposeOnStop; a doNoStart system; and a startDelay system that never starts within the test. Lite must preserve Babylon.js pixels.",
         "tags": ["npe", "particles", "billboards", "lifecycle"],
         "skipPerf": true
+    },
+    {
+        "id": 373,
+        "slug": "scene373-point-light-shadows",
+        "name": "Scene 373 — Point Light Shadows (PCF)",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/15c9882da6fc45e9e053f37f1829dc90af17d9e7/textures/lite/scene373.jpg",
+        "maxMad": 0.35,
+        "maxRawKB": 59.3,
+        "description": "A point light between a ground and two walls, with four casters around it: omnidirectional PCF shadows from six cube-face depth passes (createPcfPointLightShadowGenerator). The sphere and cylinder shadows land on the walls through the horizontal faces; the box and block shadows cross face seams on the ground. Babylon.js falls back to Poisson sampling for point-light PCF, so only the penumbra edges differ (MAD 0.18 locally). Add ?filteringQuality=low|medium|high to compare the filtering modes.",
+        "tags": ["std", "procedural", "shadow", "point-light"],
+        "skipPerf": true
+    },
+    {
+        "id": 374,
+        "slug": "scene374-rh-point-light-shadows",
+        "name": "Scene 374 — Point Light Shadows (PCF, right-handed)",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/15c9882da6fc45e9e053f37f1829dc90af17d9e7/textures/lite/scene374.jpg",
+        "maxMad": 0.35,
+        "maxRawKB": 59.4,
+        "description": "Right-handed twin of scene 373: the six cube-face views and the receiver light matrix see the world Z-mirrored, so the faces keep the colour pass's winding and receivers sample the mirrored direction.",
+        "tags": ["std", "procedural", "shadow", "point-light", "right-handed"],
+        "rightHanded": true,
+        "skipPerf": true
     }
 ]

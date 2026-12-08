@@ -160,7 +160,7 @@ export async function parseNodeMaterialFromSnippet(engine: EngineContext, snippe
             // v1: CSM is a Standard-material-only receiver. Node materials never have a CSM light in any
             // current scene, so the cast is safe. The generator rides along for opt-in receiver overrides.
             const gen = options.shadowGenerators[i]!;
-            shadowLightsPre.push({ lightIndex: indices[i]!, shadowType: gen._shadowType as "esm" | "pcf", gen });
+            shadowLightsPre.push({ lightIndex: indices[i]!, shadowType: gen._shadowType as "esm" | "pcf" | "omni", gen });
         }
     }
 
