@@ -65,6 +65,10 @@ describe("parented body pose conversion", () => {
         expectQuat(pose[1], yaw(70));
 
         const [p, q] = [[...pose[0]], [...pose[1]]];
+        const reusedPose = ctx.read(child)!;
+        expect(reusedPose).toBe(pose);
+        expect(reusedPose[0]).toBe(pose[0]);
+        expect(reusedPose[1]).toBe(pose[1]);
         child.position.set(0, 0, 0);
         child.rotationQuaternion.set(0, 0, 0, 1);
         expect(ctx.write(child, p[0]!, p[1]!, p[2]!, q[0]!, q[1]!, q[2]!, q[3]!)).toBe(true);
@@ -217,6 +221,30 @@ describe("parented bodies in a Havok world", () => {
         setPhysicsBodyTransform(world, body, { x: 8, y: 1, z: 0 }, { x: 0, y: 0, z: 0, w: 1 });
         expect(worldPosition(child)[1]).toBeCloseTo(1, 5);
         expectQuat(child.rotationQuaternion, yaw(-55));
+    });
+
+    it("syncs a child created before its dynamic parent without changing the child's world pose", async () => {
+        const hknp = makeFloat32Hknp();
+        const scene = makeScene();
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokParentedPhysics(world);
+        const parent = node("parent");
+        const child = node("child", 1, 0, 0, yaw(0), 1, 1, 1, parent);
+        const childBody = createPhysicsBody(world, child, PhysicsMotionType.DYNAMIC);
+        const parentBody = createPhysicsBody(world, parent, PhysicsMotionType.DYNAMIC);
+
+        // The parent moves in Havok while the child retains its own world-space body pose.
+        const parentTransform = (parentBody._hkBody as { t: number[][] }).t;
+        parentTransform[0]![0] = 10;
+
+        for (const beforeRender of [...scene._beforeRender]) {
+            beforeRender(1000 / 60);
+        }
+
+        expect(parent.position.x).toBeCloseTo(10, 5);
+        expect(child.position.x).toBeCloseTo(-9, 5);
+        expect(worldPosition(child)[0]).toBeCloseTo(1, 5);
+        expect((childBody._hkBody as { t: number[][] }).t[0]![0]).toBeCloseTo(1, 5);
     });
 
     it("teleports across floating-origin regions without losing float32 precision", async () => {
