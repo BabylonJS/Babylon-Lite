@@ -94,11 +94,13 @@ public GLBs; neural modes load the corresponding `_neural.glb` assets.
 Lite is WebGPU-only; no WebGL fallback or Babylon.js dependency is introduced.
 
 The original KTX2 comparison assets include specular-glossiness materials with
-no PNG fallback. `gltf-ext-basisu.ts` therefore also intercepts
+no PNG fallback. `gltf-ext-basisu.ts` therefore also strips
 `KHR_materials_pbrSpecularGlossiness.diffuseTexture` and
-`specularGlossinessTexture`, preserving their sRGB RGB channels, linear alpha,
-and diffuse factor. They must be removed before the specular-glossiness hook
-attempts ordinary image decoding.
+`specularGlossinessTexture` during `preMesh`, before the specular-glossiness hook
+attempts ordinary image decoding. `gltf-ext-spec-gloss.ts` detects the stripped
+slots and lazily imports `gltf-ext-spec-gloss-ktx2.ts`, which uploads them through
+the already-loaded basisu uploader, preserving their sRGB RGB channels, linear
+alpha, and diffuse factor. Plain KTX2 and plain spec-gloss scenes never fetch it.
 
 ## Dependencies
 
@@ -121,6 +123,9 @@ Lite scene/render-target/effect/readback APIs. No additional npm dependency.
 
 - `packages/babylon-lite/src/loader-gltf/gltf-ext-neural-texture.ts`
 - `packages/babylon-lite/src/loader-gltf/gltf-feature-registry.ts`
+- `packages/babylon-lite/src/loader-gltf/gltf-ext-basisu.ts`
+- `packages/babylon-lite/src/loader-gltf/gltf-ext-spec-gloss.ts`
+- `packages/babylon-lite/src/loader-gltf/gltf-ext-spec-gloss-ktx2.ts`
 - `packages/babylon-lite/src/index.ts`
 - `lab/lite/demo-neural-texture.html`
 - `lab/lite/src/demos/neural-texture.ts`

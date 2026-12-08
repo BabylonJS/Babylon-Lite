@@ -31,9 +31,18 @@ const TYPE_SIZES: Record<string, number> = {
     MAT3: 9,
     MAT4: 16,
 };
-const BASISU_MATERIAL_DATA = "__basisuMaterialData";
+const BASISU_MATERIAL_DATA = "__basisuMaterialData" satisfies keyof BasisuMaterialHost;
 
-interface BasisuMaterialData {
+/** @internal Raw glTF material carrying the KTX2 texture slots stripped by this extension. Other
+ *  material features read it by type (not by importing this chunk) and reach the upload helper
+ *  through a dynamic import that resolves to this already-loaded module. */
+export interface BasisuMaterialHost {
+    /** @internal */
+    readonly __basisuMaterialData?: BasisuMaterialData;
+}
+
+/** @internal */
+export interface BasisuMaterialData {
     json: any;
     binChunk: DataView;
     baseUrl: string;
@@ -143,7 +152,8 @@ async function loadBasisuBitmap(data: BasisuMaterialData, texInfo: unknown): Pro
     return bitmap;
 }
 
-async function uploadBasisuTexture(data: BasisuMaterialData, ctx: GltfMatExtCtx, texInfo: unknown, sRGB: boolean): Promise<Texture2D | undefined> {
+/** @internal Upload one stripped KTX2 slot, cached per material by texture index and colour space. */
+export async function uploadBasisuTexture(data: BasisuMaterialData, ctx: GltfMatExtCtx, texInfo: unknown, sRGB: boolean): Promise<Texture2D | undefined> {
     const index = textureIndex(texInfo);
     if (index === null) {
         return undefined;
@@ -303,8 +313,8 @@ const ext: GltfFeature = {
         if (!data) {
             return null;
         }
-        const [baseColorTexture, ormTexture, normalTexture, emissiveTexture, specularTexture, specularColorTexture, specGlossTexture, reflectanceMod] = await Promise.all([
-            uploadBasisuTexture(data, ctx, data.diffuseTexture ?? data.baseColorTexture, true),
+        const [baseColorTexture, ormTexture, normalTexture, emissiveTexture, specularTexture, specularColorTexture, reflectanceMod] = await Promise.all([
+            uploadBasisuTexture(data, ctx, data.baseColorTexture, true),
             uploadOrmTexture(data, ctx),
             uploadBasisuTexture(data, ctx, data.normalTexture, false),
             uploadBasisuTexture(data, ctx, data.emissiveTexture, true),
@@ -313,7 +323,6 @@ const ext: GltfFeature = {
             // sRGB-decode on sample; the reflectance shader applies its own pow(2.2)
             // (BJS toLinearSpace parity). sRGB-format here would gamma-decode twice.
             uploadBasisuTexture(data, ctx, data.specularColorTexture, false),
-            uploadBasisuTexture(data, ctx, data.specularGlossinessTexture, true),
             // `prepareBasisuMaterials` strips the KTX2 specular textures out of the shared
             // json before gltf-ext-dielectric runs, so dielectric's `needsReflectance` never
             // sees them. Gate the opt-in setter here on the source declarations — otherwise a
@@ -325,11 +334,9 @@ const ext: GltfFeature = {
         // stripped, so the factor's RGB travels with the supplied texture (as metallic/roughness do
         // below). Its alpha is forwarded as 1: BLEND/MASK already carry the factor alpha as the
         // material `alpha` the shader multiplies in, and OPAQUE ignores alpha.
-        const f = data.diffuseTexture ? (mat._rawMatDef.extensions.KHR_materials_pbrSpecularGlossiness.diffuseFactor ?? [1, 1, 1, 1]) : mat._baseColorFactor;
+        const f = mat._baseColorFactor;
         const out: Partial<PbrMaterialProps> = {
             ...(baseColorTexture ? { baseColorTexture, ...(f[0] !== 1 || f[1] !== 1 || f[2] !== 1 ? { baseColorFactor: [f[0], f[1], f[2], 1] } : undefined) } : undefined),
-            ...(data.diffuseTexture && mat._alphaMode !== "OPAQUE" ? { alpha: f[3] } : undefined),
-            ...(specGlossTexture ? { specGlossTexture } : undefined),
             ...(ormTexture
                 ? {
                       ormTexture,
@@ -348,7 +355,7 @@ const ext: GltfFeature = {
                 ...(specularColorTexture ? { reflectanceTexture: specularColorTexture } : undefined),
             });
         }
-        if (!out.baseColorTexture && !out.ormTexture && !out.normalTexture && !out.emissiveTexture && !out.specGlossTexture && !specularTexture && !specularColorTexture) {
+        if (!out.baseColorTexture && !out.ormTexture && !out.normalTexture && !out.emissiveTexture && !specularTexture && !specularColorTexture) {
             return null;
         }
         return out;

@@ -176,7 +176,7 @@ material.plugins ──► enableMaterialPlugins(scene) ──► {pbr,std}-plug
                                                         │
                                   plugin-bridge-shared.ts
                                   ├─ pluginSignature(plugins)  → stable cache key string
-                                  ├─ buildPluginFragment(plugins, idx, forStandard) → { _fragment, _stdUboSpec }
+                                  ├─ buildPluginFragment(plugins, idx, computeStdUboLayout?) → { _fragment, _stdUboSpec }
                                   │     getCustomCode → _fragmentSlots / _vertexSlots / _helperFunctions
                                   │     getUniforms.ubo → _uboFields (PBR) | self-managed fragment `pluginUbo` binding (Standard)
                                   │     getSamplers → fragment texture+sampler bindings
@@ -232,7 +232,7 @@ A `StdExt { _id: "plugin", _phase: "mesh", _feature: 1 << 25 }` registered via
   `_frag` receives the material separately from the feature mask.
   Both normal/shadow shader keys and geometry-view variant keys include `_pi`,
 - delivers plugin uniforms through a **self-managed uniform buffer**, _not_ the
-  mesh UBO. `buildPluginFragment(plugins, idx, /*forStandard*/ true)` emits a
+  mesh UBO. `buildPluginFragment(plugins, idx, computeUboLayout)` emits a
   dedicated `var<uniform> pluginUbo : pluginUboUniforms;` fragment binding (struct
   declared in `_helperFunctions`) instead of appending `_uboFields` to the mesh
   UBO. The bridge builds one `GPUBuffer` per material, so materials with the same
@@ -366,7 +366,9 @@ and grayscale is a linear reduction, the result stays pixel-identical.
 
 - `material/plugin/material-plugin.ts` — public types.
 - `material/plugin/plugin-bridge-shared.ts` — signature + fragment builder
-  (`forStandard` chooses mesh-UBO `_uboFields` vs self-managed `pluginUbo` binding)
+  (the Standard bridge passes `computeUboLayout` to get a self-managed `pluginUbo`
+  binding; PBR omits it and keeps mesh-UBO `_uboFields`, so PBR-only plugin chunks
+  never import `shader/ubo-layout.ts` and cannot split it out of the PBR renderable chunk)
     - UBO/texture helpers.
 - `material/plugin/pbr-plugin-bridge.ts` — PBR `PbrExt`.
 - `material/plugin/std-plugin-bridge.ts` — Standard `StdExt` + self-managed UBO.

@@ -34,7 +34,7 @@ describe("glTF neural texture payload", () => {
                 _resources: [firstResource],
             },
         };
-        expect(buildPluginFragment([plugin], 1, false)._fragment._bindings).toBeUndefined();
+        expect(buildPluginFragment([plugin], 1)._fragment._bindings).toBeUndefined();
         const first: Partial<PbrMaterialProps> = { plugins: [plugin] };
         const second: Partial<PbrMaterialProps> = { plugins: [{ ...plugin, _pbrShader: { ...plugin._pbrShader!, _resources: [secondResource] } }] };
         for (const material of [first, second]) {
