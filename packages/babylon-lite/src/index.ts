@@ -1390,6 +1390,7 @@ export {
     unregisterTextRenderer,
     disposeTextRenderer,
 } from "./text/text-renderer.js";
+export { prepareTextPipeline } from "./text/_gpu/text-pipeline.js";
 export { setFontWeightOffset } from "./text/set-font-weight-offset.js";
 export { loadFontWeightOffset } from "./text/load-font-weight-offset.js";
 
