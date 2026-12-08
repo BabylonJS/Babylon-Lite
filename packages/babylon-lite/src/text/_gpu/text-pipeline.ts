@@ -248,8 +248,8 @@ function buildPipeline(
     return pipeline;
 }
 
-async function preparePipeline(engine: EngineContext, cache: TextPipelineDeviceCache, format: GPUTextureFormat, variant: TextPipelineVariant | null): Promise<void> {
-    const device = engine._device;
+/** Compile one pipeline into `cache` unless it is cached or already compiling; resolves to its key. */
+async function compilePipeline(device: GPUDevice, cache: TextPipelineDeviceCache, format: GPUTextureFormat, variant: TextPipelineVariant | null): Promise<string> {
     const key = _textPipelineKey(format, 1, null, false, false, variant ? variant._id : "-");
     if (!cache._pipelines.has(key)) {
         const pending = (cache._pending ??= new Map());
@@ -274,12 +274,7 @@ async function preparePipeline(engine: EngineContext, cache: TextPipelineDeviceC
         }
         await promise;
     }
-    // Ready means the renderer's cache key holds a pipeline on the engine's current device. A
-    // cache cleared or a device replaced during the compile leaves it cold unless a draw has
-    // already rebuilt it.
-    if (!_cache?.get(engine._device)?._pipelines.has(key)) {
-        throw new Error("prepareTextPipeline: the text pipeline cache or device changed during compilation");
-    }
+    return key;
 }
 
 /**
@@ -304,9 +299,20 @@ async function preparePipeline(engine: EngineContext, cache: TextPipelineDeviceC
  */
 export async function prepareTextPipeline(surface: SurfaceContext): Promise<void> {
     const engine = surface.engine;
+    const device = engine._device;
     const cache = getTextPipelineCache(engine);
-    const base = preparePipeline(engine, cache, surface.format, null);
-    await (_textVariantResolver ? Promise.all([base, preparePipeline(engine, cache, surface.format, _textVariantResolver(engine._device))]) : base);
+    const compiles = [compilePipeline(device, cache, surface.format, null)];
+    if (_textVariantResolver) {
+        compiles.push(compilePipeline(device, cache, surface.format, _textVariantResolver(device)));
+    }
+    const keys = await Promise.all(compiles);
+    // Ready means every requested key holds a pipeline on the engine's current device. Checked
+    // only after all compiles settle, so recovery that rebuilds the keys meanwhile still counts.
+    // A cache cleared or a device replaced during the compile leaves them cold otherwise.
+    const current = _cache?.get(engine._device);
+    if (!keys.every((key) => current?._pipelines.has(key))) {
+        throw new Error("prepareTextPipeline: the text pipeline cache or device changed during compilation");
+    }
 }
 
 export function getOrCreateTextPipeline(

@@ -132,6 +132,23 @@ describe("prepareTextPipeline", () => {
         expect(replacement.device.createRenderPipeline).toHaveBeenCalledTimes(1);
     });
 
+    it("resolves when recovery rebuilds both pipelines between the two compiles settling", async () => {
+        const { engine, compile } = createMockEngine();
+        const variant = { _id: "styled", _vertModule: {} as GPUShaderModule, _fragModule: {} as GPUShaderModule };
+        mod._installTextVariantResolver(() => variant);
+        const prepared = mod.prepareTextPipeline(engine);
+        const replacement = createMockDevice();
+        engine._device = replacement.device as unknown as GPUDevice;
+        compile(0).resolve({ kind: "stale-base" });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const rebuilt = mod.getOrCreateTextPipeline(engine, "bgra8unorm", 1, null, false);
+        compile(1).resolve({ kind: "stale-styled" });
+
+        await expect(prepared).resolves.toBeUndefined();
+        expect(replacement.device.createRenderPipeline).toHaveBeenCalledTimes(2);
+        expect(mod.getOrCreateTextPipeline(engine, "bgra8unorm", 1, null, false)).toEqual(rebuilt);
+    });
+
     it("also compiles the installed styling variant pipeline", async () => {
         const { engine, device, compile } = createMockEngine();
         const variant = { _id: "styled", _vertModule: {} as GPUShaderModule, _fragModule: {} as GPUShaderModule };

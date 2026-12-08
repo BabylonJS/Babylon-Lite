@@ -459,10 +459,12 @@ cache object is still the one the compile started with, so:
   keeps its pipeline — the async result is dropped;
 - a `clearTextPipelineCache` during the compile is not undone by a late result.
 
-The promise resolves only when the key holds a pipeline in the cache of the engine's
-**current** device, whether from this compile or from a draw that won the race. It
-rejects when compilation fails, and when the cache was cleared or the device replaced
-during the compile and no draw has rebuilt the key since. `TextRenderable` pipelines
+The promise resolves only when, after every requested compile has settled, each key
+holds a pipeline in the cache of the engine's **current** device, whether from this
+compile or from a draw that won the race. The check runs once after the join, so device
+recovery that rebuilds the keys while the compiles are still settling counts as ready.
+It rejects when a compile fails, and when the cache was cleared or the device replaced
+during the compile and no draw has rebuilt the keys since. `TextRenderable` pipelines
 (depth, MSAA, alpha-to-coverage keys) are not prepared.
 
 Blend is fixed src-over:
@@ -667,8 +669,7 @@ Unit tests live in `tests/lite/unit/`:
   synchronously; an auxiliary surface prepares its own render format, not the
   primary one; a draw that runs before the async compile resolves keeps its
   synchronous pipeline; concurrent calls share one compile; a failed compile
-  rejects and a later call retries; a cache clear or a device replacement during
-  the compile rejects and leaves the result out of the current cache; and an
+  rejects and a later call retries; a cache clear or a device replacement during the compile rejects and leaves the result out of the current cache, while recovery that rebuilds both base and variant keys between the two compiles settling resolves; and an
   installed styling variant is compiled alongside the base pipeline (module
   isolation via `vi.resetModules()`).
 
