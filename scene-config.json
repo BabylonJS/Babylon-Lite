@@ -3470,7 +3470,7 @@
         "maxMad": 0.04,
         "maxRawKB": 67.4,
         "description": "Scene 375's parented Havok bodies 5,000,000 units from the origin with floating origin enabled, plus a static body teleported every step with world-space setPhysicsBodyTransform.",
-        "tags": ["physics"],
+        "tags": ["hpm", "lwr", "floating-origin", "physics"],
         "skipPerf": true
     }
 ]
