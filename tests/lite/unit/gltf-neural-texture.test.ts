@@ -4,10 +4,12 @@ import type { GltfMaterialData, GltfMatExtCtx } from "../../../packages/babylon-
 import feature, { setGltfNeuralTextureOptions } from "../../../packages/babylon-lite/src/loader-gltf/gltf-ext-neural-texture.js";
 import { createNeuralTextures } from "../../../packages/babylon-lite/src/loader-gltf/neural-texture.js";
 import { resolveImage } from "../../../packages/babylon-lite/src/loader-gltf/gltf-parser.js";
+import { loadGltf } from "../../../packages/babylon-lite/src/loader-gltf/load-gltf.js";
 import { compareNeuralImages } from "../../../lab/lite/src/demos/neural-texture-comparison.js";
+import { createTriangleFixture } from "../plumbing/export-gltf-helpers.js";
 
 vi.mock("../../../packages/babylon-lite/src/loader-gltf/neural-texture.js", () => ({ createNeuralTextures: vi.fn(async () => ({})) }));
-vi.mock("../../../packages/babylon-lite/src/loader-gltf/gltf-parser.js", () => ({ getTextureImageIndex: (texture: { source: number }) => texture.source, resolveImage: vi.fn() }));
+vi.mock(import("../../../packages/babylon-lite/src/loader-gltf/gltf-parser.js"), async (original) => ({ ...(await original()), resolveImage: vi.fn() }));
 
 const NAME = "BABYLON_materials_neural_texture";
 const WEIGHT_BYTES = (1856 + 33 * 3) * 4;
@@ -108,17 +110,42 @@ describe("neural glTF integration", () => {
         expect(material.pbrMetallicRoughness.baseColorTexture).toEqual({ index: 4 });
     });
 
-    it("snapshots options independently for each engine", async () => {
-        const { json, binary, parsed } = fixture();
-        const a = context();
-        const b = context();
-        const options = { decodeInShader: true };
-        setGltfNeuralTextureOptions(a._engine, options);
-        options.decodeInShader = false;
-        await feature.preParse!(json, binary);
-        await feature.applyMaterial!(parsed, a);
-        await feature.applyMaterial!(parsed, b);
-        expect(vi.mocked(createNeuralTextures).mock.calls.map((call) => call[4])).toEqual([{ decodeInShader: true }, {}]);
+    it("keeps the options at invocation for overlapping fetches on one engine", async () => {
+        const triangle = createTriangleFixture();
+        const { definition, json } = fixture();
+        triangle.addAccessor(new Uint8Array(WEIGHT_BYTES), {});
+        definition.weights.bufferView = triangle.json.bufferViews.length - 1;
+        triangle.json.materials = [{ extensions: { [NAME]: definition } }];
+        triangle.json.extensionsUsed = [NAME];
+        triangle.json.textures = json.textures;
+        triangle.json.images = json.images;
+        const glb = Uint8Array.from(triangle.toGlb());
+        const engine = {
+            _device: {
+                createSampler: vi.fn(),
+                createBuffer: ({ size }: GPUBufferDescriptor) => ({ getMappedRange: () => new ArrayBuffer(Number(size)), unmap: vi.fn() }),
+                createTexture: () => ({ createView: vi.fn() }),
+                queue: { writeTexture: vi.fn() },
+            } as unknown as GPUDevice,
+        } as EngineContext;
+        let finishFirstFetch!: (response: Response) => void;
+        const firstFetch = new Promise<Response>((resolve) => {
+            finishFirstFetch = resolve;
+        });
+        const fetch = vi.spyOn(globalThis, "fetch").mockReturnValueOnce(firstFetch).mockResolvedValueOnce(new Response(glb));
+        try {
+            const options = { decodeInShader: true };
+            setGltfNeuralTextureOptions(engine, options);
+            const runtimeLoad = loadGltf(engine, "https://example.test/runtime.glb");
+            options.decodeInShader = false;
+            setGltfNeuralTextureOptions(engine, { decodeInShader: false, bakeMips: "neural" });
+            await loadGltf(engine, "https://example.test/baked.glb");
+            finishFirstFetch(new Response(glb));
+            await runtimeLoad;
+            expect(vi.mocked(createNeuralTextures).mock.calls.map((call) => call[4])).toEqual([{ decodeInShader: false, bakeMips: "neural" }, { decodeInShader: true }]);
+        } finally {
+            fetch.mockRestore();
+        }
     });
 
     it("closes successful latent images when another image fails", async () => {

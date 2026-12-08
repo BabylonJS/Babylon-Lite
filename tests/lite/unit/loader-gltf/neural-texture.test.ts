@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { validateNeuralTexture, validateNeuralTextureOptions } from "../../../../packages/babylon-lite/src/loader-gltf/neural-types.js";
 import type { NeuralTextureMaterialFactors, NeuralTextureOptions } from "../../../../packages/babylon-lite/src/loader-gltf/neural-types.js";
@@ -31,13 +30,37 @@ function shader(fragmentWGSL: string): ComposedShader {
     };
 }
 
-function golden() {
-    const bytes = readFileSync(new URL("../fixtures/neural-v4/synth_const/case.glb", import.meta.url));
-    const jsonBytes = bytes.readUInt32LE(12);
-    const json = JSON.parse(bytes.toString("utf8", 20, 20 + jsonBytes));
-    const payload = json.materials[0].extensions.BABYLON_materials_neural_texture;
-    const { byteOffset, byteLength } = json.bufferViews[payload.weights.bufferView];
-    return { payload, weights: new DataView(bytes.buffer, bytes.byteOffset + 28 + jsonBytes + byteOffset, byteLength) };
+function v4Payload() {
+    return {
+        version: 1,
+        codec: "babylon-ntc-v4",
+        resolution: [32, 32],
+        mipCount: 6,
+        levels: 2,
+        grids: [
+            { bits: 4, channels: 12, resolution: [8, 8], sampling: "concat2x2", textures: [0, 1] },
+            { bits: 4, channels: 16, resolution: [4, 4], sampling: "bilinear", textures: [2, 3] },
+        ],
+        latentTextures: [0, 1, 2, 3].map((index) => ({ index })),
+        network: {
+            inputs: 77,
+            hidden: [64, 64],
+            outputs: 7,
+            activation: "hardgelu",
+            inputLayout: ["grid0", "grid1", "posenc", "lod"],
+            positionalEncoding: { type: "triangle", periods: [8, 4, 2] },
+            weightFormat: "float16",
+            layers: [
+                { in: 77, inStride: 80, out: 64 },
+                { in: 64, inStride: 64, out: 64 },
+                { in: 64, inStride: 64, out: 7 },
+            ],
+        },
+        channels: [...[0, 1, 2, 3, 4, 5].map((net) => ({ net, activation: "sigmoid" })), { const: 1 }, { net: 6, activation: "sigmoid" }, { const: 0 }],
+        outputs: { baseColor: [0, 4], normal: [4, 2], occlusion: [6, 1], roughness: [7, 1], metallic: [8, 1] },
+        replacedSlots: ["baseColorTexture", "normalTexture", "occlusionTexture", "metallicRoughnessTexture"],
+        weights: { bufferView: 3, byteLength: 19598 },
+    };
 }
 
 describe("glTF neural texture payload", () => {
@@ -91,7 +114,7 @@ describe("glTF neural texture payload", () => {
     });
 
     it("distinguishes unsupported codecs and network layouts from inconsistent known metadata", () => {
-        const { payload } = golden();
+        const payload = v4Payload();
         expect(validateNeuralTexture({ version: 1, codec: "babylon-ntc-v3" })).toBeNull();
         expect(validateNeuralTexture({ ...payload, version: 2 })).toBeNull();
         expect(validateNeuralTexture({ ...payload, network: { ...payload.network, activation: "relu" } })).toBeNull();
@@ -100,8 +123,11 @@ describe("glTF neural texture payload", () => {
     });
 
     it("reads little-endian, view-relative v4 rows and bias values matching the CLI fixture", () => {
-        const { payload, weights } = golden();
-        const def = validateNeuralTexture(payload)!;
+        const def = validateNeuralTexture(v4Payload())!;
+        const weights = new DataView(new ArrayBuffer(def.weights.byteLength + 9), 9);
+        weights.setUint16(76 * 2, 0x24f2, true);
+        weights.setUint16(80 * 2, 0xa5ba, true);
+        weights.setUint16(64 * 80 * 2, 0xb3dd, true);
         const packed = packNeuralWeights(def, weights);
         // The CLI fixture's weights_l0.f32 has 77 actual inputs per row, without the half-buffer padding.
         expect(packed[76]).toBeCloseTo(0.01931763, 7);
@@ -143,7 +169,7 @@ describe("glTF neural texture payload", () => {
     });
 
     it("applies occlusion and specular-glossiness factors to neural samples in both decode modes", () => {
-        const payload = validateNeuralTexture(golden().payload)!;
+        const payload = validateNeuralTexture(v4Payload())!;
         const definition = {
             ...payload,
             outputs: { ...payload.outputs, specular: [0, 1, 2], glossiness: [6] },

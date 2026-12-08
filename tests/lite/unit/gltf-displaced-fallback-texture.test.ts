@@ -9,7 +9,9 @@ import { applyGltfOptInPbrFeatures, assemblePbrProps } from "../../../packages/b
 import { loadGltf } from "../../../packages/babylon-lite/src/loader-gltf/load-gltf.js";
 import { resetVariant, selectVariant } from "../../../packages/babylon-lite/src/loader-gltf/material-variants.js";
 import { collectPbrBoundTextures } from "../../../packages/babylon-lite/src/material/pbr/collect-pbr-bound-textures.js";
+import * as specGlossWgsl from "../../../packages/babylon-lite/src/material/pbr/fragments/pbr-spec-gloss-wgsl.js";
 import { writeUnlitUBO } from "../../../packages/babylon-lite/src/material/pbr/fragments/unlit-fragment.js";
+import { createPbrComposer } from "../../../packages/babylon-lite/src/material/pbr/pbr-compose.js";
 import type { PbrMaterialProps } from "../../../packages/babylon-lite/src/material/pbr/pbr-material.js";
 import { _computePbrMaterialFeatures } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
 import { PBR2_HAS_BASE_COLOR_FACTOR } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
@@ -394,6 +396,51 @@ describe("glTF material textures displaced by a material feature", () => {
         expect(subjects[0]!.specGlossTexture?.width).toBe(4);
         expect(subjects[0]!.baseColorFactor).toEqual([0.5, 0.25, 0.125, 1]);
         expect(subjects[0]!.alpha).toBe(alphaMode === "OPAQUE" ? undefined : 0.75);
+    });
+
+    it("multiplies KTX2 spec-gloss samples by their material factors before shading", async () => {
+        const { subjects } = await load(
+            {
+                extensionsUsed: [BASISU, SPEC_GLOSS],
+                subject: {
+                    extensions: {
+                        KHR_materials_pbrSpecularGlossiness: {
+                            specularGlossinessTexture: { index: 0 },
+                            specularFactor: [0.5, 0.125, 0.75],
+                            glossinessFactor: 0.25,
+                        },
+                    },
+                },
+                textures: [ktx2(0)],
+                images: ["ktx2"],
+            },
+            "fast"
+        );
+        const subject = subjects[0]!;
+        const compose = createPbrComposer({
+            _singleLightWGSL: "",
+            _getSingleLightBlock: null,
+            _multiLightWGSL: "",
+            _multiLightLoop: "",
+            _fogHelper: "",
+            _fogBlock: "",
+            _createPbrTemplateExt: null,
+            _flatNormalWgsl: "",
+            _specGloss: specGlossWgsl,
+            _createPbrShadowFragment: null,
+            _shadowLights: [],
+            _createThinInstanceFragment: null,
+        });
+        const { features, features2 } = _computePbrMaterialFeatures(subject);
+        const { _fragmentWGSL, _materialUboSpec } = compose(features, features2);
+        expect(subject.specGlossTexture?.width).toBe(4);
+        expect(_fragmentWGSL).toMatch(/let specGloss=textureSample\(specGlossTexture,[^;]+\)\*material.specGlossFactors;[\s\S]*1\.0-specGloss\.a[\s\S]*colorF0=specGloss\.rgb/);
+        const data = new Float32Array(_materialUboSpec!._totalBytes / 4);
+        const offset = _materialUboSpec!._offsets.get("specGlossFactors")! / 4;
+        _writeMaterialData(data, subject, _materialUboSpec!);
+        expect([...data.slice(offset, offset + 4)]).toEqual([0.5, 0.125, 0.75, 0.25]);
+        _writeMaterialData(data, { ...subject, _specGlossFactors: undefined }, _materialUboSpec!);
+        expect([...data.slice(offset, offset + 4)]).toEqual([1, 1, 1, 1]);
     });
 
     describe.each(SCENARIOS)("%s", (_name, scenario, checks) => {

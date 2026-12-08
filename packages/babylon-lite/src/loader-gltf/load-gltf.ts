@@ -155,7 +155,9 @@ function buildTightGltfMesh(engine: EngineContext, meshData: GltfMeshData, mater
  * @param source - A URL string, or the raw `ArrayBuffer`/`Blob` of a self-contained glTF/GLB asset.
  */
 export async function loadGltf(engine: EngineContext, source: string | ArrayBuffer | Blob): Promise<AssetContainer> {
+    const prepareDocument = engine._prepareGltfDocument;
     const { json, binChunk, baseUrl } = await fetchGltfAsset(source);
+    prepareDocument?.(json);
 
     // Build parent map + world-matrix cache once for O(n) hierarchy traversal
     const parentMap = buildParentMap(json);

@@ -42,15 +42,18 @@ interface MaterialData {
     occlusionStrength: number;
 }
 
-let optionsByEngine: WeakMap<EngineContext, NeuralTextureOptions> | undefined;
+let optionsByDocument: WeakMap<object, NeuralTextureOptions> | undefined;
 
 /**
  * Configure neural texture decoding for subsequent glTF loads on this engine.
  * The extension is discovered automatically; ordinary assets never load its decoder.
- * Existing materials are unchanged. Options are copied, not retained by reference.
+ * In-flight loads and existing materials are unchanged. Options are copied.
  */
 export function setGltfNeuralTextureOptions(engine: EngineContext, options: NeuralTextureOptions): void {
-    (optionsByEngine ??= new WeakMap()).set(engine, { ...options });
+    const snapshot = { ...options };
+    engine._prepareGltfDocument = (document) => {
+        (optionsByDocument ??= new WeakMap()).set(document, snapshot);
+    };
 }
 
 function stripSlot(material: MaterialDefinition, slot: string): void {
@@ -145,7 +148,7 @@ const feature: GltfFeature = {
         if (!data) {
             return null;
         }
-        const options = { ...optionsByEngine?.get(context._engine) };
+        const options = optionsByDocument?.get(data.document);
         const specGloss = raw.extensions?.KHR_materials_pbrSpecularGlossiness as
             { diffuseFactor?: [number, number, number, number]; specularFactor?: [number, number, number]; glossinessFactor?: number } | undefined;
         const factors: NeuralTextureMaterialFactors = {

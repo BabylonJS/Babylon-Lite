@@ -42,6 +42,8 @@ export interface PbrMaterialProps extends Material {
     _emissiveColor?: [number, number, number];
     /** KHR_materials_pbrSpecularGlossiness: RGB=specular, A=glossiness. */
     specGlossTexture?: Texture2D;
+    /** @internal Linear RGB and glossiness multipliers for a KTX2 spec-gloss sample. */
+    _specGlossFactors?: readonly [number, number, number, number];
     /** Whether material is double-sided (disables back-face culling). */
     doubleSided?: boolean;
     /** Overall material alpha (0=fully transparent, 1=opaque). Default 1.0. */

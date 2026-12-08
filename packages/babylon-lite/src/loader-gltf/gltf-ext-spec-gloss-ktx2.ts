@@ -29,6 +29,10 @@ export async function loadKtx2SpecGloss(sg: any, ktx: BasisuMaterialData, mat: G
     }
     if (specGloss) {
         out.specGlossTexture = specGloss;
+        if (ktx.specularGlossinessTexture && (sg.specularFactor || sg.glossinessFactor !== undefined)) {
+            const s: readonly [number, number, number] = sg.specularFactor ?? [1, 1, 1];
+            out._specGlossFactors = [s[0], s[1], s[2], sg.glossinessFactor ?? 1];
+        }
     }
     return out;
 }

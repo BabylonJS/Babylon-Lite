@@ -23,7 +23,7 @@ function setGltfNeuralTextureOptions(
 `loadGltf(engine, source)` discovers the extension automatically through the
 existing content-triggered feature registry. No explicit registration or
 changed loader signature is required. The setter configures subsequent neural
-material loads on that engine, not other engines or already-created materials.
+material loads on that engine, not other engines or already-started loads.
 Options are copied when set. The default is load-time decompression.
 All exports use the package's single root entry point.
 
@@ -45,11 +45,12 @@ The backend returns partial PBR properties. The adapter restores RGB factors,
 normal scale, metallic/roughness factors and occlusion strength from the original
 material declarations. Variant materials pass through the same feature hook.
 
-Options live in a lazily allocated `WeakMap<EngineContext, NeuralTextureOptions>`.
-There is no module-level allocation, global registration, or new mandatory work
-in the core loader/material paths. The registry adds only a name and import
-thunk; latent loading, validation, shaders and GPU allocations remain in the
-optional chunk.
+The setter installs an engine-local document initializer that closes over a copy
+of the options. `loadGltf` snapshots that initializer before fetching and calls
+it on the fresh document. The extension associates the copy with that document
+in a lazily allocated WeakMap. All materials (including variants) in that load
+use the same settings even if another load starts on the same engine. The core
+loader only sees the optional initializer; the decoder remains content-triggered.
 
 ## Pipeline Configuration
 
@@ -100,7 +101,12 @@ no PNG fallback. `gltf-ext-basisu.ts` therefore also strips
 attempts ordinary image decoding. `gltf-ext-spec-gloss.ts` detects the stripped
 slots and lazily imports `gltf-ext-spec-gloss-ktx2.ts`, which uploads them through
 the already-loaded basisu uploader, preserving their sRGB RGB channels, linear
-alpha, and diffuse factor. Plain KTX2 and plain spec-gloss scenes never fetch it.
+alpha, and diffuse factor. For a KTX2 specular-glossiness sample, the loader
+also supplies a per-material vec4 of specular RGB and glossiness factors. The
+lazy spec-gloss PBR fragment multiplies the sampled linear RGB and alpha by
+that vec4 before computing F0 and roughness. Its uniform defaults to ones for
+other materials, including neural materials whose decoder applies the factors.
+Plain KTX2 and plain spec-gloss scenes never fetch the KTX2 helper.
 
 ## Dependencies
 
@@ -113,7 +119,8 @@ Lite scene/render-target/effect/readback APIs. No additional npm dependency.
 - Supported replacements strip only their declared slots.
 - Weight slicing respects nonzero binary offsets and rejects out-of-range data.
 - Material factors and normal/occlusion controls survive replacement.
-- Engine options are isolated and snapshotted.
+- Overlapping URL loads on one engine retain the options in effect at invocation.
+- KTX2 spec-gloss factors reach the shader before F0 and roughness calculation.
 - Real assets render in bake/runtime modes and all panel controls remain usable.
 - Non-neural assets do not fetch neural decoder/shader chunks.
 - Run all bundle and parity suites locally for this requested port, without
@@ -126,6 +133,7 @@ Lite scene/render-target/effect/readback APIs. No additional npm dependency.
 - `packages/babylon-lite/src/loader-gltf/gltf-ext-basisu.ts`
 - `packages/babylon-lite/src/loader-gltf/gltf-ext-spec-gloss.ts`
 - `packages/babylon-lite/src/loader-gltf/gltf-ext-spec-gloss-ktx2.ts`
+- `packages/babylon-lite/src/material/pbr/fragments/pbr-spec-gloss-wgsl.ts`
 - `packages/babylon-lite/src/index.ts`
 - `lab/lite/demo-neural-texture.html`
 - `lab/lite/src/demos/neural-texture.ts`
