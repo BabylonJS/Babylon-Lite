@@ -42,8 +42,13 @@ export function listJsFiles(root: string, skipDirs: readonly string[] = []): str
     return out;
 }
 
+/** A `webpackIgnore: true` import loads a runtime URL that bundlers leave outside the package graph. */
+function isBundlerIgnoredImport(source: ts.SourceFile, arg: ts.Node): boolean {
+    return /\/\*\s*webpackIgnore\s*:\s*true\s*\*\//.test(source.text.slice(arg.pos, arg.getStart(source)));
+}
+
 /** Relative static (`import`/`export … from`) and literal dynamic (`import("…")`) edges of one file,
- *  plus any `import()` whose target is not a string literal. */
+ *  plus any non-literal `import()` that is not explicitly bundler-ignored. */
 function readImports(file: string): ModuleImports {
     const source = ts.createSourceFile(file, readFileSync(file, "utf-8"), ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
     const staticImports: string[] = [];
@@ -59,7 +64,9 @@ function readImports(file: string): ModuleImports {
         } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
             const [arg] = node.arguments;
             if (!arg || !ts.isStringLiteralLike(arg)) {
-                uncheckedDynamicImports.push(node.getText(source));
+                if (!arg || !isBundlerIgnoredImport(source, arg)) {
+                    uncheckedDynamicImports.push(node.getText(source));
+                }
             } else {
                 const target = resolveRelative(arg.text);
                 if (target) {
