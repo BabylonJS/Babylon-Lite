@@ -2,7 +2,7 @@
     {
         "slug": "neural-texture",
         "name": "Neural Texture Comparison",
-        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/cb42749e9749245a334f34d911e8efb4e47bae26/textures/lite/demo-neural-texture.jpg",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/e152f318a57a2dc5bdd0714c3deb08a02043bc21/textures/lite/demo-neural-texture.jpg",
         "description": "Compare the original, KTX2 and neural-texture versions of five glTF assets, with load-time compute baking, runtime neural sampling, authored close-ups and diff/split diagnostics. Port of playground PV2IKD#7.",
         "tags": ["compute", "texture", "pbr", "showcase"],
         "mobile": false
