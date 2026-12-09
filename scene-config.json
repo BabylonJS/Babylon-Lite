@@ -3458,9 +3458,19 @@
         "slug": "scene377-npe-alpha-rotation",
         "name": "Scene 377 — NPE Standard Blend & Rotation",
         "maxMad": 0.02,
-        "maxRawKB": 37.7,
+        "maxRawKB": 37.4,
         "description": "Deterministic standard-alpha NPE system with overlapping, rotated particles that sample an asymmetric generated \"F\" glyph. Standard blending is order dependent, so Lite must draw particles in buffer order like Babylon.js (no depth sort), and must rotate them with Babylon.js's counter-clockwise sign.",
         "tags": ["npe", "particles", "billboards", "blend-modes"],
+        "skipPerf": true
+    },
+    {
+        "id": 378,
+        "slug": "scene378-npe-camera",
+        "name": "Scene 378 — NPE Camera Blocks",
+        "maxMad": 0.02,
+        "maxRawKB": 42.3,
+        "description": "Deterministic NPE system viewed from an off-axis ArcRotate camera. AlignAngleBlock rotates every sprite so its asymmetric arrow follows the particle direction projected into the camera view, and the CameraPosition system source drives a distance-based color fade, so both camera inputs must match Babylon.js's view basis and eye position.",
+        "tags": ["npe", "particles", "billboards"],
         "skipPerf": true
     }
 ]
