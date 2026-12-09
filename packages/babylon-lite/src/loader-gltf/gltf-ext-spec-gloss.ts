@@ -12,19 +12,6 @@ import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
 import type { BasisuMaterialHost } from "./gltf-ext-basisu.js";
 import { getGltfBaseColorRgbFactor } from "./gltf-pbr-builder.js";
 
-async function packOcclusionAsOrm(image: ImageBitmap): Promise<ImageBitmap> {
-    const canvas = new OffscreenCanvas(image.width, image.height);
-    const context = canvas.getContext("2d")!;
-    context.drawImage(image, 0, 0);
-    const pixels = context.getImageData(0, 0, image.width, image.height);
-    for (let i = 0; i < pixels.data.length; i += 4) {
-        pixels.data[i + 1] = 255;
-        pixels.data[i + 2] = 0;
-    }
-    context.putImageData(pixels, 0, 0);
-    return createImageBitmap(canvas);
-}
-
 const ext: GltfFeature = {
     id: "KHR_materials_pbrSpecularGlossiness",
     async preParse(json) {
@@ -53,25 +40,20 @@ const ext: GltfFeature = {
         // separate lazy chunk so neither plain spec-gloss nor plain KTX2 scenes carry it.
         const ktx = (mat._rawMatDef as BasisuMaterialHost).__basisuMaterialData;
         if (ktx?.diffuseTexture || ktx?.specularGlossinessTexture) {
-            return Object.assign(out, await (await import("./gltf-ext-spec-gloss-ktx2.js")).loadKtx2SpecGloss(sg, ktx, mat, ctx));
-        }
-        const [diffuse, specGloss] = await Promise.all([ctx._texture(sg.diffuseTexture, true), ctx._texture(sg.specularGlossinessTexture, true)]);
-        if (diffuse) {
-            out.baseColorTexture = diffuse;
-            out.baseColorFactor = getGltfBaseColorRgbFactor(mat._baseColorFactor);
-        }
-        if (specGloss) {
-            out.specGlossTexture = specGloss;
-        }
-        if (mat._occlusionImage && !mat._metallicRoughnessImage) {
-            const orm = await packOcclusionAsOrm(mat._occlusionImage);
-            try {
-                out.ormTexture = ctx._uploadImage(orm, false);
-            } finally {
-                if (!out.ormTexture || !ctx._engine._dlr) {
-                    orm.close();
-                }
+            Object.assign(out, await (await import("./gltf-ext-spec-gloss-ktx2.js")).loadKtx2SpecGloss(sg, ktx, mat, ctx));
+        } else {
+            const [diffuse, specGloss] = await Promise.all([ctx._texture(sg.diffuseTexture, true), ctx._texture(sg.specularGlossinessTexture, true)]);
+            if (diffuse) {
+                out.baseColorTexture = diffuse;
+                out.baseColorFactor = getGltfBaseColorRgbFactor(mat._baseColorFactor);
             }
+            if (specGloss) {
+                out.specGlossTexture = specGloss;
+            }
+        }
+        if (!out.specGlossTexture && !mat._occlusionTexCoord && mat._occlusionImage && !mat._metallicRoughnessImage) {
+            const { uploadSpecGlossOcclusion } = await import("./gltf-spec-gloss-occlusion.js");
+            out.ormTexture = await uploadSpecGlossOcclusion(ctx, mat._occlusionImage, mat._rawMatDef.occlusionTexture);
         }
         return out;
     },

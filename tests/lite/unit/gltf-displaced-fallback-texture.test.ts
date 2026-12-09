@@ -12,6 +12,7 @@ import { collectPbrBoundTextures } from "../../../packages/babylon-lite/src/mate
 import * as specGlossWgsl from "../../../packages/babylon-lite/src/material/pbr/fragments/pbr-spec-gloss-wgsl.js";
 import { writeUnlitUBO } from "../../../packages/babylon-lite/src/material/pbr/fragments/unlit-fragment.js";
 import { createPbrComposer } from "../../../packages/babylon-lite/src/material/pbr/pbr-compose.js";
+import { PBR2_HAS_UV_TRANSFORM } from "../../../packages/babylon-lite/src/material/pbr/pbr-flag-bits.js";
 import type { PbrMaterialProps } from "../../../packages/babylon-lite/src/material/pbr/pbr-material.js";
 import { _computePbrMaterialFeatures } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
 import { PBR2_HAS_BASE_COLOR_FACTOR } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
@@ -92,6 +93,7 @@ interface Scenario {
     subject: Record<string, unknown>;
     textures: Record<string, unknown>[];
     images: ("ktx2" | "png")[];
+    samplers?: { wrapS: number; wrapT: number }[];
     baseColorAnimation?: readonly [readonly number[], readonly number[], ...(readonly number[][])];
     subjectOnlyInVariants?: boolean;
 }
@@ -154,8 +156,7 @@ function makeGlb(scenario: Scenario, path: Path): ArrayBuffer {
             { name: "factors", pbrMetallicRoughness: { baseColorFactor: [0.5, 0.25, 0.125, 1], metallicFactor: 0.5, roughnessFactor: 0.5 } },
         ],
         textures,
-        // A clamp sampler routes material building through the sampler-aware builders.
-        ...(path === "glTF sampler" ? { samplers: [{ wrapS: 33071, wrapT: 33071 }] } : {}),
+        samplers: scenario.samplers ?? (path === "glTF sampler" ? [{ wrapS: 33071, wrapT: 33071 }] : undefined),
         images: scenario.images.map((kind) => ({ bufferView: 4, mimeType: kind === "ktx2" ? "image/ktx2" : "image/png" })),
         buffers: [{ byteLength: binaryByteLength }],
         bufferViews: [
@@ -223,15 +224,20 @@ interface CreatedTexture {
     readonly label: string;
 }
 
-function makeMockEngine(): { engine: EngineContext; created: CreatedTexture[]; fallbackPixels: Map<GPUTexture, Uint8Array> } {
+function makeMockEngine(): { engine: EngineContext; created: CreatedTexture[]; fallbackPixels: Map<GPUTexture, Uint8Array>; samplers: Map<GPUSampler, GPUSamplerDescriptor> } {
     const created: CreatedTexture[] = [];
     const fallbackPixels = new Map<GPUTexture, Uint8Array>();
+    const samplers = new Map<GPUSampler, GPUSamplerDescriptor>();
     const device = {
         createBuffer: vi.fn((descriptor: GPUBufferDescriptor) => {
             const storage = new ArrayBuffer(Number(descriptor.size));
             return { destroy: vi.fn(), getMappedRange: vi.fn(() => storage), unmap: vi.fn() } as unknown as GPUBuffer;
         }),
-        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createSampler: vi.fn((descriptor: GPUSamplerDescriptor) => {
+            const sampler = {} as GPUSampler;
+            samplers.set(sampler, descriptor);
+            return sampler;
+        }),
         createTexture: vi.fn((descriptor: GPUTextureDescriptor) => {
             const texture = { createView: vi.fn(() => ({}) as GPUTextureView), destroy: vi.fn() } as unknown as GPUTexture;
             const size = descriptor.size as GPUExtent3DDict;
@@ -245,7 +251,7 @@ function makeMockEngine(): { engine: EngineContext; created: CreatedTexture[]; f
             }),
         },
     } as unknown as GPUDevice;
-    return { engine: { _device: device } as unknown as EngineContext, created, fallbackPixels };
+    return { engine: { _device: device } as unknown as EngineContext, created, fallbackPixels, samplers };
 }
 
 function collectMaterials(container: AssetContainer): PbrMaterialProps[] {
@@ -272,10 +278,11 @@ async function load(
     factors: PbrMaterialProps[];
     unowned: string[];
     fallbackPixels: Map<GPUTexture, Uint8Array>;
+    samplers: Map<GPUSampler, GPUSamplerDescriptor>;
     animationGroups: AssetContainer["animationGroups"];
     container: AssetContainer;
 }> {
-    const { engine, created, fallbackPixels } = makeMockEngine();
+    const { engine, created, fallbackPixels, samplers } = makeMockEngine();
     const container = await loadGltf(engine, makeGlb(scenario, path));
     const materials = collectMaterials(container);
     // A material's textures are acquired by its renderables and destroyed by their last release.
@@ -287,6 +294,7 @@ async function load(
         factors: materials.filter((material) => material.name === "factors"),
         unowned: created.filter(({ texture }) => !bound.has(texture)).map(({ label }) => label),
         fallbackPixels,
+        samplers,
         animationGroups: container.animationGroups,
         container,
     };
@@ -411,31 +419,67 @@ describe("glTF material textures displaced by a material feature", () => {
         expect(subjects[0]!.alpha).toBe(alphaMode === "OPAQUE" ? undefined : 0.75);
     });
 
-    it.each(["fast", "uv-transform"] as const)("keeps factor-only spec-gloss roughness independent of AO (%s path)", async (path) => {
-        const { subjects } = await load(
+    it.each(PATHS)("keeps factor-only spec-gloss AO independent of roughness and preserves its sampling (%s path)", async (path) => {
+        const transform = path === "uv-transform" || path === "variants";
+        const offset = [0.25, 0.5];
+        const { subjects, samplers, unowned } = await load(
             {
-                extensionsUsed: [SPEC_GLOSS],
+                extensionsUsed: transform ? [SPEC_GLOSS, "KHR_texture_transform"] : [SPEC_GLOSS],
                 subject: {
-                    occlusionTexture: { index: 1 },
+                    occlusionTexture: { index: 0, extensions: transform ? { KHR_texture_transform: { offset } } : undefined },
                     extensions: {
                         KHR_materials_pbrSpecularGlossiness: {
-                            diffuseTexture: { index: 0 },
+                            diffuseTexture: { index: 1 },
                             specularFactor: [0, 0, 0],
                             glossinessFactor: 0.75,
                         },
                     },
                 },
-                textures: [png(0), png(1)],
+                textures: [{ ...png(0), sampler: path === "fast" ? undefined : 0 }, png(1)],
                 images: ["png", "png"],
+                samplers: path === "fast" ? undefined : [{ wrapS: 33071, wrapT: 33648 }],
+                subjectOnlyInVariants: path === "variants",
             },
             path
         );
         const subject = subjects[0]!;
         expect(subject.specGlossTexture).toBeUndefined();
         expect(subject.roughnessFactor).toBe(0.25);
-        expect(subject.ormTexture?.width).toBe(IMAGE_SIZE);
+        const orm = subject.ormTexture!;
+        expect(orm.width).toBe(IMAGE_SIZE);
+        if (transform) {
+            expect([orm.uOffset, orm.vOffset]).toEqual(offset);
+            expect(_computePbrMaterialFeatures(subject).features2 & PBR2_HAS_UV_TRANSFORM).toBe(PBR2_HAS_UV_TRANSFORM);
+        }
+        if (path !== "fast") {
+            expect(samplers.get(orm.sampler)).toMatchObject({ addressModeU: "clamp-to-edge", addressModeV: "mirror-repeat" });
+        }
         expect(offscreenWrites).toHaveLength(1);
         expect([...offscreenWrites[0]!.slice(0, 4)]).toEqual([128, 255, 0, 255]);
+        expect(unowned).toEqual([]);
+    });
+
+    it.each(["uv-transform", "variants"] as const)("uses the authored AO directly when the spec-gloss texture supplies roughness (%s path)", async (path) => {
+        const { subjects, samplers, unowned } = await load(
+            {
+                extensionsUsed: [SPEC_GLOSS, "KHR_texture_transform"],
+                subject: {
+                    occlusionTexture: { index: 0, extensions: { KHR_texture_transform: { offset: [0.25, 0.5] } } },
+                    extensions: { KHR_materials_pbrSpecularGlossiness: { specularGlossinessTexture: { index: 1 } } },
+                },
+                textures: [{ ...png(0), sampler: 0 }, png(1)],
+                images: ["png", "png"],
+                samplers: [{ wrapS: 33071, wrapT: 33648 }],
+                subjectOnlyInVariants: path === "variants",
+            },
+            path
+        );
+        const { ormTexture, specGlossTexture } = subjects[0]!;
+        expect(specGlossTexture?.width).toBe(IMAGE_SIZE);
+        expect([ormTexture?.uOffset, ormTexture?.vOffset]).toEqual([0.25, 0.5]);
+        expect(samplers.get(ormTexture!.sampler)).toMatchObject({ addressModeU: "clamp-to-edge", addressModeV: "mirror-repeat" });
+        expect(offscreenWrites).toEqual([]);
+        expect(unowned).toEqual([]);
     });
 
     it("multiplies KTX2 spec-gloss samples by their material factors before shading", async () => {

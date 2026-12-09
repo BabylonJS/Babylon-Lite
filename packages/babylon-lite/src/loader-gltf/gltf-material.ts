@@ -20,8 +20,8 @@ export interface GltfMatExtCtx {
      *  Returns undefined if texInfo is null/undefined. */
     /** @internal */
     _texture(texInfo: unknown, sRGB: boolean): Promise<Texture2D | undefined>;
-    /** @internal Upload an arbitrary ImageBitmap (e.g. composited bitmap from an ext). */
-    _uploadImage(bitmap: ImageBitmap, sRGB: boolean): Texture2D;
+    /** @internal Upload a generated bitmap, optionally using an authored textureInfo's sampler and UVs. */
+    _uploadImage(bitmap: ImageBitmap, sRGB: boolean, texInfo?: unknown): Texture2D;
 }
 
 /** Parsed core PBR material data. */

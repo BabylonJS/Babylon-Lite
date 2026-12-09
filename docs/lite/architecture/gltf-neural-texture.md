@@ -130,10 +130,13 @@ glossiness 1) against a neutral ORM roughness channel, so it is applied only
 once. The spec-gloss uniform defaults to ones when
 the factors were already applied during a CPU or GPU bake. Ordinary KTX2 and
 spec-gloss scenes never fetch the mixed-workflow helper.
-When spec-gloss has an occlusion image without an active metallic-roughness
-image, the extension packs occlusion into ORM red with neutral roughness green
-and metallic blue channels. This keeps AO independent from the glossiness-derived
-roughness factor.
+Factor-only spec-gloss materials that use an occlusion image as ORM import
+`uploadSpecGlossOcclusion(ctx, image, texInfo)` on demand. It leaves occlusion in
+red, writes neutral roughness and metallic channels, and uploads with the
+occlusion texture's authored sampler and UV transform. The upload retains the
+generated bitmap for device-loss recovery when enabled; otherwise the helper
+closes it. When a spec-gloss texture supplies roughness, the loader samples AO
+directly and never fetches the repacking helper.
 
 ## Dependencies
 
@@ -150,7 +153,9 @@ Lite scene/render-target/effect/readback APIs. No additional npm dependency.
 - KTX2 spec-gloss factors reach the shader before F0 and roughness calculation;
   overlapping requests share an upload without sharing slot UV metadata.
 - Factor-only spec-gloss roughness remains unchanged by the green channel of an
-  occlusion-only texture.
+  occlusion-only texture. Repacked AO retains a nonzero authored UV offset and
+  non-default sampler, including on variant materials.
+- Textured spec-gloss preserves the same AO sampling without repacking.
 - Variant switches preserve live decoder textures. Both decode modes restore
   the rendered material after device loss, share one latent preparation for
   multiple baked outputs, and reject unsupported GPU limits.
@@ -167,6 +172,7 @@ Lite scene/render-target/effect/readback APIs. No additional npm dependency.
 - `packages/babylon-lite/src/loader-gltf/gltf-ext-basisu.ts`
 - `packages/babylon-lite/src/loader-gltf/gltf-ext-spec-gloss.ts`
 - `packages/babylon-lite/src/loader-gltf/gltf-ext-spec-gloss-ktx2.ts`
+- `packages/babylon-lite/src/loader-gltf/gltf-spec-gloss-occlusion.ts`
 - `packages/babylon-lite/src/material/pbr/fragments/pbr-spec-gloss-wgsl.ts`
 - `packages/babylon-lite/src/index.ts`
 - `lab/lite/demo-neural-texture.html`
