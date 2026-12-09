@@ -30,7 +30,6 @@ import {
     setPhysicsBodyMotionType,
     setPhysicsBodyPreStep,
     setPhysicsBodyPrestepType,
-    setPhysicsBodyTransform,
     showPhysicsBody,
     startEngine,
     stopEngine,
@@ -168,7 +167,7 @@ async function main(): Promise<void> {
     setPhysicsBodyMotionType(world, agg5.body, PhysicsMotionType.ANIMATED);
     bodies.push(agg5.body);
 
-    // dynamic teleported cube6 with offset parent
+    // dynamic cube6 with offset parent, driven toward a target pose (BJS setTargetTransform)
     const parent6 = createTransformNode("parent6", OFFSET + 6, 3, OFFSET);
     const rotQ6 = eulerXYZToQuatTuple(0, (40 * Math.PI) / 180, 0);
     parent6.rotationQuaternion.set(rotQ6[0], rotQ6[1], rotQ6[2], rotQ6[3]);
@@ -177,7 +176,10 @@ async function main(): Promise<void> {
     cube6.material = cubeMat;
     attach(cube6, parent6);
     addToScene(scene, cube6);
-    const agg6 = createPhysicsAggregate(world, cube6, PhysicsShapeType.BOX, { mass: 0, friction: 0.5, restitution: 0.1 });
+    const agg6 = createPhysicsAggregate(world, cube6, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 });
+    // ACTION pre-step sets the body velocity so it reaches the node's pose (Havok SetTargetQTransform).
+    setPhysicsBodyPreStep(agg6.body, true);
+    setPhysicsBodyPrestepType(agg6.body, PhysicsPrestepType.ACTION);
     bodies.push(agg6.body);
 
     // physics debug viewer
@@ -207,8 +209,9 @@ async function main(): Promise<void> {
 
             parent5a.position.y = Math.sin((simulatedFrames * Math.PI) / 180);
 
-            // teleport cube6
-            setPhysicsBodyTransform(world, agg6.body, { x: OFFSET + 6, y: 3 + 0.2 * Math.sin((simulatedFrames * Math.PI) / 180), z: OFFSET }, { x: 0, y: 0, z: 0, w: 1 });
+            // drive cube6 toward a world target: identity rotation, bobbing above parent6 (local = inverse(parent6) * target)
+            cube6.position.set(0, 0.2 * Math.sin((simulatedFrames * Math.PI) / 180), 0);
+            cube6.rotationQuaternion.set(-rotQ6[0], -rotQ6[1], -rotQ6[2], rotQ6[3]);
         }
     });
 

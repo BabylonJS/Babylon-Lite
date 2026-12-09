@@ -333,11 +333,16 @@ function _syncNodeToBody(hknp: any, body: PhysicsBody, target: boolean, regionPo
         return;
     }
     const localPose = _toRegion(pose, body._region!, regionPose);
-    if (target) {
-        hknp.HP_Body_SetTargetQTransform(body._hkBody, localPose);
-    } else {
-        hknp.HP_Body_SetQTransform(body._hkBody, localPose);
+    const lp = localPose[0]!;
+    const margin = body._world._fo!.radius * 1.2;
+    // ACTION drives the body toward the target through its current region's world; a target in
+    // another region cannot be reached by velocity, so require an explicit teleport.
+    if (lp[0]! * lp[0]! + lp[1]! * lp[1]! + lp[2]! * lp[2]! > margin * margin) {
+        throw new Error(
+            `ACTION target for "${body.node.name}" lies outside its floating-origin region; use PhysicsPrestepType.TELEPORT or setPhysicsBodyTransform to move it across regions.`
+        );
     }
+    hknp.HP_Body_SetTargetQTransform(body._hkBody, localPose);
 }
 
 /** Node world pose; the node's local TRS unless parented physics is enabled. */

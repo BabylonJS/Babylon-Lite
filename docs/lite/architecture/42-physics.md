@@ -534,6 +534,8 @@ last axis is unlocked.
   (see [35-large-world-rendering.md](35-large-world-rendering.md)).
   Its `step(world, dt)` receives the same clamped per-step seconds as the single-region path,
   and `onPhysicsAfterStep` callbacks run after it exactly as after a single-region step.
+  `onPhysicsCollision`, `onPhysicsTrigger` and `onPhysicsTriggerBodies` throw on a
+  floating-origin world, because Havok reports events per region world.
 - **Parented bodies** (`havok-parented-bodies.ts`): `enableHavokParentedPhysics`
   lets bodies live on parented and raw-matrix nodes; Havok keeps world poses while
   nodes receive the equivalent local pose

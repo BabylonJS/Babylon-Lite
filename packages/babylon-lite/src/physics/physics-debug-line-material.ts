@@ -16,6 +16,15 @@ interface PhysicsDebugLineMaterial extends Material {
     color: [number, number, number, number];
 }
 
+interface CameraSlot {
+    camera: DrawUpdateContext["_camera"];
+    data: Float32Array;
+    ubo: GPUBuffer;
+    bindGroup: GPUBindGroup;
+    worldVersion: number;
+    cameraVersion: number;
+}
+
 const LINE_WGSL = wgsl`
 struct SceneUniforms { viewProjection: mat4x4<f32>, };
 struct MeshUniforms { world: mat4x4<f32>, };
@@ -125,20 +134,29 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
     const materialUBO = createUniformBuffer(engine, materialData);
     resources?._lifetimeDisposers.push(() => materialUBO.destroy());
 
-    // The mesh UBO and its change tracking belong to the renderable, so rebinding allocates nothing.
-    const meshData = new F32(16);
-    const meshUBO = createUniformBuffer(engine, meshData);
-    resources?._lifetimeDisposers.push(() => meshUBO.destroy());
-    const bindGroup = engine._device.createBindGroup({
-        layout: getMeshBindGroupLayout(engine),
-        entries: [
-            { binding: 0, resource: { buffer: meshUBO } },
-            { binding: 1, resource: { buffer: materialUBO } },
-        ],
-    });
-    let lastWorldVersion = -1;
-    let lastCamera: DrawUpdateContext["_camera"] = undefined;
-    let lastCameraVersion = -1;
+    // One mesh UBO per camera: views recorded in the same frame each keep their own world data until
+    // submit. Slots belong to the renderable, so rebinding for an already-seen camera allocates nothing.
+    const slots: CameraSlot[] = [];
+    const getSlot = (camera: DrawUpdateContext["_camera"]): CameraSlot => {
+        for (const slot of slots) {
+            if (slot.camera === camera) {
+                return slot;
+            }
+        }
+        const data = new F32(16);
+        const ubo = createUniformBuffer(engine, data);
+        resources?._lifetimeDisposers.push(() => ubo.destroy());
+        const bindGroup = engine._device.createBindGroup({
+            layout: getMeshBindGroupLayout(engine),
+            entries: [
+                { binding: 0, resource: { buffer: ubo } },
+                { binding: 1, resource: { buffer: materialUBO } },
+            ],
+        });
+        const slot: CameraSlot = { camera, data, ubo, bindGroup, worldVersion: -1, cameraVersion: -1 };
+        slots.push(slot);
+        return slot;
+    };
 
     const renderable: Renderable = {
         order: mesh.renderOrder ?? 1000,
@@ -146,25 +164,26 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
         _direct: true,
         mesh,
         bind(eng, sig) {
+            let slot: CameraSlot | null = null;
             return {
                 renderable,
                 pipeline: getOrCreateLinePipeline(eng as EngineContext, sig),
                 update(context) {
                     const camera = context._camera;
+                    const s = (slot = getSlot(camera));
                     const cameraVersion = camera?._useFloatingOrigin ? camera.worldMatrixVersion : -1;
-                    if (mesh.worldMatrixVersion !== lastWorldVersion || camera !== lastCamera || cameraVersion !== lastCameraVersion) {
-                        packWorld(meshData, mesh, camera);
-                        eng._device.queue.writeBuffer(meshUBO, 0, meshData);
-                        lastWorldVersion = mesh.worldMatrixVersion;
-                        lastCamera = camera;
-                        lastCameraVersion = cameraVersion;
+                    if (mesh.worldMatrixVersion !== s.worldVersion || cameraVersion !== s.cameraVersion) {
+                        packWorld(s.data, mesh, camera);
+                        eng._device.queue.writeBuffer(s.ubo, 0, s.data);
+                        s.worldVersion = mesh.worldMatrixVersion;
+                        s.cameraVersion = cameraVersion;
                     }
                 },
                 draw(pass) {
                     const gpu = mesh._gpu;
                     pass.setVertexBuffer(0, gpu.positionBuffer);
                     pass.setIndexBuffer(gpu.indexBuffer, gpu.indexFormat);
-                    pass.setBindGroup(1, bindGroup);
+                    pass.setBindGroup(1, (slot ?? getSlot(undefined)).bindGroup);
                     pass.drawIndexed(gpu.indexCount, 1, gpu._firstIndex ?? 0, gpu._baseVertex);
                     return 1;
                 },

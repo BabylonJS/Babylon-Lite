@@ -34,6 +34,11 @@ export interface HavokParentContext {
     /** Node world pose, or `null` when the node's local TRS already is its world pose.
      *  The returned arrays are context-owned scratch, valid until the next call. */
     read(node: SceneNode): HavokQTransform | null;
+    /** Throws before a body may write `node`: a locked sheared local matrix has no TRS equivalent. */
+    validateWritable(node: SceneNode): void;
+    /** Inherited world scale (column lengths, mirroring folded into a negative Y like `decomposeMat4`)
+     *  written to `out`, or `false` when the node's own `scaling` already is its world scale. */
+    worldScale(node: SceneNode, out: number[]): boolean;
     /** Writes a world pose to local TRS, or reports an unparented or singular-parent node. */
     write(node: SceneNode, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number): "written" | "unparented" | "singular";
     /** Bodies ordered ancestors-first, so a node's parent pose is final before the node is written. */
@@ -60,7 +65,8 @@ export function createHavokParentContext(): HavokParentContext {
     return {
         read(node) {
             const parent = node.parent;
-            const localMatrix = node._localMatrixLocked ? (node._localMatrix as Mat4) : null;
+            // An unlocked matrix (partial TRS seed, `setParent`) stays authoritative until a TRS write clears it.
+            const localMatrix = (node._localMatrix as Mat4 | undefined) ?? null;
             if (!parent && !localMatrix) {
                 return null;
             }
@@ -102,6 +108,27 @@ export function createHavokParentContext(): HavokParentContext {
                 pose[1][3] = parentRotation.w;
             }
             return pose;
+        },
+
+        validateWritable(node) {
+            if (node._localMatrixLocked && hasShear(node._localMatrix as Mat4)) {
+                throw new Error(`Cannot drive matrix-backed node "${node.name}" with a Havok body because its local matrix contains shear.`);
+            }
+        },
+
+        worldScale(node, out) {
+            if (!node.parent && !node._localMatrix) {
+                return false;
+            }
+            const m = node.worldMatrix as unknown as Mat4Storage;
+            out[0] = Math.hypot(m[0]!, m[1]!, m[2]!);
+            out[1] = Math.hypot(m[4]!, m[5]!, m[6]!);
+            out[2] = Math.hypot(m[8]!, m[9]!, m[10]!);
+            const det = m[0]! * (m[5]! * m[10]! - m[6]! * m[9]!) - m[4]! * (m[1]! * m[10]! - m[2]! * m[9]!) + m[8]! * (m[1]! * m[6]! - m[2]! * m[5]!);
+            if (det < 0) {
+                out[1] = -out[1]!;
+            }
+            return true;
         },
 
         write(node, px, py, pz, qx, qy, qz, qw) {
@@ -202,14 +229,16 @@ export function createHavokParentContext(): HavokParentContext {
     };
 }
 
-/** A locked raw-matrix node ignores TRS writes. Seed its TRS from the matrix once so physics can
- *  drive it, mirroring what `setParent` does for the same nodes. */
+/** A raw-matrix node ignores (locked) or is overridden by (unlocked) its TRS. Seed its TRS from the
+ *  matrix once so physics can drive it, mirroring what `setParent` does for the same nodes. Body APIs
+ *  call `validateWritable` before mutating Havok; the shear check here is the backstop for any other
+ *  writer. An unlocked matrix already accepts TRS writes, which drop any shear it carried. */
 function unlockMatrixNode(node: SceneNode): void {
-    if (!node._localMatrixLocked) {
+    const matrix = node._localMatrix as Mat4 | undefined;
+    if (!matrix) {
         return;
     }
-    const matrix = node._localMatrix as Mat4;
-    if (hasShear(matrix)) {
+    if (node._localMatrixLocked && hasShear(matrix)) {
         throw new Error(`Cannot write a Havok pose to matrix-backed node "${node.name}" because its local matrix contains shear.`);
     }
     const { translation: t, rotation: r, scale: s } = decomposeMat4(matrix);

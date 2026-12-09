@@ -125,13 +125,34 @@ describe("physics constraint viewer", () => {
 
             expect(_copyPhysicsBodyPose(body, mesh)).toBe(true);
             expect(mesh.position.x).toBe(5_000_002);
-            world._bodies.length = 0;
+            body._removed = true;
             hknp.HP_Body_GetQTransform.mockClear();
             expect(_copyPhysicsBodyPose(body, mesh)).toBe(false);
+            body._removed = false;
             world._disposed = true;
-            world._bodies.push(body);
             expect(_copyPhysicsBodyPose(body, mesh)).toBe(false);
             expect(hknp.HP_Body_GetQTransform).not.toHaveBeenCalled();
+        });
+
+        it("keeps the caller's debug-mesh scale and reads each body once per update", () => {
+            const { hknp, world, viewer, constraint } = setup();
+            const body = { node: createTransformNode("body"), _world: world, _hkBody: {}, motionType: PhysicsMotionType.STATIC } as unknown as PhysicsBody;
+            world._bodies.push(body);
+            const mesh = createTransformNode("debug") as unknown as Mesh;
+            mesh.scaling.set(1.05, 1.05, 1.05);
+            viewer._bodies.push(body);
+            viewer._meshes.push(mesh);
+            showPhysicsConstraint(viewer, getPhysicsConstraintDebug(constraint(body, { pivotA: { x: 1, y: 0, z: 0 } })));
+            hknp.HP_Body_GetQTransform.mockClear();
+
+            viewer._update();
+            expect([mesh.position.x, mesh.position.y, mesh.position.z]).toEqual([2, 3, 4]);
+            expect([mesh.scaling.x, mesh.scaling.y, mesh.scaling.z]).toEqual([1.05, 1.05, 1.05]);
+            expect(anchorA(viewer)).toEqual([3, 3, 4]);
+            // One read each for the shown body (mesh + constraint A frame) and the constraint's body B.
+            expect(hknp.HP_Body_GetQTransform).toHaveBeenCalledTimes(2);
+            viewer._update();
+            expect(hknp.HP_Body_GetQTransform).toHaveBeenCalledTimes(4);
         });
     });
 
@@ -155,36 +176,51 @@ describe("physics constraint viewer", () => {
         expect(anchorA(viewer)).toEqual([3, 3, 4]);
     });
 
-    it("reuses the debug-line mesh uniform buffer across rebinds", async () => {
+    it("keeps each camera's debug-line offset until its draw executes and reuses it across rebinds", async () => {
         const createBuffer = vi.fn(({ size }: { size: number }) => ({ getMappedRange: () => new ArrayBuffer(size), unmap: vi.fn(), destroy: vi.fn() }));
+        const contents = new Map<object, Float32Array>();
         const device = {
             createBuffer,
-            createBindGroup: vi.fn(() => ({})),
+            createBindGroup: vi.fn((desc: { entries: { resource: { buffer: object } }[] }) => ({ meshBuffer: desc.entries[0]!.resource.buffer })),
             createBindGroupLayout: vi.fn(() => ({})),
             createPipelineLayout: vi.fn(() => ({})),
             createShaderModule: vi.fn(() => ({})),
             createRenderPipeline: vi.fn(() => ({})),
-            queue: { writeBuffer: vi.fn() },
+            queue: { writeBuffer: vi.fn((buffer: object, _offset: number, data: Float32Array) => contents.set(buffer, data.slice())) },
         };
         const engine = { _device: device } as unknown as EngineContext;
         const scene = { surface: { engine }, _disposables: [] } as unknown as SceneContext;
-        const mesh = createTransformNode("line") as unknown as Mesh;
+        const mesh = createTransformNode("line", 100, 0, 0) as unknown as Mesh;
+        (mesh as { _gpu: unknown })._gpu = { positionBuffer: {}, indexBuffer: {}, indexFormat: "uint32", indexCount: 2, _baseVertex: 0 };
         mesh.material = createPhysicsDebugLineMaterial([1, 0, 0, 1]);
         const resources = { _lifetimeDisposers: [] as (() => void)[] };
         const { rebuildSingle } = await physicsDebugLineGroupBuilder(scene, []);
         const renderable = rebuildSingle!(scene, mesh, undefined, resources as never) as Renderable;
         const signature = { _colorFormat: "bgra8unorm", _sampleCount: 1 } as RenderTargetSignature;
-        const cameraA = {} as DrawUpdateContext["_camera"];
-        const cameraB = {} as DrawUpdateContext["_camera"];
-        const buffersAfterBuild = createBuffer.mock.calls.length;
+        const camera = (x: number) =>
+            ({ _useFloatingOrigin: true, worldMatrixVersion: 1, worldMatrix: createTransformNode("camera", x, 0, 0).worldMatrix }) as unknown as DrawUpdateContext["_camera"];
+        const cameraA = camera(10);
+        const cameraB = camera(40);
+        const pass = { setVertexBuffer: vi.fn(), setIndexBuffer: vi.fn(), setBindGroup: vi.fn(), drawIndexed: vi.fn() };
+        const drawnOffset = (): number => contents.get((pass.setBindGroup.mock.lastCall![1] as { meshBuffer: object }).meshBuffer)![12]!;
 
-        for (let i = 0; i < 3; i++) {
-            renderable.bind(engine, signature).update!({ _camera: cameraA } as DrawUpdateContext);
-        }
-        renderable.bind(engine, signature).update!({ _camera: cameraB } as DrawUpdateContext);
+        // Both views record before either draw executes, as two render tasks do within one frame.
+        const viewA = renderable.bind(engine, signature);
+        const viewB = renderable.bind(engine, signature);
+        viewA.update!({ _camera: cameraA } as DrawUpdateContext);
+        viewB.update!({ _camera: cameraB } as DrawUpdateContext);
+        viewA.draw(pass as unknown as GPURenderPassEncoder, engine);
+        expect(drawnOffset()).toBe(90);
+        viewB.draw(pass as unknown as GPURenderPassEncoder, engine);
+        expect(drawnOffset()).toBe(60);
 
-        expect(createBuffer.mock.calls.length).toBe(buffersAfterBuild);
-        expect(resources._lifetimeDisposers).toHaveLength(2);
+        const buffers = createBuffer.mock.calls.length;
+        const rebound = renderable.bind(engine, signature);
+        rebound.update!({ _camera: cameraA } as DrawUpdateContext);
+        rebound.draw(pass as unknown as GPURenderPassEncoder, engine);
+        expect(drawnOffset()).toBe(90);
+        expect(createBuffer.mock.calls.length).toBe(buffers);
+        expect(resources._lifetimeDisposers).toHaveLength(3);
     });
 
     it("ignores mirroring scale on ordinary bodies, matching the position/rotation Havok simulates", () => {

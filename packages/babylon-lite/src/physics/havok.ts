@@ -170,6 +170,8 @@ export interface PhysicsBody {
     readonly motionType: PhysicsMotionType;
     /** @internal The floating-origin region this body lives in; set only under floating origin. */
     _region?: WorldRegion;
+    /** @internal Set once `removePhysicsBody` has released the native body. */
+    _removed?: boolean;
 }
 
 /** Opaque handle to a Havok collision shape. */
@@ -851,6 +853,9 @@ export function createPhysicsBody(world: PhysicsWorld, node: SceneNode, motionTy
     }
     const hkMotion =
         motionType === PhysicsMotionType.STATIC ? hknp.MotionType.STATIC : motionType === PhysicsMotionType.ANIMATED ? hknp.MotionType.KINEMATIC : hknp.MotionType.DYNAMIC;
+    if (motionType !== PhysicsMotionType.STATIC) {
+        world._parent?.validateWritable(node);
+    }
     const hkBody = hknp.HP_Body_Create()[1];
 
     const body: PhysicsBody = {
@@ -1468,6 +1473,9 @@ export function setPhysicsBodyMotionType(world: PhysicsWorld, body: PhysicsBody,
     const hknp = world._hknp;
     const hkMotion =
         motionType === PhysicsMotionType.STATIC ? hknp.MotionType.STATIC : motionType === PhysicsMotionType.ANIMATED ? hknp.MotionType.KINEMATIC : hknp.MotionType.DYNAMIC;
+    if (motionType !== PhysicsMotionType.STATIC && world._thin?.count(body) === undefined) {
+        world._parent?.validateWritable(body.node);
+    }
     hknp.HP_Body_SetMotionType(body._hkBody, hkMotion);
     (body as { motionType: PhysicsMotionType }).motionType = motionType;
 }
@@ -1486,6 +1494,9 @@ export function setPhysicsBodyTransform(world: PhysicsWorld, body: PhysicsBody, 
         ]);
         return;
     }
+    const node = body.node;
+    // Reject before Havok moves: the node write below must not fail after the native pose changed.
+    world._parent?.validateWritable(node);
     if (world._fo) {
         // The floating-origin runtime selects the destination from the requested world pose.
         world._fo.setTransform(world, body, position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, rotation.w);
@@ -1495,7 +1506,6 @@ export function setPhysicsBodyTransform(world: PhysicsWorld, body: PhysicsBody, 
             [rotation.x, rotation.y, rotation.z, rotation.w],
         ]);
     }
-    const node = body.node;
     const result = world._parent?.write(node, position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, rotation.w) ?? "unparented";
     if (result === "unparented") {
         node.position.set(position.x, position.y, position.z);
@@ -1520,7 +1530,9 @@ export function removePhysicsBody(world: PhysicsWorld, body: PhysicsBody): void 
         return; // already removed / not part of this world
     }
     bodies.splice(i, 1);
-    hknp.HP_World_RemoveBody(hkWorld, body._hkBody);
+    body._removed = true;
+    // Under floating origin the body lives in its current region's native world, not the default one.
+    hknp.HP_World_RemoveBody(body._region?._world ?? hkWorld, body._hkBody);
     if (!world._events?.remove(body)) {
         hknp.HP_Body_Release(body._hkBody);
     }
@@ -1572,7 +1584,7 @@ export function createPhysicsAggregate(world: PhysicsWorld, node: Mesh, type: Ph
     let shape = options.shape;
     if (!shape) {
         // Build shape parameters, auto-sizing from bounding box if needed
-        const shapeParams = _buildShapeParams(node, type, options, !(world._thin && world._thinAdvanced && node.thinInstances));
+        const shapeParams = _buildShapeParams(world, node, type, options, !(world._thin && world._thinAdvanced && node.thinInstances));
         const hkShape = createPrimitivePhysicsShapeHandle(world._hknp, type, shapeParams);
         if (hkShape === null) {
             throw new Error("createPhysicsAggregate supports only primitive physics shapes.");
@@ -1598,9 +1610,15 @@ export function createPhysicsAggregate(world: PhysicsWorld, node: Mesh, type: Ph
     return { body, shape };
 }
 
-function _buildShapeParams(node: Mesh, type: PhysicsShapeType, options: PhysicsAggregateOptions, applyNodeScale: boolean): PhysicsShapeParameters {
+function _buildShapeParams(world: PhysicsWorld, node: Mesh, type: PhysicsShapeType, options: PhysicsAggregateOptions, applyNodeScale: boolean): PhysicsShapeParameters {
     const params: PhysicsShapeParameters = {};
     let { x: scaleX, y: scaleY, z: scaleZ } = node.scaling;
+    // A parented or matrix-backed node is rendered with its inherited world scale; size the rigid
+    // primitive from it (shear has no rigid-primitive equivalent and is dropped).
+    const inherited: number[] = [];
+    if (world._parent?.worldScale(node, inherited)) {
+        [scaleX, scaleY, scaleZ] = inherited as [number, number, number];
+    }
     if (!applyNodeScale) {
         scaleX = scaleY = scaleZ = 1;
     }

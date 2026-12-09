@@ -32,7 +32,15 @@ Behavior once enabled:
 - `setPhysicsBodyTransform(world, body, position, rotation)` takes a **world** pose
   and writes the equivalent local pose to the node.
 - The physics viewer draws parented bodies at their world pose.
+- Collider shapes created from a node (`createPhysicsAggregate`, mesh-sized
+  shapes) use the node's **inherited world scale**: the column lengths of its
+  world matrix, with a mirror folded into a negative Y as in `decomposeMat4`.
+  Shear has no Havok shape equivalent and is dropped.
 - Node `scaling` is never written by physics.
+- A writable (non-STATIC) body on a locked raw-matrix node whose matrix
+  contains shear is rejected with an error by `createPhysicsBody`,
+  `setPhysicsBodyMotionType` and `setPhysicsBodyTransform`, before Havok is
+  touched. A sheared pose cannot be written back as TRS without loss.
 
 ## Internal Architecture
 
@@ -41,14 +49,16 @@ concurrent enable calls share one context:
 
 ```ts
 interface HavokParentContext {
-    read(node): [[x, y, z], [x, y, z, w]] | null; // world pose (ctx scratch) or null for a root node
-    write(node, px, py, pz, qx, qy, qz, qw): boolean; // false → caller does the plain root write
+    read(node): [[x, y, z], [x, y, z, w]] | null; // world pose (ctx scratch) or null for a root TRS node
+    validateWritable(node): void; // throws for a locked, sheared raw-matrix node
+    worldScale(node, out): boolean; // inherited collider scale, or false when node.scaling already is world scale
+    write(node, px, py, pz, qx, qy, qz, qw): "written" | "unparented" | "singular";
     order(bodies): PhysicsBody[]; // ancestors-first order (ctx scratch)
 }
 ```
 
 The core keeps its existing code for root nodes: `read` returning `null` and
-`write` returning `false` select the original `node.position` / `rotationQuaternion`
+`write` returning `"unparented"` select the original `node.position` / `rotationQuaternion`
 path. All storage (pose arrays, parent quaternion, inverse matrix, sort arrays)
 is owned by the context and reused, so steady-state stepping allocates nothing
 beyond the Havok binding's own return values.
@@ -59,7 +69,7 @@ For a node `N` with parent world matrix `P` (column-major):
 
 - **World position** = translation column of `N.worldMatrix`.
 - **Local position** = `inverse(P) · worldPosition` (exact affine inverse,
-  `tryInvertMat4ToRef`). A singular parent makes `write` return `false`.
+  `tryInvertMat4ToRef`). A singular parent makes `write` return `"singular"`.
 - **Parent orientation** `Rp` is an orthonormal, scale-free basis built by
   Gram–Schmidt from `P`'s X and Y columns: `x̂ = c0/|c0|`,
   `ŷ = normalize(c1 − (c1·x̂) x̂)`, `ẑ = x̂ × ŷ`. Using the raw scaled basis would
@@ -79,11 +89,14 @@ exactly (up to quaternion sign and float rounding).
 ### Raw-matrix nodes
 
 A node created by `createSceneNodeFromMatrix` without TRS is
-`_localMatrixLocked`, and its TRS writes are ignored. On first `read`/`write`,
-the module seeds TRS from `decomposeMat4(_localMatrix)` and clears
-`_localMatrix` / `_localMatrixLocked`, as `setParent` does. This applies to
-root raw-matrix nodes too. An unlocked `_localMatrix` (kept by `setParent` for
-shear) is cleared automatically by the first TRS write.
+`_localMatrixLocked`, and its TRS writes are ignored. Whenever a node carries a
+`_localMatrix` (locked, or unlocked as kept by `setParent` for shear), `read`
+derives the world pose from that matrix, since it is what the renderer uses. On
+the first `write`, the module seeds TRS from `decomposeMat4(_localMatrix)` and
+clears `_localMatrix` / `_localMatrixLocked`, as `setParent` does. This applies
+to root raw-matrix nodes too. A locked sheared matrix is rejected up front by
+`validateWritable` (see above); an unlocked matrix already accepts TRS writes,
+so its shear is dropped as soon as physics drives it.
 
 ### Ordering
 
@@ -117,6 +130,17 @@ parented teleports depend on:
     The current region is kept when the position is within `radius × 1.2`.
   - Velocities are preserved across the move.
   - The body stores `requested − destination.origin`, computed in float64.
+- ACTION targets cannot cross regions. Havok's target velocity is computed
+  inside the body's current region, so an ACTION target farther than
+  `radius × 1.2` from that region's origin throws an error that points to
+  TELEPORT or `setPhysicsBodyTransform`.
+- `removePhysicsBody` removes a body from the region that currently owns it,
+  including after a cross-region teleport.
+- `onPhysicsCollision`, `onPhysicsTrigger` and `onPhysicsTriggerBodies` throw
+  on a floating-origin world: Havok reports events per region world, so
+  contact points and pairs would be region-local and incomplete. The event
+  drains also return early under floating origin. `onPhysicsAfterStep` is
+  unaffected.
 
 ## Babylon.js Equivalence Map
 
@@ -148,13 +172,20 @@ parented teleports depend on:
 - Floating origin with a float32-emulating Havok mock: teleporting from origin
   X=0 to X=5,000,000.125 with a region at X=5,000,000 stores local X=0.125,
   calls AddBody before SetQTransform, and preserves velocities.
+- Writable bodies on locked sheared matrices are rejected before Havok is
+  called; unlocked matrices are authoritative on read.
+- Aggregate colliders use the inherited (and mirrored) world scale.
+- `removePhysicsBody` after a cross-region teleport releases from the owning
+  region; out-of-region ACTION targets throw; collision/trigger subscriptions
+  throw under floating origin.
 
 Parity scenes:
 
 - `scene375-physics-parents`: root, offset, mirrored, nested-animated (TELEPORT
   pre-step), animated ACTION, raw-matrix and non-uniformly scaled parents.
 - `scene376-lwr-physics-parents`: the same cases under floating origin with
-  far-from-origin coordinates.
+  far-from-origin coordinates, plus a pre-step body whose ACTION target is the
+  world identity (the Babylon.js reference uses `setTargetTransform`).
 
 ## File Manifest
 
