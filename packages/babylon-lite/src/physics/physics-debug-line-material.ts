@@ -136,13 +136,9 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
 
     // One mesh UBO per camera: views recorded in the same frame each keep their own world data until
     // submit. Slots belong to the renderable, so rebinding for an already-seen camera allocates nothing.
-    const slots: CameraSlot[] = [];
-    const getSlot = (camera: DrawUpdateContext["_camera"]): CameraSlot => {
-        for (const slot of slots) {
-            if (slot.camera === camera) {
-                return slot;
-            }
-        }
+    // The first slot is allocated with the renderable and claimed by the first camera, so single-view
+    // scenes never allocate during a frame and build failures roll back with the task allocation.
+    const createSlot = (camera: DrawUpdateContext["_camera"]): CameraSlot => {
         const data = new F32(16);
         const ubo = createUniformBuffer(engine, data);
         resources?._lifetimeDisposers.push(() => ubo.destroy());
@@ -153,7 +149,18 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
                 { binding: 1, resource: { buffer: materialUBO } },
             ],
         });
-        const slot: CameraSlot = { camera, data, ubo, bindGroup, worldVersion: -1, cameraVersion: -1 };
+        return { camera, data, ubo, bindGroup, worldVersion: -1, cameraVersion: -1 };
+    };
+    const firstSlot = createSlot(undefined);
+    const slots: CameraSlot[] = [];
+    const getSlot = (camera: DrawUpdateContext["_camera"]): CameraSlot => {
+        for (const slot of slots) {
+            if (slot.camera === camera) {
+                return slot;
+            }
+        }
+        const slot = slots.length ? createSlot(camera) : firstSlot;
+        slot.camera = camera;
         slots.push(slot);
         return slot;
     };
