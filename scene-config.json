@@ -3458,7 +3458,7 @@
         "slug": "scene377-npe-alpha-rotation",
         "name": "Scene 377 — NPE Standard Blend & Rotation",
         "maxMad": 0.02,
-        "maxRawKB": 37.3,
+        "maxRawKB": 37.7,
         "description": "Deterministic standard-alpha NPE system with overlapping, rotated particles that sample an asymmetric generated \"F\" glyph. Standard blending is order dependent, so Lite must draw particles in buffer order like Babylon.js (no depth sort), and must rotate them with Babylon.js's counter-clockwise sign.",
         "tags": ["npe", "particles", "billboards", "blend-modes"],
         "skipPerf": true

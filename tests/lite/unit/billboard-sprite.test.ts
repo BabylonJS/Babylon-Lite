@@ -725,6 +725,44 @@ describe("particle billboards", () => {
         const uploaded = findInstanceUploadFloats(device.queue.writeBuffer, 3);
         expect([uploaded[2], uploaded[BILLBOARD_INSTANCE_FLOATS_PER_SPRITE + 2], uploaded[BILLBOARD_INSTANCE_FLOATS_PER_SPRITE * 2 + 2]]).toEqual([1, 2, 10]);
     });
+
+    it("uploads each new particle frame to every scene the billboard is attached to", async () => {
+        const engine = makeMockEngine();
+        const particles = makeParticles([{ z: 1 }, { z: 2 }]);
+        const billboard = createParticleBillboard(particles);
+        syncParticleBillboard(particles, billboard);
+        const writeBuffer = (engine._device as unknown as { queue: { writeBuffer: ReturnType<typeof vi.fn> } }).queue.writeBuffer;
+        const target = { _colorFormat: "bgra8unorm", _depthStencilFormat: "depth32float", _sampleCount: 1 } as const;
+        const camera = makeIdentityCamera();
+        const bindings = [];
+        for (let index = 0; index < 2; index++) {
+            const scene = createSceneContext(engine);
+            addFacingBillboardSystemWithParticleBlend(scene, billboard, 1);
+            await registerScene(scene);
+            bindings.push(scene._renderables[0]!.bind(engine, target));
+        }
+        const instanceBuffers = bindings.map((binding) => {
+            writeBuffer.mockClear();
+            binding.update?.({ targetWidth: 512, targetHeight: 256, _camera: camera });
+            return writeBuffer.mock.calls.find((call) => call[4] === 2 * BILLBOARD_INSTANCE_STRIDE_BYTES)![0] as GPUBuffer;
+        });
+        expect(instanceBuffers[0]).not.toBe(instanceBuffers[1]);
+
+        particles.buffer.posZ[1] = 5;
+        syncParticleBillboard(particles, billboard);
+        writeBuffer.mockClear();
+        for (const binding of bindings) {
+            binding.update?.({ targetWidth: 512, targetHeight: 256, _camera: camera });
+        }
+
+        for (const instanceBuffer of instanceBuffers) {
+            const call = writeBuffer.mock.calls.find((candidate) => candidate[0] === instanceBuffer);
+            expect(call).toBeTruthy();
+            const [, offset, data, dataOffset, byteLength] = call! as [GPUBuffer, number, ArrayBuffer, number, number];
+            expect([offset, byteLength]).toEqual([0, 2 * BILLBOARD_INSTANCE_STRIDE_BYTES]);
+            expect(new Float32Array(data, dataOffset, byteLength / 4)[BILLBOARD_INSTANCE_FLOATS_PER_SPRITE + 2]).toBe(5);
+        }
+    });
 });
 
 describe("AxisLockedBillboardSpriteSystem", () => {

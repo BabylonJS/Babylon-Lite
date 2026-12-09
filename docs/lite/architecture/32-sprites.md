@@ -1623,7 +1623,11 @@ depth-write bucket semantics used by depth-hosted sprite layers. A transparent
 system with the internal `_unsorted` flag also takes that index-order path
 while keeping its blend state and transparent-bucket placement. Particle
 billboards set it because Babylon.js draws particles in buffer order, never
-depth-sorted.
+depth-sorted. Such a system uploads its whole live range whenever an
+attachment's copy is stale instead of reading the dirty range: the range lives
+on the shared system, so when one system is attached to several scenes the
+first upload consumes it, and a particle sync rewrites every live instance
+anyway.
 
 This camera-dependent transparent sort is intentionally conservative: when
 the camera moves, relative billboard order may change, so the renderable
