@@ -141,4 +141,4 @@ Lite scene/render-target/effect/readback APIs. No additional npm dependency.
 - `lab/lite/src/demos/neural-texture-comparison.ts`
 - `tests/lite/unit/gltf-neural-texture.test.ts`
 - `tests/lite/integration/neural-texture-demo.spec.ts`
-- `lab/public/thumbnails/demo-neural-texture.jpg`
+- `demos-config.json` (gallery thumbnail pinned to the BabylonJS/Assets revision)

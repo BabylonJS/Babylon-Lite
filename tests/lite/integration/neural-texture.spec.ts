@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -15,6 +16,21 @@ interface NeuralApi {
 }
 
 let script: string;
+const FIXTURE_BASE = "https://raw.githubusercontent.com/BabylonJS/Assets/cb42749e9749245a334f34d911e8efb4e47bae26/meshes/lite/neural-v4";
+
+async function fetchFixture(name: string, file: string, sha256: string | undefined): Promise<string> {
+    const url = `${FIXTURE_BASE}/${name}/${file}`;
+    const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) {
+        throw new Error(`Neural fixture ${url}: HTTP ${response.status} ${response.statusText}`);
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const actual = createHash("sha256").update(bytes).digest("hex");
+    if (actual !== sha256) {
+        throw new Error(`Neural fixture ${url}: expected SHA-256 ${sha256}, got ${actual}`);
+    }
+    return bytes.toString("base64");
+}
 
 test.beforeAll(async () => {
     const bundle = await build({
@@ -93,7 +109,11 @@ for (const version of [1, 2]) {
 
 for (const name of ["synth_const", "synth_xs2b"]) {
     test(`neural compute decodes ${name} against the CLI reference at two pyramid levels`, async ({ page }) => {
-        const path = resolve(__dirname, "../unit/fixtures/neural-v4", name);
+        const { sha256 }: { sha256: Record<string, string> } = JSON.parse(readFileSync(resolve(__dirname, "../unit/fixtures/neural-v4", name, "meta.json"), "utf8"));
+        const [glb, reference] = await Promise.all([
+            fetchFixture(name, "case.glb", sha256["case.glb"]),
+            Promise.all([2, 4].map(async (mip): Promise<[number, string]> => [mip, await fetchFixture(name, `ref_m${mip}.f32`, sha256[`ref_m${mip}.f32`])])),
+        ]);
         const url = "http://localhost/__neural_texture_test__";
         await page.route(url, (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Neural compute golden</title>" }));
         await page.goto(url);
@@ -162,10 +182,7 @@ for (const name of ["synth_const", "synth_xs2b"]) {
                     device.destroy();
                 }
             },
-            {
-                glb: readFileSync(resolve(path, "case.glb")).toString("base64"),
-                reference: [2, 4].map((mip): [number, string] => [mip, readFileSync(resolve(path, `ref_m${mip}.f32`)).toString("base64")]),
-            }
+            { glb, reference }
         );
         expect(result.channelCount).toBeGreaterThan(0);
         expect(result.maxError).toBeLessThanOrEqual(1);
