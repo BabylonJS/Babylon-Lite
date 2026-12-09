@@ -121,7 +121,20 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
     const engine = scene.surface.engine;
     const material = (materialOverride ?? mesh.material) as PhysicsDebugLineMaterial;
     const meshData = new F32(16);
-    packMat4IntoF32(meshData, mesh.worldMatrix);
+    // Under floating origin the scene view-projection is camera-relative, so the world translation is
+    // uploaded relative to the active camera (as `_shaderWorldMatrix` does for shader materials).
+    const packWorld = (): void => {
+        packMat4IntoF32(meshData, mesh.worldMatrix);
+        const camera = scene.camera;
+        if (camera?._useFloatingOrigin) {
+            const cw = camera.worldMatrix;
+            const w = mesh.worldMatrix;
+            meshData[12] = w[12]! - cw[12]!;
+            meshData[13] = w[13]! - cw[13]!;
+            meshData[14] = w[14]! - cw[14]!;
+        }
+    };
+    packWorld();
     const meshUBO = createUniformBuffer(engine, meshData);
     resources?._lifetimeDisposers.push(() => meshUBO.destroy());
     const materialData = new F32(4);
@@ -137,11 +150,17 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
     });
 
     let lastWorldVersion = mesh.worldMatrixVersion;
+    let lastCamera = scene.camera;
+    let lastCameraVersion = lastCamera?._useFloatingOrigin ? lastCamera.worldMatrixVersion : -1;
     const update = (): void => {
-        if (mesh.worldMatrixVersion !== lastWorldVersion) {
-            packMat4IntoF32(meshData, mesh.worldMatrix);
+        const camera = scene.camera;
+        const cameraVersion = camera?._useFloatingOrigin ? camera.worldMatrixVersion : -1;
+        if (mesh.worldMatrixVersion !== lastWorldVersion || camera !== lastCamera || cameraVersion !== lastCameraVersion) {
+            packWorld();
             engine._device.queue.writeBuffer(meshUBO, 0, meshData);
             lastWorldVersion = mesh.worldMatrixVersion;
+            lastCamera = camera;
+            lastCameraVersion = cameraVersion;
         }
     };
 

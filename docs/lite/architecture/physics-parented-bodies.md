@@ -1,0 +1,167 @@
+# Module: Physics parented bodies
+
+> Package path: `packages/babylon-lite/src/physics/havok-parented-bodies.ts`
+
+## Purpose
+
+Havok stores every rigid body as a world pose (position + unit quaternion). A
+Lite scene node stores a local TRS relative to its parent. Without help, the
+core physics module writes the node's local `position` / `rotationQuaternion`
+straight into Havok, which is only correct for root nodes.
+
+This opt-in module converts between local and world poses so bodies can live on
+parented nodes (glTF hierarchies, rigs, animated carriers) and on raw-matrix
+nodes created by `createSceneNodeFromMatrix`. It is loaded only by
+`enableHavokParentedPhysics`, so ordinary physics scenes keep the unparented
+fast path and do not bundle the conversion code.
+
+## Public API Surface
+
+```ts
+/** Enable Havok bodies on parented and raw-matrix scene nodes. Call before creating those bodies. */
+export async function enableHavokParentedPhysics(world: PhysicsWorld): Promise<void>;
+
+/** Now exported from the package root so raw-matrix (glTF `matrix`) nodes can be built directly. */
+export function createSceneNodeFromMatrix(name: string, matrix: Mat4, translation?: Vec3, rotation?: Quat, scale?: Vec3): SceneNode;
+```
+
+Behavior once enabled:
+
+- Body creation, TELEPORT and ACTION pre-steps send the node's **world** pose to Havok.
+- The post-step writes the Havok world pose back as the equivalent **local** pose.
+- `setPhysicsBodyTransform(world, body, position, rotation)` takes a **world** pose
+  and writes the equivalent local pose to the node.
+- The physics viewer draws parented bodies at their world pose.
+- Node `scaling` is never written by physics.
+
+## Internal Architecture
+
+`PhysicsWorld._parent?: HavokParentContext` is the seam, installed with `??=` so
+concurrent enable calls share one context:
+
+```ts
+interface HavokParentContext {
+    read(node): [[x, y, z], [x, y, z, w]] | null; // world pose (ctx scratch) or null for a root node
+    write(node, px, py, pz, qx, qy, qz, qw): boolean; // false → caller does the plain root write
+    order(bodies): PhysicsBody[]; // ancestors-first order (ctx scratch)
+}
+```
+
+The core keeps its existing code for root nodes: `read` returning `null` and
+`write` returning `false` select the original `node.position` / `rotationQuaternion`
+path. All storage (pose arrays, parent quaternion, inverse matrix, sort arrays)
+is owned by the context and reused, so steady-state stepping allocates nothing
+beyond the Havok binding's own return values.
+
+### Math
+
+For a node `N` with parent world matrix `P` (column-major):
+
+- **World position** = translation column of `N.worldMatrix`.
+- **Local position** = `inverse(P) · worldPosition` (exact affine inverse,
+  `tryInvertMat4ToRef`). A singular parent makes `write` return `false`.
+- **Parent orientation** `Rp` is an orthonormal, scale-free basis built by
+  Gram–Schmidt from `P`'s X and Y columns: `x̂ = c0/|c0|`,
+  `ŷ = normalize(c1 − (c1·x̂) x̂)`, `ẑ = x̂ × ŷ`. Using the raw scaled basis would
+  shear the rotation under non-uniform parent scale (for a 55° parent with scale
+  `(3, 0.5, 0.5)` and a 15° child, the naive decomposition yields ≈28.4° instead
+  of 70°).
+- **Mirrored parent** (`det(P) < 0`): the reflection is folded into a negative Y
+  axis, matching `decomposeMat4`, so `Rp = [x̂, −ŷ, −(x̂ × ŷ)]` and the local
+  rotation is conjugated by `F = diag(1, −1, 1)`; for a quaternion that negates
+  X and Z.
+- **World rotation** `qW = qRp ⊗ Fq(qL)`; **local rotation**
+  `qL = normalize(Fq(qRp⁻¹ ⊗ qW))`, where `Fq` is the identity unless mirrored.
+
+`read` and `write` use the same convention, so node → body → node round-trips
+exactly (up to quaternion sign and float rounding).
+
+### Raw-matrix nodes
+
+A node created by `createSceneNodeFromMatrix` without TRS is
+`_localMatrixLocked`, and its TRS writes are ignored. On first `read`/`write`,
+the module seeds TRS from `decomposeMat4(_localMatrix)` and clears
+`_localMatrix` / `_localMatrixLocked`, as `setParent` does. This applies to
+root raw-matrix nodes too. An unlocked `_localMatrix` (kept by `setParent` for
+shear) is cleared automatically by the first TRS write.
+
+### Ordering
+
+The post-step writes bodies ancestors-first, so a child's local pose is
+computed against its parent's freshly written world matrix (world matrices are
+lazy with push invalidation). `order` performs a stable counting sort by
+hierarchy depth into reused arrays. When no body has a parent, it returns the
+input array unchanged.
+
+## State Machine / Lifecycle
+
+1. `createHavokWorld` → `_parent` is undefined.
+2. `await enableHavokParentedPhysics(world)` dynamically imports the module and
+   installs `_parent` (idempotent).
+3. `createPhysicsBody` seeds the Havok body from `read(node)`.
+4. Each step: pre-step `read` → Havok step → `order` → `write`.
+5. `disposePhysics` drops the world, and the context with it.
+
+### Floating origin interaction
+
+`havok-floating-origin.ts` uses the same seam. It adds or subtracts
+`body._region.origin` on the world pose. It also fixes three region rules that
+parented teleports depend on:
+
+- `_placeBody` and `_reRegionBody` call `HP_World_AddBody` **before**
+  `HP_Body_SetQTransform`, because Havok resets the transform on add.
+- The floating-origin pre-step has the same TELEPORT/ACTION/DISABLED and
+  `_preStep` semantics as the single-world step.
+- `setTransform(world, body, position, rotation)` backs `setPhysicsBodyTransform`:
+  - The destination region is chosen from the **requested** world position.
+    The current region is kept when the position is within `radius × 1.2`.
+  - Velocities are preserved across the move.
+  - The body stores `requested − destination.origin`, computed in float64.
+
+## Babylon.js Equivalence Map
+
+| Babylon.js                                                                   | Lite                                                        |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `HavokPlugin` parent-aware `_getTransformInfos` / `setPhysicsBodyTransformation` | `HavokParentContext.read` / `write`                         |
+| `PhysicsBody.setTargetTransform` on a parented node                          | ACTION pre-step with `read`                                 |
+| Implicit, always on                                                          | Opt-in `enableHavokParentedPhysics` (bundle-size isolation) |
+
+## Dependencies
+
+- `math/create-quat-from-rotation-mat4.ts` (`_quatFromRotationBasis`)
+- `math/invert-mat4-to-ref.ts` (`tryInvertMat4ToRef`)
+- `math/decompose-mat4.ts` (raw-matrix unlock)
+- Type-only: `scene/scene-node.ts`, `scene/parentable.ts`, `physics/havok.ts`
+
+## Test Specification
+
+`tests/lite/unit/physics-parented-bodies.test.ts`:
+
+- Parent 55° Y, scale `(3, 0.5, 0.5)`, child local 15° Y: the world pose is a
+  70° Y rotation, and node → body → node → body round-trips position and local
+  quaternion (up to sign).
+- Mirrored parent (`scaling.x = −1`) and a nested, animated two-level parent
+  round-trip.
+- Root nodes return `null` / `false` (fast path untouched).
+- Raw-matrix nodes are unlocked into TRS once.
+- `order` returns ancestors first and the input array when no body is parented.
+- Floating origin with a float32-emulating Havok mock: teleporting from origin
+  X=0 to X=5,000,000.125 with a region at X=5,000,000 stores local X=0.125,
+  calls AddBody before SetQTransform, and preserves velocities.
+
+Parity scenes:
+
+- `scene375-physics-parents`: root, offset, mirrored, nested-animated (TELEPORT
+  pre-step), animated ACTION, raw-matrix and non-uniformly scaled parents.
+- `scene376-lwr-physics-parents`: the same cases under floating origin with
+  far-from-origin coordinates.
+
+## File Manifest
+
+| File                                                     | Role                                                   |
+| -------------------------------------------------------- | ------------------------------------------------------ |
+| `packages/babylon-lite/src/physics/havok-parented-bodies.ts` | Lazy context (math, raw-matrix unlock, ordering)       |
+| `packages/babylon-lite/src/physics/havok.ts`             | `_parent` seam, `enableHavokParentedPhysics`, sync hooks |
+| `packages/babylon-lite/src/physics/havok-floating-origin.ts` | Region-aware use of the seam, `setTransform` hook      |
+| `packages/babylon-lite/src/physics/physics-viewer.ts`    | World-pose debug drawing                               |
+| `tests/lite/unit/physics-parented-bodies.test.ts`        | Numerical and floating-origin tests                    |
