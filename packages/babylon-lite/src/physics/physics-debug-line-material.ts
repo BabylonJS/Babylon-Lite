@@ -4,7 +4,7 @@ import type { RenderTargetSignature } from "../engine/render-target.js";
 import { targetSignatureKey } from "../engine/render-target-signature.js";
 import type { Mesh } from "../mesh/mesh.js";
 import type { Material } from "../material/material.js";
-import type { MeshGroupBuildResult, MeshGroupBuilder, MeshRebuilder, MeshRebuildResources, Renderable } from "../render/renderable.js";
+import type { DrawUpdateContext, MeshGroupBuildResult, MeshGroupBuilder, MeshRebuilder, MeshRebuildResources, Renderable } from "../render/renderable.js";
 import type { SceneContext } from "../scene/scene-core.js";
 import { getSceneBindGroupLayout } from "../render/scene-helpers.js";
 import { createUniformBuffer } from "../resource/uniform-buffer.js";
@@ -120,49 +120,10 @@ function clearPhysicsDebugLinePipelineCache(): void {
 function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?: Material, resources?: MeshRebuildResources): Renderable {
     const engine = scene.surface.engine;
     const material = (materialOverride ?? mesh.material) as PhysicsDebugLineMaterial;
-    const meshData = new F32(16);
-    // Under floating origin the scene view-projection is camera-relative, so the world translation is
-    // uploaded relative to the active camera (as `_shaderWorldMatrix` does for shader materials).
-    const packWorld = (): void => {
-        packMat4IntoF32(meshData, mesh.worldMatrix);
-        const camera = scene.camera;
-        if (camera?._useFloatingOrigin) {
-            const cw = camera.worldMatrix;
-            const w = mesh.worldMatrix;
-            meshData[12] = w[12]! - cw[12]!;
-            meshData[13] = w[13]! - cw[13]!;
-            meshData[14] = w[14]! - cw[14]!;
-        }
-    };
-    packWorld();
-    const meshUBO = createUniformBuffer(engine, meshData);
-    resources?._lifetimeDisposers.push(() => meshUBO.destroy());
     const materialData = new F32(4);
     materialData.set(material.color);
     const materialUBO = createUniformBuffer(engine, materialData);
     resources?._lifetimeDisposers.push(() => materialUBO.destroy());
-    const bindGroup = engine._device.createBindGroup({
-        layout: getMeshBindGroupLayout(engine),
-        entries: [
-            { binding: 0, resource: { buffer: meshUBO } },
-            { binding: 1, resource: { buffer: materialUBO } },
-        ],
-    });
-
-    let lastWorldVersion = mesh.worldMatrixVersion;
-    let lastCamera = scene.camera;
-    let lastCameraVersion = lastCamera?._useFloatingOrigin ? lastCamera.worldMatrixVersion : -1;
-    const update = (): void => {
-        const camera = scene.camera;
-        const cameraVersion = camera?._useFloatingOrigin ? camera.worldMatrixVersion : -1;
-        if (mesh.worldMatrixVersion !== lastWorldVersion || camera !== lastCamera || cameraVersion !== lastCameraVersion) {
-            packWorld();
-            engine._device.queue.writeBuffer(meshUBO, 0, meshData);
-            lastWorldVersion = mesh.worldMatrixVersion;
-            lastCamera = camera;
-            lastCameraVersion = cameraVersion;
-        }
-    };
 
     const renderable: Renderable = {
         order: mesh.renderOrder ?? 1000,
@@ -170,10 +131,33 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
         _direct: true,
         mesh,
         bind(eng, sig) {
+            const meshData = new F32(16);
+            const meshUBO = createUniformBuffer(eng as EngineContext, meshData);
+            resources?._lifetimeDisposers.push(() => meshUBO.destroy());
+            const bindGroup = eng._device.createBindGroup({
+                layout: getMeshBindGroupLayout(eng as EngineContext),
+                entries: [
+                    { binding: 0, resource: { buffer: meshUBO } },
+                    { binding: 1, resource: { buffer: materialUBO } },
+                ],
+            });
+            let lastWorldVersion = -1;
+            let lastCamera: DrawUpdateContext["_camera"] = undefined;
+            let lastCameraVersion = -1;
             return {
                 renderable,
                 pipeline: getOrCreateLinePipeline(eng as EngineContext, sig),
-                update,
+                update(context) {
+                    const camera = context._camera;
+                    const cameraVersion = camera?._useFloatingOrigin ? camera.worldMatrixVersion : -1;
+                    if (mesh.worldMatrixVersion !== lastWorldVersion || camera !== lastCamera || cameraVersion !== lastCameraVersion) {
+                        packWorld(meshData, mesh, camera);
+                        eng._device.queue.writeBuffer(meshUBO, 0, meshData);
+                        lastWorldVersion = mesh.worldMatrixVersion;
+                        lastCamera = camera;
+                        lastCameraVersion = cameraVersion;
+                    }
+                },
                 draw(pass) {
                     const gpu = mesh._gpu;
                     pass.setVertexBuffer(0, gpu.positionBuffer);
@@ -187,6 +171,17 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
     };
     renderable._worldCenter = [mesh.worldMatrix[12]!, mesh.worldMatrix[13]!, mesh.worldMatrix[14]!];
     return renderable;
+}
+
+function packWorld(meshData: Float32Array, mesh: Mesh, camera: DrawUpdateContext["_camera"]): void {
+    packMat4IntoF32(meshData, mesh.worldMatrix);
+    if (camera?._useFloatingOrigin) {
+        const cw = camera.worldMatrix;
+        const w = mesh.worldMatrix;
+        meshData[12] = w[12]! - cw[12]!;
+        meshData[13] = w[13]! - cw[13]!;
+        meshData[14] = w[14]! - cw[14]!;
+    }
 }
 
 export const physicsDebugLineGroupBuilder: MeshGroupBuilder = async (scene, meshes): Promise<MeshGroupBuildResult> => {

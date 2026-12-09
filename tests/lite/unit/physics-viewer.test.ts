@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import type { PhysicsBody, PhysicsConstraint } from "../../../packages/babylon-lite/src/physics/havok";
+import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh";
+import { PhysicsMotionType } from "../../../packages/babylon-lite/src/physics/physics-motion-types";
 import { createTransformNode } from "../../../packages/babylon-lite/src/scene/transform-node";
 import { onSceneChange } from "../../../packages/babylon-lite/src/scene/scene-change";
 import { createHavokWorld, disposePhysics, releasePhysicsConstraint, PhysicsConstraintType } from "../../../packages/babylon-lite/src/physics/havok";
 import {
+    _copyPhysicsBodyPose,
     createPhysicsViewer,
     disposePhysicsViewer,
     getPhysicsConstraintDebug,
@@ -17,6 +20,13 @@ function setup() {
         HP_World_Create: vi.fn(() => [0, {}]),
         HP_World_SetGravity: vi.fn(),
         HP_World_Release: vi.fn(),
+        HP_Body_GetQTransform: vi.fn(() => [
+            0,
+            [
+                [2, 3, 4],
+                [0, 0, 0, 1],
+            ],
+        ]),
         HP_Constraint_SetEnabled: vi.fn(),
         HP_Constraint_Release: vi.fn(),
     };
@@ -82,6 +92,43 @@ describe("physics constraint viewer", () => {
         expect(y).toBeCloseTo(0);
         expect(z).toBeCloseTo(0);
         expect(Object.values(hknp).reduce((n, fn) => n + fn.mock.calls.length, 0)).toBe(calls);
+    });
+
+    describe("physics body viewer", () => {
+        it("uses the simulated world pose rather than a moved parent's rendered pose", () => {
+            const { hknp, world } = setup();
+            const parent = createTransformNode("parent", 10, 0, 0);
+            const child = createTransformNode("child", 1, 0, 0);
+            child.parent = parent;
+            parent.children.push(child);
+            const body = { node: child, _world: world, _hkBody: {}, motionType: PhysicsMotionType.STATIC } as unknown as PhysicsBody;
+            world._bodies.push(body);
+            const mesh = createTransformNode("debug") as unknown as Mesh;
+
+            expect(_copyPhysicsBodyPose(body, mesh)).toBe(true);
+            expect([mesh.position.x, mesh.position.y, mesh.position.z]).toEqual([2, 3, 4]);
+            parent.position.x = 20;
+            expect(_copyPhysicsBodyPose(body, mesh)).toBe(true);
+            expect(mesh.position.x).toBe(2);
+            expect(hknp.HP_Body_GetQTransform).toHaveBeenCalledTimes(2);
+        });
+
+        it("adds the floating-origin region and skips removed or disposed bodies", () => {
+            const { hknp, world } = setup();
+            const body = { node: createTransformNode("body"), _world: world, _hkBody: {}, _region: { origin: { x: 5_000_000, y: 0, z: 0 } } } as unknown as PhysicsBody;
+            world._bodies.push(body);
+            const mesh = createTransformNode("debug") as unknown as Mesh;
+
+            expect(_copyPhysicsBodyPose(body, mesh)).toBe(true);
+            expect(mesh.position.x).toBe(5_000_002);
+            world._bodies.length = 0;
+            hknp.HP_Body_GetQTransform.mockClear();
+            expect(_copyPhysicsBodyPose(body, mesh)).toBe(false);
+            world._disposed = true;
+            world._bodies.push(body);
+            expect(_copyPhysicsBodyPose(body, mesh)).toBe(false);
+            expect(hknp.HP_Body_GetQTransform).not.toHaveBeenCalled();
+        });
     });
 
     it("ignores mirroring scale on ordinary bodies, matching the position/rotation Havok simulates", () => {

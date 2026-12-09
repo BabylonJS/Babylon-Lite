@@ -233,8 +233,14 @@ function batchSceneChanges(scene: SceneContext, mutation: () => void): void {
     }
 }
 
-/** Shows a Havok Physics V2 body as a wireframe debug mesh. */
+/**
+ * Shows a Havok Physics V2 body as a wireframe debug mesh.
+ * The returned mesh must remain unparented; its position and rotation are world-space.
+ */
 export function showPhysicsBody(viewer: PhysicsViewer, body: PhysicsBody): Mesh | null {
+    if (body._world._disposed || !body._world._bodies.includes(body)) {
+        return null;
+    }
     for (let i = 0; i < viewer._bodies.length; i++) {
         if (viewer._bodies[i] === body) {
             return null;
@@ -334,17 +340,24 @@ function updatePhysicsViewer(viewer: PhysicsViewer): void {
 }
 
 function copyBodyTransform(body: PhysicsBody, mesh: Mesh): void {
-    const pose = body._world._parent?.read(body.node);
-    if (pose) {
-        const [p, q] = pose;
-        mesh.position.set(p[0]!, p[1]!, p[2]!);
-        mesh.rotationQuaternion.set(q[0]!, q[1]!, q[2]!, q[3]!);
-    } else {
-        const node = body.node;
-        mesh.position.set(node.position.x, node.position.y, node.position.z);
-        mesh.rotationQuaternion.set(node.rotationQuaternion.x, node.rotationQuaternion.y, node.rotationQuaternion.z, node.rotationQuaternion.w);
+    _copyPhysicsBodyPose(body, mesh);
+}
+
+/** @internal Copies the authoritative simulated pose without querying a released body. */
+export function _copyPhysicsBodyPose(body: PhysicsBody, mesh: Mesh): boolean {
+    const world = body._world;
+    if (world._disposed || !world._bodies.includes(body)) {
+        return false;
     }
+    const nativeBody = world._thin?.instance(body, 0) ?? body._hkBody;
+    const transform = world._hknp.HP_Body_GetQTransform(nativeBody)[1];
+    const p = transform[0] as number[];
+    const q = transform[1] as number[];
+    const origin = body._region?.origin;
+    mesh.position.set(p[0]! + (origin?.x ?? 0), p[1]! + (origin?.y ?? 0), p[2]! + (origin?.z ?? 0));
+    mesh.rotationQuaternion.set(q[0]!, q[1]!, q[2]!, q[3]!);
     mesh.scaling.set(1, 1, 1);
+    return true;
 }
 
 function createLineListIndices(triangleIndices: Uint32Array): Uint32Array {

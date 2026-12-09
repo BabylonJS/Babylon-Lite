@@ -617,12 +617,17 @@ function _stepWorld(world: PhysicsWorld, deltaMs: number): void {
         hknp.HP_World_Step(hkWorld, dt);
 
         // Post-step: sync DYNAMIC bodies from Havok → node, ancestors first when parenting is enabled.
-        const ordered = world._parent?.order(bodies) ?? bodies;
-        for (let i = 0; i < ordered.length; i++) {
-            const b = ordered[i]!;
-            if (b.motionType === (PhysicsMotionType.DYNAMIC as number)) {
-                _syncBodyToNode(hknp, b);
+        const parent = world._parent;
+        const ordered = parent?.order(bodies) ?? bodies;
+        try {
+            for (let i = 0; i < ordered.length; i++) {
+                const b = ordered[i]!;
+                if (ordered !== bodies || b.motionType === (PhysicsMotionType.DYNAMIC as number)) {
+                    _syncBodyToNode(hknp, b);
+                }
             }
+        } finally {
+            parent?.releaseOrder();
         }
     }
 
@@ -666,7 +671,8 @@ function _syncBodyToNode(hknp: any, body: PhysicsBody): void {
     const pos = t[0]; // [x, y, z]
     const rot = t[1]; // [x, y, z, w]
     const node = body.node;
-    if (!body._world._parent?.write(node, pos[0], pos[1], pos[2], rot[0], rot[1], rot[2], rot[3])) {
+    const result = body._world._parent?.write(node, pos[0], pos[1], pos[2], rot[0], rot[1], rot[2], rot[3]) ?? "unparented";
+    if (result === "unparented") {
         node.position.set(pos[0], pos[1], pos[2]);
         node.rotationQuaternion.set(rot[0], rot[1], rot[2], rot[3]);
     }
@@ -1481,8 +1487,8 @@ export function setPhysicsBodyTransform(world: PhysicsWorld, body: PhysicsBody, 
         return;
     }
     if (world._fo) {
-        // Region-local storage: the floating-origin runtime re-regions the body when needed.
-        world._fo.setTransform(world, body, position, rotation);
+        // The floating-origin runtime selects the destination from the requested world pose.
+        world._fo.setTransform(world, body, position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, rotation.w);
     } else {
         world._hknp.HP_Body_SetQTransform(body._hkBody, [
             [position.x, position.y, position.z],
@@ -1490,7 +1496,8 @@ export function setPhysicsBodyTransform(world: PhysicsWorld, body: PhysicsBody, 
         ]);
     }
     const node = body.node;
-    if (!world._parent?.write(node, position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, rotation.w)) {
+    const result = world._parent?.write(node, position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, rotation.w) ?? "unparented";
+    if (result === "unparented") {
         node.position.set(position.x, position.y, position.z);
         node.rotationQuaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
     }
@@ -1700,6 +1707,8 @@ export function disposePhysics(world: PhysicsWorld): void {
     // so they must not survive it — clear them alongside the step callback.
     world._afterStep = undefined;
     world._collision = undefined;
+    world._parent?.dispose();
+    world._parent = undefined;
 
     if (world._constraints) {
         for (const constraint of world._constraints) {

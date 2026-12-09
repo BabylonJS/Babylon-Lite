@@ -24,6 +24,7 @@ import type { PhysicsBody } from "./havok.js";
 import { _quatFromRotationBasis } from "../math/create-quat-from-rotation-mat4.js";
 import { decomposeMat4 } from "../math/decompose-mat4.js";
 import { tryInvertMat4ToRef } from "../math/invert-mat4-to-ref.js";
+import { PhysicsMotionType } from "./physics-motion-types.js";
 
 /** Havok `[[x, y, z], [x, y, z, w]]` pose. */
 export type HavokQTransform = [number[], number[]];
@@ -33,11 +34,14 @@ export interface HavokParentContext {
     /** Node world pose, or `null` when the node's local TRS already is its world pose.
      *  The returned arrays are context-owned scratch, valid until the next call. */
     read(node: SceneNode): HavokQTransform | null;
-    /** Writes a world pose into the node's local TRS. Returns `false` when the node's local TRS
-     *  is its world pose (or the parent is singular), leaving the plain write to the caller. */
-    write(node: SceneNode, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number): boolean;
+    /** Writes a world pose to local TRS, or reports an unparented or singular-parent node. */
+    write(node: SceneNode, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number): "written" | "unparented" | "singular";
     /** Bodies ordered ancestors-first, so a node's parent pose is final before the node is written. */
     order(bodies: PhysicsBody[]): PhysicsBody[];
+    /** Releases body references retained in the ordering scratch after synchronization. */
+    releaseOrder(): void;
+    /** Clears retained conversion scratch when the physics world is disposed. */
+    dispose(): void;
 }
 
 /** Creates the parent-aware conversion context. All per-step storage is owned by the context. */
@@ -47,6 +51,7 @@ export function createHavokParentContext(): HavokParentContext {
         [0, 0, 0, 1],
     ];
     const parentRotation: Quat = { x: 0, y: 0, z: 0, w: 1 };
+    const rawRotation: Quat = { x: 0, y: 0, z: 0, w: 1 };
     const inverseParent = new Float64Array(16);
     const sorted: PhysicsBody[] = [];
     const depths: number[] = [];
@@ -54,32 +59,65 @@ export function createHavokParentContext(): HavokParentContext {
 
     return {
         read(node) {
-            unlockMatrixNode(node);
             const parent = node.parent;
-            if (!parent) {
+            const localMatrix = node._localMatrixLocked ? (node._localMatrix as Mat4) : null;
+            if (!parent && !localMatrix) {
                 return null;
             }
-            const world = node.worldMatrix;
-            const mirrored = writeParentRotation(parent, parentRotation);
-            const q = node.rotationQuaternion;
-            const s = mirrored ? -1 : 1;
             const p = pose[0];
-            p[0] = world[12]!;
-            p[1] = world[13]!;
-            p[2] = world[14]!;
-            multiplyQuat(parentRotation, s * q.x, q.y, s * q.z, q.w, pose[1]);
+            if (parent) {
+                const parentMatrix = parent.worldMatrix;
+                const lx = localMatrix ? localMatrix[12]! : node.position.x;
+                const ly = localMatrix ? localMatrix[13]! : node.position.y;
+                const lz = localMatrix ? localMatrix[14]! : node.position.z;
+                p[0] = parentMatrix[0]! * lx + parentMatrix[4]! * ly + parentMatrix[8]! * lz + parentMatrix[12]!;
+                p[1] = parentMatrix[1]! * lx + parentMatrix[5]! * ly + parentMatrix[9]! * lz + parentMatrix[13]!;
+                p[2] = parentMatrix[2]! * lx + parentMatrix[6]! * ly + parentMatrix[10]! * lz + parentMatrix[14]!;
+                const mirroredParent = writeBasisRotation(parentMatrix, parentRotation);
+                let qx: number, qy: number, qz: number, qw: number;
+                let mirroredLocal = false;
+                if (localMatrix) {
+                    mirroredLocal = writeBasisRotation(localMatrix, rawRotation);
+                    qx = rawRotation.x;
+                    qy = rawRotation.y;
+                    qz = rawRotation.z;
+                    qw = rawRotation.w;
+                } else {
+                    const q = node.rotationQuaternion;
+                    qx = q.x;
+                    qy = q.y;
+                    qz = q.z;
+                    qw = q.w;
+                }
+                const reflected = mirroredParent !== mirroredLocal;
+                const s = reflected ? -1 : 1;
+                multiplyQuat(parentRotation, s * qx, qy, s * qz, qw, pose[1]);
+            } else {
+                p[0] = localMatrix![12]!;
+                p[1] = localMatrix![13]!;
+                p[2] = localMatrix![14]!;
+                writeBasisRotation(localMatrix!, parentRotation);
+                pose[1][0] = parentRotation.x;
+                pose[1][1] = parentRotation.y;
+                pose[1][2] = parentRotation.z;
+                pose[1][3] = parentRotation.w;
+            }
             return pose;
         },
 
         write(node, px, py, pz, qx, qy, qz, qw) {
-            unlockMatrixNode(node);
             const parent = node.parent;
-            if (!parent || !tryInvertMat4ToRef(parent.worldMatrix as unknown as Mat4Storage, inverseParent)) {
-                return false;
+            if (!parent) {
+                unlockMatrixNode(node);
+                return "unparented";
             }
+            if (!tryInvertMat4ToRef(parent.worldMatrix as unknown as Mat4Storage, inverseParent)) {
+                return "singular";
+            }
+            unlockMatrixNode(node);
             const m = inverseParent;
             node.position.set(m[0]! * px + m[4]! * py + m[8]! * pz + m[12]!, m[1]! * px + m[5]! * py + m[9]! * pz + m[13]!, m[2]! * px + m[6]! * py + m[10]! * pz + m[14]!);
-            const mirrored = writeParentRotation(parent, parentRotation);
+            const mirrored = writeBasisRotation(parent.worldMatrix, parentRotation);
             const r = parentRotation;
             // Conjugate in place: the scratch is rewritten by the next writeParentRotation call.
             r.x = -r.x;
@@ -90,38 +128,76 @@ export function createHavokParentContext(): HavokParentContext {
             const s = mirrored ? -1 : 1;
             const inv = 1 / Math.hypot(local[0]!, local[1]!, local[2]!, local[3]!);
             node.rotationQuaternion.set(s * local[0]! * inv, local[1]! * inv, s * local[2]! * inv, local[3]! * inv);
-            return true;
+            return "written";
         },
 
         order(bodies) {
             let maxDepth = 0;
+            let hasParentedBody = false;
+            let hasCyclicBody = false;
             for (let i = 0; i < bodies.length; i++) {
+                const body = bodies[i]!;
+                if (body.motionType !== PhysicsMotionType.DYNAMIC || body._world._thin?.count(body) !== undefined) {
+                    depths[i] = -1;
+                    continue;
+                }
                 let depth = 0;
-                for (let p = bodies[i]!.node.parent; p; p = (p as Partial<SceneNode>).parent ?? null) {
+                let cyclic = false;
+                let p = body.node.parent;
+                let slow = p;
+                let fast = p;
+                while (p) {
                     depth++;
+                    p = getParent(p);
+                    slow = slow ? getParent(slow) : null;
+                    fast = fast ? getParent(fast) : null;
+                    fast = fast ? getParent(fast) : null;
+                    if (slow && fast && slow === fast) {
+                        cyclic = true;
+                        break;
+                    }
+                }
+                if (cyclic) {
+                    depths[i] = -1;
+                    hasCyclicBody = true;
+                    continue;
                 }
                 depths[i] = depth;
                 maxDepth = Math.max(maxDepth, depth);
+                hasParentedBody ||= depth > 0;
             }
-            if (maxDepth === 0) {
+            if (!hasParentedBody && !hasCyclicBody) {
+                sorted.length = 0;
                 return bodies;
             }
             // Stable counting sort by depth: no comparator closure and no per-step allocation.
-            offsets.length = maxDepth + 1;
+            offsets.length = maxDepth + 2;
             offsets.fill(0);
             for (let i = 0; i < bodies.length; i++) {
-                if (depths[i]! < maxDepth) {
+                if (depths[i]! >= 0) {
                     offsets[depths[i]! + 1]!++;
                 }
             }
-            for (let d = 1; d <= maxDepth; d++) {
+            for (let d = 1; d <= maxDepth + 1; d++) {
                 offsets[d]! += offsets[d - 1]!;
             }
-            sorted.length = bodies.length;
+            sorted.length = offsets[maxDepth + 1]!;
             for (let i = 0; i < bodies.length; i++) {
-                sorted[offsets[depths[i]!]!++] = bodies[i]!;
+                if (depths[i]! >= 0) {
+                    sorted[offsets[depths[i]!]!++] = bodies[i]!;
+                }
             }
             return sorted;
+        },
+        releaseOrder() {
+            sorted.length = 0;
+            depths.length = 0;
+            offsets.length = 0;
+        },
+        dispose() {
+            sorted.length = 0;
+            depths.length = 0;
+            offsets.length = 0;
         },
     };
 }
@@ -132,7 +208,11 @@ function unlockMatrixNode(node: SceneNode): void {
     if (!node._localMatrixLocked) {
         return;
     }
-    const { translation: t, rotation: r, scale: s } = decomposeMat4(node._localMatrix as Mat4);
+    const matrix = node._localMatrix as Mat4;
+    if (hasShear(matrix)) {
+        throw new Error(`Cannot write a Havok pose to matrix-backed node "${node.name}" because its local matrix contains shear.`);
+    }
+    const { translation: t, rotation: r, scale: s } = decomposeMat4(matrix);
     node._localMatrix = undefined;
     node._localMatrixLocked = undefined;
     node.position.set(t.x, t.y, t.z);
@@ -140,10 +220,23 @@ function unlockMatrixNode(node: SceneNode): void {
     node.scaling.set(s.x, s.y, s.z);
 }
 
+function hasShear(m: Mat4): boolean {
+    const x = Math.hypot(m[0]!, m[1]!, m[2]!);
+    const y = Math.hypot(m[4]!, m[5]!, m[6]!);
+    const z = Math.hypot(m[8]!, m[9]!, m[10]!);
+    const xy = m[0]! * m[4]! + m[1]! * m[5]! + m[2]! * m[6]!;
+    const xz = m[0]! * m[8]! + m[1]! * m[9]! + m[2]! * m[10]!;
+    const yz = m[4]! * m[8]! + m[5]! * m[9]! + m[6]! * m[10]!;
+    return (x > 1e-8 && y > 1e-8 && Math.abs(xy) > x * y * 1e-4) || (x > 1e-8 && z > 1e-8 && Math.abs(xz) > x * z * 1e-4) || (y > 1e-8 && z > 1e-8 && Math.abs(yz) > y * z * 1e-4);
+}
+
 /** Writes the parent's orthonormal world orientation and returns whether the parent is mirrored.
  *  Gram–Schmidt on the X and Y basis columns removes scale and shear. */
-function writeParentRotation(parent: IWorldMatrixProvider, out: Quat): boolean {
-    const m = parent.worldMatrix;
+function getParent(parent: IWorldMatrixProvider): IWorldMatrixProvider | null {
+    return (parent as IWorldMatrixProvider & { parent?: IWorldMatrixProvider | null }).parent ?? null;
+}
+
+function writeBasisRotation(m: Mat4, out: Quat): boolean {
     let x0 = m[0]!,
         x1 = m[1]!,
         x2 = m[2]!;
