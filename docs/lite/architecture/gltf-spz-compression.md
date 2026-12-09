@@ -171,7 +171,8 @@ An antialiased variant only changes SPZ's training flag, recompresses the same
 upstream splats and rebuilds the GLB byte lengths. Both engines consume identical
 variant bytes through a test route. Its initial golden lives in the scene's
 `antialiased/` subdirectory as `babylon-ref-golden.png`; no oracle runs in tests.
-Their user-approved initial MAD ceiling is 0.5 (measured 0.324/0.312 locally);
+Their user-approved MAD ceiling is 0.6 (measured 0.324/0.312 on a local GPU and
+0.546 under CI SwiftShader, whose uniform rounding drift is ≤5 per channel);
 the decoded reference asset matches Babylon.js across all 25,159,456 row bytes
 and 35,380,485 SH bytes. Existing renderer precision/sorting remains unchanged.
 Measure scenes 1, 123, 127 and 226 before/after, requiring unchanged non-GS bytes
