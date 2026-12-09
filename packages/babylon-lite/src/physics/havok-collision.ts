@@ -20,7 +20,7 @@
  */
 
 import type { Vec3 } from "../math/types.js";
-import { ensureHavokEventContext } from "./havok-events.js";
+import { assertNoFloatingOrigin, ensureHavokEventContext } from "./havok-events.js";
 import { onPhysicsAfterStep } from "./havok.js";
 import type { PhysicsBody, PhysicsWorld } from "./havok.js";
 
@@ -71,6 +71,7 @@ export function setPhysicsBodyCollisionEventsEnabled(world: PhysicsWorld, body: 
  * @param cb - Callback invoked with each {@link PhysicsCollisionInfo} as it is read.
  */
 export function onPhysicsCollision(world: PhysicsWorld, cb: (info: PhysicsCollisionInfo) => void): void {
+    assertNoFloatingOrigin(world, "onPhysicsCollision");
     if (world._collision) {
         world._collision.callbacks.push(cb);
         return;
@@ -83,6 +84,10 @@ export function onPhysicsCollision(world: PhysicsWorld, cb: (info: PhysicsCollis
     world._collision = collision;
 
     onPhysicsAfterStep(world, () => {
+        // Native events are per region world; only the default region's stream is reachable here.
+        if (world._fo) {
+            return;
+        }
         const callbackCount = collision.callbacks.length;
         let addr = hknp.HP_World_GetCollisionEvents(world._hkWorld)[1];
         while (addr) {

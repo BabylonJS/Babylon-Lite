@@ -331,6 +331,7 @@ specific raycast/collision instance identity.
 | `havok-heightfield.ts`                                 | Heightfield collision shape                                               |
 | `havok-queries.ts`                                     | Raycast, shape-cast, shape-proximity queries                              |
 | `havok-floating-origin.ts`                             | Multi-region simulation for Large World Rendering (loaded on demand)      |
+| `havok-parented-bodies.ts`                             | Opt-in world ⇄ local pose conversion for parented and raw-matrix nodes    |
 | `character-controller.ts`                              | Kinematic character controller (cast-and-slide)                           |
 | `physics-viewer.ts` + `physics-debug-line-material.ts` | Debug wireframe overlay of collider shapes                                |
 
@@ -531,8 +532,17 @@ last axis is unlocked.
 - **Floating origin** (`havok-floating-origin.ts`): `enableHavokFloatingOrigin`
   opts a world into multi-region simulation for Large World Rendering
   (see [35-large-world-rendering.md](35-large-world-rendering.md)).
-  Its `step(world, dt)` receives the same clamped per-step seconds as the single-region path.
-- **Debug viewer** (`physics-viewer.ts`): wireframe overlay of collider shapes.
+  Its `step(world, dt)` receives the same clamped per-step seconds as the single-region path,
+  and `onPhysicsAfterStep` callbacks run after it exactly as after a single-region step.
+  `onPhysicsCollision`, `onPhysicsTrigger` and `onPhysicsTriggerBodies` throw on a
+  floating-origin world, because Havok reports events per region world.
+- **Parented bodies** (`havok-parented-bodies.ts`): `enableHavokParentedPhysics`
+  lets bodies live on parented and raw-matrix nodes; Havok keeps world poses while
+  nodes receive the equivalent local pose
+  (see [physics-parented-bodies.md](physics-parented-bodies.md)).
+- **Debug viewer** (`physics-viewer.ts`): wireframe overlay of collider shapes. Under
+  floating origin the line material uploads camera-relative world matrices, matching the
+  camera-relative view-projection.
 
 ---
 

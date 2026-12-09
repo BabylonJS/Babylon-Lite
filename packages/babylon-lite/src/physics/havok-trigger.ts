@@ -23,7 +23,7 @@
  * ```
  */
 
-import { ensureHavokEventContext } from "./havok-events.js";
+import { assertNoFloatingOrigin, ensureHavokEventContext } from "./havok-events.js";
 import { onPhysicsAfterStep } from "./havok.js";
 import type { PhysicsBody, PhysicsShape, PhysicsWorld } from "./havok.js";
 
@@ -75,6 +75,7 @@ export function setPhysicsShapeIsTrigger(world: PhysicsWorld, shape: PhysicsShap
  * @returns A disposer that removes the callback.
  */
 export function onPhysicsTrigger(world: PhysicsWorld, cb: (info: PhysicsTriggerInfo) => void): () => void {
+    assertNoFloatingOrigin(world, "onPhysicsTrigger");
     return registerTriggerDrain(world, () => drainTriggerEvents(world, (type) => cb({ type })));
 }
 
@@ -88,6 +89,7 @@ export function onPhysicsTrigger(world: PhysicsWorld, cb: (info: PhysicsTriggerI
  * @returns A disposer that removes the callback.
  */
 export function onPhysicsTriggerBodies(world: PhysicsWorld, cb: (info: PhysicsTriggerBodyInfo) => void): () => void {
+    assertNoFloatingOrigin(world, "onPhysicsTriggerBodies");
     const events = ensureHavokEventContext(world);
     return registerTriggerDrain(world, () =>
         drainTriggerEvents(world, (type, bodyAId, bodyBId) => {
@@ -105,6 +107,10 @@ export function onPhysicsTriggerBodies(world: PhysicsWorld, cb: (info: PhysicsTr
 }
 
 function drainTriggerEvents(world: PhysicsWorld, cb: (type: PhysicsTriggerType, bodyAId: number, bodyBId: number) => void): void {
+    // Native events are per region world; only the default region's stream is reachable here.
+    if (world._fo) {
+        return;
+    }
     const hknp = world._hknp;
     let address = hknp.HP_World_GetTriggerEvents(world._hkWorld)[1];
     while (address) {

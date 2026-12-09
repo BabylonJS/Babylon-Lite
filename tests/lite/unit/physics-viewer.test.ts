@@ -1,10 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import type { PhysicsBody, PhysicsConstraint } from "../../../packages/babylon-lite/src/physics/havok";
+import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh";
+import { PhysicsMotionType } from "../../../packages/babylon-lite/src/physics/physics-motion-types";
+import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
+import type { RenderTargetSignature } from "../../../packages/babylon-lite/src/engine/render-target";
+import type { DrawUpdateContext, Renderable } from "../../../packages/babylon-lite/src/render/renderable";
+import { createPhysicsDebugLineMaterial, physicsDebugLineGroupBuilder } from "../../../packages/babylon-lite/src/physics/physics-debug-line-material";
 import { createTransformNode } from "../../../packages/babylon-lite/src/scene/transform-node";
 import { onSceneChange } from "../../../packages/babylon-lite/src/scene/scene-change";
 import { createHavokWorld, disposePhysics, releasePhysicsConstraint, PhysicsConstraintType } from "../../../packages/babylon-lite/src/physics/havok";
 import {
+    _copyPhysicsBodyPose,
     createPhysicsViewer,
     disposePhysicsViewer,
     getPhysicsConstraintDebug,
@@ -17,6 +24,13 @@ function setup() {
         HP_World_Create: vi.fn(() => [0, {}]),
         HP_World_SetGravity: vi.fn(),
         HP_World_Release: vi.fn(),
+        HP_Body_GetQTransform: vi.fn(() => [
+            0,
+            [
+                [2, 3, 4],
+                [0, 0, 0, 1],
+            ],
+        ]),
         HP_Constraint_SetEnabled: vi.fn(),
         HP_Constraint_Release: vi.fn(),
     };
@@ -82,6 +96,131 @@ describe("physics constraint viewer", () => {
         expect(y).toBeCloseTo(0);
         expect(z).toBeCloseTo(0);
         expect(Object.values(hknp).reduce((n, fn) => n + fn.mock.calls.length, 0)).toBe(calls);
+    });
+
+    describe("physics body viewer", () => {
+        it("uses the simulated world pose rather than a moved parent's rendered pose", () => {
+            const { hknp, world } = setup();
+            const parent = createTransformNode("parent", 10, 0, 0);
+            const child = createTransformNode("child", 1, 0, 0);
+            child.parent = parent;
+            parent.children.push(child);
+            const body = { node: child, _world: world, _hkBody: {}, motionType: PhysicsMotionType.STATIC } as unknown as PhysicsBody;
+            world._bodies.push(body);
+            const mesh = createTransformNode("debug") as unknown as Mesh;
+
+            expect(_copyPhysicsBodyPose(body, mesh)).toBe(true);
+            expect([mesh.position.x, mesh.position.y, mesh.position.z]).toEqual([2, 3, 4]);
+            parent.position.x = 20;
+            expect(_copyPhysicsBodyPose(body, mesh)).toBe(true);
+            expect(mesh.position.x).toBe(2);
+            expect(hknp.HP_Body_GetQTransform).toHaveBeenCalledTimes(2);
+        });
+
+        it("adds the floating-origin region and skips removed or disposed bodies", () => {
+            const { hknp, world } = setup();
+            const body = { node: createTransformNode("body"), _world: world, _hkBody: {}, _region: { origin: { x: 5_000_000, y: 0, z: 0 } } } as unknown as PhysicsBody;
+            world._bodies.push(body);
+            const mesh = createTransformNode("debug") as unknown as Mesh;
+
+            expect(_copyPhysicsBodyPose(body, mesh)).toBe(true);
+            expect(mesh.position.x).toBe(5_000_002);
+            body._removed = true;
+            hknp.HP_Body_GetQTransform.mockClear();
+            expect(_copyPhysicsBodyPose(body, mesh)).toBe(false);
+            body._removed = false;
+            world._disposed = true;
+            expect(_copyPhysicsBodyPose(body, mesh)).toBe(false);
+            expect(hknp.HP_Body_GetQTransform).not.toHaveBeenCalled();
+        });
+
+        it("keeps the caller's debug-mesh scale and reads each body once per update", () => {
+            const { hknp, world, viewer, constraint } = setup();
+            const body = { node: createTransformNode("body"), _world: world, _hkBody: {}, motionType: PhysicsMotionType.STATIC } as unknown as PhysicsBody;
+            world._bodies.push(body);
+            const mesh = createTransformNode("debug") as unknown as Mesh;
+            mesh.scaling.set(1.05, 1.05, 1.05);
+            viewer._bodies.push(body);
+            viewer._meshes.push(mesh);
+            showPhysicsConstraint(viewer, getPhysicsConstraintDebug(constraint(body, { pivotA: { x: 1, y: 0, z: 0 } })));
+            hknp.HP_Body_GetQTransform.mockClear();
+
+            viewer._update();
+            expect([mesh.position.x, mesh.position.y, mesh.position.z]).toEqual([2, 3, 4]);
+            expect([mesh.scaling.x, mesh.scaling.y, mesh.scaling.z]).toEqual([1.05, 1.05, 1.05]);
+            expect(anchorA(viewer)).toEqual([3, 3, 4]);
+            // One read each for the shown body (mesh + constraint A frame) and the constraint's body B.
+            expect(hknp.HP_Body_GetQTransform).toHaveBeenCalledTimes(2);
+            viewer._update();
+            expect(hknp.HP_Body_GetQTransform).toHaveBeenCalledTimes(4);
+        });
+    });
+
+    it("anchors parented constraint frames to the simulated pose once the viewer updates", () => {
+        const { viewer, world, hknp, constraint } = setup();
+        const parent = createTransformNode("parent", 10, 0, 0);
+        const child = createTransformNode("child", 1, 0, 0);
+        child.parent = parent;
+        parent.children.push(child);
+        const body = { node: child, _world: world, _hkBody: {}, motionType: PhysicsMotionType.STATIC } as unknown as PhysicsBody;
+        world._bodies.push(body);
+        const calls = hknp.HP_Body_GetQTransform.mock.calls.length;
+        showPhysicsConstraint(viewer, getPhysicsConstraintDebug(constraint(body, { pivotA: { x: 1, y: 0, z: 0 } })));
+        expect(hknp.HP_Body_GetQTransform.mock.calls.length).toBe(calls);
+
+        viewer._update();
+        expect(anchorA(viewer)).toEqual([3, 3, 4]);
+        expect(hknp.HP_Body_GetQTransform.mock.calls.length).toBeGreaterThan(calls);
+        parent.position.x = 20;
+        viewer._update();
+        expect(anchorA(viewer)).toEqual([3, 3, 4]);
+    });
+
+    it("keeps each camera's debug-line offset until its draw executes and reuses it across rebinds", async () => {
+        const createBuffer = vi.fn(({ size }: { size: number }) => ({ getMappedRange: () => new ArrayBuffer(size), unmap: vi.fn(), destroy: vi.fn() }));
+        const contents = new Map<object, Float32Array>();
+        const device = {
+            createBuffer,
+            createBindGroup: vi.fn((desc: { entries: { resource: { buffer: object } }[] }) => ({ meshBuffer: desc.entries[0]!.resource.buffer })),
+            createBindGroupLayout: vi.fn(() => ({})),
+            createPipelineLayout: vi.fn(() => ({})),
+            createShaderModule: vi.fn(() => ({})),
+            createRenderPipeline: vi.fn(() => ({})),
+            queue: { writeBuffer: vi.fn((buffer: object, _offset: number, data: Float32Array) => contents.set(buffer, data.slice())) },
+        };
+        const engine = { _device: device } as unknown as EngineContext;
+        const scene = { surface: { engine }, _disposables: [] } as unknown as SceneContext;
+        const mesh = createTransformNode("line", 100, 0, 0) as unknown as Mesh;
+        (mesh as { _gpu: unknown })._gpu = { positionBuffer: {}, indexBuffer: {}, indexFormat: "uint32", indexCount: 2, _baseVertex: 0 };
+        mesh.material = createPhysicsDebugLineMaterial([1, 0, 0, 1]);
+        const resources = { _lifetimeDisposers: [] as (() => void)[] };
+        const { rebuildSingle } = await physicsDebugLineGroupBuilder(scene, []);
+        const renderable = rebuildSingle!(scene, mesh, undefined, resources as never) as Renderable;
+        const signature = { _colorFormat: "bgra8unorm", _sampleCount: 1 } as RenderTargetSignature;
+        const camera = (x: number) =>
+            ({ _useFloatingOrigin: true, worldMatrixVersion: 1, worldMatrix: createTransformNode("camera", x, 0, 0).worldMatrix }) as unknown as DrawUpdateContext["_camera"];
+        const cameraA = camera(10);
+        const cameraB = camera(40);
+        const pass = { setVertexBuffer: vi.fn(), setIndexBuffer: vi.fn(), setBindGroup: vi.fn(), drawIndexed: vi.fn() };
+        const drawnOffset = (): number => contents.get((pass.setBindGroup.mock.lastCall![1] as { meshBuffer: object }).meshBuffer)![12]!;
+
+        // Both views record before either draw executes, as two render tasks do within one frame.
+        const viewA = renderable.bind(engine, signature);
+        const viewB = renderable.bind(engine, signature);
+        viewA.update!({ _camera: cameraA } as DrawUpdateContext);
+        viewB.update!({ _camera: cameraB } as DrawUpdateContext);
+        viewA.draw(pass as unknown as GPURenderPassEncoder, engine);
+        expect(drawnOffset()).toBe(90);
+        viewB.draw(pass as unknown as GPURenderPassEncoder, engine);
+        expect(drawnOffset()).toBe(60);
+
+        const buffers = createBuffer.mock.calls.length;
+        const rebound = renderable.bind(engine, signature);
+        rebound.update!({ _camera: cameraA } as DrawUpdateContext);
+        rebound.draw(pass as unknown as GPURenderPassEncoder, engine);
+        expect(drawnOffset()).toBe(90);
+        expect(createBuffer.mock.calls.length).toBe(buffers);
+        expect(resources._lifetimeDisposers).toHaveLength(3);
     });
 
     it("ignores mirroring scale on ordinary bodies, matching the position/rotation Havok simulates", () => {

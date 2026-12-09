@@ -16,6 +16,7 @@ import type { SceneNode } from "../scene/scene-node.js";
 import type { SceneContext } from "../scene/scene-core.js";
 import type { Mesh } from "../mesh/mesh.js";
 import type { HavokFloatingOriginContext, WorldRegion } from "./havok-floating-origin.js";
+import type { HavokParentContext } from "./havok-parented-bodies.js";
 import type { PhysicsCollisionInfo } from "./havok-collision.js";
 import { invertMat4 } from "../math/invert-mat4.js";
 import { multiplyMat4 } from "../math/multiply-mat4.js";
@@ -169,6 +170,8 @@ export interface PhysicsBody {
     readonly motionType: PhysicsMotionType;
     /** @internal The floating-origin region this body lives in; set only under floating origin. */
     _region?: WorldRegion;
+    /** @internal Set once `removePhysicsBody` has released the native body. */
+    _removed?: boolean;
 }
 
 /** Opaque handle to a Havok collision shape. */
@@ -221,6 +224,8 @@ export interface PhysicsWorld {
     _fo?: HavokFloatingOriginContext;
     /** @internal Lazily installed thin-instance body seam. */
     _thin?: HavokThinInstanceContext;
+    /** @internal Parent-aware node ⇄ body pose conversion; present only after `enableHavokParentedPhysics`. */
+    _parent?: HavokParentContext;
     /** @internal Advanced per-instance shape and mass behavior installed only by opt-in consumers. */
     _thinAdvanced?: HavokThinInstanceAdvancedContext;
     /** @internal Lazily installed body-aware event lifetime seam. */
@@ -551,6 +556,21 @@ export async function enableHavokThinInstancePhysics(world: PhysicsWorld): Promi
     }
 }
 
+/**
+ * Enable Havok bodies on parented scene nodes and on raw-matrix nodes (`createSceneNodeFromMatrix`).
+ *
+ * Without this opt-in, a body treats its node's local `position` / `rotationQuaternion` as its world
+ * pose. Once enabled, node poses are converted between the node's local space and Havok world space,
+ * bodies are synced parents-first, and `setPhysicsBodyTransform` takes a world-space pose. Node
+ * scaling is never modified. Call before creating bodies on parented or raw-matrix nodes.
+ */
+export async function enableHavokParentedPhysics(world: PhysicsWorld): Promise<void> {
+    if (!world._parent) {
+        const parented = await import("./havok-parented-bodies.js");
+        world._parent ??= parented.createHavokParentContext();
+    }
+}
+
 // ─── Per-frame stepping ──────────────────────────────────────────────
 
 /** Hard ceiling on a single physics step (100 ms = a 10 fps floor). A long hitch — backgrounded tab,
@@ -581,30 +601,35 @@ function _stepWorld(world: PhysicsWorld, deltaMs: number): void {
     // Floating-origin worlds run a multi-region step (loaded on demand).
     if (world._fo) {
         world._fo.step(world, dt);
-        return;
-    }
-
-    // Pre-step: sync moved nodes into Havok. A body syncs only when its prestep type is not
-    // DISABLED and it is either ANIMATED (kinematic) or explicitly pre-stepped. TELEPORT snaps the
-    // body to the node; ACTION sets a velocity toward it (so resting bodies are dragged via friction).
-    for (let i = 0; i < bodies.length; i++) {
-        const b = bodies[i]!;
-        if (b._prestepType !== PhysicsPrestepType.DISABLED && (b.motionType === (PhysicsMotionType.ANIMATED as number) || b._preStep)) {
-            if (b._prestepType === PhysicsPrestepType.ACTION) {
-                _syncNodeToBodyTarget(hknp, b);
-            } else {
-                _syncNodeToBody(hknp, b);
+    } else {
+        // Pre-step: sync moved nodes into Havok. A body syncs only when its prestep type is not
+        // DISABLED and it is either ANIMATED (kinematic) or explicitly pre-stepped. TELEPORT snaps the
+        // body to the node; ACTION sets a velocity toward it (so resting bodies are dragged via friction).
+        for (let i = 0; i < bodies.length; i++) {
+            const b = bodies[i]!;
+            if (b._prestepType !== PhysicsPrestepType.DISABLED && (b.motionType === (PhysicsMotionType.ANIMATED as number) || b._preStep)) {
+                if (b._prestepType === PhysicsPrestepType.ACTION) {
+                    _syncNodeToBodyTarget(hknp, b);
+                } else {
+                    _syncNodeToBody(hknp, b);
+                }
             }
         }
-    }
 
-    hknp.HP_World_Step(hkWorld, dt);
+        hknp.HP_World_Step(hkWorld, dt);
 
-    // Post-step: sync DYNAMIC bodies from Havok → node
-    for (let i = 0; i < bodies.length; i++) {
-        const b = bodies[i]!;
-        if (b.motionType === (PhysicsMotionType.DYNAMIC as number)) {
-            _syncBodyToNode(hknp, b);
+        // Post-step: sync DYNAMIC bodies from Havok → node, ancestors first when parenting is enabled.
+        const parent = world._parent;
+        const ordered = parent?.order(bodies) ?? bodies;
+        try {
+            for (let i = 0; i < ordered.length; i++) {
+                const b = ordered[i]!;
+                if (ordered !== bodies || b.motionType === (PhysicsMotionType.DYNAMIC as number)) {
+                    _syncBodyToNode(hknp, b);
+                }
+            }
+        } finally {
+            parent?.releaseOrder();
         }
     }
 
@@ -648,21 +673,32 @@ function _syncBodyToNode(hknp: any, body: PhysicsBody): void {
     const pos = t[0]; // [x, y, z]
     const rot = t[1]; // [x, y, z, w]
     const node = body.node;
-    node.position.set(pos[0], pos[1], pos[2]);
-    node.rotationQuaternion.set(rot[0], rot[1], rot[2], rot[3]);
+    const result = body._world._parent?.write(node, pos[0], pos[1], pos[2], rot[0], rot[1], rot[2], rot[3]) ?? "unparented";
+    if (result === "unparented") {
+        node.position.set(pos[0], pos[1], pos[2]);
+        node.rotationQuaternion.set(rot[0], rot[1], rot[2], rot[3]);
+    }
+}
+
+/** @internal Node pose in Havok world space; equals the node's local TRS unless parenting is enabled. */
+export function _nodeWorldQTransform(world: PhysicsWorld, node: SceneNode): number[][] {
+    const pose = world._parent?.read(node);
+    if (pose) {
+        return pose;
+    }
+    const p = node.position;
+    const q = node.rotationQuaternion;
+    return [
+        [p.x, p.y, p.z],
+        [q.x, q.y, q.z, q.w],
+    ];
 }
 
 function _syncNodeToBody(hknp: any, body: PhysicsBody): void {
     if (body._world._thin?.to(body)) {
         return;
     }
-    const node = body.node;
-    const p = node.position;
-    const q = node.rotationQuaternion;
-    hknp.HP_Body_SetQTransform(body._hkBody, [
-        [p.x, p.y, p.z],
-        [q.x, q.y, q.z, q.w],
-    ]);
+    hknp.HP_Body_SetQTransform(body._hkBody, _nodeWorldQTransform(body._world, body.node));
 }
 
 // ACTION prestep: instead of snapping the body, set its target transform so Havok derives a
@@ -672,13 +708,7 @@ function _syncNodeToBodyTarget(hknp: any, body: PhysicsBody): void {
     if (body._world._thin?.target(body)) {
         return;
     }
-    const node = body.node;
-    const p = node.position;
-    const q = node.rotationQuaternion;
-    hknp.HP_Body_SetTargetQTransform(body._hkBody, [
-        [p.x, p.y, p.z],
-        [q.x, q.y, q.z, q.w],
-    ]);
+    hknp.HP_Body_SetTargetQTransform(body._hkBody, _nodeWorldQTransform(body._world, body.node));
 }
 
 // ─── Gravity ─────────────────────────────────────────────────────────
@@ -823,6 +853,9 @@ export function createPhysicsBody(world: PhysicsWorld, node: SceneNode, motionTy
     }
     const hkMotion =
         motionType === PhysicsMotionType.STATIC ? hknp.MotionType.STATIC : motionType === PhysicsMotionType.ANIMATED ? hknp.MotionType.KINEMATIC : hknp.MotionType.DYNAMIC;
+    if (motionType !== PhysicsMotionType.STATIC) {
+        world._parent?.validateWritable(node);
+    }
     const hkBody = hknp.HP_Body_Create()[1];
 
     const body: PhysicsBody = {
@@ -842,13 +875,7 @@ export function createPhysicsBody(world: PhysicsWorld, node: SceneNode, motionTy
     } else {
         // Add to world first, then set transform (Havok resets transform on add)
         hknp.HP_World_AddBody(hkWorld, hkBody, startsAsleep);
-
-        const p = node.position;
-        const q = node.rotationQuaternion;
-        hknp.HP_Body_SetQTransform(hkBody, [
-            [p.x, p.y, p.z],
-            [q.x, q.y, q.z, q.w],
-        ]);
+        hknp.HP_Body_SetQTransform(hkBody, _nodeWorldQTransform(world, node));
     }
 
     world._bodies.push(body);
@@ -1446,6 +1473,9 @@ export function setPhysicsBodyMotionType(world: PhysicsWorld, body: PhysicsBody,
     const hknp = world._hknp;
     const hkMotion =
         motionType === PhysicsMotionType.STATIC ? hknp.MotionType.STATIC : motionType === PhysicsMotionType.ANIMATED ? hknp.MotionType.KINEMATIC : hknp.MotionType.DYNAMIC;
+    if (motionType !== PhysicsMotionType.STATIC && world._thin?.count(body) === undefined) {
+        world._parent?.validateWritable(body.node);
+    }
     hknp.HP_Body_SetMotionType(body._hkBody, hkMotion);
     (body as { motionType: PhysicsMotionType }).motionType = motionType;
 }
@@ -1453,18 +1483,34 @@ export function setPhysicsBodyMotionType(world: PhysicsWorld, body: PhysicsBody,
 /**
  * Teleport a body to a world position + orientation (a pure transform set — velocities are left
  * unchanged). For grab-follow, save-restore, and undo. Also updates the bound node so a render that
- * reads the node before the next physics step stays consistent.
+ * reads the node before the next physics step stays consistent. `position` and `rotation` are world
+ * space; with {@link enableHavokParentedPhysics}, a parented node receives the equivalent local pose.
  */
 export function setPhysicsBodyTransform(world: PhysicsWorld, body: PhysicsBody, position: Vec3, rotation: Quat): void {
-    world._hknp.HP_Body_SetQTransform(body._hkBody, [
-        [position.x, position.y, position.z],
-        [rotation.x, rotation.y, rotation.z, rotation.w],
-    ]);
     if (world._thin?.count(body) !== undefined) {
+        world._hknp.HP_Body_SetQTransform(body._hkBody, [
+            [position.x, position.y, position.z],
+            [rotation.x, rotation.y, rotation.z, rotation.w],
+        ]);
         return;
     }
-    body.node.position.set(position.x, position.y, position.z);
-    body.node.rotationQuaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
+    const node = body.node;
+    // Reject before Havok moves: the node write below must not fail after the native pose changed.
+    world._parent?.validateWritable(node);
+    if (world._fo) {
+        // The floating-origin runtime selects the destination from the requested world pose.
+        world._fo.setTransform(world, body, position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, rotation.w);
+    } else {
+        world._hknp.HP_Body_SetQTransform(body._hkBody, [
+            [position.x, position.y, position.z],
+            [rotation.x, rotation.y, rotation.z, rotation.w],
+        ]);
+    }
+    const result = world._parent?.write(node, position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, rotation.w) ?? "unparented";
+    if (result === "unparented") {
+        node.position.set(position.x, position.y, position.z);
+        node.rotationQuaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
+    }
 }
 
 // ─── Removal ─────────────────────────────────────────────────────────
@@ -1484,7 +1530,9 @@ export function removePhysicsBody(world: PhysicsWorld, body: PhysicsBody): void 
         return; // already removed / not part of this world
     }
     bodies.splice(i, 1);
-    hknp.HP_World_RemoveBody(hkWorld, body._hkBody);
+    body._removed = true;
+    // Under floating origin the body lives in its current region's native world, not the default one.
+    hknp.HP_World_RemoveBody(body._region?._world ?? hkWorld, body._hkBody);
     if (!world._events?.remove(body)) {
         hknp.HP_Body_Release(body._hkBody);
     }
@@ -1536,7 +1584,7 @@ export function createPhysicsAggregate(world: PhysicsWorld, node: Mesh, type: Ph
     let shape = options.shape;
     if (!shape) {
         // Build shape parameters, auto-sizing from bounding box if needed
-        const shapeParams = _buildShapeParams(node, type, options, !(world._thin && world._thinAdvanced && node.thinInstances));
+        const shapeParams = _buildShapeParams(world, node, type, options, !(world._thin && world._thinAdvanced && node.thinInstances));
         const hkShape = createPrimitivePhysicsShapeHandle(world._hknp, type, shapeParams);
         if (hkShape === null) {
             throw new Error("createPhysicsAggregate supports only primitive physics shapes.");
@@ -1562,9 +1610,15 @@ export function createPhysicsAggregate(world: PhysicsWorld, node: Mesh, type: Ph
     return { body, shape };
 }
 
-function _buildShapeParams(node: Mesh, type: PhysicsShapeType, options: PhysicsAggregateOptions, applyNodeScale: boolean): PhysicsShapeParameters {
+function _buildShapeParams(world: PhysicsWorld, node: Mesh, type: PhysicsShapeType, options: PhysicsAggregateOptions, applyNodeScale: boolean): PhysicsShapeParameters {
     const params: PhysicsShapeParameters = {};
     let { x: scaleX, y: scaleY, z: scaleZ } = node.scaling;
+    // A parented or matrix-backed node is rendered with its inherited world scale; size the rigid
+    // primitive from it (shear has no rigid-primitive equivalent and is dropped).
+    const inherited: number[] = [];
+    if (world._parent?.worldScale(node, inherited)) {
+        [scaleX, scaleY, scaleZ] = inherited as [number, number, number];
+    }
     if (!applyNodeScale) {
         scaleX = scaleY = scaleZ = 1;
     }
@@ -1671,6 +1725,8 @@ export function disposePhysics(world: PhysicsWorld): void {
     // so they must not survive it — clear them alongside the step callback.
     world._afterStep = undefined;
     world._collision = undefined;
+    world._parent?.dispose();
+    world._parent = undefined;
 
     if (world._constraints) {
         for (const constraint of world._constraints) {

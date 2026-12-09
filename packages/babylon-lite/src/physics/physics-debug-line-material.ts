@@ -4,7 +4,7 @@ import type { RenderTargetSignature } from "../engine/render-target.js";
 import { targetSignatureKey } from "../engine/render-target-signature.js";
 import type { Mesh } from "../mesh/mesh.js";
 import type { Material } from "../material/material.js";
-import type { MeshGroupBuildResult, MeshGroupBuilder, MeshRebuilder, MeshRebuildResources, Renderable } from "../render/renderable.js";
+import type { DrawUpdateContext, MeshGroupBuildResult, MeshGroupBuilder, MeshRebuilder, MeshRebuildResources, Renderable } from "../render/renderable.js";
 import type { SceneContext } from "../scene/scene-core.js";
 import { getSceneBindGroupLayout } from "../render/scene-helpers.js";
 import { createUniformBuffer } from "../resource/uniform-buffer.js";
@@ -14,6 +14,15 @@ import { wgsl } from "../shader/wgsl.js";
 
 interface PhysicsDebugLineMaterial extends Material {
     color: [number, number, number, number];
+}
+
+interface CameraSlot {
+    camera: DrawUpdateContext["_camera"];
+    data: Float32Array;
+    ubo: GPUBuffer;
+    bindGroup: GPUBindGroup;
+    worldVersion: number;
+    cameraVersion: number;
 }
 
 const LINE_WGSL = wgsl`
@@ -120,29 +129,40 @@ function clearPhysicsDebugLinePipelineCache(): void {
 function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?: Material, resources?: MeshRebuildResources): Renderable {
     const engine = scene.surface.engine;
     const material = (materialOverride ?? mesh.material) as PhysicsDebugLineMaterial;
-    const meshData = new F32(16);
-    packMat4IntoF32(meshData, mesh.worldMatrix);
-    const meshUBO = createUniformBuffer(engine, meshData);
-    resources?._lifetimeDisposers.push(() => meshUBO.destroy());
     const materialData = new F32(4);
     materialData.set(material.color);
     const materialUBO = createUniformBuffer(engine, materialData);
     resources?._lifetimeDisposers.push(() => materialUBO.destroy());
-    const bindGroup = engine._device.createBindGroup({
-        layout: getMeshBindGroupLayout(engine),
-        entries: [
-            { binding: 0, resource: { buffer: meshUBO } },
-            { binding: 1, resource: { buffer: materialUBO } },
-        ],
-    });
 
-    let lastWorldVersion = mesh.worldMatrixVersion;
-    const update = (): void => {
-        if (mesh.worldMatrixVersion !== lastWorldVersion) {
-            packMat4IntoF32(meshData, mesh.worldMatrix);
-            engine._device.queue.writeBuffer(meshUBO, 0, meshData);
-            lastWorldVersion = mesh.worldMatrixVersion;
+    // One mesh UBO per camera: views recorded in the same frame each keep their own world data until
+    // submit. Slots belong to the renderable, so rebinding for an already-seen camera allocates nothing.
+    // The first slot is allocated with the renderable and claimed by the first camera, so single-view
+    // scenes never allocate during a frame and build failures roll back with the task allocation.
+    const createSlot = (camera: DrawUpdateContext["_camera"]): CameraSlot => {
+        const data = new F32(16);
+        const ubo = createUniformBuffer(engine, data);
+        resources?._lifetimeDisposers.push(() => ubo.destroy());
+        const bindGroup = engine._device.createBindGroup({
+            layout: getMeshBindGroupLayout(engine),
+            entries: [
+                { binding: 0, resource: { buffer: ubo } },
+                { binding: 1, resource: { buffer: materialUBO } },
+            ],
+        });
+        return { camera, data, ubo, bindGroup, worldVersion: -1, cameraVersion: -1 };
+    };
+    const firstSlot = createSlot(undefined);
+    const slots: CameraSlot[] = [];
+    const getSlot = (camera: DrawUpdateContext["_camera"]): CameraSlot => {
+        for (const slot of slots) {
+            if (slot.camera === camera) {
+                return slot;
+            }
         }
+        const slot = slots.length ? createSlot(camera) : firstSlot;
+        slot.camera = camera;
+        slots.push(slot);
+        return slot;
     };
 
     const renderable: Renderable = {
@@ -151,15 +171,26 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
         _direct: true,
         mesh,
         bind(eng, sig) {
+            let slot: CameraSlot | null = null;
             return {
                 renderable,
                 pipeline: getOrCreateLinePipeline(eng as EngineContext, sig),
-                update,
+                update(context) {
+                    const camera = context._camera;
+                    const s = (slot = getSlot(camera));
+                    const cameraVersion = camera?._useFloatingOrigin ? camera.worldMatrixVersion : -1;
+                    if (mesh.worldMatrixVersion !== s.worldVersion || cameraVersion !== s.cameraVersion) {
+                        packWorld(s.data, mesh, camera);
+                        eng._device.queue.writeBuffer(s.ubo, 0, s.data);
+                        s.worldVersion = mesh.worldMatrixVersion;
+                        s.cameraVersion = cameraVersion;
+                    }
+                },
                 draw(pass) {
                     const gpu = mesh._gpu;
                     pass.setVertexBuffer(0, gpu.positionBuffer);
                     pass.setIndexBuffer(gpu.indexBuffer, gpu.indexFormat);
-                    pass.setBindGroup(1, bindGroup);
+                    pass.setBindGroup(1, (slot ?? getSlot(undefined)).bindGroup);
                     pass.drawIndexed(gpu.indexCount, 1, gpu._firstIndex ?? 0, gpu._baseVertex);
                     return 1;
                 },
@@ -168,6 +199,17 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
     };
     renderable._worldCenter = [mesh.worldMatrix[12]!, mesh.worldMatrix[13]!, mesh.worldMatrix[14]!];
     return renderable;
+}
+
+function packWorld(meshData: Float32Array, mesh: Mesh, camera: DrawUpdateContext["_camera"]): void {
+    packMat4IntoF32(meshData, mesh.worldMatrix);
+    if (camera?._useFloatingOrigin) {
+        const cw = camera.worldMatrix;
+        const w = mesh.worldMatrix;
+        meshData[12] = w[12]! - cw[12]!;
+        meshData[13] = w[13]! - cw[13]!;
+        meshData[14] = w[14]! - cw[14]!;
+    }
 }
 
 export const physicsDebugLineGroupBuilder: MeshGroupBuilder = async (scene, meshes): Promise<MeshGroupBuildResult> => {

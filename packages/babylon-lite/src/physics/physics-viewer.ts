@@ -10,6 +10,7 @@ import { createStandardMaterial } from "../material/standard/create-standard-mat
 import type { PhysicsBody, PhysicsWorld, PhysicsConstraint } from "./havok.js";
 import { getPhysicsBodyDebugGeometry } from "./havok.js";
 import { createPhysicsDebugLineMaterial } from "./physics-debug-line-material.js";
+import type { HavokQTransform } from "./havok-parented-bodies.js";
 
 /** Options used when creating a physics debug viewer. */
 export interface PhysicsViewerOptions {
@@ -233,8 +234,14 @@ function batchSceneChanges(scene: SceneContext, mutation: () => void): void {
     }
 }
 
-/** Shows a Havok Physics V2 body as a wireframe debug mesh. */
+/**
+ * Shows a Havok Physics V2 body as a wireframe debug mesh.
+ * The returned mesh must remain unparented; its position and rotation are world-space.
+ */
 export function showPhysicsBody(viewer: PhysicsViewer, body: PhysicsBody): Mesh | null {
+    if (body._world._disposed || !body._world._bodies.includes(body)) {
+        return null;
+    }
     for (let i = 0; i < viewer._bodies.length; i++) {
         if (viewer._bodies[i] === body) {
             return null;
@@ -319,25 +326,65 @@ function unregisterViewerUpdate(viewer: PhysicsViewer): void {
 }
 
 function updatePhysicsViewer(viewer: PhysicsViewer): void {
-    for (let i = 0; i < viewer._bodies.length; i++) {
-        copyBodyTransform(viewer._bodies[i]!, viewer._meshes[i]!);
-    }
-    for (let i = 0; i < viewer._constraintLines.length; i++) {
-        updateConstraintLine(viewer, viewer._constraintLines[i]!);
-    }
-    for (let i = 0; i < viewer._constraintDisks.length; i++) {
-        updateConstraintDisk(viewer._constraintDisks[i]!);
-    }
-    for (let i = 0; i < viewer._constraintArrowheads.length; i++) {
-        updateConstraintArrowhead(viewer._constraintArrowheads[i]!);
+    const poses = (viewerPoses = poseCache ??= new Map());
+    try {
+        for (let i = 0; i < viewer._bodies.length; i++) {
+            copyBodyTransform(viewer._bodies[i]!, viewer._meshes[i]!);
+        }
+        for (let i = 0; i < viewer._constraintLines.length; i++) {
+            updateConstraintLine(viewer, viewer._constraintLines[i]!);
+        }
+        for (let i = 0; i < viewer._constraintDisks.length; i++) {
+            updateConstraintDisk(viewer._constraintDisks[i]!);
+        }
+        for (let i = 0; i < viewer._constraintArrowheads.length; i++) {
+            updateConstraintArrowhead(viewer._constraintArrowheads[i]!);
+        }
+    } finally {
+        // Ending the update: show/hide paths outside it read node poses only.
+        poses.clear();
+        viewerPoses = null;
     }
 }
 
 function copyBodyTransform(body: PhysicsBody, mesh: Mesh): void {
-    const node = body.node;
-    mesh.position.set(node.position.x, node.position.y, node.position.z);
-    mesh.rotationQuaternion.set(node.rotationQuaternion.x, node.rotationQuaternion.y, node.rotationQuaternion.z, node.rotationQuaternion.w);
-    mesh.scaling.set(1, 1, 1);
+    _copyPhysicsBodyPose(body, mesh);
+}
+
+let poseCache: Map<PhysicsBody, HavokQTransform | null> | null = null;
+/** Simulated poses read during the current viewer update, so a body shared by its debug mesh and
+ *  constraint markers is read from Havok once. `null` outside an update. */
+let viewerPoses: Map<PhysicsBody, HavokQTransform | null> | null = null;
+
+/** Native simulated pose in world space, or `null` for a removed body or disposed world. */
+function readSimulatedPose(body: PhysicsBody): HavokQTransform | null {
+    const cached = viewerPoses?.get(body);
+    if (cached !== undefined) {
+        return cached;
+    }
+    const world = body._world;
+    let pose: HavokQTransform | null = null;
+    if (!world._disposed && !body._removed) {
+        const transform = world._hknp.HP_Body_GetQTransform(world._thin?.instance(body, 0) ?? body._hkBody)[1];
+        const p = transform[0]!;
+        const origin = body._region?.origin;
+        pose = [[p[0]! + (origin?.x ?? 0), p[1]! + (origin?.y ?? 0), p[2]! + (origin?.z ?? 0)], transform[1]!];
+    }
+    viewerPoses?.set(body, pose);
+    return pose;
+}
+
+/** @internal Copies the authoritative simulated position and rotation; the caller's scale is kept. */
+export function _copyPhysicsBodyPose(body: PhysicsBody, mesh: Mesh): boolean {
+    const transform = readSimulatedPose(body);
+    if (!transform) {
+        return false;
+    }
+    const p = transform[0]!;
+    const q = transform[1]!;
+    mesh.position.set(p[0]!, p[1]!, p[2]!);
+    mesh.rotationQuaternion.set(q[0]!, q[1]!, q[2]!, q[3]!);
+    return true;
 }
 
 function createLineListIndices(triangleIndices: Uint32Array): Uint32Array {
@@ -422,13 +469,20 @@ let rigidScratch: Float64Array | null = null;
 let rigidQuat: Quat | null = null;
 
 /** World pose of the simulated rigid frame that Havok constraint pivots/axes are expressed in.
- *  Ordinary bodies use the node position/quaternion with unit scale (as written to Havok);
- *  thin bodies use instance 0 (carrier × instance matrix) with scale stripped. JS-only, no native calls. */
+ *  Ordinary bodies use the native Havok pose during viewer updates, else the node world pose with
+ *  unit scale (as written to Havok); thin bodies use instance 0 (carrier × instance matrix) with
+ *  scale stripped. Show/hide paths stay JS-only. */
 function rigidMatrix(body: PhysicsBody): Float64Array {
     const m = (rigidScratch ??= new Float64Array(16));
     const node = body.node as Mesh;
     const thin = body._world._thin?.count(body) !== undefined ? node.thinInstances : null;
     if (!thin || thin.count === 0) {
+        const pose = (viewerPoses && readSimulatedPose(body)) || body._world._parent?.read(node);
+        if (pose) {
+            const [p, q] = pose;
+            composeMat4IntoBuffer(m, 0, p[0]!, p[1]!, p[2]!, q[0]!, q[1]!, q[2]!, q[3]!, 1, 1, 1);
+            return m;
+        }
         const p = node.position;
         const q = node.rotationQuaternion;
         composeMat4IntoBuffer(m, 0, p.x, p.y, p.z, q.x, q.y, q.z, q.w, 1, 1, 1);
