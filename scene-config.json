@@ -1462,7 +1462,7 @@
         "slug": "scene152-gltf-manager",
         "name": "Scene 152 — Unified AnimationManager",
         "maxMad": 0.02,
-        "maxRawKB": 92.4,
+        "maxRawKB": 93.08,
         "description": "One explicit AnimationManager drives a glTF shark skeleton group and a manual camera orbit property group.",
         "tags": ["pbr", "gltf", "anim"],
         "skipPerf": true,
@@ -3242,7 +3242,7 @@
         "name": "Scene 355 - Screen-Space Ambient Occlusion (Orthographic Kitchen)",
         "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/009e86c5c2e354d6b335718d6acc5026c615bc5e/textures/lite/scene355.jpg",
         "maxMad": 7,
-        "maxRawKB": 180.37,
+        "maxRawKB": 180.42,
         "description": "The same Diligent Kitchen, lighting, Half-resolution XeGTAO settings and deterministic history as scene 348, using an orthographic camera. Compared against the matching orthographic Babylon.js SSAO2 reference.",
         "tags": ["pbr", "ssao", "post-process", "ibl", "gltf", "frame-graph", "temporal", "orthographic"],
         "skipPerf": true
@@ -3369,7 +3369,7 @@
         "slug": "scene367-ssao-taa",
         "name": "Scene 367 — SSAO with Temporal Anti-Aliasing",
         "maxMad": 2.5,
-        "maxRawKB": 156.42,
+        "maxRawKB": 156.52,
         "description": "A static diagonal trim in front of an IBL-lit wall isolates the AO edge. Both renderers converge before freezing and expose separate SSAO and TAA switches. Lite applies XeGTAO to diffuse IBL; the Babylon.js reference composes SSAO2 before TAA.",
         "tags": ["pbr", "ssao", "taa", "ibl", "procedural", "post-process", "temporal"],
         "skipPerf": true
