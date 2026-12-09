@@ -793,7 +793,6 @@ function applyRemoveRun(data: GLTextData, ref: GLGlyphRun | number): void {
         throw new Error("updateTextData removeRun: GLGlyphRun reference is not in this GLTextData.");
     }
     const group = data._groups[rec._groupIdx]!;
-    freeSlots(data, group, rec._slots);
     group._liveCount -= rec._slots.length;
     releaseStyles(data, rec._styleSlots);
     data._runRecords.delete(run);
@@ -802,9 +801,12 @@ function applyRemoveRun(data: GLTextData, ref: GLGlyphRun | number): void {
         data._runs.splice(runIdx, 1);
     }
     // If the group has no live instances left and no remaining run (empty or whitespace-only runs
-    // own no slots but still point at their group), drop it and shrink the buffer tail.
+    // own no slots but still point at their group), drop it and shrink the buffer tail. Its slots
+    // are discarded with it, so they need no dead marking or upload.
     if (group._liveCount === 0 && !isGroupReferenced(data, rec._groupIdx)) {
         dropEmptyGroup(data, group);
+    } else {
+        freeSlots(data, group, rec._slots);
     }
 }
 
@@ -844,6 +846,11 @@ function dropEmptyGroup(data: GLTextData, group: TextDataDrawGroup): void {
         // Close the gap left by the removed group (its runs are already gone).
         shiftSlotsAtOrAfter(data, removedStart, -removedCount);
         data._instanceCount -= removedCount;
+        // A pending dirty range can reach past the new end; uploading it would overrun the instance buffer.
+        if (data._dirtyEnd > data._instanceCount) {
+            data._dirtyEnd = data._instanceCount;
+            data._dirtyStart = Math.min(data._dirtyStart, data._dirtyEnd);
+        }
         markDirty(data, removedStart, data._instanceCount);
     }
 }
@@ -971,6 +978,7 @@ export function disposeTextData(data: GLTextData): void {
     }
     data._groups = [];
     data._instanceCount = 0;
+    data._dirtyStart = data._dirtyEnd = 0;
     data._styleCount = 0;
     data._freeStyleSlots.length = 0;
     data._runs.length = 0;

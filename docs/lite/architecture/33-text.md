@@ -197,6 +197,7 @@ export function removeTextRendererLayer(tr: TextRenderer, layer: TextLayer): boo
 export function registerTextRenderer(tr: TextRenderer): void;
 export function unregisterTextRenderer(tr: TextRenderer): void;
 export function disposeTextRenderer(tr: TextRenderer): void;
+export function prepareTextPipeline(surface: SurfaceContext): Promise<void>;
 ```
 
 `TextRenderer` is a standalone `RenderingContext` (sibling of `SpriteRenderer`):
@@ -209,6 +210,11 @@ opacity may be mutated directly between frames.
 A scene that wants 2D HUD text on top of 3D uses `registerScene` first, then
 `createTextRenderer` + `registerTextRenderer` so the text pass runs after the
 scene's frame graph.
+
+The first text draw creates its render pipeline synchronously. With a cold driver
+shader cache that compile can delay the first text frame noticeably, so an app can
+call `prepareTextPipeline(surface)` during startup to compile the
+pipeline asynchronously ahead of time (see "Pipeline warm-up" below).
 
 ### Tier 4 — Default helpers (depend on `text-shaper`)
 
@@ -434,6 +440,33 @@ with `ignoreDepth=false` share modules + bind group layout but get separate
 pipelines. Optional shader variants are supplied as already-compiled opaque module
 pairs by an opt-in feature; see "Variant module lifecycle" below.
 
+**Pipeline warm-up.** `prepareTextPipeline(surface)` builds the same descriptor the
+draw path builds (both go through one private `pipelineDescriptor` helper) for the
+configuration a `TextRenderer` on that surface uses — `surface.format`, `sampleCount` 1,
+no depth, no alpha-to-coverage — and compiles it with `createRenderPipelineAsync` into
+the same cache key the draw looks up. Taking the surface rather than a format keeps the
+key exact when an auxiliary surface renders to a different format than the primary one
+(for example an sRGB view). If a styling variant resolver is already installed, the
+variant pipeline for that key is compiled in parallel.
+
+In-flight compiles are kept per device cache and pipeline key in an optional
+`_pending` map, created on the first warm-up, so concurrent calls share one compile;
+an entry is removed when it settles, so a failed compile can be retried. When the
+async result arrives the key is filled only if it is still empty **and** the device's
+cache object is still the one the compile started with, so:
+
+- a draw that needed the pipeline first (and compiled it synchronously, as before)
+  keeps its pipeline — the async result is dropped;
+- a `clearTextPipelineCache` during the compile is not undone by a late result.
+
+The promise resolves only when, after every requested compile has settled, each key
+holds a pipeline in the cache of the engine's **current** device, whether from this
+compile or from a draw that won the race. The check runs once after the join, so device
+recovery that rebuilds the keys while the compiles are still settling counts as ready.
+It rejects when a compile fails, and when the cache was cleared or the device replaced
+during the compile and no draw has rebuilt the keys since. `TextRenderable` pipelines
+(depth, MSAA, alpha-to-coverage keys) are not prepared.
+
 Blend is fixed src-over:
 
 ```
@@ -631,6 +664,14 @@ Unit tests live in `tests/lite/unit/`:
 - `text-color.test.ts` — covers per-glyph `PlacedGlyph.color` overriding the
   run's `defaultColor`, and `defaultColor` propagating to glyphs that omit
   their own color.
+- `text-pipeline-prepare.test.ts` — with a mocked device, `prepareTextPipeline`
+  fills the cache so the first `getOrCreateTextPipeline` creates no pipeline
+  synchronously; an auxiliary surface prepares its own render format, not the
+  primary one; a draw that runs before the async compile resolves keeps its
+  synchronous pipeline; concurrent calls share one compile; a failed compile
+  rejects and a later call retries; a cache clear or a device replacement during the compile rejects and leaves the result out of the current cache, while recovery that rebuilds both base and variant keys between the two compiles settling resolves; and an
+  installed styling variant is compiled alongside the base pipeline (module
+  isolation via `vi.resetModules()`).
 
 ## File inventory
 
@@ -645,7 +686,7 @@ Unit tests live in `tests/lite/unit/`:
 | `src/text/text-renderable.ts`                | `TextRenderable` + `createTextRenderable` / `addTextRenderableToScene` / `disposeTextRenderable`; 3D `Renderable` implementation.                                                                                                                                                                                                                                                                                                   |
 | `src/text/text-renderer.ts`                  | `TextLayer` (2D pixel-space placement record) + `TextRenderer` (standalone `RenderingContext`) + their factories and the swapchain draw pass.                                                                                                                                                                                                                                                                                       |
 | `src/text/_gpu/text-textures.ts`             | `ensureSharedAtlasGpu`; lazy `rgba32float` texture create + version-gated upload + capacity grow. (Atlas teardown is inlined in `disposeGlyphStorage` to avoid a circular import.)                                                                                                                                                                                                                                                  |
-| `src/text/_gpu/text-pipeline.ts`             | `getOrCreateTextPipeline` / `getTextPipelineCache` / `clearTextPipelineCache` + the `TextPipelineVariant` seam; per-device bind group layout + base WGSL modules + per-target-key pipeline cache. Knows nothing about shader fragments and composes no WGSL.                                                                                                                                                                        |
+| `src/text/_gpu/text-pipeline.ts`             | `getOrCreateTextPipeline` / `getTextPipelineCache` / `clearTextPipelineCache` / `prepareTextPipeline` + the `TextPipelineVariant` seam; per-device bind group layout + base WGSL modules + per-target-key pipeline cache, with optional async warm-up. Knows nothing about shader fragments and composes no WGSL.                                                                                                                   |
 | `src/text/shaders/slug-shader.ts`            | **The single authoritative copy of the Slug WGSL.** Inline TypeScript template + `composeSlugShader(fragment)` — a deterministic builder that interpolates an optional `TextShaderFragment` into the base vertex/fragment source at named slots. Called with `null` for the base variant.                                                                                                                                           |
 | `src/text/shaders/text-shader-fragment.ts`   | Type-only module: `TextShaderFragment`, `TextVertexSlot`, `TextFragmentSlot`. Feature-agnostic — no font-weight (or any other feature's) semantics. Erased at build time.                                                                                                                                                                                                                                                           |
 | `src/text/set-font-weight-offset.ts`         | Opt-in feature entry point: `setFontWeightOffset(data, run, offset)`. Owns the per-run offset map, the interned draw-group keys, and the per-`GPUDevice` composed+compiled variant module pair; validates and resolves the run against its `TextData`, installs the `text-data` styling seam and the `text-pipeline` variant resolver on first effective call, then repacks the data through `updateTextData({ update: "reset" })`. |
