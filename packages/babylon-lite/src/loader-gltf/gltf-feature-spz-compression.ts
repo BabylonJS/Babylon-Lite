@@ -134,41 +134,51 @@ export function enableGltfSpzCompression(options: GltfSpzCompressionOptions = {}
                 _gaussianSplats: [],
                 _sceneSetup(scene, container) {
                     const ready: Promise<GaussianSplattingMesh>[] = (container._gaussianSplats ??= []);
+                    // This insertion's attachments; `ready` may also hold other scenes' promises.
+                    const pending: Promise<GaussianSplattingMesh>[] = [];
                     const attached: Array<{ parent: TransformNode; mesh: GaussianSplattingMesh; detach: () => void }> = [];
                     let removed = false;
+                    let endWait!: () => void;
+                    const removal = new Promise<void>((resolve) => (endWait = resolve));
                     for (const [nodeIndex, node] of (json.nodes ?? []).entries()) {
                         const parent = ctx._nodeMap?.[nodeIndex];
                         if (!parent || !Number.isInteger(node.mesh)) {
                             continue;
                         }
                         for (const record of recordsByMesh.get(node.mesh!) ?? []) {
-                            ready.push(
-                                attachSpzSplat(scene, record.name, record.parsed, record.parsed.trainedWithAntialiasing ? [gsSpzCompensationFragment] : undefined).then(
-                                    ({ mesh, detach }) => {
-                                        if (removed) {
-                                            detach();
-                                            return mesh;
-                                        }
-                                        // Undo buildSplatGeometry's Y reflection; the glTF parent owns handedness and node transforms.
-                                        mesh.scaling.y = -1;
-                                        mesh.parent = parent;
-                                        parent.children.push(mesh);
-                                        if (parent.visible === false) {
-                                            setSubtreeVisible(mesh, false);
-                                        }
-                                        attached.push({ parent, mesh, detach });
-                                        return mesh;
-                                    }
-                                )
-                            );
+                            const attachment = attachSpzSplat(
+                                scene,
+                                record.name,
+                                record.parsed,
+                                record.parsed.trainedWithAntialiasing ? [gsSpzCompensationFragment] : undefined,
+                                () => removed
+                            ).then(({ mesh, detach }) => {
+                                if (removed) {
+                                    detach();
+                                    return mesh;
+                                }
+                                // Undo buildSplatGeometry's Y reflection; the glTF parent owns handedness and node transforms.
+                                mesh.scaling.y = -1;
+                                mesh.parent = parent;
+                                parent.children.push(mesh);
+                                if (parent.visible === false) {
+                                    setSubtreeVisible(mesh, false);
+                                }
+                                attached.push({ parent, mesh, detach });
+                                return mesh;
+                            });
+                            ready.push(attachment);
+                            pending.push(attachment);
                         }
                     }
                     addDeferredSceneRenderables(scene, async () => {
-                        await Promise.all(ready);
+                        // Removal ends the wait; live attachment errors still fail registration.
+                        await Promise.race([Promise.all(pending), removal]);
                         return { renderables: [] };
                     });
                     _registerAssetContainerSceneCleanup(container, scene, () => {
                         removed = true;
+                        endWait();
                         for (const { parent, mesh, detach } of attached.splice(0)) {
                             const index = parent.children.indexOf(mesh);
                             if (index >= 0) {

@@ -36,6 +36,13 @@ export interface GsShaderFragment {
     readonly helperFunctions?: string;
 }
 
+/** @internal Shader modifiers plus precomputed picking-pipeline cache keys. */
+export interface GsPickingVariant {
+    readonly fragments: readonly GsShaderFragment[];
+    readonly basicKey: string;
+    readonly detailedKey: string;
+}
+
 /** Per-mesh GPU resources owned by a GaussianSplattingMesh. */
 export interface GaussianSplattingGpu {
     /** @internal */
@@ -114,8 +121,8 @@ export interface GaussianSplattingMesh extends SceneNode {
     _firstSortResolve: (() => void) | null;
     /** @internal GPU resources, populated by `createGaussianSplattingMesh`. */
     _gs: GaussianSplattingGpu;
-    /** @internal Shader modifiers used by rendering and GPU picking. */
-    _gsShaderFragments?: readonly GsShaderFragment[];
+    /** @internal GPU-picking shader variant matching the mesh's render-time shader modifiers. */
+    _gsPickingVariant?: GsPickingVariant;
     /** Raw 32-byte/splat row buffer. Mirrors BJS `splatsData` (with
      *  `keepInRam:true`) — exposed for inspection + `updateData` round-trips. */
     readonly splatsData: ArrayBuffer;

@@ -388,6 +388,52 @@ describe("opt-in SPZ glTF feature", () => {
         expect(splat.parent).toBe(parent);
     });
 
+    it("lets the remaining scene register without waiting for a removed pending container", async () => {
+        const { addToScene } = await import("../../../packages/babylon-lite/src/scene/scene-core");
+        const { removeFromScene } = await import("../../../packages/babylon-lite/src/scene/scene-remove");
+        const feature = await enabledFeature();
+        const source = asset();
+        source.json.nodes = [{ mesh: 0 }];
+        source.json.scenes = [{ nodes: [0] }];
+        await feature.preParse!(source.json, source.binary);
+        const parent = createTransformNode("parent");
+        const fragment = await feature.applyAsset!([], parent, { _json: source.json, _nodeMap: [parent] } as unknown as GltfLoadCtx);
+        const container: AssetContainer = { entities: [], ...fragment };
+        const scene = testScene();
+        let fail!: (error: Error) => void;
+        mocks.attach.mockReturnValueOnce(
+            new Promise((_resolve, reject) => {
+                fail = reject;
+            })
+        );
+
+        addToScene(scene, container);
+        const cancelled = mocks.attach.mock.lastCall![4] as () => boolean;
+        expect(cancelled()).toBe(false);
+        removeFromScene(scene, container);
+        expect(cancelled()).toBe(true);
+        // Mirrors registerScene draining deferred builders; it must not wait for the removed asset.
+        await Promise.all(scene._deferredBuilders.splice(0).map((build) => build()));
+        fail(new Error("SH chunk failed"));
+        await expect(container._gaussianSplats![0]).rejects.toThrow("SH chunk failed");
+        expect(parent.children).toHaveLength(0);
+    });
+
+    it("still fails scene registration when a live splat attachment fails", async () => {
+        const feature = await enabledFeature();
+        const source = asset();
+        source.json.nodes = [{ mesh: 0 }];
+        source.json.scenes = [{ nodes: [0] }];
+        await feature.preParse!(source.json, source.binary);
+        const parent = createTransformNode("parent");
+        const fragment = await feature.applyAsset!([], parent, { _json: source.json, _nodeMap: [parent] } as unknown as GltfLoadCtx);
+        const container: AssetContainer = { entities: [], ...fragment };
+        const scene = testScene();
+        mocks.attach.mockRejectedValueOnce(new Error("SH chunk failed"));
+        container._sceneSetup!(scene, container);
+        await expect(Promise.all(scene._deferredBuilders.splice(0).map((build) => build()))).rejects.toThrow("SH chunk failed");
+    });
+
     it("cancels a pending splat attachment and detaches completed splats when the container is removed", async () => {
         const feature = await enabledFeature();
         const source = asset();

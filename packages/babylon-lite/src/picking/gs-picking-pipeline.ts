@@ -24,7 +24,7 @@
 import { F32 } from "../engine/typed-arrays.js";
 import { BU, SS } from "../engine/gpu-flags.js";
 import type { EngineContext } from "../engine/engine.js";
-import type { GaussianSplattingMesh, GsShaderFragment } from "../mesh/GaussianSplatting/gaussian-splatting-mesh.js";
+import type { GaussianSplattingMesh, GsPickingVariant, GsShaderFragment } from "../mesh/GaussianSplatting/gaussian-splatting-mesh.js";
 import { applyGsFragments } from "../mesh/GaussianSplatting/gs-apply-fragments.js";
 import { gsGpuPickingFragment, encodeIdToColor } from "../mesh/GaussianSplatting/gs-gpu-picking-fragment.js";
 import { getPickingSceneBGL } from "./picking-scene-bgl.js";
@@ -225,15 +225,15 @@ function getCache(engine: EngineContext): GsPickingCache {
     return _cache;
 }
 
-function getPickingPipeline(engine: EngineContext, detailed: boolean, fragments: readonly GsShaderFragment[]): GPURenderPipeline {
+function getPickingPipeline(engine: EngineContext, detailed: boolean, variant: GsPickingVariant | undefined): GPURenderPipeline {
     const cache = getCache(engine);
-    const key = `${detailed ? "detailed" : "basic"}:${JSON.stringify(fragments.map((fragment) => fragment.id))}`;
+    const key = variant ? (detailed ? variant.detailedKey : variant.basicKey) : detailed ? "detailed" : "basic";
     const cached = cache.pipelines.get(key);
     if (cached) {
         return cached;
     }
     const device = engine._device;
-    const module = device.createShaderModule({ label: `gs-picking-${key}-shader`, code: _buildPickingWgsl(detailed, fragments) });
+    const module = device.createShaderModule({ label: `gs-picking-${key}-shader`, code: _buildPickingWgsl(detailed, variant?.fragments ?? []) });
     const pipeline = device.createRenderPipeline({
         label: `gs-picking-${key}-pipeline`,
         layout: device.createPipelineLayout({ bindGroupLayouts: [getPickingSceneBGL(engine), cache.meshBGL, cache.pickingBGL] }),
@@ -367,7 +367,7 @@ export function drawGsForPicking(
     res.pickingCpu[3] = 0;
     engine._device.queue.writeBuffer(res.pickingUbo, 0, res.pickingCpu.buffer, 0, 16);
 
-    pass.setPipeline(getPickingPipeline(engine, detailed, mesh._gsShaderFragments ?? []));
+    pass.setPipeline(getPickingPipeline(engine, detailed, mesh._gsPickingVariant));
     pass.setBindGroup(1, res.meshBG);
     pass.setBindGroup(2, res.pickingBG);
     pass.setVertexBuffer(0, mesh._gs._quadBuffer);

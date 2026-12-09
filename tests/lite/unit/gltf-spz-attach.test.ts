@@ -2,12 +2,28 @@ import { describe, expect, it, vi } from "vitest";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import type { Renderable } from "../../../packages/babylon-lite/src/render/renderable";
 
-const mocks = vi.hoisted(() => ({ attach: vi.fn(), retire: vi.fn() }));
+const mocks = vi.hoisted(() => ({ attach: vi.fn(), disposeMesh: vi.fn() }));
 vi.mock("../../../packages/babylon-lite/src/loader-splat/splat-sort-worker.ts?worker&inline", () => ({ default: class {} }));
 vi.mock("../../../packages/babylon-lite/src/loader-splat/splat-data", () => ({ buildSplatGeometry: () => ({}) }));
-vi.mock("../../../packages/babylon-lite/src/mesh/GaussianSplatting/gaussian-splatting-mesh", () => ({ createGaussianSplattingMesh: () => ({ visible: true }) }));
+vi.mock("../../../packages/babylon-lite/src/mesh/GaussianSplatting/gaussian-splatting-mesh", () => ({
+    createGaussianSplattingMesh: () => ({ visible: true }),
+    disposeGaussianSplattingMesh: mocks.disposeMesh,
+}));
 vi.mock("../../../packages/babylon-lite/src/mesh/GaussianSplatting/gaussian-splatting-pipeline", () => ({ attachGaussianSplattingMesh: mocks.attach }));
-vi.mock("../../../packages/babylon-lite/src/engine/gpu-resource-retirement", () => ({ retireGpuResources: mocks.retire }));
+
+type SceneLists = { _renderables: Renderable[]; _disposables: (() => void)[] };
+
+function idleScene(renderables: Renderable[] = [], disposables: (() => void)[] = []): SceneContext {
+    // An engine that has not rendered: no frame submission will ever flush retirements.
+    const engine = { _device: { queue: { onSubmittedWorkDone: () => Promise.resolve() } } };
+    return { surface: { engine }, _renderables: renderables, _disposables: disposables, _renderableVersion: 0 } as unknown as SceneContext;
+}
+
+async function settle(): Promise<void> {
+    for (let i = 0; i < 4; i++) {
+        await Promise.resolve();
+    }
+}
 
 describe("attachSpzSplat", () => {
     it("gates draws on visibility and detaches the exact renderable and disposer once", async () => {
@@ -17,15 +33,15 @@ describe("attachSpzSplat", () => {
         const dispose = vi.fn();
         const other = {} as Renderable;
         const otherDispose = vi.fn();
-        const scene = { surface: { engine: {} }, _renderables: [other], _disposables: [otherDispose], _renderableVersion: 0 } as unknown as SceneContext;
-        mocks.attach.mockImplementation((s: { _renderables: Renderable[]; _disposables: (() => void)[] }) => {
+        const scene = idleScene([other], [otherDispose]);
+        mocks.attach.mockImplementation((s: SceneLists) => {
             s._renderables.push(renderable);
             s._disposables.push(dispose);
         });
         const fragments = [{ id: "spzCompensation" }];
 
-        const { mesh, detach } = await attachSpzSplat(scene, "splat", { data: new ArrayBuffer(0) }, fragments);
-        expect(mesh._gsShaderFragments).toBe(fragments);
+        const { mesh, detach } = await attachSpzSplat(scene, "splat", { data: new ArrayBuffer(0) }, fragments, () => false);
+        expect(mesh._gsPickingVariant).toEqual({ fragments, basicKey: "basic:spzCompensation", detailedKey: "detailed:spzCompensation" });
         const binding = renderable.bind({} as never, {} as never);
         expect(binding.draw({} as never, {} as never)).toBe(1);
         (mesh as { visible?: boolean }).visible = false;
@@ -36,10 +52,42 @@ describe("attachSpzSplat", () => {
         detach();
         detach();
         expect(scene._renderables).toEqual([other]);
-        expect((scene as unknown as { _disposables: unknown[] })._disposables).toEqual([otherDispose]);
+        expect((scene as unknown as SceneLists)._disposables).toEqual([otherDispose]);
         expect(scene._renderableVersion).toBe(version + 1);
-        expect(mocks.retire).toHaveBeenCalledOnce();
-        expect(mocks.retire).toHaveBeenCalledWith(scene.surface.engine, dispose);
         expect(dispose).not.toHaveBeenCalled();
+    });
+
+    it("releases a detached splat on an idle engine and keeps scene disposal from releasing it twice", async () => {
+        const { attachSpzSplat } = await import("../../../packages/babylon-lite/src/loader-gltf/gltf-spz-attach");
+        const dispose = vi.fn();
+        const scene = idleScene();
+        mocks.attach.mockImplementation((s: SceneLists) => {
+            s._renderables.push({ bind: () => ({ draw: () => 1 }) } as unknown as Renderable);
+            s._disposables.push(dispose);
+        });
+
+        const { mesh, detach } = await attachSpzSplat(scene, "splat", { data: new ArrayBuffer(0) }, undefined, () => false);
+        expect(mesh._gsPickingVariant).toBeUndefined();
+        detach();
+        await settle();
+        expect(dispose).toHaveBeenCalledOnce();
+        for (const disposeScene of (scene as unknown as SceneLists)._disposables) {
+            disposeScene();
+        }
+        expect(dispose).toHaveBeenCalledOnce();
+    });
+
+    it("disposes a cancelled splat without publishing a draw or pick source", async () => {
+        const { attachSpzSplat } = await import("../../../packages/babylon-lite/src/loader-gltf/gltf-spz-attach");
+        mocks.attach.mockClear();
+        const scene = idleScene();
+
+        const { mesh, detach } = await attachSpzSplat(scene, "splat", { data: new ArrayBuffer(0) }, [{ id: "spzCompensation" }], () => true);
+        detach();
+        expect(mocks.attach).not.toHaveBeenCalled();
+        expect(mocks.disposeMesh).toHaveBeenCalledWith(mesh);
+        expect(mesh._gsPickingVariant).toBeUndefined();
+        expect(scene._renderables).toEqual([]);
+        expect(scene._renderableVersion).toBe(0);
     });
 });

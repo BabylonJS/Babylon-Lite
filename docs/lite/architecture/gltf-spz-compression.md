@@ -61,9 +61,14 @@ a deferred scene builder that awaits all pending attachments before scene
 registration completes. The promise resolves after the new mesh has its node
 parent and local Y reflection; callers can await `mesh.firstSortReady` before
 marking the canvas ready. Hidden node visibility is inherited by late splat
-children. Asset-container cleanup cancels publication of pending attachments
-and detaches completed splats from their parents, picking registration and GPU
-resources. `attachSpzSplat` (in the feature-owned `gltf-spz-attach.ts`) wraps the
+children. Each scene insertion tracks its own attachment promises; the deferred
+builder waits for them, but asset-container removal ends that wait so the
+remaining scene registers without the discarded asset, while failures of live
+attachments still fail registration. Removal also cancels pending attachments
+(checked before any draw or pick source is published; a cancelled mesh is
+disposed immediately) and detaches completed splats from their parents, picking
+registration and GPU resources. Detached GPU resources are fenced and retired
+immediately, so an idle engine that never renders again still releases them. `attachSpzSplat` (in the feature-owned `gltf-spz-attach.ts`) wraps the
 shared attachment, owns the exact renderable and disposer it registered, gates
 the draw on inherited node visibility and provides the idempotent detach, keeping
 SPZ-specific visibility and cleanup logic out of shared Gaussian-splat code. Existing asset fragment
@@ -124,7 +129,10 @@ pre-subtracts 0.2 from the diagonal so the shared 0.3 dilation nets to 0.1, matc
 Babylon.js's COMPENSATION variant. Ordinary shaders retain kernel 0.3 and
 contain no compensation math. The internal vertex slots and their referenced
 local identifiers survive production minification; the existing shared mangling
-table normalizes the injected code. Public fragment slot types remain
+table normalizes the injected code. GPU picking builds a matching variant;
+its pipeline cache keys are computed once at attachment, and unmodified clouds
+keep the constant `basic`/`detailed` keys, so the pick-draw cache hit path does
+not allocate. Public fragment slot types remain
 backward-compatible.
 
 The single SPZ vertex marker and its preserved identifiers are the only shared
