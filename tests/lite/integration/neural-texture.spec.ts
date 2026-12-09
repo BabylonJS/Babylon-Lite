@@ -18,7 +18,7 @@ interface NeuralApi {
 }
 
 let script: string;
-const FIXTURE_BASE = "https://raw.githubusercontent.com/BabylonJS/Assets/cb42749e9749245a334f34d911e8efb4e47bae26/meshes/lite/neural-v4";
+const FIXTURE_BASE = "https://raw.githubusercontent.com/BabylonJS/Assets/881909ba06e6fb040ff7cd3df7f218e1bab7472e/meshes/lite/neural-v4";
 
 function fixtureHashes(name: string): Record<string, string> {
     const { sha256 }: { sha256: Record<string, string> } = JSON.parse(readFileSync(resolve(__dirname, "../unit/fixtures/neural-v4", name, "meta.json"), "utf8"));
