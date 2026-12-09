@@ -121,7 +121,10 @@ shared BasisU upload promise keyed by texture index and color space. Each
 material slot gets a wrapper with its own authored UV set and transform. RGB
 samples are linearized by the sRGB sampler; alpha stays linear. The lazy
 spec-gloss fragment applies a per-material vec4 of specular and glossiness
-factors before computing F0 and roughness. The uniform defaults to ones when
+factors before computing F0 and roughness. Without a specular-glossiness
+texture, the material applies roughness as `1 - glossinessFactor` (default
+glossiness 1) against a neutral ORM roughness channel, so it is applied only
+once. The spec-gloss uniform defaults to ones when
 the factors were already applied during a CPU or GPU bake. Ordinary KTX2 and
 spec-gloss scenes never fetch the mixed-workflow helper.
 

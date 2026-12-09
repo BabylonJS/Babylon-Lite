@@ -24,7 +24,8 @@ const ext: GltfFeature = {
                 delete pbr.metallicRoughnessTexture;
                 pbr.baseColorFactor = sg.diffuseFactor ?? [1, 1, 1, 1];
                 pbr.metallicFactor = 0;
-                pbr.roughnessFactor = 1 - (sg.glossinessFactor ?? 1);
+                // Keep the synthesized ORM channel neutral; applyMaterial supplies the factor.
+                pbr.roughnessFactor = 1;
             }
         }
     },

@@ -399,6 +399,30 @@ describe("glTF material textures displaced by a material feature", () => {
         expect(subjects[0]!.alpha).toBe(alphaMode === "OPAQUE" ? undefined : 0.75);
     });
 
+    it.each(["fast", "uv-transform"] as const)("applies factor-only spec-gloss roughness exactly once (%s path)", async (path) => {
+        const { subjects, fallbackPixels } = await load(
+            {
+                extensionsUsed: [SPEC_GLOSS],
+                subject: {
+                    extensions: {
+                        KHR_materials_pbrSpecularGlossiness: {
+                            diffuseTexture: { index: 0 },
+                            specularFactor: [0, 0, 0],
+                            glossinessFactor: 0.75,
+                        },
+                    },
+                },
+                textures: [png(0)],
+                images: ["png"],
+            },
+            path
+        );
+        const subject = subjects[0]!;
+        expect(subject.specGlossTexture).toBeUndefined();
+        expect(subject.roughnessFactor).toBe(0.25);
+        expect(fallbackPixels.get(subject.ormTexture!.texture)?.[1]).toBe(255);
+    });
+
     it("multiplies KTX2 spec-gloss samples by their material factors before shading", async () => {
         const { subjects } = await load(
             {
