@@ -1,19 +1,24 @@
 /** KTX2 (KHR_texture_basisu) textures for KHR_materials_pbrSpecularGlossiness.
  *
- *  Loaded lazily by the spec-gloss feature only when KHR_texture_basisu stripped a spec-gloss slot
+ *  Loaded lazily by the spec-gloss feature only when KHR_texture_basisu selected a spec-gloss slot
  *  during preMesh, so the basisu uploader is already resident. This path forwards `diffuseFactor`
  *  (RGB as baseColorFactor, A as alpha for non-OPAQUE materials) for either KTX2 or image diffuse.
  */
 import type { GltfMatExtCtx, GltfMaterialData } from "./gltf-material.js";
 import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
 import { uploadBasisuTexture, type BasisuMaterialData } from "./gltf-ext-basisu.js";
+import uvTransform from "./gltf-ext-uv-transform.js";
 
 /** @internal */
 export async function loadKtx2SpecGloss(sg: any, ktx: BasisuMaterialData, mat: GltfMaterialData, ctx: GltfMatExtCtx): Promise<Partial<PbrMaterialProps>> {
-    const [diffuse, specGloss] = await Promise.all([
-        ktx.diffuseTexture ? uploadBasisuTexture(ktx, ctx, ktx.diffuseTexture, true) : ctx._texture(sg.diffuseTexture, true),
-        ktx.specularGlossinessTexture ? uploadBasisuTexture(ktx, ctx, ktx.specularGlossinessTexture, true) : ctx._texture(sg.specularGlossinessTexture, true),
-    ]);
+    const load = async (info: unknown, compressed: boolean) => {
+        if (!compressed) {
+            return ctx._texture(info, true);
+        }
+        const texture = await uploadBasisuTexture(ktx, ctx, info, true);
+        return texture ? uvTransform.wrapTexture!(texture, info) : undefined;
+    };
+    const [diffuse, specGloss] = await Promise.all([load(sg.diffuseTexture, !!ktx.diffuseTexture), load(sg.specularGlossinessTexture, !!ktx.specularGlossinessTexture)]);
     const out: Partial<PbrMaterialProps> = {};
     if (diffuse) {
         out.baseColorTexture = diffuse;

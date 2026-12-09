@@ -18,6 +18,7 @@ import { PBR2_HAS_BASE_COLOR_FACTOR } from "../../../packages/babylon-lite/src/m
 import { _writeMaterialData } from "../../../packages/babylon-lite/src/material/pbr/pbr-renderable.js";
 import { computeUboLayout } from "../../../packages/babylon-lite/src/shader/ubo-layout.js";
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
+import { uploadKtx2Texture2D } from "../../../packages/babylon-lite/src/texture/ktx2-loader.js";
 
 // KTX2 transcoding is out of scope: the extension's upload returns a ready 4×4 texture that the
 // loader never creates through the device, so every `createTexture` below is a loader upload.
@@ -443,6 +444,52 @@ describe("glTF material textures displaced by a material feature", () => {
         expect([...data.slice(offset, offset + 4)]).toEqual([1, 1, 1, 1]);
     });
 
+    it.each([false, true])("shares a KTX2 allocation across spec-gloss slots but retains their own UVs (transform: %s)", async (transform) => {
+        vi.mocked(uploadKtx2Texture2D).mockClear();
+        const { subjects } = await load(
+            {
+                extensionsUsed: [BASISU, SPEC_GLOSS, ...(transform ? ["KHR_texture_transform"] : [])],
+                subject: {
+                    pbrMetallicRoughness: {
+                        baseColorTexture: { index: 1 },
+                        metallicRoughnessTexture: { index: 1 },
+                        baseColorFactor: [1, 0, 0, 0.5],
+                        metallicFactor: 0.75,
+                        roughnessFactor: 0.25,
+                    },
+                    alphaMode: "BLEND",
+                    extensions: {
+                        KHR_materials_pbrSpecularGlossiness: {
+                            diffuseTexture: { index: 0 },
+                            diffuseFactor: [0.25, 0.5, 0.75, 0.875],
+                            specularGlossinessTexture: {
+                                index: 0,
+                                texCoord: transform ? 0 : 1,
+                                ...(transform ? { extensions: { KHR_texture_transform: { texCoord: 1, offset: [0.25, 0.5] } } } : {}),
+                            },
+                            glossinessFactor: 0.5,
+                        },
+                    },
+                },
+                textures: [ktx2(0), ktx2(1)],
+                images: ["ktx2", "ktx2"],
+            },
+            "fast"
+        );
+        const material = subjects[0]!;
+        expect(uploadKtx2Texture2D).toHaveBeenCalledOnce();
+        expect(material.specGlossTexture?.texture).toBe(material.baseColorTexture?.texture);
+        expect(material.specGlossTexture).not.toBe(material.baseColorTexture);
+        expect(material._uv2Mask).toBe(16);
+        expect(!!material._hasUvTx).toBe(transform);
+        expect(material.specGlossTexture?.uOffset).toBe(transform ? 0.25 : undefined);
+        expect(material.baseColorTexture?.uOffset).toBeUndefined();
+        expect(material.baseColorFactor).toEqual([0.25, 0.5, 0.75, 1]);
+        expect(material.alpha).toBe(0.875);
+        expect(material.metallicFactor).toBe(0);
+        expect(material._specGlossFactors).toEqual([1, 1, 1, 0.5]);
+    });
+
     describe.each(SCENARIOS)("%s", (_name, scenario, checks) => {
         it.each(PATHS)("uploads nothing that no material binds (%s path)", async (path) => {
             const { subjects, factors, unowned } = await load(scenario, path);
@@ -464,7 +511,7 @@ describe("glTF material textures displaced by a material feature", () => {
 
     // The slow path derives `_uv2Mask` and the uv-transform opt-in from the displaced slot's core
     // textureInfo. Skipping its upload must keep both exactly as they were.
-    it("keeps the core textureInfo's UV set and transform for a displaced slot on the slow path", async () => {
+    it("keeps authored ORM UVs without taking UVs from an inactive base-color fallback", async () => {
         const transform = { KHR_texture_transform: { offset: [0.5, 0] } };
         const { subjects: orm } = await load(
             {
@@ -490,8 +537,8 @@ describe("glTF material textures displaced by a material feature", () => {
             },
             "uv-transform"
         );
-        expect(baseColor[0]!._uv2Mask).toBe(1);
-        expect(baseColor[0]!._hasUvTx).toBe(true);
+        expect(baseColor[0]!._uv2Mask).toBeUndefined();
+        expect(baseColor[0]!._hasUvTx).toBeUndefined();
     });
 });
 

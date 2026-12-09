@@ -11,12 +11,6 @@ export interface NeuralTextureOptions {
     timing?: boolean;
 }
 
-export interface NeuralTextureMaterialFactors {
-    readonly occlusionStrength?: number;
-    readonly specularFactor?: readonly [number, number, number];
-    readonly glossinessFactor?: number;
-}
-
 /** Reject malformed controls supplied by JavaScript callers instead of choosing a silent default. */
 export function validateNeuralTextureOptions(options: NeuralTextureOptions): void {
     const invalid = (name: keyof NeuralTextureOptions): never => {

@@ -64,8 +64,9 @@ struct Settings { mode: f32, normalization: f32, padding: vec2f };
 @group(0) @binding(3) var<uniform> settings: Settings;
 @fragment fn effectFragment(@location(0) uv: vec2f) -> @location(0) vec4f {
 let sampleUv = vec2f(uv.x, 1.0 - uv.y);
-let r = textureSample(refImage, imageSampler, sampleUv).rgb;
 let t = textureSample(testImage, imageSampler, sampleUv).rgb;
+if (settings.mode <= 0.5) { return vec4f(t, 1.0); }
+let r = textureSample(refImage, imageSampler, sampleUv).rgb;
 var color = t;
 if (settings.mode > 0.5 && settings.mode < 1.5) {
 let d = abs(r - t);

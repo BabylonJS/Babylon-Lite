@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { validateNeuralTexture, validateNeuralTextureOptions } from "../../../../packages/babylon-lite/src/loader-gltf/neural-types.js";
-import type { NeuralTextureMaterialFactors, NeuralTextureOptions } from "../../../../packages/babylon-lite/src/loader-gltf/neural-types.js";
+import type { NeuralTextureOptions } from "../../../../packages/babylon-lite/src/loader-gltf/neural-types.js";
 import { packNeuralWeights } from "../../../../packages/babylon-lite/src/loader-gltf/neural-weights.js";
 import {
     neuralBakedColorFragment,
@@ -64,9 +64,10 @@ function v4Payload() {
 }
 
 describe("glTF neural texture payload", () => {
+    const extensions: PbrExt[] = [];
+    registerNeuralPbrFragment((extension) => extensions.push(extension));
+
     it("keeps native bindings out of ordinary plugin bridges and resolves each material's resources at bind time", () => {
-        const extensions: PbrExt[] = [];
-        registerNeuralPbrFragment((extension) => extensions.push(extension));
         const extension = extensions[0]!;
         const firstResource = {} as GPUTextureView;
         const secondResource = {} as GPUTextureView;
@@ -74,12 +75,28 @@ describe("glTF neural texture payload", () => {
             name: "neural:test-layout",
             _pbrShader: {
                 _bindings: [{ _name: "latent", _type: { _kind: "texture", _textureType: "texture_2d<f32>" }, _visibility: 2 }],
-                _resources: [firstResource],
+                _bind(entries, binding) {
+                    entries.push({ binding, resource: firstResource });
+                    return binding + 1;
+                },
             },
         };
         expect(buildPluginFragment([plugin], 1)._fragment._bindings).toBeUndefined();
         const first: Partial<PbrMaterialProps> = { plugins: [plugin] };
-        const second: Partial<PbrMaterialProps> = { plugins: [{ ...plugin, _pbrShader: { ...plugin._pbrShader!, _resources: [secondResource] } }] };
+        const second: Partial<PbrMaterialProps> = {
+            plugins: [
+                {
+                    ...plugin,
+                    _pbrShader: {
+                        ...plugin._pbrShader!,
+                        _bind(entries, binding) {
+                            entries.push({ binding, resource: secondResource });
+                            return binding + 1;
+                        },
+                    },
+                },
+            ],
+        };
         for (const material of [first, second]) {
             pbrPluginExt.detect!(material);
             extension.detect!(material);
@@ -98,6 +115,21 @@ describe("glTF neural texture payload", () => {
         const entries: GPUBindGroupEntry[] = [];
         expect(extension.bind!({ ...context, _material: second, _engine: {} as EngineContext }, entries, 7)).toBe(8);
         expect(entries).toEqual([{ binding: 7, resource: secondResource }]);
+    });
+
+    it("writes the current strength when occlusion changes after shader preparation", () => {
+        const extension = extensions[0]!;
+        const definition = validateNeuralTexture(v4Payload())!;
+        const material = { plugins: [neuralRuntimeFragment(definition, [], false, undefined, "f32", {})], occlusionStrength: 0.25 };
+        pbrPluginExt.detect!(material);
+        extension.detect!(material);
+        const data = new Float32Array(4);
+        const offsets = new Map([["ntOcclusionStrength", 8]]);
+        extension.writeUbo!(data, material, offsets);
+        expect(data[2]).toBe(0.25);
+        material.occlusionStrength = 0;
+        extension.writeUbo!(data, material, offsets);
+        expect(data[2]).toBe(0);
     });
 
     it.each([
@@ -168,37 +200,29 @@ describe("glTF neural texture payload", () => {
         expect(data[24 * 32 + 5]).toBe(-0.125);
     });
 
-    it("applies occlusion and specular-glossiness factors to neural samples in both decode modes", () => {
+    it("decodes spec-gloss before its factor and applies only one occlusion strength", () => {
         const payload = validateNeuralTexture(v4Payload())!;
         const definition = {
             ...payload,
             outputs: { ...payload.outputs, specular: [0, 1, 2], glossiness: [6] },
         };
-        const factors: NeuralTextureMaterialFactors = { occlusionStrength: 0.6, specularFactor: [0.5, 0.6, 0.7], glossinessFactor: 0.25 };
         const source =
-            "let baseColorSample=textureSample(baseColorTexture,baseColorSampler,input.uv);let orm=textureSample(ormTexture,ormSampler,input.uv).rgb;let occlusion=orm.r;let specGloss=textureSample(specGlossTexture,specGlossSampler,input.uv);";
+            "let baseColorSample=textureSample(baseColorTexture,baseColorSampler,input.uv);let orm=textureSample(ormTexture,ormSampler,input.uv).rgb;let occlusion=mix(1.0,orm.r,material.occlusionStrength);let specGloss=textureSample(specGlossTexture,specGlossSampler,input.uv)*material.specGlossFactors;";
 
-        const runtime = neuralRuntimeFragment(definition, [], undefined, undefined, "f32", {}, factors);
+        const runtime = neuralRuntimeFragment(definition, [], false, undefined, "f32", {});
         const runtimeCode = runtime._pbrShader!._patch!(shader(source))._fragmentWGSL;
-        const runtimeHelper = runtime.getCustomCode!("fragment")!.CUSTOM_FRAGMENT_DEFINITIONS!;
-        expect(runtimeCode).toContain("mix(1.0,");
-        expect(runtimeCode).toContain("ntSpecGloss(vec4f(");
-        expect(runtimeHelper).toContain("vec3f(0.5,0.6,0.7)");
-        expect(runtimeHelper).toContain("linear.a*0.25");
+        expect(runtimeCode).toMatch(/let occlusion=mix\(1\.0,nt\[\d+\],material\.ntOcclusionStrength\);/);
+        expect(runtimeCode).not.toContain("material.occlusionStrength");
+        expect(runtimeCode).toMatch(/let specGloss=ntGamma\(vec4f\([^;]+\)\)\*material.specGlossFactors;/);
 
-        const otherFactors = { ...factors, glossinessFactor: 0.5 };
-        expect(neuralRuntimeFragment(definition, [], undefined, undefined, "f32", {}, otherFactors).name).not.toBe(runtime.name);
-
-        const bakedColor = neuralBakedColorFragment(definition, factors);
+        const bakedColor = neuralBakedColorFragment(definition);
         const bakedColorCode = bakedColor._pbrShader!._patch!(shader(source))._fragmentWGSL;
-        expect(bakedColorCode).toContain("ntSpecGloss(textureSample(specGlossTexture");
-        expect(bakedColor.getCustomCode!("fragment")!.CUSTOM_FRAGMENT_DEFINITIONS).toContain("linear.a*0.25");
-        expect(neuralBakedColorFragment(definition, otherFactors).name).not.toBe(bakedColor.name);
+        expect(bakedColorCode).toContain("ntGamma(textureSample(specGlossTexture,specGlossSampler,input.uv))*material.specGlossFactors");
 
         const texture = {} as Texture2D;
-        const bakedOrm = neuralBakedOrmFragment(texture, true, 0.6);
+        const bakedOrm = neuralBakedOrmFragment(texture, true);
         const bakedOrmCode = bakedOrm._pbrShader!._patch!(shader(source))._fragmentWGSL;
-        expect(bakedOrmCode).toContain("mix(1.0,textureSample(ntBakedOrm");
-        expect(neuralBakedOrmFragment(texture, true, 0.5).name).not.toBe(bakedOrm.name);
+        expect(bakedOrmCode).toContain("let occlusion=mix(1.0,textureSample(ntBakedOrm,ntBakedOrmSampler,input.uv).r,material.ntOcclusionStrength);");
+        expect(bakedOrmCode).not.toContain("material.occlusionStrength");
     });
 });

@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine.js";
 import type { GltfMaterialData, GltfMatExtCtx } from "../../../packages/babylon-lite/src/loader-gltf/gltf-material.js";
-import feature, { setGltfNeuralTextureOptions } from "../../../packages/babylon-lite/src/loader-gltf/gltf-ext-neural-texture.js";
+import feature from "../../../packages/babylon-lite/src/loader-gltf/gltf-ext-neural-texture.js";
+import { setGltfNeuralTextureOptions } from "../../../packages/babylon-lite/src/loader-gltf/gltf-neural-texture-options.js";
 import { createNeuralTextures } from "../../../packages/babylon-lite/src/loader-gltf/neural-texture.js";
 import { resolveImage } from "../../../packages/babylon-lite/src/loader-gltf/gltf-parser.js";
 import { loadGltf } from "../../../packages/babylon-lite/src/loader-gltf/load-gltf.js";
@@ -108,6 +109,35 @@ describe("neural glTF integration", () => {
         json.bufferViews[0]!.byteLength += 1;
         await expect(feature.preParse!(json, binary)).rejects.toThrow("exceeds the binary buffer");
         expect(material.pbrMetallicRoughness.baseColorTexture).toEqual({ index: 4 });
+    });
+
+    it("rejects invalid occlusion strength before stripping its authored texture", async () => {
+        const { json, binary, definition, material } = fixture();
+        definition.network.outputs = 1;
+        definition.weights.count = 1856 + 33;
+        definition.replacedSlots = ["occlusionTexture"];
+        Object.assign(definition, { outputs: { occlusion: [0, 1] } });
+        const occlusion = { index: 5, strength: -0.5 };
+        material.occlusionTexture = occlusion;
+        await expect(feature.preParse!(json, binary)).rejects.toThrow("occlusionTexture.strength must be a finite number in [0, 1]");
+        expect(material.occlusionTexture).toBe(occlusion);
+    });
+
+    it.each([
+        [{ specularFactor: [0.5, 1, "not a number"] }, "specularFactor"],
+        [{ specularFactor: [1, 1] }, "specularFactor"],
+        [{ glossinessFactor: 1.5 }, "glossinessFactor"],
+    ])("rejects invalid neural spec-gloss factors %j before stripping the fallback", async (factors, field) => {
+        const { json, binary, definition, material } = fixture();
+        definition.network.outputs = 4;
+        definition.weights.count = 1856 + 33 * 4;
+        definition.replacedSlots = ["KHR_materials_pbrSpecularGlossiness.specularGlossinessTexture"];
+        Object.assign(definition, { outputs: { specular: [0, 3], glossiness: [3, 1] } });
+        const specGloss = { ...factors, specularGlossinessTexture: { index: 4 } };
+        Object.assign(material.extensions, { KHR_materials_pbrSpecularGlossiness: specGloss });
+        await expect(feature.preParse!(json, binary)).rejects.toThrow(field);
+        expect(specGloss.specularGlossinessTexture).toEqual({ index: 4 });
+        expect(createNeuralTextures).not.toHaveBeenCalled();
     });
 
     it("keeps the options at invocation for overlapping fetches on one engine", async () => {

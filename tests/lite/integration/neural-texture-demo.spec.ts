@@ -64,6 +64,51 @@ test("resizing after a failed rebuild preserves the error status", async ({ page
     await expect(status).toHaveText(errorText!);
 });
 
+test("configured options do not download the decoder for an original asset", async ({ page }) => {
+    const decoderRequests: string[] = [];
+    page.on("request", (request) => {
+        if (/\/neural-texture-(?:gltf-ext-neural-texture|neural-(?:texture(?:-fragment)?|bake|shader|weights))-[\w-]+\.js$/.test(new URL(request.url()).pathname)) {
+            decoderRequests.push(request.url());
+        }
+    });
+    await page.goto(`${BASE_URL}/lite/demo-neural-texture.html?asset=boombox&mode=original`);
+    await ready(page);
+    expect(decoderRequests).toEqual([]);
+    await page.selectOption("#ntMode", "runtime");
+    await ready(page);
+    expect(decoderRequests.length).toBeGreaterThan(0);
+});
+
+test("changes during a pending download do not start a mismatched comparison", async ({ page }) => {
+    const loads: string[] = [];
+    let unblock!: () => void;
+    let markPending!: () => void;
+    const pending = new Promise<void>((resolve) => {
+        markPending = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+        unblock = resolve;
+    });
+    await page.route("https://assets.babylonjs.com/meshes/**/*.glb", async (route) => {
+        const name = new URL(route.request().url()).pathname.split("/").pop()!;
+        loads.push(name);
+        if (name === "boombox_ktx.glb") {
+            markPending();
+            await gate;
+        }
+        await route.continue();
+    });
+    await page.goto(`${BASE_URL}/lite/demo-neural-texture.html?asset=boombox&mode=ktx&compare=1`);
+    await pending;
+    try {
+        await page.selectOption("#ntAsset", "fish");
+    } finally {
+        unblock();
+    }
+    await ready(page);
+    expect(loads).toEqual(["boombox_ktx.glb", "fish_ktx.glb", "fish.glb"]);
+});
+
 test("neural demo comparison, viewpoints, precision and resize", async ({ page }) => {
     test.setTimeout(240_000);
     const errors: string[] = [];

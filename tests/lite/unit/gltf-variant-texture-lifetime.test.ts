@@ -8,6 +8,10 @@ import { acquireTexture, releaseTexture } from "../../../packages/babylon-lite/s
 import { addToScene } from "../../../packages/babylon-lite/src/scene/scene-core";
 import { removeFromScene } from "../../../packages/babylon-lite/src/scene/scene-remove";
 import type { MaterialVariantData } from "../../../packages/babylon-lite/src/loader-gltf/material-variants";
+import { resetVariant, selectVariant } from "../../../packages/babylon-lite/src/loader-gltf/material-variants";
+import { collectPbrBoundTextures } from "../../../packages/babylon-lite/src/material/pbr/collect-pbr-bound-textures";
+import { _registerPbrExt } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags";
+import { registerPbrPlugins } from "../../../packages/babylon-lite/src/material/plugin/pbr-plugin-bridge";
 
 const loadVariantMaterials = vi.hoisted(() => vi.fn());
 
@@ -90,5 +94,49 @@ describe("KHR_materials_variants texture lifetime", () => {
         for (const texture of [original, midnight, beach, street]) {
             expect(texture.texture.destroy).toHaveBeenCalledTimes(1);
         }
+    });
+
+    it("leases enabled plugin textures before the variant first builds a renderable", async () => {
+        registerPbrPlugins(_registerPbrExt);
+        const latent = fakeTexture();
+        const disabled = fakeTexture();
+        const mesh = { material: {} as PbrMaterialProps };
+        const neural: PbrMaterialProps = {
+            _buildGroup: mesh.material._buildGroup,
+            _uboVersion: 0,
+            plugins: [
+                { name: "runtime", getActiveTextures: (out: Texture2D[]) => void out.push(latent) },
+                { name: "disabled", isEnabled: false, getActiveTextures: (out: Texture2D[]) => void out.push(disabled) },
+            ],
+        };
+        loadVariantMaterials.mockResolvedValue({
+            names: ["neural"],
+            originals: [{ mesh, material: mesh.material }],
+            variants: { neural: [{ mesh, material: neural }] },
+        });
+        const fragment = await feature.applyAsset!(
+            [],
+            null as never,
+            {
+                _json: { extensions: { KHR_materials_variants: { variants: [{ name: "neural" }] } } },
+            } as never
+        );
+        const container = { entities: [], ...fragment } as AssetContainer;
+        const scene = fakeScene();
+        addToScene(scene, container);
+        for (let i = 0; i < 2; i++) {
+            selectVariant(container, "neural");
+            expect(mesh.material).toBe(neural);
+            const bound = collectPbrBoundTextures(mesh.material);
+            expect(bound).toEqual([latent]);
+            bound.forEach(acquireTexture);
+            resetVariant(container);
+            // Model the outgoing renderable retiring after the switch.
+            bound.forEach(releaseTexture);
+            expect(latent.texture.destroy).not.toHaveBeenCalled();
+        }
+        removeFromScene(scene, container);
+        expect(latent.texture.destroy).toHaveBeenCalledOnce();
+        expect(disabled.texture.destroy).not.toHaveBeenCalled();
     });
 });

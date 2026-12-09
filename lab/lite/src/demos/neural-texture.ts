@@ -1,4 +1,5 @@
 import {
+    acquireTexture,
     addMeshesToTask,
     addTask,
     addToScene,
@@ -24,6 +25,7 @@ import {
     pauseAnimation,
     readTexturePixelsRGBA8,
     registerScene,
+    releaseTexture,
     setEffectTexture,
     setEffectUniforms,
     setGltfNeuralTextureOptions,
@@ -50,6 +52,7 @@ function choice<const T extends string>(value: string | null, values: readonly T
 
 interface DemoScene {
     scene: SceneContext;
+    assetName: string;
     camera: ArcRotateCamera;
     overview: NeuralView;
     effect: EffectWrapper;
@@ -61,6 +64,28 @@ interface DemoScene {
     firstRenderMs: number;
     normalization: number;
     statistics: string;
+}
+
+function materialTextures(materials: ReadonlySet<unknown>): Set<Texture2D> {
+    const textures = new Set<Texture2D>();
+    const pluginTextures: Texture2D[] = [];
+    for (const material of materials) {
+        const pbr = material as PbrMaterialProps;
+        for (const texture of [pbr.baseColorTexture, pbr.normalTexture, pbr.ormTexture, pbr.occlusionTexture, pbr.emissiveTexture, pbr.specGlossTexture]) {
+            if (texture) {
+                textures.add(texture);
+            }
+        }
+        for (const plugin of pbr.plugins ?? []) {
+            if (plugin.isEnabled !== false) {
+                plugin.getActiveTextures?.(pluginTextures);
+            }
+        }
+    }
+    for (const texture of pluginTextures) {
+        textures.add(texture);
+    }
+    return textures;
 }
 
 async function main(): Promise<void> {
@@ -147,7 +172,7 @@ async function main(): Promise<void> {
         if (!current) {
             return;
         }
-        const view = Number(viewpoint.value) === 0 ? current.overview : NEURAL_ASSETS[asset.value]!.views[Number(viewpoint.value) - 1]!;
+        const view = NEURAL_ASSETS[current.assetName]!.views[Number(viewpoint.value) - 1] ?? current.overview;
         const camera = current.camera;
         camera.inertialAlphaOffset = camera.inertialBetaOffset = camera.inertialRadiusOffset = camera.inertialPanningX = camera.inertialPanningY = 0;
         camera.target.x = view.target[0];
@@ -166,24 +191,7 @@ async function main(): Promise<void> {
             return;
         }
         const materials = new Set(current.scene.meshes.map((mesh) => mesh.material));
-        const textures = new Set<Texture2D>();
-        const pluginTextures: Texture2D[] = [];
-        for (const material of materials) {
-            const pbr = material as PbrMaterialProps;
-            for (const texture of [pbr.baseColorTexture, pbr.normalTexture, pbr.ormTexture, pbr.occlusionTexture, pbr.emissiveTexture, pbr.specGlossTexture]) {
-                if (texture) {
-                    textures.add(texture);
-                }
-            }
-            for (const plugin of pbr.plugins ?? []) {
-                if (plugin.isEnabled !== false) {
-                    plugin.getActiveTextures?.(pluginTextures);
-                }
-            }
-        }
-        for (const texture of pluginTextures) {
-            textures.add(texture);
-        }
+        const textures = materialTextures(materials);
         element("ntStats").textContent = [
             `load: test ${current.loadMs.toFixed(0)} ms${current.referenceMs === undefined ? "" : `, ref ${current.referenceMs.toFixed(0)} ms`}, first render +${current.firstRenderMs.toFixed(0)} ms`,
             ...(current.statistics ? [current.statistics] : []),
@@ -203,22 +211,43 @@ async function main(): Promise<void> {
     };
     const rebuild = async (): Promise<void> => {
         const time = performance.now();
+        const assetName = asset.value;
+        const testMode = mode.value as NeuralDemoMode;
+        const comparing = compare.checked;
+        const superseded = () => Boolean(pending & 1);
         if (current) {
             current.detach();
             disposeScene(current.scene);
             disposeEffectWrapper(current.effect);
             current = null;
         }
-        status.textContent = `Loading ${NEURAL_MODES[mode.value as NeuralDemoMode]}: ${asset.value} ...`;
+        status.textContent = `Loading ${NEURAL_MODES[testMode]}: ${assetName} ...`;
         status.style.color = "#9cf";
         status.dataset.state = "loading";
         const scene = createSceneContext(engine, { defaultRenderTask: false });
         scene.clearColor = { r: 0.12, g: 0.12, b: 0.12, a: 1 };
         let effect: EffectWrapper | undefined;
+        let detach: (() => void) | undefined;
         const targets: RenderTargetTextureResult[] = [];
+        const retained = new Set<Texture2D>();
+        const attachAsset = (container: Awaited<ReturnType<typeof loadGltf>>) => {
+            addToScene(scene, container);
+            const meshes = getContainerMeshes(container);
+            for (const texture of materialTextures(new Set(meshes.map((mesh) => mesh.material)))) {
+                if (!retained.has(texture)) {
+                    // Until the scene is built, no renderable owns these glTF textures.
+                    acquireTexture(texture);
+                    retained.add(texture);
+                }
+            }
+            for (const group of container.animationGroups ?? []) {
+                pauseAnimation(group);
+            }
+            return meshes;
+        };
         try {
             setGltfNeuralTextureOptions(engine, {
-                decodeInShader: mode.value === "runtime",
+                decodeInShader: testMode === "runtime",
                 runtimeFilter: choice(filter.value, ["bilinear", "nearest", "trilinear", "stochastic"], "bilinear"),
                 runtimeWeights: choice(weights.value, ["texture", "uniform"], "texture"),
                 runtimePrecision: choice(precision.value, ["f32", "f16"], "f32"),
@@ -226,23 +255,22 @@ async function main(): Promise<void> {
                 lodBias: Number(params.get("lodBias") ?? 0),
             });
             const testStart = performance.now();
-            const testAsset = await loadGltf(engine, url(asset.value, mode.value as NeuralDemoMode));
+            const testAsset = await loadGltf(engine, url(assetName, testMode));
             const loadMs = performance.now() - testStart;
-            addToScene(scene, testAsset);
-            for (const group of testAsset.animationGroups ?? []) {
-                pauseAnimation(group);
+            const testMeshes = attachAsset(testAsset);
+            if (superseded()) {
+                return;
             }
             let referenceMs: number | undefined;
-            let referenceMeshes = getContainerMeshes(testAsset);
-            if (compare.checked) {
+            let referenceMeshes = testMeshes;
+            if (comparing) {
                 const refStart = performance.now();
-                const referenceAsset = await loadGltf(engine, url(asset.value, "original"));
+                const referenceAsset = await loadGltf(engine, url(assetName, "original"));
                 referenceMs = performance.now() - refStart;
-                addToScene(scene, referenceAsset);
-                for (const group of referenceAsset.animationGroups ?? []) {
-                    pauseAnimation(group);
+                referenceMeshes = attachAsset(referenceAsset);
+                if (superseded()) {
+                    return;
                 }
-                referenceMeshes = getContainerMeshes(referenceAsset);
             }
             const camera = createDefaultCamera(scene);
             const overview: NeuralView = {
@@ -257,6 +285,9 @@ async function main(): Promise<void> {
                 skipSkybox: true,
                 skipGround: true,
             });
+            if (superseded()) {
+                return;
+            }
             scene.imageProcessing = { exposure: 1, contrast: 1, toneMappingEnabled: false };
             const target = (name: string): RenderTargetTextureResult => {
                 const result = createSurfaceRenderTargetTexture(engine, { lbl: name, format: "rgba8unorm", samples: 1, size: engine });
@@ -280,9 +311,9 @@ async function main(): Promise<void> {
                 );
             const referenceTask = render("reference", reference);
             const testTask = render("test", test);
-            referenceTask.enabled = compare.checked;
+            referenceTask.enabled = comparing;
             addMeshesToTask(referenceTask, referenceMeshes);
-            addMeshesToTask(testTask, getContainerMeshes(testAsset));
+            addMeshesToTask(testTask, testMeshes);
             addTask(scene, referenceTask);
             addTask(scene, testTask);
             effect = createEffectWrapper(engine, {
@@ -303,8 +334,22 @@ async function main(): Promise<void> {
             onRenderTargetTextureResize(reference, bind);
             onRenderTargetTextureResize(test, bind);
             addTask(scene, createEffectRenderTask({ name: "comparison", effect, target: engine.scRT }, engine, scene));
-            current = {
+            onBeforeRender(scene, (deltaMs) => {
+                frameSum += deltaMs;
+                frameCount++;
+                if (frameSum >= 500) {
+                    frameMs = frameSum / frameCount;
+                    frameSum = frameCount = 0;
+                }
+            });
+            status.textContent = "Compiling shaders ...";
+            await registerScene(scene);
+            if (superseded()) {
+                return;
+            }
+            const next: DemoScene = (current = {
                 scene,
+                assetName,
                 camera,
                 overview,
                 effect,
@@ -315,35 +360,31 @@ async function main(): Promise<void> {
                 firstRenderMs: 0,
                 normalization: 0.01,
                 statistics: "",
-                detach: attachControl(camera, canvas, scene),
-            };
-            onBeforeRender(scene, (deltaMs) => {
-                frameSum += deltaMs;
-                frameCount++;
-                if (frameSum >= 500) {
-                    frameMs = frameSum / frameCount;
-                    frameSum = frameCount = 0;
-                }
+                detach: (detach = attachControl(camera, canvas, scene)),
             });
-            applyView();
-            updatePresentation();
-            status.textContent = "Compiling shaders ...";
-            await registerScene(scene);
-            if (!started) {
-                await startEngine(engine);
-                started = true;
+            try {
+                applyView();
+                updatePresentation();
+                if (!started) {
+                    await startEngine(engine);
+                    started = true;
+                }
+                await frames();
+                next.firstRenderMs = performance.now() - time;
+            } catch (error) {
+                current = null;
+                throw error;
             }
-            await frames();
-            current.firstRenderMs = performance.now() - time;
-        } catch (error) {
-            current?.detach();
-            current = null;
-            disposeScene(scene);
-            if (effect) {
-                disposeEffectWrapper(effect);
+        } finally {
+            if (!current) {
+                detach?.();
+                disposeScene(scene);
+                if (effect) {
+                    disposeEffectWrapper(effect);
+                }
+                targets.forEach(disposeRenderTargetTexture);
             }
-            targets.forEach(disposeRenderTargetTexture);
-            throw error;
+            retained.forEach(releaseTexture);
         }
     };
     const request = (flags: number): Promise<void> => {
@@ -359,14 +400,21 @@ async function main(): Promise<void> {
                         } else if (work & 2) {
                             applyView();
                         }
+                        if (pending & 1) {
+                            continue;
+                        }
                         await refreshStats();
                         renderStatistics();
-                        if (current) {
+                        if (current && !(pending & 1)) {
                             status.textContent = "Ready";
                             status.dataset.state = "ready";
                         }
                     } catch (error) {
-                        report(error);
+                        if (pending & 1) {
+                            console.error(error);
+                        } else {
+                            report(error);
+                        }
                     }
                 }
             } finally {

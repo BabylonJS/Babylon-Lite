@@ -2,15 +2,17 @@ import type { EngineContext } from "../engine/engine.js";
 import { TU } from "../engine/gpu-flags.js";
 import { _registerPbrExt } from "../material/pbr/pbr-flags.js";
 import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
+import { releaseTexture } from "../resource/texture-release.js";
 import { getOrCreateSampler } from "../resource/texture-sampler-pool.js";
 import type { Texture2D } from "../texture/texture-2d.js";
-import type { NeuralTextureDefinition, NeuralTextureMaterialFactors, NeuralTextureOptions } from "./neural-types.js";
+import type { NeuralTextureDefinition, NeuralTextureOptions } from "./neural-types.js";
 import { validateNeuralTextureOptions } from "./neural-types.js";
 import { NEURAL_WEIGHT_TEXTURE_WIDTH, packNeuralWeights } from "./neural-weights.js";
 import { bakeNeuralTextures, neuralOutputs } from "./neural-bake.js";
 
 const NAME = "BABYLON_materials_neural_texture";
 const MATERIAL_UBO_RESERVE = 4096;
+const FILTERED_SAMPLER = { addressModeU: "repeat", addressModeV: "repeat", minFilter: "linear", magFilter: "linear", mipmapFilter: "linear" } as const;
 let timingId = 0;
 
 function validateLatents(device: GPUDevice, def: NeuralTextureDefinition, bitmaps: readonly ImageBitmap[]): void {
@@ -45,8 +47,7 @@ function validateLatents(device: GPUDevice, def: NeuralTextureDefinition, bitmap
     }
 }
 
-function uploadLatent(device: GPUDevice, bitmap: ImageBitmap, sampler: GPUSampler): Texture2D {
-    const { width, height } = bitmap;
+function uploadLatent(device: GPUDevice, bitmap: GPUCopyExternalImageSource, width: number, height: number, sampler: GPUSampler): Texture2D {
     const size = { width, height };
     const texture = device.createTexture({ label: "neural-latent", size, format: "rgba8unorm", usage: TU.TEXTURE_BINDING | TU.COPY_DST | TU.RENDER_ATTACHMENT });
     try {
@@ -81,6 +82,51 @@ function placeholder(engine: EngineContext, sampler: GPUSampler): Texture2D {
     return { texture, view: texture.createView(), sampler, width: 1, height: 1 };
 }
 
+function validateInputLimits(device: GPUDevice, definition: NeuralTextureDefinition, inputs: number, legacy: boolean, runtime: boolean): void {
+    const outputs = definition.outputs;
+    const materialTextures = runtime ? 2 + Number(!!outputs.normal) + Number(!!outputs.emissive) + Number(!!outputs.specular) : 0;
+    const textures = inputs + materialTextures;
+    const samplers = Number(legacy) + materialTextures;
+    const limits = device.limits;
+    if (textures > limits.maxSampledTexturesPerShaderStage || samplers > limits.maxSamplersPerShaderStage) {
+        throw new Error(
+            `${NAME} ${runtime ? "runtime" : "bake"}: needs at least ${textures} sampled textures and ${samplers} samplers; device limits are ${limits.maxSampledTexturesPerShaderStage} and ${limits.maxSamplersPerShaderStage}`
+        );
+    }
+}
+
+async function rebuildBakedTexture(
+    engine: EngineContext,
+    def: NeuralTextureDefinition,
+    packed: Float32Array<ArrayBuffer>,
+    mips: "generate" | "neural",
+    output: ReturnType<typeof neuralOutputs>[number],
+    reloadLatents: () => Promise<ImageBitmap[]>
+): Promise<Texture2D> {
+    const bitmaps = await reloadLatents();
+    const device = engine._device;
+    const inputs: Texture2D[] = [];
+    let weights: Texture2D | undefined;
+    try {
+        validateLatents(device, def, bitmaps);
+        const filtered = getOrCreateSampler(engine, FILTERED_SAMPLER);
+        const nearest = getOrCreateSampler(engine);
+        const legacySampler = !def.grids ? filtered : undefined;
+        validateInputLimits(device, def, packed.length ? bitmaps.length + 1 : 0, !!legacySampler, false);
+        if (packed.length) {
+            for (const bitmap of bitmaps) {
+                inputs.push(uploadLatent(device, bitmap, bitmap.width, bitmap.height, legacySampler ?? nearest));
+            }
+            weights = uploadWeights(device, packed, nearest);
+        }
+        return (await bakeNeuralTextures(engine, def, inputs, legacySampler, weights, filtered, mips, [output]))[output.slot]!;
+    } finally {
+        bitmaps.forEach((bitmap) => bitmap.close());
+        inputs.forEach((texture) => texture.texture.destroy());
+        weights?.texture.destroy();
+    }
+}
+
 /**
  * Decode a glTF neural payload. The caller owns the input bitmaps and can close
  * them as soon as this promise settles.
@@ -91,18 +137,22 @@ export async function createNeuralTextures(
     weights: DataView,
     latents: ImageBitmap[],
     options: NeuralTextureOptions = {},
-    materialFactors: NeuralTextureMaterialFactors = {}
+    reloadLatents?: () => Promise<ImageBitmap[]>
 ): Promise<Partial<PbrMaterialProps>> {
     validateNeuralTextureOptions(options);
     const device = engine._device;
     validateLatents(device, definition, latents);
     const packed = packNeuralWeights(definition, weights);
     const outputs = neuralOutputs(definition);
-    const filteredSampler = getOrCreateSampler(engine, { addressModeU: "repeat", addressModeV: "repeat", minFilter: "linear", magFilter: "linear", mipmapFilter: "linear" });
-    const nearestSampler = getOrCreateSampler(engine, {});
     const legacy = !definition.grids;
-    const legacySampler = legacy ? filteredSampler : undefined;
     const { decodeInShader, timing } = options;
+    const uniform = !!decodeInShader && options.runtimeWeights === "uniform" && packed.byteLength + MATERIAL_UBO_RESERVE <= device.limits.maxUniformBufferBindingSize;
+    validateInputLimits(device, definition, packed.length ? latents.length + Number(!uniform) : 0, legacy, !!decodeInShader);
+    const filteredSampler = getOrCreateSampler(engine, FILTERED_SAMPLER);
+    const nearestSampler = getOrCreateSampler(engine);
+    const legacySampler = legacy ? filteredSampler : undefined;
+    const mips = options.bakeMips ?? "generate";
+    const recovery = engine._dlr;
     if (options.allowCPUFallback) {
         console.warn(`${NAME}: Lite does not implement the optional CPU fallback`);
     }
@@ -115,20 +165,42 @@ export async function createNeuralTextures(
     }
     const uploaded: Texture2D[] = [];
     let weightTexture: Texture2D | undefined;
-    let weightUniform: Float32Array<ArrayBuffer> | undefined;
     let keepInputs = false;
+    const bake = async (): Promise<Partial<PbrMaterialProps>> => {
+        const result = await bakeNeuralTextures(engine, definition, uploaded, legacySampler, weightTexture, filteredSampler, mips, outputs);
+        if (recovery && reloadLatents) {
+            for (const output of outputs) {
+                recovery.t(result[output.slot]!, {
+                    kind: "generated",
+                    rebuild: (current) => rebuildBakedTexture(current, definition, packed, mips, output, reloadLatents),
+                });
+            }
+        }
+        return result;
+    };
     try {
         if (packed.length) {
             for (const bitmap of latents) {
-                uploaded.push(uploadLatent(device, bitmap, legacySampler ?? nearestSampler));
+                const { width, height } = bitmap;
+                const sampler = legacySampler ?? nearestSampler;
+                const upload = (source: GPUCopyExternalImageSource) => uploadLatent(device, source, width, height, sampler);
+                const captured =
+                    decodeInShader &&
+                    recovery &&
+                    (await recovery.x(bitmap, width, height, "rgba8unorm", 1, legacy ? FILTERED_SAMPLER : {}, false, false, async (source) => upload(source)));
+                uploaded.push(captured || upload(bitmap));
             }
-            if (decodeInShader && options.runtimeWeights === "uniform" && packed.byteLength + MATERIAL_UBO_RESERVE <= device.limits.maxUniformBufferBindingSize) {
-                weightUniform = packed;
-            } else {
+            if (!uniform) {
                 if (decodeInShader && options.runtimeWeights === "uniform") {
                     console.warn(`${NAME}: weights exceed the uniform buffer limit; using a texture`);
                 }
                 weightTexture = uploadWeights(device, packed, nearestSampler);
+                if (decodeInShader) {
+                    recovery?.t(weightTexture, {
+                        kind: "generated",
+                        rebuild: (current) => uploadWeights(current._device, packed, getOrCreateSampler(current)),
+                    });
+                }
             }
         }
         const hasOcclusion = !!definition.outputs.occlusion;
@@ -147,25 +219,28 @@ export async function createNeuralTextures(
                 if (options.runtimePrecision === "f16" && precision === "f32") {
                     console.warn(`${NAME}: shader-f16 is not enabled on this device; using f32`);
                 }
-                const plugin = neuralRuntimeFragment(definition, uploaded, legacySampler, weightUniform ?? weightTexture, precision, options, materialFactors);
+                const plugin = neuralRuntimeFragment(definition, uploaded, legacy, uniform ? packed : weightTexture, precision, options);
                 let slotTexture: Texture2D | undefined;
                 for (const { slot } of outputs) {
                     if (slot !== "occlusionTexture" && slot !== "ormTexture") {
                         props[slot] = slotTexture ??= placeholder(engine, filteredSampler);
+                    }
+                    if (slotTexture) {
+                        recovery?.s(slotTexture, 1, 1, 1, 1);
                     }
                 }
                 props.plugins = [plugin];
                 keepInputs = true;
                 return props;
             }
-            const props = await bakeNeuralTextures(engine, definition, uploaded, legacySampler, weightTexture, filteredSampler, options.bakeMips ?? "generate", outputs);
-            const plugins = gamma ? [neuralBakedColorFragment(definition, materialFactors)] : [];
+            const props = await bake();
+            const plugins = gamma ? [neuralBakedColorFragment(definition)] : [];
             if (hasOcclusion || standaloneMr) {
                 const texture = hasOcclusion ? (props.occlusionTexture ?? props.ormTexture)! : props.ormTexture!;
                 if (standaloneMr) {
                     delete props.ormTexture;
                 }
-                plugins.push(neuralBakedOrmFragment(texture, hasOcclusion, materialFactors.occlusionStrength ?? 1));
+                plugins.push(neuralBakedOrmFragment(texture, hasOcclusion));
             }
             props.plugins = plugins;
             if (timing) {
@@ -173,7 +248,7 @@ export async function createNeuralTextures(
             }
             return props;
         }
-        const result = await bakeNeuralTextures(engine, definition, uploaded, legacySampler, weightTexture, filteredSampler, options.bakeMips ?? "generate", outputs);
+        const result = await bake();
         if (timing) {
             await device.queue.onSubmittedWorkDone();
         }
@@ -181,7 +256,7 @@ export async function createNeuralTextures(
     } finally {
         if (!keepInputs) {
             for (const texture of uploaded) {
-                texture.texture.destroy();
+                releaseTexture(texture);
             }
             weightTexture?.texture.destroy();
         }

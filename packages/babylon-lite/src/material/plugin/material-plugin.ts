@@ -26,7 +26,7 @@
 
 import type { Texture2D } from "../../texture/texture-2d.js";
 import type { DrawUpdateContext } from "../../render/renderable.js";
-import type { BindingDecl, ComposedShader } from "../../shader/fragment-types.js";
+import type { BindingDecl, ComposedShader, UboField } from "../../shader/fragment-types.js";
 
 /** BJS-compatible injection-point names accepted by {@link MaterialPlugin.getCustomCode}. */
 export type MaterialPluginPoint =
@@ -100,8 +100,10 @@ export interface MaterialPlugin {
     _pbrShader?: {
         /** @internal Bind-group layout declarations. */
         readonly _bindings: readonly BindingDecl[];
-        /** @internal Material instance's bindings, in declaration order. */
-        readonly _resources: readonly GPUBindingResource[];
+        /** @internal Native material uniform declarations. */
+        readonly _uboFields?: readonly UboField[];
+        /** @internal Append the material instance's current bindings in declaration order. */
+        readonly _bind?: (entries: GPUBindGroupEntry[], binding: number) => number;
         /** @internal Shader patch; must not capture per-material GPU resources. */
         readonly _patch?: (shader: ComposedShader) => ComposedShader;
     };

@@ -14,10 +14,7 @@ implementation is copied.
 ## Public API Surface
 
 ```typescript
-function setGltfNeuralTextureOptions(
-    engine: EngineContext,
-    options: NeuralTextureOptions
-): void;
+function setGltfNeuralTextureOptions(engine: EngineContext, options: NeuralTextureOptions): void;
 ```
 
 `loadGltf(engine, source)` discovers the extension automatically through the
@@ -43,20 +40,28 @@ own byte offset, decodes the latent images with the loader's existing
 linear-data image resolver, and delegates to `createNeuralTextures`.
 The backend returns partial PBR properties. The adapter restores RGB factors,
 normal scale, metallic/roughness factors and occlusion strength from the original
-material declarations. Variant materials pass through the same feature hook.
+material declarations. The adapter validates authored specular RGB, glossiness
+and occlusion strength in the unit interval before stripping their slots.
+Variant materials pass through the same hook and lease all textures owned by
+enabled plugins, even before those materials have built a renderable.
 
-The setter installs an engine-local document initializer that closes over a copy
-of the options. `loadGltf` snapshots that initializer before fetching and calls
-it on the fresh document. The extension associates the copy with that document
-in a lazily allocated WeakMap. All materials (including variants) in that load
-use the same settings even if another load starts on the same engine. The core
-loader only sees the optional initializer; the decoder remains content-triggered.
+The setter lives in `gltf-neural-texture-options.ts`, which has no runtime
+imports. It installs an engine-local document initializer that closes over a
+copy of the options. `loadGltf` snapshots that initializer before fetching and
+calls it on the fresh document. A lazily allocated WeakMap associates those
+options with the document. All materials (including variants) in that load use
+the same settings even if another load starts on the same engine. Importing and
+calling the setter does not load the decoder.
 
 ## Pipeline Configuration
 
 The adapter owns no GPU pipelines. The decoder owns the compute bake or optional
 PBR fragment implementation. Decoded textures enter the ordinary PBR assembly
 path, retaining glTF alpha mode and material factors.
+The decoder checks device sampled-texture and sampler limits before allocating
+textures. Runtime materials also check the actual composed fragment-stage
+bindings, including scene lighting and shadows, before creating a bind-group
+layout. This second check accounts for features unavailable at load time.
 
 The demo has one scene, explicit reference/test render lists, two surface-sized
 color/depth targets, and a fullscreen comparison pass. All scene and GPU work
@@ -74,16 +79,30 @@ maximum-channel differences, with a floor of 0.01. Readback statistics report
 MAE and PSNR over the full image and over non-background pixels, matching the
 linked playground's definitions.
 
+The shader decodes only one mip when the trilinear fraction is zero. Neural
+spec-gloss converts sampled RGB to linear before applying the same per-material
+factor uniform as KTX2 spec-gloss. Runtime occlusion reads the current
+material strength from its uniform so `KHR_animation_pointer` can update it
+without recompilation; the shader applies the strength only once.
+
 ## State Machine / Lifecycle
 
 The extension's records belong to one parsed glTF document. Latent bitmaps close
 after backend upload, including partial image-loading failures. Weight views are
 bounded by the declared glTF buffer view and binary chunk.
 
-Demo updates are serialized and coalesced. Asset/mode/runtime-option changes
-dispose the previous scene and its render resources before rebuilding. View and
-comparison presentation changes reuse the scene. The panel reports load,
-first-render timing; failures are visible and logged.
+When device-loss recovery is enabled before loading, live latent/weight and
+placeholder textures record their recoverable sources. Baked outputs register
+generators that re-decode the glTF latent images and re-bake on the new device.
+The texture wrappers keep their identities; runtime bindings resolve their
+current GPU handles instead of capturing the original views or samplers.
+
+Demo updates are serialized and coalesced. Each rebuild snapshots the requested
+asset, mode, comparison flag and runtime options. Superseded loads are not
+published; a temporary texture lease allows unused loads to release their GPU
+resources even if they never render. View and comparison presentation changes
+reuse the scene where possible. The panel reports load and first-render time;
+failures are visible and logged.
 Comparison statistics run after submitted frames and when camera input settles,
 not every frame. Resize updates the sampled target bindings.
 
@@ -94,19 +113,17 @@ comparison modes from playground `PV2IKD#7`. Original and KTX2 modes load the sa
 public GLBs; neural modes load the corresponding `_neural.glb` assets.
 Lite is WebGPU-only; no WebGL fallback or Babylon.js dependency is introduced.
 
-The original KTX2 comparison assets include specular-glossiness materials with
-no PNG fallback. `gltf-ext-basisu.ts` therefore also strips
-`KHR_materials_pbrSpecularGlossiness.diffuseTexture` and
-`specularGlossinessTexture` during `preMesh`, before the specular-glossiness hook
-attempts ordinary image decoding. `gltf-ext-spec-gloss.ts` detects the stripped
-slots and lazily imports `gltf-ext-spec-gloss-ktx2.ts`, which uploads them through
-the already-loaded basisu uploader, preserving their sRGB RGB channels, linear
-alpha, and diffuse factor. For a KTX2 specular-glossiness sample, the loader
-also supplies a per-material vec4 of specular RGB and glossiness factors. The
-lazy spec-gloss PBR fragment multiplies the sampled linear RGB and alpha by
-that vec4 before computing F0 and roughness. Its uniform defaults to ones for
-other materials, including neural materials whose decoder applies the factors.
-Plain KTX2 and plain spec-gloss scenes never fetch the KTX2 helper.
+Specular-glossiness takes precedence over metallic-roughness. Its `preParse`
+hook drops the inactive metallic-roughness texture infos before material
+assembly. The active diffuse and specular-glossiness infos remain visible for
+UV discovery. If either uses BasisU, the lazy KTX2 spec-gloss helper reuses the
+shared BasisU upload promise keyed by texture index and color space. Each
+material slot gets a wrapper with its own authored UV set and transform. RGB
+samples are linearized by the sRGB sampler; alpha stays linear. The lazy
+spec-gloss fragment applies a per-material vec4 of specular and glossiness
+factors before computing F0 and roughness. The uniform defaults to ones when
+the factors were already applied during a CPU or GPU bake. Ordinary KTX2 and
+spec-gloss scenes never fetch the mixed-workflow helper.
 
 ## Dependencies
 
@@ -120,15 +137,19 @@ Lite scene/render-target/effect/readback APIs. No additional npm dependency.
 - Weight slicing respects nonzero binary offsets and rejects out-of-range data.
 - Material factors and normal/occlusion controls survive replacement.
 - Overlapping URL loads on one engine retain the options in effect at invocation.
-- KTX2 spec-gloss factors reach the shader before F0 and roughness calculation.
+- KTX2 spec-gloss factors reach the shader before F0 and roughness calculation;
+  overlapping requests share an upload without sharing slot UV metadata.
+- Variant switches preserve live decoder textures. Both decode modes restore
+  the rendered material after device loss and reject unsupported GPU limits.
 - Real assets render in bake/runtime modes and all panel controls remain usable.
 - Non-neural assets do not fetch neural decoder/shader chunks.
-- Run all bundle and parity suites locally for this requested port, without
-  changing ceilings or existing reference images.
+- Check affected bundle ceilings without changing ceilings or existing
+  reference images.
 
 ## File Manifest
 
 - `packages/babylon-lite/src/loader-gltf/gltf-ext-neural-texture.ts`
+- `packages/babylon-lite/src/loader-gltf/gltf-neural-texture-options.ts`
 - `packages/babylon-lite/src/loader-gltf/gltf-feature-registry.ts`
 - `packages/babylon-lite/src/loader-gltf/gltf-ext-basisu.ts`
 - `packages/babylon-lite/src/loader-gltf/gltf-ext-spec-gloss.ts`
@@ -140,5 +161,6 @@ Lite scene/render-target/effect/readback APIs. No additional npm dependency.
 - `lab/lite/src/demos/neural-texture-assets.ts`
 - `lab/lite/src/demos/neural-texture-comparison.ts`
 - `tests/lite/unit/gltf-neural-texture.test.ts`
+- `tests/lite/integration/neural-texture.spec.ts`
 - `tests/lite/integration/neural-texture-demo.spec.ts`
 - `demos-config.json` (gallery thumbnail pinned to the BabylonJS/Assets revision)

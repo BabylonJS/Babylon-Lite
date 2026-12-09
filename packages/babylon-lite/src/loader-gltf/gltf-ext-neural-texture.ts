@@ -1,10 +1,10 @@
-import type { EngineContext } from "../engine/engine.js";
 import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
 import type { GltfFeature } from "./gltf-feature.js";
+import { getGltfNeuralTextureOptions } from "./gltf-neural-texture-options.js";
 import { getTextureImageIndex, resolveImage } from "./gltf-parser.js";
 import { createNeuralTextures } from "./neural-texture.js";
 import { validateNeuralTexture } from "./neural-types.js";
-import type { NeuralTextureDefinition, NeuralTextureMaterialFactors, NeuralTextureOptions } from "./neural-types.js";
+import type { NeuralTextureDefinition } from "./neural-types.js";
 
 const NAME = "BABYLON_materials_neural_texture";
 const DATA = "__neuralTexture";
@@ -23,6 +23,7 @@ interface MaterialDefinition {
     occlusionTexture?: TextureInfo;
     emissiveTexture?: TextureInfo;
     extensions?: Record<string, unknown>;
+    __occlusionStrength?: number;
     [DATA]?: MaterialData;
 }
 
@@ -39,21 +40,30 @@ interface MaterialData {
     binary: DataView;
     baseUrl: string;
     normalScale: number;
-    occlusionStrength: number;
+    occlusionStrength?: number;
+    specGlossFactors?: NonNullable<PbrMaterialProps["_specGlossFactors"]>;
 }
 
-let optionsByDocument: WeakMap<object, NeuralTextureOptions> | undefined;
+function unitFactor(value: unknown, field: string): number {
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
+        throw new TypeError(`${NAME}: ${field} must be a finite number in [0, 1]`);
+    }
+    return value;
+}
 
-/**
- * Configure neural texture decoding for subsequent glTF loads on this engine.
- * The extension is discovered automatically; ordinary assets never load its decoder.
- * In-flight loads and existing materials are unchanged. Options are copied.
- */
-export function setGltfNeuralTextureOptions(engine: EngineContext, options: NeuralTextureOptions): void {
-    const snapshot = { ...options };
-    engine._prepareGltfDocument = (document) => {
-        (optionsByDocument ??= new WeakMap()).set(document, snapshot);
-    };
+function getSpecGlossFactors(raw: unknown): NonNullable<PbrMaterialProps["_specGlossFactors"]> {
+    const sg = raw as { specularFactor?: unknown; glossinessFactor?: unknown } | undefined;
+    const factor = sg?.specularFactor;
+    if (factor !== undefined && (!Array.isArray(factor) || factor.length !== 3)) {
+        throw new TypeError(`${NAME}: specularFactor must contain three numbers`);
+    }
+    const [r, g, b] = factor ?? [1, 1, 1];
+    return [
+        unitFactor(r, "specularFactor"),
+        unitFactor(g, "specularFactor"),
+        unitFactor(b, "specularFactor"),
+        unitFactor(sg?.glossinessFactor === undefined ? 1 : sg.glossinessFactor, "glossinessFactor"),
+    ];
 }
 
 function stripSlot(material: MaterialDefinition, slot: string): void {
@@ -123,9 +133,16 @@ const feature: GltfFeature = {
                 binary,
                 baseUrl: "",
                 normalScale: material.normalTexture?.scale ?? 1,
-                occlusionStrength: material.occlusionTexture?.strength ?? 1,
             };
             weightView(data);
+            if (definition.outputs.occlusion) {
+                const strength = material.occlusionTexture?.strength;
+                data.occlusionStrength = unitFactor(strength === undefined ? 1 : strength, "occlusionTexture.strength");
+                material.__occlusionStrength = data.occlusionStrength;
+            }
+            if (definition.outputs.specular) {
+                data.specGlossFactors = getSpecGlossFactors(material.extensions?.KHR_materials_pbrSpecularGlossiness);
+            }
             Object.defineProperty(material, DATA, { value: data });
             for (const slot of definition.replacedSlots) {
                 stripSlot(material, slot);
@@ -148,18 +165,13 @@ const feature: GltfFeature = {
         if (!data) {
             return null;
         }
-        const options = optionsByDocument?.get(data.document);
-        const specGloss = raw.extensions?.KHR_materials_pbrSpecularGlossiness as
-            { diffuseFactor?: [number, number, number, number]; specularFactor?: [number, number, number]; glossinessFactor?: number } | undefined;
-        const factors: NeuralTextureMaterialFactors = {
-            occlusionStrength: data.occlusionStrength,
-            specularFactor: specGloss?.specularFactor,
-            glossinessFactor: specGloss?.glossinessFactor,
-        };
+        const options = getGltfNeuralTextureOptions(data.document);
+        const specGloss = raw.extensions?.KHR_materials_pbrSpecularGlossiness as { diffuseFactor?: [number, number, number, number] } | undefined;
         const weights = weightView(data);
         const latents = await loadLatents(data);
         try {
-            const properties = await createNeuralTextures(context._engine, data.definition, weights, latents, options, factors);
+            const engine = context._engine;
+            const properties = await createNeuralTextures(engine, data.definition, weights, latents, options, engine._dlr && (() => loadLatents(data)));
             const slots = data.definition.replacedSlots;
             if (slots.includes("baseColorTexture")) {
                 const factor = material._baseColorFactor;
@@ -173,7 +185,10 @@ const feature: GltfFeature = {
                 properties.roughnessFactor = material._roughnessFactor;
             }
             if (slots.includes("occlusionTexture")) {
-                properties.occlusionStrength = 1;
+                properties.occlusionStrength = data.occlusionStrength;
+            }
+            if (data.specGlossFactors) {
+                properties._specGlossFactors = data.specGlossFactors;
             }
             if (slots.some((slot) => slot.startsWith("KHR_materials_pbrSpecularGlossiness."))) {
                 if (slots.includes("KHR_materials_pbrSpecularGlossiness.diffuseTexture") && specGloss?.diffuseFactor) {

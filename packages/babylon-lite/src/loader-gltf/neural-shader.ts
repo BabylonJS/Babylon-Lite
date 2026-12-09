@@ -172,7 +172,7 @@ return ntMix(ntMix(ntDecode(q,m),ntDecode(q+vec2i(1,0),m),t.x),ntMix(ntDecode(q+
         filter === "nearest"
             ? `let m=i32(round(lod));return ntDecode(vec2i(floor(uv*vec2f(ntMipSize(m)))),m);`
             : filter === "trilinear"
-              ? `let m=i32(floor(lod));return ntMix(ntBilinear(uv,m),ntBilinear(uv,min(m+1,${max})),fract(lod));`
+              ? `let m=i32(floor(lod));let t=fract(lod);let a=ntBilinear(uv,m);if(t==0.0){return a;}return ntMix(a,ntBilinear(uv,m+1),t);`
               : filter === "stochastic"
                 ? `
 let seed=vec2u(pixel);

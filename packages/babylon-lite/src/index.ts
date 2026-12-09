@@ -808,7 +808,7 @@ export { enableMaterialTracking } from "./material/observable-material.js";
 
 // ─── Loaders ─────────────────────────────────────────────────────────
 export { loadGltf } from "./loader-gltf/load-gltf.js";
-export { setGltfNeuralTextureOptions } from "./loader-gltf/gltf-ext-neural-texture.js";
+export { setGltfNeuralTextureOptions } from "./loader-gltf/gltf-neural-texture-options.js";
 export type { NeuralTextureOptions } from "./loader-gltf/neural-types.js";
 export { loadUsd, disposeUsd } from "./loader-usd/load-usd.js";
 export type { LoadUsdOptions, UsdAssetContainer, UsdBinaryInput, UsdDiagnostics, UsdProgress, UsdStatistics, UsdTimings } from "./loader-usd/usd-types.js";

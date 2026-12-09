@@ -56,7 +56,7 @@ export interface BasisuMaterialData {
     diffuseTexture?: any;
     specularGlossinessTexture?: any;
     bitmaps?: Map<number, Promise<ImageBitmap>>;
-    textures?: Map<string, Texture2D>;
+    textures?: Map<string, Promise<Texture2D>>;
 }
 
 function basisSourceIndex(tex: unknown): number | null {
@@ -99,8 +99,14 @@ function prepareBasisuMaterials(json: any, binChunk: DataView, baseUrl: string):
         }
         const specGloss = mat.extensions?.KHR_materials_pbrSpecularGlossiness;
         if (specGloss) {
-            hasBasisu = stripBasisuTexture(json, specGloss, "diffuseTexture", data) || hasBasisu;
-            hasBasisu = stripBasisuTexture(json, specGloss, "specularGlossinessTexture", data) || hasBasisu;
+            for (const slot of ["diffuseTexture", "specularGlossinessTexture"] as const) {
+                if (textureUsesBasisu(json, specGloss[slot])) {
+                    // Only the spec-gloss feature loads these slots. Keep the authored infos
+                    // visible to the loader's UV1/transform detection.
+                    data[slot] = specGloss[slot];
+                    hasBasisu = true;
+                }
+            }
         }
         if (hasBasisu) {
             Object.defineProperty(mat, BASISU_MATERIAL_DATA, { value: data });
@@ -166,7 +172,7 @@ export async function uploadBasisuTexture(data: BasisuMaterialData, ctx: GltfMat
         if (source === null) {
             return undefined;
         }
-        tex = await uploadKtx2Texture2D(ctx._engine, await resolveImageBuffer(data, source), sRGB);
+        tex = resolveImageBuffer(data, source).then((buffer) => uploadKtx2Texture2D(ctx._engine, buffer, sRGB));
         data.textures.set(key, tex);
     }
     return tex;
@@ -205,11 +211,12 @@ async function uploadOrmTexture(data: BasisuMaterialData, ctx: GltfMatExtCtx): P
     const key = `orm:${mrIndex}:${occIndex}`;
     let tex = data.textures.get(key);
     if (!tex) {
-        const [mr, occ] = await Promise.all([loadBasisuBitmap(data, mrInfo), loadBasisuBitmap(data, occInfo)]);
-        if (!mr || !occ) {
-            return undefined;
-        }
-        tex = ctx._uploadImage(await compositeOrm(mr, occ), false);
+        tex = Promise.all([loadBasisuBitmap(data, mrInfo), loadBasisuBitmap(data, occInfo)]).then(async ([mr, occ]) => {
+            if (!mr || !occ) {
+                throw new Error(`${NAME}: missing source for metallic-roughness and occlusion composite`);
+            }
+            return ctx._uploadImage(await compositeOrm(mr, occ), false);
+        });
         data.textures.set(key, tex);
     }
     return tex;
