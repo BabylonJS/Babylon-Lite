@@ -177,7 +177,7 @@ export abstract class BaseTexture {
         }
         const info = getTextureReadbackInfo(texture);
         const selection = info.kind === "cube" ? { face: faceIndex } : info.kind === "2d-array" ? { layer: faceIndex } : {};
-        return readTexturePixelsRGBA8(engine, texture, { mipLevel: level, ...selection }).then((result) => {
+        return readTexturePixelsRGBA8(texture, { mipLevel: level, ...selection }).then((result) => {
             if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= result.width || y >= result.height) {
                 throw new RangeError(`BaseTexture.readPixels: origin (${x}, ${y}) is outside ${result.width}x${result.height}`);
             }
@@ -281,13 +281,13 @@ export class HtmlTexture extends BaseTexture {
 
     public requestUpdate(): void {
         if (this._engine && this._htmlTexture) {
-            requestHtmlTextureUpdate(this._engine._lite, this._htmlTexture);
+            requestHtmlTextureUpdate(this._htmlTexture);
         }
     }
 
     public update(invertY = true): void {
         if (this._engine && this._htmlTexture) {
-            updateHtmlTexture(this._engine._lite, this._htmlTexture, invertY);
+            updateHtmlTexture(this._htmlTexture, invertY);
         }
     }
 
@@ -546,11 +546,8 @@ export class Texture extends BaseTexture {
  * synchronously after construction.
  */
 export class RawTexture extends BaseTexture {
-    private readonly _scene: Scene;
-
     public constructor(data: Uint8Array, width: number, height: number, scene: Scene) {
         super();
-        this._scene = scene;
         this._readbackEngine = scene.getEngine()._lite;
         this._lite = createTexture2DFromPixels(this._readbackEngine, data, width, height);
     }
@@ -562,7 +559,7 @@ export class RawTexture extends BaseTexture {
     /** Replace the texture's pixel contents. */
     public update(data: Uint8Array): void {
         if (this._lite) {
-            updateTexture2DFromPixels(this._scene.getEngine()._lite, this._lite, data);
+            updateTexture2DFromPixels(this._lite, data);
         }
     }
 
@@ -677,7 +674,6 @@ export function toRgbaBytes(data: ArrayBufferView | null, width: number, height:
  * `getImageData` CPU readback).
  */
 export class DynamicTexture extends BaseTexture {
-    private readonly _scene: Scene;
     private readonly _canvas: HTMLCanvasElement;
     private readonly _context: CanvasRenderingContext2D;
     private readonly _width: number;
@@ -689,7 +685,6 @@ export class DynamicTexture extends BaseTexture {
     public constructor(name: string, options: { width: number; height: number }, scene: Scene) {
         super();
         this.name = name;
-        this._scene = scene;
         this._readbackEngine = scene.getEngine()._lite;
         this._width = options.width;
         this._height = options.height;
@@ -739,7 +734,7 @@ export class DynamicTexture extends BaseTexture {
      * @param _allowGPUOptimization - Accepted for Babylon.js signature parity; the blit is already GPU-direct, so this is a no-op.
      */
     public update(invertY: boolean = true, premulAlpha: boolean = false, _allowGPUOptimization: boolean = false): void {
-        updateDynamicTexture(this._scene.getEngine()._lite, this._dyn, this._canvas, { invertY, premultiplyAlpha: premulAlpha });
+        updateDynamicTexture(this._dyn, this._canvas, { invertY, premultiplyAlpha: premulAlpha });
     }
 
     public override whenReadyAsync(): Promise<void> {

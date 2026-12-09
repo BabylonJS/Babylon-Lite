@@ -120,7 +120,7 @@ export class RawTexture2DArray extends BaseTexture {
         }
         const width = Math.max(1, array.width >> mipLevel);
         const height = Math.max(1, array.height >> mipLevel);
-        updateTexture2DArrayFromPixels(this._sceneRef.getEngine()._lite, array, toRgbaBytes(data, width, height, array.layers), mipLevel);
+        updateTexture2DArrayFromPixels(array, toRgbaBytes(data, width, height, array.layers), mipLevel);
     }
 
     public override whenReadyAsync(): Promise<void> {
@@ -260,7 +260,7 @@ export async function LoadImageToTexture2DArrayLayerAsync(
     options?: IUploadImageToTexture2DArrayLayerOptions
 ): Promise<void> {
     const array = liteArrayOf(texture);
-    await loadImageToArrayLayer(texture.getScene().getEngine()._lite, array, layer, url, {
+    await loadImageToArrayLayer(array, layer, url, {
         invertY: options?.invertY ?? false,
         premultiplyAlpha: options?.premultiplyAlpha ?? false,
     });

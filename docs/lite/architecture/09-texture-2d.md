@@ -138,9 +138,8 @@ export async function decodeKtx2ImageBitmapFromBuffer(buffer: ArrayBuffer): Prom
 
 ### Portable texture operations
 
-Pass the texture first when updating it. Lite-created textures retain their owning engine
-internally; an application-authored facade without that ownership must still use the
-deprecated engine-first form. Both forms use the same upload defaults and validation.
+Pass the Lite-created texture first when updating it. The update uses the texture's
+owning engine; no explicit engine argument is accepted.
 
 ```typescript
 type PixelsTexture2DFormat = "r8unorm" | "rg8unorm" | "rgba8unorm" | "rgba8unorm-srgb" | "r16float" | "rg16float" | "rgba16float" | "r32float" | "rg32float" | "rgba32float";
@@ -186,8 +185,9 @@ allocation unless explicitly checked by the caller, and cannot change. The typed
 original typed-upload facade. `createTexture2DFromPixels` and its positional
 `updateTexture2DFromPixels(texture, data, x?, y?, width?, height?)` remain the lightweight
 RGBA8 path; neither imports format dispatch or typed-upload validation. The low-level
-`updateTextureRegion` remains available for padded input rows. The recovery seam snapshots the
-original byte layout and patches only affected rows before replay on the replacement device.
+`updateTextureRegion` remains available for padded input rows. When device-loss recovery is enabled,
+its capture seam snapshots the original byte layout and patches only affected rows before replay
+on the replacement device. Typed uploads without recovery do not copy or retain CPU pixels.
 
 Float32 textures require WebGPU `float32-filterable` for linear sampling or anisotropy. Without it,
 use a custom binding with `sampleType: "unfilterable-float"` and a non-filtering sampler, or `textureLoad`.

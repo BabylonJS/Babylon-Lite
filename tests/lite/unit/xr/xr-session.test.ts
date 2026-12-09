@@ -593,7 +593,7 @@ describe("xr-session lifecycle", () => {
         const storage = createStorageBuffer(engine, new Uint8Array([1, 2, 3, 4]));
         const scene = createSceneContext(engine);
         const ctx = await enterXr(scene, { input: false });
-        ctx.scene._update = () => clearStorageBuffer(engine, storage);
+        ctx.scene._update = () => clearStorageBuffer(storage);
 
         currentSession.drive(16, makeFrame(makeViewerPose()));
 

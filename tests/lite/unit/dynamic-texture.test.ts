@@ -117,7 +117,7 @@ describe("updateDynamicTexture", () => {
         const engine = makeEngine(cap);
         const tex = createDynamicTexture(engine, 128, 32);
         const source = fakeSource(128, 32);
-        updateDynamicTexture(engine, tex, source);
+        updateDynamicTexture(tex, source);
 
         expect(cap.writeCalls).toBe(0); // never reads back / re-uploads bytes
         expect(cap.copyCalls).toHaveLength(1);
@@ -147,7 +147,7 @@ describe("createDynamicTexture device-lost recovery", () => {
         const tex = createDynamicTexture(engine, 16, 16);
         const first = fakeSource(16, 16);
         const latest = fakeSource(16, 16);
-        updateDynamicTexture(engine, tex, first);
+        updateDynamicTexture(tex, first);
         recovery.disable();
         expect(engine._dlr).toBeUndefined();
         updateDynamicTexture(tex, latest, { invertY: false, premultiplyAlpha: true });
@@ -220,7 +220,7 @@ describe("createDynamicTexture device-lost recovery", () => {
         withRecovery(engine);
         const tex = createDynamicTexture(engine, 16, 16);
         const source = fakeSource(16, 16);
-        updateDynamicTexture(engine, tex, source, { invertY: false, premultiplyAlpha: true });
+        updateDynamicTexture(tex, source, { invertY: false, premultiplyAlpha: true });
 
         const src = (
             tex as unknown as {
@@ -279,11 +279,11 @@ describe("DynamicTexture2D brand", () => {
         const cap = newCap();
         const engine = makeEngine(cap);
         const dyn = createDynamicTexture(engine, 8, 8);
-        updateDynamicTexture(engine, dyn, fakeSource()); // ✅ branded
+        updateDynamicTexture(dyn, fakeSource()); // ✅ branded
 
-        const plain: Texture2D = { texture: {} as GPUTexture, view: {} as GPUTextureView, sampler: {} as GPUSampler, width: 8, height: 8 };
+        const plain: Texture2D = { texture: {} as GPUTexture, view: {} as GPUTextureView, sampler: {} as GPUSampler, width: 8, height: 8, _engine: engine };
         // @ts-expect-error a plain Texture2D lacks the dynamic-texture brand
-        updateDynamicTexture(engine, plain, fakeSource());
+        updateDynamicTexture(plain, fakeSource());
 
         // Assignable the other way: a DynamicTexture2D is a Texture2D.
         const asBase: Texture2D = dyn;

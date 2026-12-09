@@ -112,7 +112,7 @@ describe("ShaderMaterial private view lifetime", () => {
         expect(buffers.map(tint)).toEqual([0.125, 0.125, 0.125, 0.125]);
         for (const dispose of f.scene._meshDisposables.get(draws[1]!.mesh)!) dispose();
         releaseMaterialViewGpu(views[0]!);
-        releaseMaterialViewGpu(f.engine, views[0]!);
+        releaseMaterialViewGpu(views[0]!);
         flushGpuResourceRetirements(f.engine);
         await Promise.resolve();
         expect(f.device.queue.onSubmittedWorkDone).toHaveBeenCalled();
@@ -124,7 +124,7 @@ describe("ShaderMaterial private view lifetime", () => {
         await waitForGpuResourceRetirements(f.engine);
         expect(buffers.map((b) => b.destroyed)).toEqual([0, 1, 0, 0]);
         expect([material, ...views].map((v) => v._shaderBindings)).toEqual([sharedBindings, sharedBindings, sharedBindings, sharedBindings]);
-        releaseMaterialViewGpu(f.engine, views[0]!);
+        releaseMaterialViewGpu(views[0]!);
         await waitForGpuResourceRetirements(f.engine);
         expect(buffers.map((b) => b.destroyed)).toEqual([0, 1, 0, 0]);
     });
@@ -138,7 +138,7 @@ describe("ShaderMaterial private view lifetime", () => {
         const buffer = material._shaderCustomUbo!;
         expect(borrowed._shaderCustomUbo).toBe(buffer);
         expect(Object.hasOwn(borrowed, "_shaderCustomUbo")).toBe(false);
-        releaseMaterialViewGpu(f.engine, material as unknown as MaterialView);
+        releaseMaterialViewGpu(material as unknown as MaterialView);
         releaseMaterialViewGpu(borrowed);
         f.complete();
         await waitForGpuResourceRetirements(f.engine);

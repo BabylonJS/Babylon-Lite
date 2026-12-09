@@ -102,7 +102,7 @@ Two API variants:
 
 ### Sampler Deduplication
 
-Uses `WeakMap<GPUDevice, Map<string, GPUSampler>>` for per-device caching:
+Uses a weak device map of per-device sampler caches keyed by descriptor:
 
 - **`samplerCaches`**: Maps device → descriptor-key → sampler
 - A typed immutable defaults table covers normal texture-sampling parameters. Key generation visits that fixed table, not caller-supplied property order.
@@ -114,6 +114,9 @@ Uses `WeakMap<GPUDevice, Map<string, GPUSampler>>` for per-device caching:
 - First call with a new key creates the sampler; subsequent calls return cached instance
 - `getOrCreateSampler(engine, desc)` reads `engine._device`, passes the original descriptor unchanged to `device.createSampler`, and caches the result under the computed key
 - `clearSamplerCache(engine)` removes all cached samplers for `engine._device`
+  without invalidating existing sampler handles. Each cache entry retains the original descriptor for facade sampling
+  updates and replacement-device allocation, including comparison and LOD settings. Eviction keeps that descriptor
+  weakly keyed by the live sampler on its original device.
 
 glTF non-mipmap samplers (`lodMaxClamp: 0`) use this same cache; no separate allocation bypass
 is needed now that every sampling parameter participates in identity.

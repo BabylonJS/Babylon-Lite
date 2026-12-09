@@ -1,5 +1,4 @@
 import { TU } from "../engine/gpu-flags.js";
-import type { EngineContext } from "../engine/engine.js";
 import type { RenderTarget } from "../engine/render-target.js";
 import { createRenderTarget } from "../engine/render-target.js";
 import { acquireTexture } from "../resource/texture-acquire.js";
@@ -16,10 +15,12 @@ export interface TextureRenderTargetOptions {
 
 function attach(target: RenderTarget, texture: Texture2D, layer: number, mipLevel: number): void {
     const gpu = texture.texture;
-    const view = gpu.createView({ dimension: "2d", baseArrayLayer: layer, arrayLayerCount: 1, baseMipLevel: mipLevel, mipLevelCount: 1 });
+    const viewDescriptor: GPUTextureViewDescriptor = { dimension: "2d", baseArrayLayer: layer, arrayLayerCount: 1, baseMipLevel: mipLevel, mipLevelCount: 1 };
+    const view = gpu.createView(viewDescriptor);
     if (target._descriptor.dFormat) {
         target._depthTexture = gpu;
         target._depthView = view;
+        target._depthViewDescriptor = viewDescriptor;
     } else {
         target._colorTexture = gpu;
         target._colorSubresource = { layer, mipLevel };
@@ -36,17 +37,7 @@ function attach(target: RenderTarget, texture: Texture2D, layer: number, mipLeve
  * disposing it never destroys the texture another owner still uses. One target per subresource is created
  * once and reused; switching a task between targets of the same format allocates nothing.
  */
-export function createTextureRenderTarget(texture: Texture2D, options?: TextureRenderTargetOptions): RenderTarget;
-/** @deprecated Use createTextureRenderTarget(texture, ...) instead. */
-export function createTextureRenderTarget(engine: EngineContext, texture: Texture2D, options?: TextureRenderTargetOptions): RenderTarget;
-export function createTextureRenderTarget(
-    engineOrTexture: EngineContext | Texture2D,
-    second?: Texture2D | TextureRenderTargetOptions,
-    third?: TextureRenderTargetOptions
-): RenderTarget {
-    const receiverFirst = "texture" in engineOrTexture;
-    const texture = (receiverFirst ? engineOrTexture : second) as Texture2D;
-    const options = (receiverFirst ? second : third) as TextureRenderTargetOptions | undefined;
+export function createTextureRenderTarget(texture: Texture2D, options?: TextureRenderTargetOptions): RenderTarget {
     const gpu = texture.texture;
     const layer = options?.layer ?? 0;
     const mipLevel = options?.mipLevel ?? 0;
@@ -76,7 +67,7 @@ export function createTextureRenderTarget(
     target._width = width;
     target._height = height;
     target._eager = true;
-    target._engine = texture._engine ?? (receiverFirst ? undefined : engineOrTexture);
+    target._engine = texture._engine;
     // Re-attach when the facade's GPU texture was replaced in place (device-lost recovery rebuilds it).
     target._syncEager = function (this: RenderTarget): void {
         if (this._disposed) {

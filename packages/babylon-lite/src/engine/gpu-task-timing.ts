@@ -127,18 +127,8 @@ export async function setRenderTaskGpuTimingEnabled(engine: EngineContext, enabl
  * The diagnostic implementation is loaded only when the probe is called, so
  * scenes that do not opt in retain no probe runtime code.
  */
-export function measureRenderTaskOverdrawCost(task: RenderTask, options?: { repeats?: number }): Promise<OverdrawCostMeasure>;
-/** @deprecated Use measureRenderTaskOverdrawCost(task, ...) instead. */
-export function measureRenderTaskOverdrawCost(engine: EngineContext, task: RenderTask, options?: { repeats?: number }): Promise<OverdrawCostMeasure>;
-export async function measureRenderTaskOverdrawCost(
-    engineOrReceiver: EngineContext | RenderTask,
-    second?: RenderTask | { repeats?: number },
-    third?: { repeats?: number }
-): Promise<OverdrawCostMeasure> {
-    const legacy = "_device" in engineOrReceiver;
-    const task = (legacy ? second : engineOrReceiver) as RenderTask;
-    const engine = legacy ? engineOrReceiver : task.engine;
-    const options = (legacy ? third : second) as { repeats?: number } | undefined;
+export async function measureRenderTaskOverdrawCost(task: RenderTask, options?: { repeats?: number }): Promise<OverdrawCostMeasure> {
+    const engine = task.engine;
     const { _measureRenderTaskOverdrawCost } = await import("../frame-graph/overdraw-probe-run.js");
     return _measureRenderTaskOverdrawCost(engine, task, options);
 }

@@ -42,7 +42,7 @@ describe("compat storage-buffer operations", () => {
         expect(frameEncoder.clearBuffer).toHaveBeenCalledWith(source, 4, 8);
 
         engine._currentEncoder = undefined!;
-        clearStorageBuffer(engine, storage);
+        clearStorageBuffer(storage);
         expect(directEncoder.clearBuffer).toHaveBeenCalledWith(source, 0, 16);
         expect(device.queue.submit).toHaveBeenCalledOnce();
     });
@@ -50,15 +50,15 @@ describe("compat storage-buffer operations", () => {
     it("keeps an existing CPU recovery shadow synchronized without creating one for GPU-owned buffers", () => {
         const { engine } = makeEngine();
         const storage = createStorageBuffer(engine, new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]));
-        clearStorageBuffer(engine, storage, 4, 4);
+        clearStorageBuffer(storage, 4, 4);
         expect(storage._data).toEqual(new Uint8Array([1, 2, 3, 4, 0, 0, 0, 0]));
 
         updateStorageBufferRange(storage, new Uint8Array([9, 10]), 1);
         expect(storage._data).toEqual(new Uint8Array([0, 9, 10, 0, 0, 0, 0, 0]));
 
         const gpuOwned = createStorageBuffer(engine, 8, { writable: true });
-        clearStorageBuffer(engine, gpuOwned);
-        updateStorageBufferRange(engine, gpuOwned, new Uint8Array([11]), 1);
+        clearStorageBuffer(gpuOwned);
+        updateStorageBufferRange(gpuOwned, new Uint8Array([11]), 1);
         expect(gpuOwned._data).toBeNull();
     });
 
@@ -67,8 +67,8 @@ describe("compat storage-buffer operations", () => {
         const storage = createStorageBuffer(engine, new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]));
         engine._currentEncoder = frameEncoder as unknown as GPUCommandEncoder;
 
-        clearStorageBuffer(engine, storage);
-        updateStorageBufferRange(engine, storage, new Uint8Array([9, 10]), 1);
+        clearStorageBuffer(storage);
+        updateStorageBufferRange(storage, new Uint8Array([9, 10]), 1);
         expect(storage._data).toEqual(new Uint8Array([0, 9, 10, 0, 5, 6, 7, 8]));
 
         engine._gpuTaskTimerResolve!(engine._currentEncoder);
@@ -80,10 +80,10 @@ describe("compat storage-buffer operations", () => {
         const storage = createStorageBuffer(engine, new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]));
         engine._currentEncoder = frameEncoder as unknown as GPUCommandEncoder;
 
-        clearStorageBuffer(engine, storage);
+        clearStorageBuffer(storage);
         engine._gpuTaskTimerResolve!(engine._currentEncoder, false);
         engine._currentEncoder = undefined!;
-        updateStorageBufferRange(engine, storage, new Uint8Array([9, 10]), 1);
+        updateStorageBufferRange(storage, new Uint8Array([9, 10]), 1);
 
         expect(storage._data).toEqual(new Uint8Array([0, 9, 10, 0, 5, 6, 7, 8]));
     });
@@ -94,14 +94,14 @@ describe("compat storage-buffer operations", () => {
         engine._gpuTimerWanted = true;
         engine._currentEncoder = frameEncoder as unknown as GPUCommandEncoder;
 
-        clearStorageBuffer(engine, storage);
+        clearStorageBuffer(storage);
         const firstDispatch = engine._gpuTimerResolve;
         firstDispatch!();
         expect(storage._data).toEqual(new Uint8Array(8));
 
-        updateStorageBufferRange(engine, storage, new Uint8Array([1, 2, 3, 4]), 0);
+        updateStorageBufferRange(storage, new Uint8Array([1, 2, 3, 4]), 0);
         engine._currentEncoder = { clearBuffer: vi.fn() } as unknown as GPUCommandEncoder;
-        clearStorageBuffer(engine, storage);
+        clearStorageBuffer(storage);
         const secondDispatch = engine._gpuTimerResolve;
 
         expect(secondDispatch).not.toBe(firstDispatch);
@@ -112,7 +112,7 @@ describe("compat storage-buffer operations", () => {
     it("aligns and pads byte-sized updates without rejecting valid Babylon.js ranges", () => {
         const { engine, device, source } = makeEngine();
         const storage = createStorageBuffer(engine, 16, { writable: true });
-        updateStorageBufferRange(engine, storage, new Uint16Array([0x1234]), 2);
+        updateStorageBufferRange(storage, new Uint16Array([0x1234]), 2);
 
         const call = vi.mocked(device.queue.writeBuffer).mock.calls[0]!;
         expect(call[0]).toBe(source);

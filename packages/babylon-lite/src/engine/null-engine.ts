@@ -102,14 +102,8 @@ export function createNullEngine(_options?: NullEngineOptions): EngineContext {
  * @param scene - A scene created with `createSceneContext(engine, { defaultRenderTask: false })`.
  * @param deltaMs - The fixed timestep for this step, in milliseconds (e.g. `1000 / 60`).
  */
-export function stepScene(scene: SceneContext, deltaMs: number): void;
-/** @deprecated Use stepScene(scene, ...) instead. */
-export function stepScene(engine: EngineContext, scene: SceneContext, deltaMs: number): void;
-export function stepScene(engineOrReceiver: EngineContext | SceneContext, second: SceneContext | number, third?: number): void {
-    const legacy = !("surface" in engineOrReceiver);
-    const scene = (legacy ? second : engineOrReceiver) as SceneContext;
-    const engine = legacy ? engineOrReceiver : scene.surface.engine;
-    const deltaMs = (legacy ? third : second) as number;
+export function stepScene(scene: SceneContext, deltaMs: number): void {
+    const engine = scene.surface.engine;
     step(engine, scene, deltaMs);
 }
 
@@ -121,16 +115,8 @@ export function stepScene(engineOrReceiver: EngineContext | SceneContext, second
  * @param steps - Number of fixed steps to advance.
  * @param deltaMs - The fixed timestep per step, in milliseconds (default `1000 / 60`).
  */
-export function runHeadlessSteps(scene: SceneContext, steps: number, deltaMs?: number): void;
-/** @deprecated Use runHeadlessSteps(scene, ...) instead. */
-export function runHeadlessSteps(engine: EngineContext, scene: SceneContext, steps: number, deltaMs?: number): void;
-export function runHeadlessSteps(engineOrReceiver: EngineContext | SceneContext, second: SceneContext | number, third?: number, fourth?: number): void {
-    const legacy = !("surface" in engineOrReceiver);
-    const scene = (legacy ? second : engineOrReceiver) as SceneContext;
-    const engine = legacy ? engineOrReceiver : scene.surface.engine;
-    const steps = (legacy ? third : second) as number;
-    const inputDeltaMs = (legacy ? fourth : third) as number | undefined;
-    const deltaMs = inputDeltaMs === undefined ? 1000 / 60 : inputDeltaMs;
+export function runHeadlessSteps(scene: SceneContext, steps: number, deltaMs: number = 1000 / 60): void {
+    const engine = scene.surface.engine;
     for (let i = 0; i < steps; i++) {
         step(engine, scene, deltaMs);
     }

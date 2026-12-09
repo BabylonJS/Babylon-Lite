@@ -1,6 +1,7 @@
 import { _setSharedTextureCloneHook, type Texture2D } from "./texture-2d.js";
 import type { EngineContext } from "../engine/engine.js";
-import { getOrCreateSampler, getTextureSamplerDescriptor } from "../resource/texture-sampler-pool.js";
+import { getOrCreateSampler } from "../resource/sampler-pool.js";
+import { getTextureSamplerDescriptor } from "../resource/texture-sampler-pool.js";
 
 type AttachmentGeneration = Pick<Texture2D, "texture" | "view" | "width" | "height">;
 
@@ -71,8 +72,7 @@ export function _prepareTextureBackingSamplers(facade: Texture2D, engine: Engine
     for (const ref of backing.facades) {
         const member = ref.deref();
         if (member) {
-            const descriptor =
-                getTextureSamplerDescriptor(engine, member.sampler, previousDevice) ?? (member._sampleType === "depth" ? {} : { minFilter: "linear", magFilter: "linear" });
+            const descriptor = getTextureSamplerDescriptor(previousDevice, member.sampler) ?? (member._sampleType === "depth" ? {} : { minFilter: "linear", magFilter: "linear" });
             replacements.push([member, getOrCreateSampler(engine, descriptor)]);
         }
     }

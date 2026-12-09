@@ -7,8 +7,14 @@ export type TextureSamplerDescriptor = Omit<GPUSamplerDescriptor, "compare" | "l
     lodMaxClamp?: never;
 };
 
-let samplerCaches: WeakMap<GPUDevice, Map<string, GPUSampler>> | null = null;
-let evictedSamplerKeys: WeakMap<GPUSampler, string> | undefined;
+interface SamplerAllocation {
+    readonly _sampler: GPUSampler;
+    readonly _descriptor: GPUSamplerDescriptor;
+    readonly _ordinary: boolean;
+}
+
+let samplerCaches: WeakMap<GPUDevice, Map<string, SamplerAllocation>> | undefined;
+let evictedSamplerAllocations: WeakMap<GPUDevice, WeakMap<GPUSampler, SamplerAllocation>> | undefined;
 
 const defaultFilter = "nearest";
 const defaultAddressMode = "clamp-to-edge";
@@ -38,47 +44,52 @@ export function getOrCreateSampler(engine: EngineContext, descriptor: GPUSampler
         const field = property as keyof typeof textureSamplerDefaults;
         key += `:${descriptor[field] ?? textureSamplerDefaults[field]}`;
     }
-    let sampler = cache.get(key);
-    if (!sampler) {
-        cache.set(key, (sampler = device.createSampler(descriptor)));
+    let allocation = cache.get(key);
+    if (!allocation) {
+        cache.set(key, (allocation = { _sampler: device.createSampler(descriptor), _descriptor: { ...descriptor }, _ordinary: !extraKey }));
     }
-    return sampler;
+    return allocation._sampler;
 }
 
 /** Clear sampler reuse for one device without invalidating existing samplers. */
 export function clearSamplerCache(engine: EngineContext): void {
-    const cache = samplerCaches?.get(engine._device);
+    const device = engine._device;
+    const cache = samplerCaches?.get(device);
     if (cache) {
-        const keys = (evictedSamplerKeys ??= new WeakMap());
-        for (const [key, sampler] of cache) {
-            keys.set(sampler, key);
+        const devices = (evictedSamplerAllocations ??= new WeakMap());
+        let evicted = devices.get(device);
+        if (!evicted) {
+            devices.set(device, (evicted = new WeakMap()));
         }
-        samplerCaches!.delete(engine._device);
+        for (const allocation of cache.values()) {
+            evicted.set(allocation._sampler, allocation);
+        }
+        samplerCaches!.delete(device);
     }
 }
 
-/** @internal Read the existing cache without recording sampler ownership on creation. */
-export function _getPooledSamplerEntries(engine: EngineContext): ReadonlyMap<string, GPUSampler> | undefined {
-    return samplerCaches?.get(engine._device);
-}
-
-/** @internal Recover ordinary sampler settings from a live or evicted pool entry. */
-export function getTextureSamplerDescriptor(engine: EngineContext, sampler: GPUSampler, device = engine._device): TextureSamplerDescriptor | undefined {
-    let key = evictedSamplerKeys?.get(sampler);
-    if (!key) {
-        const cache = samplerCaches?.get(device);
-        if (cache) {
-            for (const [entryKey, value] of cache) {
-                if (value === sampler) {
-                    key = entryKey;
-                    break;
-                }
+function getSamplerAllocation(device: GPUDevice, sampler: GPUSampler): SamplerAllocation | undefined {
+    const evicted = evictedSamplerAllocations?.get(device)?.get(sampler);
+    if (evicted) {
+        return evicted;
+    }
+    const cache = samplerCaches?.get(device);
+    if (cache) {
+        for (const allocation of cache.values()) {
+            if (allocation._sampler === sampler) {
+                return allocation;
             }
         }
     }
-    if (key) {
-        const fields = Object.keys(textureSamplerDefaults) as (keyof typeof textureSamplerDefaults)[];
-        const values = key.split(":").slice(-fields.length);
-        return Object.fromEntries(fields.map((field, i) => [field, typeof textureSamplerDefaults[field] === "number" ? Number(values[i]) : values[i]])) as TextureSamplerDescriptor;
+}
+
+/** @internal Retrieve the original descriptor for a live or evicted pooled sampler on this device. */
+export function getTextureSamplerDescriptor(device: GPUDevice, sampler: GPUSampler, ordinaryOnly: true): TextureSamplerDescriptor | undefined;
+/** @internal Retrieve the full original descriptor for a live or evicted pooled sampler on this device. */
+export function getTextureSamplerDescriptor(device: GPUDevice, sampler: GPUSampler): GPUSamplerDescriptor | undefined;
+export function getTextureSamplerDescriptor(device: GPUDevice, sampler: GPUSampler, ordinaryOnly = false): GPUSamplerDescriptor | undefined {
+    const allocation = getSamplerAllocation(device, sampler);
+    if (allocation && (!ordinaryOnly || allocation._ordinary)) {
+        return allocation._descriptor;
     }
 }

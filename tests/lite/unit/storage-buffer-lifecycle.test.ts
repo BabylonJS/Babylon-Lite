@@ -193,7 +193,7 @@ describe("StorageBuffer lifecycle", () => {
         expect(storage._buffer).toBeNull();
         expect(() => buildShaderMaterialRenderables(fixture.scene, [fixture.mesh])).toThrow("is invalid");
         expect(() => _getStorageBufferHandle(fixture.engine, storage)).toThrow(/previous device/);
-        expect(() => updateStorageBuffer(fixture.engine, storage, new Float32Array(4))).toThrow(/previous device/);
+        expect(() => updateStorageBuffer(storage, new Float32Array(4))).toThrow(/previous device/);
         await expect(readStorageBuffer(storage)).rejects.toThrow(/previous device/);
         disposeStorageBuffer(storage);
         expect(storage._destroyed).toBe(true);
@@ -218,7 +218,7 @@ describe("StorageBuffer lifecycle", () => {
         const copy: StorageBuffer = { ...storage };
 
         expect(Object.keys(storage)).toEqual(["byteLength"]);
-        expect(() => updateStorageBuffer(engine, copy, new Float32Array(1))).toThrow("live registered allocation");
+        expect(() => updateStorageBuffer(copy, new Float32Array(1))).toThrow("live registered allocation");
         expect(() => disposeStorageBuffer(copy)).toThrow("live registered allocation");
         expect(rawBuffer.destroy).not.toHaveBeenCalled();
         expect(engine._storageBuffers?.has(storage)).toBe(true);

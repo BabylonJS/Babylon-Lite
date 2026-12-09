@@ -99,6 +99,17 @@ function attachRecoveryCapture(engine: EngineContext): void {
     engine._updateCapturedDynamicTexture = updateCapturedDynamicTexture;
     engine._dlr = {
         t: stamp,
+        pt(tex, data, options, format, stride): void {
+            const { width, height } = tex;
+            stamp(tex, {
+                kind: "pixels",
+                data: new Uint8Array(data.buffer, data.byteOffset, width * height * stride).slice(),
+                width,
+                height,
+                options: { ...options, format },
+                bytesPerTexel: stride,
+            });
+        },
         dt(tex, width, height, format, levels, samplerDesc): void {
             stamp(tex, {
                 kind: "dynamic",

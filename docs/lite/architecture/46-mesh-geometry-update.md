@@ -17,8 +17,7 @@ grow-only capacity and keeps the inactive index tail degenerate so live procedur
 ## Public API Surface
 
 Mesh mutation APIs take the mesh first and use its owning engine. Shared geometry resize takes
-the mesh list first and uses the first mesh's owning engine. Engine-first overloads remain
-available for compatibility with the same validation, defaults, and GPU operations.
+the mesh list first and uses the first mesh's owning engine.
 
 ### Exact active draw ranges (opt-in)
 

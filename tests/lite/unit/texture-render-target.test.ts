@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import { buildRenderTarget, disposeRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target";
+import { withSampledDepthTexture } from "../../../packages/babylon-lite/src/texture/rtt-depth";
 import { createTexture2DArray, createTexture2DArrayFromPixels, updateTexture2DArrayFromPixels } from "../../../packages/babylon-lite/src/texture/texture-array";
 import { releaseTexture } from "../../../packages/babylon-lite/src/resource/texture-release";
 import { createTextureRenderTarget } from "../../../packages/babylon-lite/src/texture/texture-render-target";
@@ -64,7 +65,7 @@ describe("any-format texture arrays", () => {
         expect(device.createTexture).not.toHaveBeenCalled();
 
         const tiles = createTexture2DArray(engine, 2, 2, 1, { format: "rgba16float", mipMaps: false });
-        expect(() => updateTexture2DArrayFromPixels(engine, tiles, pixels)).toThrow(/rgba8unorm or rgba8unorm-srgb/);
+        expect(() => updateTexture2DArrayFromPixels(tiles, pixels)).toThrow(/rgba8unorm or rgba8unorm-srgb/);
         expect(device.queue.writeTexture).not.toHaveBeenCalled();
     });
 
@@ -72,13 +73,26 @@ describe("any-format texture arrays", () => {
         const { engine, writes } = makeEngine();
         const pixels = new Uint8Array(16);
         const tiles = createTexture2DArrayFromPixels(engine, pixels, 2, 2, 1, { format, mipMaps: false });
-        updateTexture2DArrayFromPixels(engine, tiles, pixels);
+        updateTexture2DArrayFromPixels(tiles, pixels);
         expect(tiles.texture.format).toBe(format);
         expect(writes).toHaveLength(2);
     });
 });
 
 describe("createTextureRenderTarget", () => {
+    it("samples only the selected layer and mip of a wrapped depth attachment", () => {
+        const { engine } = makeEngine();
+        const layers = createTexture2DArray(engine, 64, 32, 6, { format: "depth32float" });
+        const target = createTextureRenderTarget(layers, { layer: 3, mipLevel: 2 });
+        const sampled = withSampledDepthTexture(target);
+        expect(sampled.view).toEqual({
+            view: { aspect: "depth-only", dimension: "2d", baseArrayLayer: 3, arrayLayerCount: 1, baseMipLevel: 2, mipLevelCount: 1 },
+        });
+        expect([sampled.width, sampled.height]).toEqual([16, 8]);
+        disposeRenderTarget(target);
+        releaseTexture(layers);
+    });
+
     it("renders into one layer and mip through a single-subresource 2D view", () => {
         const { engine } = makeEngine();
         const tiles = createTexture2DArray(engine, 256, 128, 8, { format: "rgba16float" });
@@ -100,7 +114,7 @@ describe("createTextureRenderTarget", () => {
     it("is never rebuilt by a frame-graph build and releases only its own reference", () => {
         const { engine, device } = makeEngine();
         const tiles = createTexture2DArray(engine, 64, 64, 2, { format: "rgba16float", mipMaps: false });
-        const target = createTextureRenderTarget(engine, tiles, { layer: 1 });
+        const target = createTextureRenderTarget(tiles, { layer: 1 });
         const view = target._colorView;
 
         buildRenderTarget(target, engine);
@@ -118,7 +132,7 @@ describe("createTextureRenderTarget", () => {
     it.each(["depth32float", "depth24plus-stencil8", "depth32float-stencil8", "stencil8"] as const)("borrows %s as a depth/stencil attachment", (format) => {
         const { engine, device } = makeEngine();
         const tiles = createTexture2DArray(engine, 8, 8, 2, { format, mipMaps: false });
-        const target = createTextureRenderTarget(engine, tiles, { layer: 1 });
+        const target = createTextureRenderTarget(tiles, { layer: 1 });
         const view = target._depthView;
 
         expect(target._descriptor.format).toBeUndefined();
@@ -144,7 +158,7 @@ describe("createTextureRenderTarget", () => {
     it.each([0, 1])("follows a resized facade at selected mip %s", (mipLevel) => {
         const { engine } = makeEngine();
         const tiles = createTexture2DArray(engine, 64, 64, 2, { format: "rgba16float" });
-        const target = createTextureRenderTarget(engine, tiles, { layer: 1, mipLevel });
+        const target = createTextureRenderTarget(tiles, { layer: 1, mipLevel });
         const replacement = makeGpuTexture({
             size: { width: 128, height: 32, depthOrArrayLayers: 2 },
             format: "rgba16float",
@@ -166,7 +180,7 @@ describe("createTextureRenderTarget", () => {
         const { engine } = makeEngine();
         const tiles = createTexture2DArray(engine, 8, 8, 1, { mipMaps: false });
         tiles.texture = makeGpuTexture({ size: { width: 8, height: 8 }, format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT, sampleCount: 4 });
-        expect(createTextureRenderTarget(engine, tiles)._descriptor.samples).toBe(4);
+        expect(createTextureRenderTarget(tiles)._descriptor.samples).toBe(4);
     });
 
     it("rejects textures that cannot be render attachments and out-of-range subresources", () => {
@@ -178,10 +192,10 @@ describe("createTextureRenderTarget", () => {
             texture: makeGpuTexture({ size: { width: 4, height: 4, depthOrArrayLayers: 4 }, dimension: "3d", format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT }),
         };
 
-        expect(() => createTextureRenderTarget(engine, sampledOnly)).toThrow(/render-attachment usage/);
-        expect(() => createTextureRenderTarget(engine, volume)).toThrow(/3d textures cannot be render targets/);
-        expect(() => createTextureRenderTarget(engine, tiles, { layer: 2 })).toThrow(/layer must be an integer in \[0, 2\)/);
-        expect(() => createTextureRenderTarget(engine, tiles, { mipLevel: 1 })).toThrow(/mipLevel/);
+        expect(() => createTextureRenderTarget(sampledOnly)).toThrow(/render-attachment usage/);
+        expect(() => createTextureRenderTarget(volume)).toThrow(/3d textures cannot be render targets/);
+        expect(() => createTextureRenderTarget(tiles, { layer: 2 })).toThrow(/layer must be an integer in \[0, 2\)/);
+        expect(() => createTextureRenderTarget(tiles, { mipLevel: 1 })).toThrow(/mipLevel/);
     });
 });
 
@@ -193,11 +207,11 @@ describe("updateTextureRegion", () => {
         const exact = new Uint8Array(buffer, 1, 17);
         const region: TextureRegion = { width: 2, height: 2, bytesPerRow: 9 };
 
-        updateTextureRegion(engine, table, exact, region);
+        updateTextureRegion(table, exact, region);
         expect(writes[0]!.snapshot).toMatchObject({ layout: { offset: 1, bytesPerRow: 9, rowsPerImage: 2 } });
-        expect(() => updateTextureRegion(engine, table, new Uint8Array(buffer, 1, 16), region)).toThrow(/cannot hold/);
-        expect(() => updateTextureRegion(engine, table, new Uint8Array(7), { width: 2, height: 1, bytesPerRow: 8 })).toThrow(/cannot hold/);
-        expect(() => updateTextureRegion(engine, table, exact, { ...region, bytesPerRow: 7 })).toThrow(/bytesPerRow/);
+        expect(() => updateTextureRegion(table, new Uint8Array(buffer, 1, 16), region)).toThrow(/cannot hold/);
+        expect(() => updateTextureRegion(table, new Uint8Array(7), { width: 2, height: 1, bytesPerRow: 8 })).toThrow(/cannot hold/);
+        expect(() => updateTextureRegion(table, exact, { ...region, bytesPerRow: 7 })).toThrow(/bytesPerRow/);
         expect(writes).toHaveLength(1);
     });
 
@@ -205,10 +219,10 @@ describe("updateTextureRegion", () => {
         const { engine, writes } = makeEngine();
         const tiles = createTexture2DArray(engine, 2, 2, 2, { format: "rgba8unorm", mipMaps: false });
         const region: TextureRegion = { width: 2, height: 2, layerCount: 2, bytesPerRow: 9, rowsPerImage: 3, dataOffset: 1 };
-        updateTextureRegion(engine, tiles, new Uint8Array(45), region);
+        updateTextureRegion(tiles, new Uint8Array(45), region);
         expect(writes[0]!.snapshot).toMatchObject({ layout: { offset: 1, bytesPerRow: 9, rowsPerImage: 3 }, size: { depthOrArrayLayers: 2 } });
-        expect(() => updateTextureRegion(engine, tiles, new Uint8Array(44), region)).toThrow(/cannot hold/);
-        expect(() => updateTextureRegion(engine, tiles, new Uint8Array(45), { ...region, rowsPerImage: 1 })).toThrow(/rowsPerImage/);
+        expect(() => updateTextureRegion(tiles, new Uint8Array(44), region)).toThrow(/cannot hold/);
+        expect(() => updateTextureRegion(tiles, new Uint8Array(45), { ...region, rowsPerImage: 1 })).toThrow(/rowsPerImage/);
         expect(writes).toHaveLength(1);
     });
 
@@ -223,8 +237,8 @@ describe("updateTextureRegion", () => {
         const { engine, writes } = makeEngine();
         const tiles = createTexture2DArray(engine, 3, 1, 1, { format, mipMaps: false });
         const region: TextureRegion = { width: 3, height: 1, bytesPerRow: 3 * bytes };
-        updateTextureRegion(engine, tiles, new Uint8Array(3 * bytes), region);
-        expect(() => updateTextureRegion(engine, tiles, new Uint8Array(3 * bytes - 1), region)).toThrow(/cannot hold/);
+        updateTextureRegion(tiles, new Uint8Array(3 * bytes), region);
+        expect(() => updateTextureRegion(tiles, new Uint8Array(3 * bytes - 1), region)).toThrow(/cannot hold/);
         expect(writes).toHaveLength(1);
     });
 
@@ -238,29 +252,29 @@ describe("updateTextureRegion", () => {
             mipLevelCount: 4,
         });
         const region: TextureRegion = { width: 8, height: 8, layerCount: 2, bytesPerRow: 17, rowsPerImage: 3 };
-        updateTextureRegion(engine, tiles, new Uint8Array(84), region);
+        updateTextureRegion(tiles, new Uint8Array(84), region);
         expect(writes[0]!.snapshot).toMatchObject({ layout: { bytesPerRow: 17, rowsPerImage: 3 } });
-        expect(() => updateTextureRegion(engine, tiles, new Uint8Array(83), region)).toThrow(/cannot hold/);
+        expect(() => updateTextureRegion(tiles, new Uint8Array(83), region)).toThrow(/cannot hold/);
 
-        updateTextureRegion(engine, tiles, new Uint8Array(8), { mipLevel: 3, width: 4, height: 4, bytesPerRow: 8 });
+        updateTextureRegion(tiles, new Uint8Array(8), { mipLevel: 3, width: 4, height: 4, bytesPerRow: 8 });
         expect(writes[1]!.snapshot).toMatchObject({ mipLevel: 3, layout: { rowsPerImage: 1 }, size: { width: 4, height: 4 } });
-        expect(() => updateTextureRegion(engine, tiles, new Uint8Array(8), { mipLevel: 3, width: 1, height: 1, bytesPerRow: 8 })).toThrow(/texel block/);
-        expect(() => updateTextureRegion(engine, tiles, new Uint8Array(16), { x: 1, width: 4, height: 4, bytesPerRow: 8 })).toThrow(/texel block/);
+        expect(() => updateTextureRegion(tiles, new Uint8Array(8), { mipLevel: 3, width: 1, height: 1, bytesPerRow: 8 })).toThrow(/texel block/);
+        expect(() => updateTextureRegion(tiles, new Uint8Array(16), { x: 1, width: 4, height: 4, bytesPerRow: 8 })).toThrow(/texel block/);
     });
 
     it("handles non-square ASTC blocks without assuming 4x4 compression", () => {
         const { engine, writes } = makeEngine();
         const tiles = createTexture2DArray(engine, 10, 8, 1, { mipMaps: false });
         tiles.texture = makeGpuTexture({ size: { width: 10, height: 8 }, format: "astc-5x4-unorm-srgb", usage: GPUTextureUsage.COPY_DST });
-        updateTextureRegion(engine, tiles, new Uint8Array(65), { width: 10, height: 8, bytesPerRow: 33 });
+        updateTextureRegion(tiles, new Uint8Array(65), { width: 10, height: 8, bytesPerRow: 33 });
         expect(writes[0]!.snapshot).toMatchObject({ layout: { bytesPerRow: 33, rowsPerImage: 2 } });
-        expect(() => updateTextureRegion(engine, tiles, new Uint8Array(64), { width: 10, height: 8, bytesPerRow: 33 })).toThrow(/cannot hold/);
+        expect(() => updateTextureRegion(tiles, new Uint8Array(64), { width: 10, height: 8, bytesPerRow: 33 })).toThrow(/cannot hold/);
     });
 
     it.each(["depth24plus", "depth32float", "depth24plus-stencil8", "depth32float-stencil8"] as const)("rejects unsupported CPU copy aspects for %s", (format) => {
         const { engine, writes } = makeEngine();
         const tiles = createTexture2DArray(engine, 2, 2, 1, { format, mipMaps: false });
-        expect(() => updateTextureRegion(engine, tiles, new Uint8Array(64), { width: 2, height: 2, bytesPerRow: 16 })).toThrow(/default copy aspect/);
+        expect(() => updateTextureRegion(tiles, new Uint8Array(64), { width: 2, height: 2, bytesPerRow: 16 })).toThrow(/default copy aspect/);
         expect(writes).toHaveLength(0);
     });
 
@@ -273,16 +287,16 @@ describe("updateTextureRegion", () => {
         const bytesPerRow = 2 * bytes + 1;
         const data = new Uint8Array(bytesPerRow * 3 + 2 * bytes);
         const region: TextureRegion = { width: 2, height: 2, layerCount: 2, bytesPerRow };
-        updateTextureRegion(engine, tiles, data, region);
+        updateTextureRegion(tiles, data, region);
         expect(writes).toHaveLength(1);
-        updateTextureRegion(engine, tiles, data.subarray(1, 1 + bytesPerRow + 2 * bytes), { ...region, layer: 1, layerCount: 1 });
+        updateTextureRegion(tiles, data.subarray(1, 1 + bytesPerRow + 2 * bytes), { ...region, layer: 1, layerCount: 1 });
         expect(writes[1]!.snapshot).toMatchObject({ origin: { z: 1 }, layout: { offset: 1 }, size: { depthOrArrayLayers: 1 } });
-        expect(() => updateTextureRegion(engine, tiles, data.subarray(1, bytesPerRow + 2 * bytes), { ...region, layer: 1, layerCount: 1 })).toThrow(/cannot hold/);
-        updateTextureRegion(engine, tiles, data, { ...region, layer: 1 });
+        expect(() => updateTextureRegion(tiles, data.subarray(1, bytesPerRow + 2 * bytes), { ...region, layer: 1, layerCount: 1 })).toThrow(/cannot hold/);
+        updateTextureRegion(tiles, data, { ...region, layer: 1 });
         expect(writes[2]!.snapshot).toMatchObject({ origin: { z: 1 }, size: { depthOrArrayLayers: 2 } });
-        expect(() => updateTextureRegion(engine, tiles, data.subarray(0, data.length - 1), { ...region, layer: 1 })).toThrow(/cannot hold/);
-        expect(() => updateTextureRegion(engine, tiles, data, { ...region, width: 1 })).toThrow(/full physical mip/);
-        expect(() => updateTextureRegion(engine, tiles, data, { ...region, height: 1 })).toThrow(/full physical mip/);
+        expect(() => updateTextureRegion(tiles, data.subarray(0, data.length - 1), { ...region, layer: 1 })).toThrow(/cannot hold/);
+        expect(() => updateTextureRegion(tiles, data, { ...region, width: 1 })).toThrow(/full physical mip/);
+        expect(() => updateTextureRegion(tiles, data, { ...region, height: 1 })).toThrow(/full physical mip/);
         expect(writes).toHaveLength(3);
     });
 
@@ -290,7 +304,7 @@ describe("updateTextureRegion", () => {
         const { engine, writes } = makeEngine();
         const tiles = createTexture2DArray(engine, 8, 8, 8);
         const region: TextureRegion = { mipLevel: 2, width: 2, height: 2, layer: 7, bytesPerRow: 8 };
-        updateTextureRegion(engine, tiles, new Uint8Array(16), region);
+        updateTextureRegion(tiles, new Uint8Array(16), region);
         tiles.texture = makeGpuTexture({
             size: { width: 8, height: 8, depthOrArrayLayers: 8 },
             dimension: "3d",
@@ -298,8 +312,8 @@ describe("updateTextureRegion", () => {
             usage: GPUTextureUsage.COPY_DST,
             mipLevelCount: 4,
         });
-        expect(() => updateTextureRegion(engine, tiles, new Uint8Array(16), region)).toThrow(/layer must be an integer/);
-        updateTextureRegion(engine, tiles, new Uint8Array(16), { ...region, layer: 1 });
+        expect(() => updateTextureRegion(tiles, new Uint8Array(16), region)).toThrow(/layer must be an integer/);
+        updateTextureRegion(tiles, new Uint8Array(16), { ...region, layer: 1 });
         expect(writes).toHaveLength(2);
     });
 
@@ -308,18 +322,18 @@ describe("updateTextureRegion", () => {
         const tiles = createTexture2DArray(engine, 2, 2, 1, { mipMaps: false });
         const region: TextureRegion = { width: 2, height: 2, bytesPerRow: 8 };
         for (const bytesPerRow of [NaN, Infinity, 8.5, 0x100000000]) {
-            expect(() => updateTextureRegion(engine, tiles, new Uint8Array(16), { ...region, bytesPerRow })).toThrow(/bytesPerRow/);
+            expect(() => updateTextureRegion(tiles, new Uint8Array(16), { ...region, bytesPerRow })).toThrow(/bytesPerRow/);
         }
         for (const invalid of [{ x: NaN }, { y: 0.5 }, { mipLevel: 1 }, { layerCount: 0 }, { dataOffset: -1 }, { rowsPerImage: 0x100000000 }]) {
-            expect(() => updateTextureRegion(engine, tiles, new Uint8Array(16), { ...region, ...invalid })).toThrow(/must be an integer/);
+            expect(() => updateTextureRegion(tiles, new Uint8Array(16), { ...region, ...invalid })).toThrow(/must be an integer/);
         }
         const sampledOnly = { ...tiles, texture: makeGpuTexture({ size: { width: 2, height: 2 }, format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING }) };
         const multisampled = {
             ...tiles,
             texture: makeGpuTexture({ size: { width: 2, height: 2 }, format: "rgba8unorm", usage: GPUTextureUsage.COPY_DST, sampleCount: 4 }),
         };
-        expect(() => updateTextureRegion(engine, sampledOnly, new Uint8Array(16), region)).toThrow(/copy-destination usage/);
-        expect(() => updateTextureRegion(engine, multisampled, new Uint8Array(16), region)).toThrow(/sampleCount 1/);
+        expect(() => updateTextureRegion(sampledOnly, new Uint8Array(16), region)).toThrow(/copy-destination usage/);
+        expect(() => updateTextureRegion(multisampled, new Uint8Array(16), region)).toThrow(/sampleCount 1/);
         expect(writes).toHaveLength(0);
     });
 
@@ -330,10 +344,10 @@ describe("updateTextureRegion", () => {
         const second = patterns.subarray(256 * 256 * 4);
         const region: TextureRegion = { width: 256, height: 256, bytesPerRow: 256 * 8, layer: 0 };
 
-        updateTextureRegion(engine, tiles, second, region);
+        updateTextureRegion(tiles, second, region);
         region.layer = 3;
         region.x = 0;
-        updateTextureRegion(engine, tiles, patterns, region);
+        updateTextureRegion(tiles, patterns, region);
 
         expect(writes).toHaveLength(2);
         expect(writes[0]!.data).toBe(patterns.buffer);
@@ -355,11 +369,11 @@ describe("updateTextureRegion", () => {
         const table = createTexture2DArray(engine, 79, 79, 1, { format: "r32uint", mipMaps: false });
         const entries = new Uint32Array(79 * 79);
 
-        updateTextureRegion(engine, table, entries, { x: 10, y: 20, width: 5, height: 3, bytesPerRow: 79 * 4, dataOffset: (20 * 79 + 10) * 4 });
+        updateTextureRegion(table, entries, { x: 10, y: 20, width: 5, height: 3, bytesPerRow: 79 * 4, dataOffset: (20 * 79 + 10) * 4 });
 
         expect(writes[0]!.snapshot).toMatchObject({ origin: { x: 10, y: 20, z: 0 }, layout: { offset: (20 * 79 + 10) * 4, bytesPerRow: 316, rowsPerImage: 3 } });
-        expect(() => updateTextureRegion(engine, table, entries, { x: 78, width: 2, height: 1, bytesPerRow: 8 })).toThrow(/x must be an integer/);
-        expect(() => updateTextureRegion(engine, table, entries, { layer: 1, width: 1, height: 1, bytesPerRow: 4 })).toThrow(/layer must be an integer/);
-        expect(() => updateTextureRegion(engine, table, new Uint32Array(4), { width: 79, height: 79, bytesPerRow: 316 })).toThrow(/cannot hold/);
+        expect(() => updateTextureRegion(table, entries, { x: 78, width: 2, height: 1, bytesPerRow: 8 })).toThrow(/x must be an integer/);
+        expect(() => updateTextureRegion(table, entries, { layer: 1, width: 1, height: 1, bytesPerRow: 4 })).toThrow(/layer must be an integer/);
+        expect(() => updateTextureRegion(table, new Uint32Array(4), { width: 79, height: 79, bytesPerRow: 316 })).toThrow(/cannot hold/);
     });
 });

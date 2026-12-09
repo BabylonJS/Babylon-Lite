@@ -1,4 +1,3 @@
-import type { EngineContext } from "../engine/engine.js";
 import { TU } from "../engine/gpu-flags.js";
 import { getTextureFormatBlockInfo } from "./compressed-formats.js";
 import type { Texture2D } from "./texture-2d.js";
@@ -49,20 +48,8 @@ function checkInteger(name: string, value: number, min: number, max: number): vo
  * through `data.buffer` at `data.byteOffset + dataOffset`, so no view is created; the region object is the
  * caller's and is reused. Ordered on the queue before the next submitted frame.
  */
-export function updateTextureRegion(texture: Texture2D, data: ArrayBufferView, region: TextureRegion): void;
-/** @deprecated Use updateTextureRegion(texture, ...) instead. */
-export function updateTextureRegion(engine: EngineContext, texture: Texture2D, data: ArrayBufferView, region: TextureRegion): void;
-export function updateTextureRegion(
-    engineOrReceiver: EngineContext | Texture2D,
-    second: Texture2D | ArrayBufferView,
-    third: ArrayBufferView | TextureRegion,
-    fourth?: TextureRegion
-): void {
-    const legacy = "_device" in engineOrReceiver;
-    const texture = (legacy ? second : engineOrReceiver) as Texture2D;
-    const engine = legacy ? engineOrReceiver : texture._engine!;
-    const data = (legacy ? third : second) as ArrayBufferView;
-    const region = (legacy ? fourth : third) as TextureRegion;
+export function updateTextureRegion(texture: Texture2D, data: ArrayBufferView, region: TextureRegion): void {
+    const engine = texture._engine!;
     const gpu = texture.texture;
     if (!(gpu.usage & TU.COPY_DST) || gpu.sampleCount !== 1) {
         throw new Error("updateTextureRegion: the texture requires copy-destination usage and sampleCount 1.");

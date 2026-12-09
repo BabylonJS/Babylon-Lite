@@ -100,7 +100,7 @@ export function isRenderTaskGpuTimingSupported(engine: EngineContext): boolean;
 export function getRenderTaskGpuTimings(engine: EngineContext): RenderTaskGpuTimings;
 export function setRenderTaskGpuTimingEnabled(engine: EngineContext, enabled: boolean): Promise<RenderTaskGpuTimings>;
 
-/** Start the render loop for all registered rendering contexts. Resolves after the first frame renders. */
+/** Start the render loop and wait for its first rendered frame, including after successful device recovery. */
 export function startEngine(engine: EngineContext): Promise<void>;
 /** Resolve after all GPU commands submitted before this call have completed. */
 export function waitForGpuIdle(engine: EngineContext): Promise<void>;
@@ -294,7 +294,7 @@ Everything else (adapter/device acquisition, `getContext("webgpu")`, the rAF ren
 
 ### Render Loop
 
-`startEngine(engine)` returns a `Promise<void>` that resolves after the first frame has been rendered. Any scene registered before the call participates in the first frame; later registrations join on subsequent frames.
+`startEngine(engine)` returns a `Promise<void>` that resolves after the first frame has been rendered. Any scene registered before the call participates in the first frame; later registrations join on subsequent frames. The scheduled callback exposes its pending resolver until that frame completes, so opt-in recovery can carry the wait across a restart without changing how the core loop stops.
 
 `runRenderLoop(engine, cb)` registers a scene-independent callback and schedules the usual engine loop if stopped. It returns immediately; call `await startEngine(engine)` after it to await the first frame and take explicit ownership without scheduling another loop. Callbacks run in registration order before surface rendering, including on an engine with no contexts and on a manual `renderFrame`. Callback exceptions are reported without interrupting the other callbacks or frame. Scheduled frames resize first and pass the same millisecond delta used by the surfaces (zero on the first frame). Registering the same callback twice has no effect. Removing or adding callbacks during dispatch changes the next frame's list, not the current snapshot.
 

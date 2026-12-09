@@ -161,23 +161,8 @@ export function createTexture2DArray(engine: EngineContext, width: number, heigh
  * @param source - Any WebGPU external-image source sized `tex.width`×`tex.height`.
  * @param opts - Flip-Y / premultiply overrides.
  */
-export function uploadImageToArrayLayer(tex: Texture2DArray, layer: number, source: GPUCopyExternalImageSource, opts?: ArrayLayerUploadOptions): void;
-/** @deprecated Use uploadImageToArrayLayer(tex, ...) instead. */
-export function uploadImageToArrayLayer(engine: EngineContext, tex: Texture2DArray, layer: number, source: GPUCopyExternalImageSource, opts?: ArrayLayerUploadOptions): void;
-export function uploadImageToArrayLayer(
-    engineOrReceiver: EngineContext | Texture2DArray,
-    second: Texture2DArray | number,
-    third: number | GPUCopyExternalImageSource,
-    fourth?: GPUCopyExternalImageSource | ArrayLayerUploadOptions,
-    fifth?: ArrayLayerUploadOptions
-): void {
-    const legacy = "_device" in engineOrReceiver;
-    const tex = (legacy ? second : engineOrReceiver) as Texture2DArray;
-    const engine = legacy ? engineOrReceiver : tex._engine!;
-    const layer = (legacy ? third : second) as number;
-    const source = (legacy ? fourth : third) as GPUCopyExternalImageSource;
-    const inputOpts = (legacy ? fifth : fourth) as ArrayLayerUploadOptions | undefined;
-    const opts = inputOpts === undefined ? {} : inputOpts;
+export function uploadImageToArrayLayer(tex: Texture2DArray, layer: number, source: GPUCopyExternalImageSource, opts: ArrayLayerUploadOptions = {}): void {
+    const engine = tex._engine!;
     if (layer < 0 || layer >= tex.layers || (layer | 0) !== layer) {
         throw new Error(`uploadImageToArrayLayer: layer must be an integer in [0, ${tex.layers}) (got ${layer})`);
     }
@@ -202,23 +187,7 @@ export function uploadImageToArrayLayer(
  * @param url - Image URL to fetch and decode.
  * @param opts - Flip-Y / premultiply overrides.
  */
-export function loadImageToArrayLayer(tex: Texture2DArray, layer: number, url: string, opts?: ArrayLayerUploadOptions): Promise<void>;
-/** @deprecated Use loadImageToArrayLayer(tex, ...) instead. */
-export function loadImageToArrayLayer(engine: EngineContext, tex: Texture2DArray, layer: number, url: string, opts?: ArrayLayerUploadOptions): Promise<void>;
-export async function loadImageToArrayLayer(
-    engineOrReceiver: EngineContext | Texture2DArray,
-    second: Texture2DArray | number,
-    third: number | string,
-    fourth?: string | ArrayLayerUploadOptions,
-    fifth?: ArrayLayerUploadOptions
-): Promise<void> {
-    const legacy = "_device" in engineOrReceiver;
-    const tex = (legacy ? second : engineOrReceiver) as Texture2DArray;
-    const engine = legacy ? engineOrReceiver : tex._engine!;
-    const layer = (legacy ? third : second) as number;
-    const url = (legacy ? fourth : third) as string;
-    const inputOpts = (legacy ? fifth : fourth) as ArrayLayerUploadOptions | undefined;
-    const opts = inputOpts === undefined ? {} : inputOpts;
+export async function loadImageToArrayLayer(tex: Texture2DArray, layer: number, url: string, opts: ArrayLayerUploadOptions = {}): Promise<void> {
     const response = await fetch(url);
     if (!response.ok) {
         throw new Error(`loadImageToArrayLayer: fetch failed for ${url} (${response.status})`);
@@ -228,7 +197,7 @@ export async function loadImageToArrayLayer(
         colorSpaceConversion: "none",
     });
     try {
-        uploadImageToArrayLayer(engine, tex, layer, bitmap, opts);
+        uploadImageToArrayLayer(tex, layer, bitmap, opts);
     } finally {
         bitmap.close();
     }
@@ -288,7 +257,7 @@ export async function createTexture2DArrayFromUrls(
 
     const tex = createTexture2DArray(engine, width, height, bitmaps.length, options);
     for (const [i, bmp] of bitmaps.entries()) {
-        uploadImageToArrayLayer(engine, tex, i, bmp, options);
+        uploadImageToArrayLayer(tex, i, bmp, options);
         bmp.close();
     }
     return tex;
@@ -344,21 +313,8 @@ function assertRgba8ArrayFormat(format: GPUTextureFormat): void {
  * @param data - `mipWidth * mipHeight * tex.layers * 4` bytes, RGBA8, layer-major.
  * @param mipLevel - Destination mip level (default 0). Level dimensions are `max(1, size >> mipLevel)`.
  */
-export function updateTexture2DArrayFromPixels(tex: Texture2DArray, data: Uint8Array, mipLevel?: number): void;
-/** @deprecated Use updateTexture2DArrayFromPixels(tex, ...) instead. */
-export function updateTexture2DArrayFromPixels(engine: EngineContext, tex: Texture2DArray, data: Uint8Array, mipLevel?: number): void;
-export function updateTexture2DArrayFromPixels(
-    engineOrReceiver: EngineContext | Texture2DArray,
-    second: Texture2DArray | Uint8Array,
-    third?: Uint8Array | number,
-    fourth?: number
-): void {
-    const legacy = "_device" in engineOrReceiver;
-    const tex = (legacy ? second : engineOrReceiver) as Texture2DArray;
-    const engine = legacy ? engineOrReceiver : tex._engine!;
-    const data = (legacy ? third : second) as Uint8Array;
-    const inputMipLevel = (legacy ? fourth : third) as number | undefined;
-    const mipLevel = inputMipLevel === undefined ? 0 : inputMipLevel;
+export function updateTexture2DArrayFromPixels(tex: Texture2DArray, data: Uint8Array, mipLevel: number = 0): void {
+    const engine = tex._engine!;
     assertRgba8ArrayFormat(tex.texture.format);
     if (mipLevel < 0 || mipLevel >= tex.texture.mipLevelCount || (mipLevel | 0) !== mipLevel) {
         throw new Error(`updateTexture2DArrayFromPixels: mipLevel must be an integer in [0, ${tex.texture.mipLevelCount}) (got ${mipLevel})`);

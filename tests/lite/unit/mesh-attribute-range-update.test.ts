@@ -38,7 +38,7 @@ describe("mesh attribute range updates", () => {
     });
 
     it("retains local transforms during vertex attribute updates", () => {
-        const { engine, mesh } = fixture();
+        const { mesh } = fixture();
         mesh.position.x = 1;
         const child = createSceneNode("child", 2);
         child.parent = mesh;
@@ -47,7 +47,7 @@ describe("mesh attribute range updates", () => {
         const values = new Float32Array(12);
         for (const update of [updateMeshPositions, updateMeshNormals, updateMeshColors, updateMeshUvs, updateMeshUv2, updateMeshTangents]) {
             const version = child.worldMatrixVersion;
-            update(engine, mesh, values);
+            update(mesh, values);
             expect(child.worldMatrixVersion).toBeGreaterThan(version);
             expect(child.worldMatrix[12]).toBe(3);
         }
@@ -81,30 +81,30 @@ describe("mesh attribute range updates", () => {
     });
 
     it("preserves the whole-input default and rejects invalid source ranges", () => {
-        const { writeBuffer, engine, mesh } = fixture();
+        const { writeBuffer, mesh } = fixture();
         const values = new Float32Array(9);
 
-        updateMeshPositions(engine, mesh, values, 2);
+        updateMeshPositions(mesh, values, 2);
         expect(writeBuffer).toHaveBeenCalledWith(mesh._gpu.positionBuffer, 2 * 3 * 4, values.buffer, values.byteOffset, values.byteLength);
-        expect(() => updateMeshPositions(engine, mesh, values, 0, 2, 2)).toThrow("valid tightly-packed vertex range");
-        expect(() => updateMeshPositions(engine, mesh, values, 10, 1)).toThrow("valid destination vertex range");
+        expect(() => updateMeshPositions(mesh, values, 0, 2, 2)).toThrow("valid tightly-packed vertex range");
+        expect(() => updateMeshPositions(mesh, values, 10, 1)).toThrow("valid destination vertex range");
     });
 
     it("does not dirty shadows for an empty valid range", () => {
-        const { writeBuffer, engine, mesh } = fixture();
+        const { writeBuffer, mesh } = fixture();
         const worldVersion = mesh.worldMatrixVersion;
 
-        updateMeshPositions(engine, mesh, new Float32Array(0), 0, 0);
+        updateMeshPositions(mesh, new Float32Array(0), 0, 0);
 
         expect(writeBuffer).not.toHaveBeenCalled();
         expect(mesh.worldMatrixVersion).toBe(worldVersion);
     });
 
     it("rejects updates to clone-shared geometry", () => {
-        const { engine, mesh, writeBuffer } = fixture();
+        const { mesh, writeBuffer } = fixture();
         mesh._gpu._refCount = 2;
 
-        expect(() => updateMeshPositions(engine, mesh, new Float32Array(3))).toThrow("unshared, tightly-packed geometry");
+        expect(() => updateMeshPositions(mesh, new Float32Array(3))).toThrow("unshared, tightly-packed geometry");
         expect(writeBuffer).not.toHaveBeenCalled();
     });
 });

@@ -208,6 +208,7 @@ describe("thin-instance GPU culling submission", () => {
             hasColor: false,
         } satisfies MeshGPU;
         mesh._gpu = gpu;
+        mesh._engine = engine;
         const context = {
             targetWidth: 800,
             targetHeight: 600,
@@ -222,7 +223,6 @@ describe("thin-instance GPU culling submission", () => {
         const expandedPositions = new Float32Array([-2, -2, -2, 2, 2, 2]);
         if (ranged) {
             updateMeshGeometryCapacity(
-                engine,
                 mesh,
                 expandedPositions,
                 new Float32Array([0, 1, 0, 0, 1, 0]),
@@ -238,7 +238,7 @@ describe("thin-instance GPU culling submission", () => {
                 }
             );
         } else {
-            updateMeshGeometry(engine, mesh, expandedPositions, new Float32Array([0, 1, 0, 0, 1, 0]), new Uint32Array([0, 1, 0]));
+            updateMeshGeometry(mesh, expandedPositions, new Float32Array([0, 1, 0, 0, 1, 0]), new Uint32Array([0, 1, 0]));
         }
         const second = prepareTiCull(engine, state, mesh, gpu, ti, false, context, batch);
 

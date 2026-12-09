@@ -354,7 +354,7 @@ export async function runPrefilterCubeCase(size: number, centreMip: number): Pro
         }
     }
     device.pushErrorScope("validation");
-    const prefiltered = prefilterCubeTexture(engine, { _texture: source, _view: source.createView({ dimension: "cube" }) } as CubeTexture, { gammaSpace: false })._texture;
+    const prefiltered = prefilterCubeTexture({ _texture: source, _view: source.createView({ dimension: "cube" }), _engine: engine } as CubeTexture, { gammaSpace: false })._texture;
     source.destroy();
     const module = device.createShaderModule({
         code: `@group(0)@binding(0)var a:texture_2d_array<f32>;@group(0)@binding(1)var b:texture_2d_array<f32>;@group(0)@binding(2)var c:texture_2d_array<f32>;

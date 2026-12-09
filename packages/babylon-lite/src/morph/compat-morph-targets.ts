@@ -1,4 +1,3 @@
-import type { EngineContext } from "../engine/engine.js";
 import type { MorphTargetData } from "../animation/types.js";
 import type { Mesh } from "../mesh/mesh.js";
 import { release, retain } from "../resource/ref-count.js";
@@ -51,15 +50,8 @@ export function shareMeshMorphTargets(mesh: Mesh, morphTargets: MorphTargetData 
 }
 
 /** Update one morph weight without allocating or copying the complete weight vector. */
-export function setMorphTargetWeight(morphTargets: MorphTargetData, index: number, value: number): void;
-/** @deprecated Use setMorphTargetWeight(morphTargets, ...) instead. */
-export function setMorphTargetWeight(engine: EngineContext, morphTargets: MorphTargetData, index: number, value: number): void;
-export function setMorphTargetWeight(engineOrReceiver: EngineContext | MorphTargetData, second: MorphTargetData | number, third: number, fourth?: number): void {
-    const legacy = "_device" in engineOrReceiver;
-    const morphTargets = (legacy ? second : engineOrReceiver) as MorphTargetData;
-    const engine = legacy ? engineOrReceiver : morphTargets._engine!;
-    const index = (legacy ? third : second) as number;
-    const value = (legacy ? fourth : third) as number;
+export function setMorphTargetWeight(morphTargets: MorphTargetData, index: number, value: number): void {
+    const engine = morphTargets._engine!;
     if (morphTargets._disposed) {
         throw new Error("Cannot update disposed morph targets");
     }

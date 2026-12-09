@@ -215,7 +215,7 @@ describe("registerScene / unregisterScene", () => {
         const main = createSceneContext(engine);
         const gpu = engine._device.createTexture({ format: engine.format, size: { width: 64, height: 64 }, usage: 16 });
         const texture: Texture2D = { texture: gpu, view: gpu.createView(), sampler: {} as GPUSampler, width: 64, height: 64, invertY: false };
-        const rt = createTextureRenderTarget(engine, texture);
+        const rt = createTextureRenderTarget(texture);
         const overlay = createOverlayScene(main, { rt });
         await registerScene(overlay);
         const task = overlay.defaultRenderTask!;

@@ -92,6 +92,8 @@ export interface RenderTarget {
     _depthTexture: GPUTexture | null;
     /** @internal */
     _depthView: GPUTextureView | null;
+    /** @internal Depth attachment view settings when it selects a specific subresource. */
+    _depthViewDescriptor?: GPUTextureViewDescriptor;
     /** @internal */
     _width: number;
     /** @internal */

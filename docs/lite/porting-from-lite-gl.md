@@ -24,6 +24,7 @@ Use the [API parity manifest](../../tests/gl/unit/lite-gl-parity-manifest.json) 
 
 ## Textures
 
+- Lite’s receiver-first updates infer the engine from the resource. For example, use `updateTexture2DFromPixels(texture, data)` and `readTexturePixelsRGBA8(texture, options)`, without passing an engine first.
 - **Await `loadTexture2D`.** Lite's `Promise<Texture2D>` resolves after upload; GL returns a transparent 1×1 placeholder immediately and signals completion separately. To preserve GL's ordinary URL defaults, pass `{ invertY: false, addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge", mipMaps: false }`. Lite otherwise flips, repeats, and generates mipmaps.
 - Use `updateDynamicTexture(texture, source, options)` with an explicitly sized destination. GL resizes to the source and inherits omitted upload flags from creation (normally both false). Lite defaults each update to `invertY: true` and `premultiplyAlpha: false`. Pass the flags explicitly to preserve the GL orientation and alpha treatment.
 - Use `createTexture2DFromPixels` / `updateTexture2DFromPixels` for RGBA8 or `createTypedTexture2DFromPixels` / `updateTypedTexture2DFromPixels` for supported typed formats. Use `createTexture2DFromExternalImage` for a supported image source; it is asynchronous. For DOM capture, `createHtmlTexture` / `updateHtmlTexture` use HTML-in-Canvas, not GL's direct canvas/image/video upload.
@@ -34,7 +35,7 @@ Use the [API parity manifest](../../tests/gl/unit/lite-gl-parity-manifest.json) 
 
 - GL's `createRenderTarget(engine, width, height, opts)` allocates a framebuffer immediately. Lite's `createRenderTarget({ size: { width, height }, samples: 1, format: "rgba8unorm" })` describes a target whose attachments are built later. Select it on the producing task rather than binding it globally. Choose the descriptor's color format for HDR; use `createTextureRenderTarget` to target an existing texture.
 - `resizeRenderTarget(target, width, height, engine?)` supports owned fixed-size targets. Pass the engine for a built target unless it was made with `createResizableRenderTargetTexture`; rebuild consumers that cached the old views. For surface-relative targets, resize their surface instead.
-- `await readRenderTargetPixels(target, engine, options)` reads a built offscreen color target into top-down RGBA8, not GL's synchronous, bottom-up, caller-selected format. Resolve multisampled targets first. `presentRenderTarget(surface, target)` returns a blit task to schedule **after** its producers; it does not immediately present.
+- `await readRenderTargetPixels(target, engine, options)` reads a built offscreen color target into top-down RGBA8, not GL's synchronous, bottom-up, caller-selected format. Resolve multisampled targets first. `presentRenderTarget(surface, target)` returns a blit task to schedule **after** its producers; it does not immediately present and rejects sources owned by another engine.
 
 ## Stencil, scissor, and other draw state
 

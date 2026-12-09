@@ -47,7 +47,7 @@ test("reads exact subresource bytes on WebGPU without modifying source textures 
                 usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
             });
             textures.push(texture);
-            return { texture, view: texture.createView(), sampler: device.createSampler(), width, height };
+            return { texture, view: texture.createView(), sampler: device.createSampler(), width, height, _engine: engine };
         }
         async function rejection(action: Promise<unknown>): Promise<boolean> {
             try {
@@ -61,22 +61,22 @@ test("reads exact subresource bytes on WebGPU without modifying source textures 
             const input = new Uint8Array([0, 17, 128, 31, 255, 64, 32, 127, 100, 200, 80, 255, 77, 99, 123, 0, 11, 12, 13, 14, 88, 89, 90, 91]);
             const ordinary = make(2, 3);
             device.queue.writeTexture({ texture: ordinary.texture }, input, { bytesPerRow: 8 }, [2, 3]);
-            const first = await read(engine, ordinary);
-            const flipped = await read(engine, ordinary, { flipY: true });
-            const concurrent = await Promise.all([read(engine, ordinary), read(engine, ordinary)]);
+            const first = await read(ordinary);
+            const flipped = await read(ordinary, { flipY: true });
+            const concurrent = await Promise.all([read(ordinary), read(ordinary)]);
 
             const srgb = make(2, 3, 1, "rgba8unorm-srgb");
             device.queue.writeTexture({ texture: srgb.texture }, input, { bytesPerRow: 8 }, [2, 3]);
-            const srgbPixels = await read(engine, srgb);
+            const srgbPixels = await read(srgb);
             const bgra = make(1, 1, 1, "bgra8unorm");
             device.queue.writeTexture({ texture: bgra.texture }, new Uint8Array([10, 20, 30, 40]), {}, [1, 1]);
-            const bgraPixels = await read(engine, bgra);
+            const bgraPixels = await read(bgra);
             const float = make(1, 1, 1, "rgba16float");
             device.queue.writeTexture({ texture: float.texture }, new Uint16Array([0x3800, 0x4000, 0xbc00, 0x3400]), {}, [1, 1]);
-            const floatPixels = await read(engine, float);
+            const floatPixels = await read(float);
             const unfilterable = make(1, 1, 1, "r32float");
             device.queue.writeTexture({ texture: unfilterable.texture }, new Float32Array([0.5]), {}, [1, 1]);
-            const unfilterablePixels = await read(engine, unfilterable);
+            const unfilterablePixels = await read(unfilterable);
 
             const array = make(4, 4, 6, "rgba8unorm", "2d", 3);
             for (let mip = 0; mip < 3; mip++) {
@@ -89,9 +89,9 @@ test("reads exact subresource bytes on WebGPU without modifying source textures 
                     device.queue.writeTexture({ texture: array.texture, mipLevel: mip, origin: [0, 0, face] }, bytes, { bytesPerRow: size * 4 }, [size, size, 1]);
                 }
             }
-            const cube = { _texture: array.texture } as unknown as CubeTexture;
-            const faces = await Promise.all(Array.from({ length: 6 }, (_, face) => read(engine, cube, { face, mipLevel: 1 })));
-            const layer = await read(engine, array, { layer: 5, mipLevel: 2 });
+            const cube = { _texture: array.texture, _engine: engine } as unknown as CubeTexture;
+            const faces = await Promise.all(Array.from({ length: 6 }, (_, face) => read(cube, { face, mipLevel: 1 })));
+            const layer = await read(array, { layer: 5, mipLevel: 2 });
             const volume = make(4, 4, 4, "rgba8unorm", "3d", 3);
             for (let mip = 0; mip < 3; mip++) {
                 const size = 4 / 2 ** mip;
@@ -103,29 +103,18 @@ test("reads exact subresource bytes on WebGPU without modifying source textures 
                     device.queue.writeTexture({ texture: volume.texture, mipLevel: mip, origin: [0, 0, slice] }, bytes, { bytesPerRow: size * 4 }, [size, size, 1]);
                 }
             }
-            const slices = await Promise.all(Array.from({ length: 4 }, (_, slice) => read(engine, volume, { slice })));
-            const volumeMip = await read(engine, volume, { mipLevel: 1, slice: 1 });
+            const slices = await Promise.all(Array.from({ length: 4 }, (_, slice) => read(volume, { slice })));
+            const volumeMip = await read(volume, { mipLevel: 1, slice: 1 });
             let compressed: number[] | null = null;
             if (bc) {
                 const texture = make(4, 4, 1, "bc1-rgba-unorm-srgb");
                 device.queue.writeTexture({ texture: texture.texture }, new Uint8Array([0, 248, 0, 248, 0, 0, 0, 0]), { bytesPerRow: 8 }, [4, 4]);
-                compressed = Array.from((await read(engine, texture)).pixels);
-            }
-            const otherAdapter = await navigator.gpu.requestAdapter();
-            if (!otherAdapter) {
-                throw new Error("Second WebGPU adapter unavailable for cross-device validation");
-            }
-            const other = await otherAdapter.requestDevice();
-            let wrongDevice: boolean;
-            try {
-                wrongDevice = await rejection(read({ _device: other } as EngineContext, ordinary));
-            } finally {
-                other.destroy();
+                compressed = Array.from((await read(texture)).pixels);
             }
             const destroyed = make(1, 1);
             destroyed.texture.destroy();
-            const destroyedRejected = await rejection(read(engine, destroyed));
-            const preserved = await read(engine, ordinary);
+            const destroyedRejected = await rejection(read(destroyed));
+            const preserved = await read(ordinary);
             await device.queue.onSubmittedWorkDone();
             return {
                 input: Array.from(input),
@@ -142,7 +131,6 @@ test("reads exact subresource bytes on WebGPU without modifying source textures 
                 volumeMip: { width: volumeMip.width, height: volumeMip.height, pixels: Array.from(volumeMip.pixels) },
                 cubeInfo: info(cube),
                 compressed,
-                wrongDevice,
                 destroyedRejected,
                 preserved: Array.from(preserved.pixels),
                 errors,
@@ -175,7 +163,6 @@ test("reads exact subresource bytes on WebGPU without modifying source textures 
     if (result.compressed) {
         expect(result.compressed).toEqual(Array.from({ length: 16 }, () => [255, 0, 0, 255]).flat());
     }
-    expect(result.wrongDevice).toBe(true);
     expect(result.destroyedRejected).toBe(true);
     expect(result.preserved).toEqual(result.input);
     expect(result.errors).toEqual([]);

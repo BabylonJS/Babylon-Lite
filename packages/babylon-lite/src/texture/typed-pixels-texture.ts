@@ -95,14 +95,7 @@ export function createTypedTexture2DFromPixels(
     const sampler = getOrCreateSampler(engine, samplerDesc);
 
     const tex: Texture2D = { texture, view: texture.createView(), sampler, width, height, _engine: engine };
-    engine._dlr?.t(tex, {
-        kind: "pixels",
-        data: new Uint8Array(data.buffer, data.byteOffset, width * height * stride).slice(),
-        width,
-        height,
-        options: { ...options, format },
-        bytesPerTexel: stride,
-    });
+    engine._dlr?.pt(tex, data, options, format, stride);
     acquireTexture(tex);
     (engines ??= new WeakMap()).set(tex, engine);
     return tex;

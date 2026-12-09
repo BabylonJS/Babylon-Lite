@@ -104,7 +104,7 @@ describe("texture pixel readback", () => {
 
     it("reads unpadded RGBA with unchanged alpha and storage orientation, ignoring wrapper UV state", async () => {
         const f = fixture();
-        const result = await readTexturePixelsRGBA8(f.engine, f.texture);
+        const result = await readTexturePixelsRGBA8(f.texture);
         expect(result).toEqual({ width: 2, height: 3, pixels: Uint8Array.from({ length: 24 }, (_, i) => i + 1) });
         expect(f.source.createView).toHaveBeenCalledExactlyOnceWith({ dimension: "2d", baseMipLevel: 0, mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 1 });
         expect(f.encoder.copyTextureToBuffer).toHaveBeenCalledWith({ texture: f.output }, { buffer: f.staging, bytesPerRow: 256, rowsPerImage: 3 }, [2, 3]);
@@ -127,43 +127,43 @@ describe("texture pixel readback", () => {
 
     it.each(["rgba8unorm-srgb", "bgra8unorm-srgb", "bc1-rgba-unorm-srgb"] as const)("preserves sRGB transfer encoding for %s", async (format) => {
         const f = fixture({ format });
-        await readTexturePixelsRGBA8(f.engine, f.texture);
+        await readTexturePixelsRGBA8(f.texture);
         expect(f.device.createTexture).toHaveBeenCalledWith(expect.objectContaining({ format: "rgba8unorm-srgb" }));
     });
 
     it.each(["rgba8unorm", "bgra8unorm", "rgba16float", "r32float", "bc6h-rgb-float"] as const)("converts %s without requiring source COPY_SRC", async (format) => {
         const f = fixture({ format });
-        await readTexturePixelsRGBA8(f.engine, f.texture);
+        await readTexturePixelsRGBA8(f.texture);
         expect(f.device.createTexture).toHaveBeenCalledWith(expect.objectContaining({ format: "rgba8unorm" }));
         expect(f.device.createShaderModule).toHaveBeenCalledWith(expect.objectContaining({ code: expect.stringContaining("textureLoad(source, vec2i(p.xy), 0)") }));
     });
 
     it.each([0, 1, 2, 3, 4, 5])("selects cube face %i as a single 2D layer without cube sampling", async (face) => {
         const f = fixture({ depthOrArrayLayers: 6 });
-        await readTexturePixelsRGBA8(f.engine, { _texture: f.source } as unknown as CubeTexture, { face, mipLevel: 1 });
+        await readTexturePixelsRGBA8({ _texture: f.source, _engine: f.engine } as unknown as CubeTexture, { face, mipLevel: 1 });
         expect(f.source.createView).toHaveBeenCalledWith({ dimension: "2d", baseMipLevel: 1, mipLevelCount: 1, baseArrayLayer: face, arrayLayerCount: 1 });
         expect(f.device.createTexture).toHaveBeenCalledWith(expect.objectContaining({ size: [1, 1] }));
     });
 
     it("selects array layers without shrinking their count at higher mips", async () => {
         const f = fixture({ depthOrArrayLayers: 8 });
-        await readTexturePixelsRGBA8(f.engine, f.texture, { layer: 7, mipLevel: 1 });
+        await readTexturePixelsRGBA8(f.texture, { layer: 7, mipLevel: 1 });
         expect(f.source.createView).toHaveBeenCalledWith(expect.objectContaining({ baseArrayLayer: 7, baseMipLevel: 1, arrayLayerCount: 1 }));
     });
 
     it("selects 3D slices using mip-relative depth and a dedicated 3D view", async () => {
         const f = fixture({ dimension: "3d", depthOrArrayLayers: 8 });
-        await readTexturePixelsRGBA8(f.engine, f.texture, { slice: 3, mipLevel: 1 });
+        await readTexturePixelsRGBA8(f.texture, { slice: 3, mipLevel: 1 });
         expect(f.source.createView).toHaveBeenCalledWith({ dimension: "3d", baseMipLevel: 1, mipLevelCount: 1 });
         expect(f.device.createShaderModule).toHaveBeenCalledWith(expect.objectContaining({ code: expect.stringContaining("textureLoad(source, vec3i(vec2i(p.xy), 3), 0)") }));
-        await expect(readTexturePixelsRGBA8(f.engine, f.texture, { slice: 4, mipLevel: 1 })).rejects.toThrow("integer in [0, 4)");
+        await expect(readTexturePixelsRGBA8(f.texture, { slice: 4, mipLevel: 1 })).rejects.toThrow("integer in [0, 4)");
     });
 
     it.each([{ mipLevel: -1 }, { mipLevel: 2 }, { mipLevel: NaN }, { mipLevel: Infinity }, { mipLevel: 0.5 }, { face: 0 }, { layer: 0 }, { slice: 0 }])(
         "rejects invalid selectors before allocating: %j",
         async (options) => {
             const f = fixture();
-            await expect(readTexturePixelsRGBA8(f.engine, f.texture, options)).rejects.toThrow("readTexturePixelsRGBA8:");
+            await expect(readTexturePixelsRGBA8(f.texture, options)).rejects.toThrow("readTexturePixelsRGBA8:");
             expect(f.device.createTexture).not.toHaveBeenCalled();
             expect(f.device.pushErrorScope).not.toHaveBeenCalled();
         }
@@ -179,7 +179,7 @@ describe("texture pixel readback", () => {
         { usage: GPUTextureUsage.COPY_SRC },
     ] satisfies Partial<GPUTexture>[])("rejects unsupported texture states: %j", async (properties) => {
         const f = fixture(properties);
-        await expect(readTexturePixelsRGBA8(f.engine, f.texture)).rejects.toThrow("unsupported texture");
+        await expect(readTexturePixelsRGBA8(f.texture)).rejects.toThrow("unsupported texture");
         expect(f.device.createTexture).not.toHaveBeenCalled();
     });
 
@@ -192,7 +192,7 @@ describe("texture pixel readback", () => {
                     finish = resolve;
                 })
         );
-        const pending = readTexturePixelsRGBA8(f.engine, f.texture);
+        const pending = readTexturePixelsRGBA8(f.texture);
         expect(f.device.pushErrorScope.mock.calls).toEqual([["validation"], ["out-of-memory"]]);
         expect(f.device.popErrorScope).toHaveBeenCalledTimes(2);
         expect(f.output.destroy).not.toHaveBeenCalled();
@@ -203,7 +203,7 @@ describe("texture pixel readback", () => {
     it.each(["wrong device or destroyed source", "out of memory"])("rejects scoped GPU errors rather than returning blank pixels: %s", async (message) => {
         const f = fixture();
         f.device.popErrorScope.mockResolvedValueOnce({ message });
-        await expect(readTexturePixelsRGBA8(f.engine, f.texture)).rejects.toThrow(message);
+        await expect(readTexturePixelsRGBA8(f.texture)).rejects.toThrow(message);
         expect(f.staging.destroy).toHaveBeenCalledTimes(1);
         expect(f.output.destroy).toHaveBeenCalledTimes(1);
     });
@@ -213,11 +213,11 @@ describe("texture pixel readback", () => {
         f.device.createRenderPipeline.mockImplementationOnce(() => {
             throw new Error("pipeline failed");
         });
-        await expect(readTexturePixelsRGBA8(f.engine, f.texture)).rejects.toThrow("pipeline failed");
+        await expect(readTexturePixelsRGBA8(f.texture)).rejects.toThrow("pipeline failed");
         expect(f.device.popErrorScope).toHaveBeenCalledTimes(2);
         expect(f.output.destroy).toHaveBeenCalledTimes(1);
         f.staging.mapAsync.mockRejectedValueOnce(new Error("map failed"));
-        await expect(readTexturePixelsRGBA8(f.engine, f.texture)).rejects.toThrow("map failed");
+        await expect(readTexturePixelsRGBA8(f.texture)).rejects.toThrow("map failed");
         expect(f.output.destroy).toHaveBeenCalledTimes(2);
         expect(f.staging.destroy).toHaveBeenCalledTimes(1);
     });

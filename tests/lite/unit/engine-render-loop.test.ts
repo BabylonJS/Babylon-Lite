@@ -2,8 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext, RenderingContext } from "../../../packages/babylon-lite/src/engine/engine";
 import { renderFrame, startEngine, stopEngine } from "../../../packages/babylon-lite/src/engine/engine";
 import { runRenderLoop, stopRenderLoop } from "../../../packages/babylon-lite/src/engine/engine-render-loop";
+import { _enableDeviceLostRecovery } from "../../../packages/babylon-lite/src/engine/device-lost-recovery";
 import type { DeviceLostRecoveryState } from "../../../packages/babylon-lite/src/engine/device-lost-recovery";
 import { runDeviceLostRecovery } from "../../../packages/babylon-lite/src/engine/device-lost-recovery-run";
+
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => (resolve = done));
+    return { promise, resolve };
+}
 
 function harness() {
     const rafs = new Map<number, FrameRequestCallback>();
@@ -15,15 +22,16 @@ function harness() {
     vi.stubGlobal("cancelAnimationFrame", (handle: number) => void rafs.delete(handle));
 
     const createCommandEncoder = vi.fn(() => ({ finish: () => ({}) }));
+    const loss = deferred<GPUDeviceLostInfo>();
     const engine = {
         _renderFn: null,
         _animFrameId: 0,
         _renderingContexts: [] as RenderingContext[],
         canvas: { width: 64, height: 32 },
-        _context: { configure: vi.fn(), getCurrentTexture: () => ({ createView: () => ({}), width: 64, height: 32 }) },
+        _context: { configure: vi.fn(), unconfigure: vi.fn(), getCurrentTexture: () => ({ createView: () => ({}), width: 64, height: 32 }) },
         scRT: {},
         device: {},
-        _device: { createCommandEncoder, queue: { submit: vi.fn() } },
+        _device: { createCommandEncoder, queue: { submit: vi.fn() }, features: new Set(), lost: loss.promise, destroy: vi.fn() },
         _cbs: [],
     } as unknown as EngineContext;
     const surfaces = [engine];
@@ -35,7 +43,7 @@ function harness() {
         cb(time);
     }
 
-    return { engine, rafs, tick, createCommandEncoder };
+    return { engine, rafs, tick, createCommandEncoder, loseDevice: () => loss.resolve({ reason: "unknown", message: "test device lost" } as GPUDeviceLostInfo) };
 }
 
 afterEach(() => {
@@ -123,6 +131,7 @@ describe("engine render-loop callbacks", () => {
         vi.stubGlobal("navigator", {
             gpu: { requestAdapter: async () => ({ features: new Set(), requestDevice: async () => ({}) }) },
         });
+
         const state = { _requiredFeatures: [], _textures: new Set() } as unknown as DeviceLostRecoveryState;
 
         const recovery = runDeviceLostRecovery(engine, state, []);
@@ -133,6 +142,53 @@ describe("engine render-loop callbacks", () => {
         expect(callback).toHaveBeenCalledTimes(2);
         stopRenderLoop(engine, callback);
         expect(rafs.size).toBe(owner === "callback" ? 0 : 1);
+        stopEngine(engine);
+    });
+
+    it.each(["direct", "adopted"])("settles the original %s first-frame wait only after device recovery renders", async (owner) => {
+        const { engine, loseDevice, tick, rafs } = harness();
+        const replacement = { ...engine._device, lost: new Promise<GPUDeviceLostInfo>(() => undefined) };
+        const rebuild = deferred<void>();
+        const recovered = deferred<void>();
+        const callback = vi.fn();
+        engine._renderingContexts.push({ _kind: "test", _drawCallsPre: 0, _update: vi.fn(), _record: () => 1 } as unknown as RenderingContext);
+        vi.stubGlobal("navigator", { gpu: { requestAdapter: async () => ({ features: new Set(), requestDevice: async () => replacement }) } });
+
+        if (owner === "adopted") {
+            runRenderLoop(engine, callback);
+        }
+        const startup = startEngine(engine);
+        const handle = _enableDeviceLostRecovery(engine, { _kind: "test", _recover: () => rebuild.promise, _onRecovered: recovered.resolve });
+        const settled = vi.fn();
+        const wait = startup.then(settled);
+        loseDevice();
+        await vi.waitFor(() => expect(engine._device).toBe(replacement));
+        expect(rafs.size).toBe(0);
+        expect(settled).not.toHaveBeenCalled();
+        expect(callback).not.toHaveBeenCalled();
+        rebuild.resolve();
+        await vi.waitFor(() => expect(rafs.size).toBe(1));
+        expect(settled).not.toHaveBeenCalled();
+        tick(20);
+        await Promise.all([wait, recovered.promise]);
+        expect(settled).toHaveBeenCalledOnce();
+        expect(replacement.queue.submit).toHaveBeenCalledOnce();
+        if (owner === "adopted") {
+            expect(callback).toHaveBeenCalledExactlyOnceWith(0);
+            stopRenderLoop(engine, callback);
+            expect(rafs.size).toBe(1);
+        }
+        stopEngine(engine);
+        handle.disable();
+    });
+
+    it("still resolves on the original frame after device loss when recovery is disabled", async () => {
+        const { engine, loseDevice, tick } = harness();
+        const startup = startEngine(engine);
+        loseDevice();
+        await engine._device.lost;
+        tick(20);
+        await startup;
         stopEngine(engine);
     });
 

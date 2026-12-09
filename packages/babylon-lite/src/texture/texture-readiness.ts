@@ -14,5 +14,12 @@ export function isTextureReady(texture: Texture2D | CubeTexture): boolean {
     const cube = "_texture" in texture;
     const native = cube ? texture._texture : texture.texture;
     const html = texture as Partial<HtmlTexture2D>;
-    return !!native && !html._disposed && (html._readyState === undefined || html._readyState === "ready") && _getTextureReferenceCount(native) !== 0;
+    const depthTarget = cube ? undefined : texture._depthTarget;
+    return (
+        !!native &&
+        !html._disposed &&
+        (html._readyState === undefined || html._readyState === "ready") &&
+        (!depthTarget || (!depthTarget._disposed && depthTarget._depthTexture === native)) &&
+        _getTextureReferenceCount(native) !== 0
+    );
 }

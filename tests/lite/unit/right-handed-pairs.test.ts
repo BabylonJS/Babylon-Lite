@@ -556,11 +556,11 @@ describe("right-handed feature pairs: glTF winding on non-PBR materials", () => 
                 fragmentSource: wgsl`@fragment fn mainFragment() -> @location(0) vec4f { return vec4f(1); }`,
                 attributes: ["position"],
             });
-            const task = { _renderables: [], _targetSignature: { _colorFormat: "rgba8unorm", _sampleCount: 1 } };
+            const task = { engine, _renderables: [], _targetSignature: { _colorFormat: "rgba8unorm", _sampleCount: 1 } };
             const geometry = { positionBuffer: {}, indexBuffer: {}, indexCount: 3, indexFormat: "uint32" };
             const prepared: [string[], unknown][] = [];
             for (const bits of [undefined, GLTF_WINDING]) {
-                await prepareShaderMaterialPipeline(engine as never, material, "mesh", task as never, { _gpu: geometry, _primitiveFeatures: bits } as never);
+                await prepareShaderMaterialPipeline(material, "mesh", task as never, { _gpu: geometry, _primitiveFeatures: bits } as never);
                 prepared.push([[...getOrCreateShaderPipelineBindings(engine as never, material).pipelines.keys()], gpu.pipelines.at(-1)!.primitive!.frontFace]);
             }
             return prepared.map(([keys, frontFace]) => [keys.length, frontFace]);

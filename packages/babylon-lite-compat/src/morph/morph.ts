@@ -104,7 +104,7 @@ export class MorphTargetManager {
     public _adoptEngine(engine: EngineContext): void {
         this._engine = engine;
         if (this._lite) {
-            setMorphTargetWeights(engine, this._lite, Array.from(this._lite.weights));
+            setMorphTargetWeights(this._lite, Array.from(this._lite.weights));
         }
     }
 
@@ -122,7 +122,7 @@ export class MorphTargetManager {
             this._lite.weights[index] = value;
             return;
         }
-        setMorphTargetWeight(this._engine, this._lite, index, value);
+        setMorphTargetWeight(this._lite, index, value);
     }
 
     public get numTargets(): number {
@@ -185,7 +185,7 @@ export class MorphTargetManager {
             return;
         }
         const weights = this._targets.slice(0, 4).map((t) => t.influence);
-        setMorphTargetWeights(this._engine, this._lite, weights);
+        setMorphTargetWeights(this._lite, weights);
     }
 
     /** Babylon.js `MorphTargetManager.dispose()` — release this manager's morph-resource claim. */

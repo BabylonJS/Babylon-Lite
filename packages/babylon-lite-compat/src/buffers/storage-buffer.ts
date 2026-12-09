@@ -31,12 +31,7 @@ export class StorageBuffer {
     private readonly _copyReadable: boolean;
     private readonly _copyWritable: boolean;
 
-    public constructor(
-        private readonly _engine: WebGPUEngine,
-        size: number,
-        creationFlags = 3,
-        label?: string
-    ) {
+    public constructor(engine: WebGPUEngine, size: number, creationFlags = 3, label?: string) {
         if ((creationFlags & 4) !== 0) {
             unsupported(
                 "StorageBuffer.constructor",
@@ -45,7 +40,7 @@ export class StorageBuffer {
         }
         this._copyReadable = (creationFlags & 1) !== 0;
         this._copyWritable = (creationFlags & 2) !== 0;
-        this._lite = createStorageBuffer(_engine._lite, size, {
+        this._lite = createStorageBuffer(engine._lite, size, {
             label,
             // Every BJS StorageBuffer can be declared read-only or read-write by WGSL.
             // Lite's `writable` flag enables that shader role and also supplies COPY_SRC;
@@ -70,7 +65,7 @@ export class StorageBuffer {
         if (!Number.isSafeInteger(byteOffset) || byteOffset < 0 || !Number.isSafeInteger(byteLength) || byteLength < 0 || byteOffset + byteLength > buffer.byteLength) {
             throw new RangeError(`StorageBuffer.clear range [${byteOffset}, ${byteOffset + byteLength}) exceeds the ${buffer.byteLength}-byte buffer.`);
         }
-        clearStorageBuffer(this._engine._lite, buffer, byteOffset, byteLength);
+        clearStorageBuffer(buffer, byteOffset, byteLength);
     }
 
     public update(data: DataArray, byteOffset = 0, byteLength?: number): void {
@@ -78,7 +73,7 @@ export class StorageBuffer {
             return;
         }
         this._assertCopyWritable("update");
-        updateStorageBufferRange(this._engine._lite, this._lite, asBytes(data, byteLength), byteOffset);
+        updateStorageBufferRange(this._lite, asBytes(data, byteLength), byteOffset);
     }
 
     public async read(offset = 0, size = this._requireBuffer().byteLength - offset, buffer?: ArrayBufferView, noDelay = false): Promise<ArrayBufferView> {

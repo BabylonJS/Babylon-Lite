@@ -338,7 +338,6 @@ function keepsAttributeLayout(values: Float32Array | undefined, present: boolean
  * this mesh writes (no clone sharing it, no borrowed vertex slab or shared index buffer) and no active draw range.
  */
 function writeMeshGeometry(
-    engine: EngineContext,
     mesh: LiteMesh,
     positions: Float32Array,
     normals: Float32Array,
@@ -365,7 +364,7 @@ function writeMeshGeometry(
         keepsAttributeLayout(uvs2, gpu.hasUv2, vertexCount * 2) &&
         keepsAttributeLayout(tangents, gpu.hasTangent, vertexCount * 4) &&
         keepsAttributeLayout(colors, gpu.hasColor, vertexCount * 4);
-    (inPlace ? updateMeshGeometry : resizeMeshGeometry)(engine, mesh, positions, normals, indices, uvs, uvs2, tangents, colors);
+    (inPlace ? updateMeshGeometry : resizeMeshGeometry)(mesh, positions, normals, indices, uvs, uvs2, tangents, colors);
 }
 
 /**
@@ -979,7 +978,7 @@ export class AbstractMesh extends TransformNode {
         const uvs2 = kind === "uv2" ? f32 : matchingVertexAttribute(this._lastUv2 ?? lite._cpuUv2s, vertexCount, 2);
         const tangents = matchingVertexAttribute(this._lastTangents ?? lite._cpuTangents, vertexCount, 4);
         const colors = matchingVertexAttribute(this._lastColors ?? lite._cpuColors, vertexCount, 4);
-        writeMeshGeometry(engine, this._lite, positions, normals, lite._cpuIndices, uvs, uvs2, tangents, colors);
+        writeMeshGeometry(this._lite, positions, normals, lite._cpuIndices, uvs, uvs2, tangents, colors);
     }
 
     /**
@@ -1012,7 +1011,6 @@ export class AbstractMesh extends TransformNode {
             ? computeFlatNormals(positions, u32)
             : (matchingVertexAttribute(lite._cpuNormals, vertexCount, 3) ?? computeFlatNormals(positions, u32));
         writeMeshGeometry(
-            engine,
             this._lite,
             positions,
             normals,
@@ -1144,7 +1142,6 @@ export class AbstractMesh extends TransformNode {
         }
 
         writeMeshGeometry(
-            engine,
             this._lite,
             newPositions,
             newNormals,
@@ -1800,13 +1797,12 @@ export class VertexData {
         if (!scene) {
             return;
         }
-        const engine = scene.getEngine()._lite;
         const positions = toF32(this.positions);
         const indices = toU32(this.indices);
         const normals = this.normals ? toF32(this.normals) : computeFlatNormals(positions, indices);
         const uvs = this.uvs ? toF32(this.uvs) : undefined;
         const colors = this.colors ? toF32(this.colors) : undefined;
-        writeMeshGeometry(engine, mesh._lite, positions, normals, indices, uvs, undefined, undefined, colors);
+        writeMeshGeometry(mesh._lite, positions, normals, indices, uvs, undefined, undefined, colors);
     }
 
     /** Merge another `VertexData` into this one (concatenating attributes + reindexing). */
@@ -1970,7 +1966,7 @@ export const MeshBuilder = {
         scene._trackTextureLoad(
             createGroundFromHeightMap(engine, url, options as never).then((lite) => {
                 // `createGroundFromHeightMap` always populates the CPU geometry buffers.
-                resizeMeshGeometry(engine, mesh._lite, lite._cpuPositions!, lite._cpuNormals!, lite._cpuIndices!, lite._cpuUvs);
+                resizeMeshGeometry(mesh._lite, lite._cpuPositions!, lite._cpuNormals!, lite._cpuIndices!, lite._cpuUvs);
                 // Babylon.js tiles the ground via `albedoTexture.uScale/vScale` (a material-level
                 // UV scale). Babylon Lite's PBR pipeline has no material UV scale (only
                 // StandardMaterial does, applied in-shader), so — exactly like the Lite-native
@@ -1994,7 +1990,7 @@ export const MeshBuilder = {
                             scaled[i] = baseUvs[i]! * uScale;
                             scaled[i + 1] = baseUvs[i + 1]! * vScale;
                         }
-                        updateMeshUvs(engine, mesh._lite, scaled);
+                        updateMeshUvs(mesh._lite, scaled);
                         mesh._lite._cpuUvs = scaled;
                     });
                 }
@@ -2069,7 +2065,7 @@ export const MeshBuilder = {
             if (!instanceScene) {
                 throw new Error("MeshBuilder.CreateLineSystem requires the instance to belong to a scene");
             }
-            updateLineSystem(engineOf(instanceScene), options.instance._lite, {
+            updateLineSystem(options.instance._lite, {
                 lines: options.lines,
                 ...(options.colors ? { colors: options.colors } : {}),
             });
@@ -2097,7 +2093,7 @@ export const MeshBuilder = {
             if (!instanceScene) {
                 throw new Error("MeshBuilder.CreateDashedLines requires the instance to belong to a scene");
             }
-            updateDashedLines(engineOf(instanceScene), options.instance._lite, { points: options.points });
+            updateDashedLines(options.instance._lite, { points: options.points });
             return options.instance;
         }
         if (options.material) {

@@ -103,8 +103,9 @@ describe("mesh clone GPU buffer ownership", () => {
         const uvs2 = new Float32Array([0, 0, 1, 0, 0, 1]);
         const tangents = new Float32Array([1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1]);
         const colors = new Float32Array([1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1]);
+        src._engine = engine;
+        clone._engine = engine;
         resizeMeshGeometry(
-            engine,
             src,
             new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
             new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
@@ -205,7 +206,7 @@ describe("mesh clone GPU buffer ownership", () => {
             const owners = gpu._refCount;
 
             expect(() =>
-                resizeSharedMeshGeometry(engine, selected, new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), new Uint32Array([0, 1, 2]))
+                resizeSharedMeshGeometry(selected, new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), new Uint32Array([0, 1, 2]))
             ).toThrow(/distinct.*live/i);
             expect(createBuffer).not.toHaveBeenCalled();
             expect(source._gpu).toBe(gpu);
@@ -233,7 +234,8 @@ describe("mesh clone GPU buffer ownership", () => {
         const createBuffer = vi.fn(mappedBuffer);
         const engine = { _device: { createBuffer, queue: { writeBuffer: vi.fn() } }, _renderingContexts: [], _retirements: [] } as unknown as EngineContext;
 
-        resizeSharedMeshGeometry(engine, [source, clone], new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), new Uint32Array([0, 1, 2]));
+        source._engine = clone._engine = outside._engine = engine;
+        resizeSharedMeshGeometry([source, clone], new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), new Uint32Array([0, 1, 2]));
 
         expect(createBuffer).toHaveBeenCalledTimes(4);
         expect(source._gpu).toBe(clone._gpu);

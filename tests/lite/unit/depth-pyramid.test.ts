@@ -146,4 +146,16 @@ describe("depth pyramid task", () => {
         expect(task.execute!()).toBe(4);
         expect(pyramid.build).toHaveBeenCalledOnce();
     });
+
+    it("assigns the owning engine to the sampled render-target depth facade", () => {
+        const engine = { _device: {}, _currentEncoder: {} } as unknown as EngineContext;
+        const build = vi.fn();
+        const pyramid = { texture: { sampler: {} }, mipCount: 1, build, resize: vi.fn() } as unknown as DepthPyramid;
+        const target = Object.assign(createRenderTarget({ dFormat: "depth32float", samples: 1, size: { width: 1, height: 1 } }), {
+            _engine: engine,
+            _depthTexture: { sampleCount: 1, createView: vi.fn() },
+        });
+        createDepthPyramidTask(engine, {} as SceneContext, { pyramid, source: () => target }).execute!();
+        expect(build.mock.calls[0]![0]._engine).toBe(engine);
+    });
 });

@@ -164,14 +164,13 @@ describe("StorageBuffer", () => {
         const storage = createStorageBuffer(engine, new Float32Array(4));
         const update = new Float32Array([4, 5]);
 
-        updateStorageBuffer(engine, storage, update, 4);
+        updateStorageBuffer(storage, update, 4);
         expect(device.queue.writeBuffer).toHaveBeenCalledWith(storage._buffer, 4, update.buffer, update.byteOffset, update.byteLength);
         device.queue.writeBuffer.mockClear();
-        updateStorageBuffer(engine, storage, new Uint8Array(0), storage.byteLength);
+        updateStorageBuffer(storage, new Uint8Array(0), storage.byteLength);
         expect(device.queue.writeBuffer).not.toHaveBeenCalled();
-        expect(() => updateStorageBuffer(engine, storage, update, 12)).toThrow(/exceeds/);
-        expect(() => updateStorageBuffer(engine, storage, new Uint8Array(3))).toThrow(/multiple of 4/);
-        expect(() => updateStorageBuffer(makeEngine().engine, storage, update)).toThrow(/different engine/);
+        expect(() => updateStorageBuffer(storage, update, 12)).toThrow(/exceeds/);
+        expect(() => updateStorageBuffer(storage, new Uint8Array(3))).toThrow(/multiple of 4/);
     });
 
     it("does not construct a CPU byte view for updates to GPU-owned storage", () => {
@@ -190,7 +189,7 @@ describe("StorageBuffer", () => {
             })
         );
         try {
-            updateStorageBuffer(engine, storage, update);
+            updateStorageBuffer(storage, update);
         } finally {
             vi.unstubAllGlobals();
         }
@@ -319,7 +318,7 @@ describe("StorageBuffer", () => {
         disposeStorageBuffer(storage);
         disposeStorageBuffer(storage);
         expect(rawBuffer.destroy).toHaveBeenCalledOnce();
-        expect(() => updateStorageBuffer(engine, storage, new Float32Array(1))).toThrow(/disposed/);
+        expect(() => updateStorageBuffer(storage, new Float32Array(1))).toThrow(/disposed/);
     });
 
     it("binds through ShaderMaterial identity and rejects disposed resources", () => {
@@ -373,7 +372,7 @@ describe("StorageBuffer", () => {
             },
         } as unknown as EngineContext;
         const storage = createStorageBuffer(engine, new Float32Array([1, 2]));
-        updateStorageBuffer(engine, storage, new Float32Array([9]), 4);
+        updateStorageBuffer(storage, new Float32Array([9]), 4);
 
         engine._device = {
             limits: { maxBufferSize: 256 * 1024 * 1024 },

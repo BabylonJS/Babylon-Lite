@@ -118,7 +118,7 @@ describe("updateLineSystem", () => {
         expect(captureMesh).toHaveBeenCalledWith(mesh, null, null, oldColors, indices, "uint32");
 
         const nextColors = [[color(1, 1, 1, 0.25), color(1, 0, 0, 0.5), color(0, 0, 1, 0.75)]];
-        updateLineSystem(engine, mesh, { lines: [[point(-1, 0, 0), point(0, 1, 0), point(1, 0, 0)]], colors: nextColors });
+        updateLineSystem(mesh, { lines: [[point(-1, 0, 0), point(0, 1, 0), point(1, 0, 0)]], colors: nextColors });
         expect(writeBuffer.mock.calls.at(-1)![0]).toBe(colorBuffer);
         expect(mesh._cpuColors).toEqual(new Float32Array([1, 1, 1, 0.25, 1, 0, 0, 0.5, 0, 0, 1, 0.75]));
     });
@@ -145,7 +145,7 @@ describe("updateLineSystem", () => {
             _cpuIndices: new Uint32Array([0, 1, 2, 3]),
         } as unknown as Mesh;
 
-        expect(() => updateLineSystem(engine, mesh, { lines: [[point(0, 0, 0)], [point(1, 0, 0), point(2, 0, 0), point(3, 0, 0)]] })).toThrow("unchanged line and point counts");
+        expect(() => updateLineSystem(mesh, { lines: [[point(0, 0, 0)], [point(1, 0, 0), point(2, 0, 0), point(3, 0, 0)]] })).toThrow("unchanged line and point counts");
         expect(() =>
             updateLineSystem(mesh, {
                 lines: [

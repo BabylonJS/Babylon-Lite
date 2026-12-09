@@ -92,8 +92,8 @@ describe("NullEngine (headless)", () => {
         });
         // Advancing via Lite's `stepScene` (what `runRenderLoop` calls per frame) must
         // run the scene's before-render callbacks — proving the simulation is Lite-driven.
-        stepScene(engine._lite, scene._lite, 32);
-        stepScene(engine._lite, scene._lite, 32);
+        stepScene(scene._lite, 32);
+        stepScene(scene._lite, 32);
         expect(fired).toBe(2);
         expect(seenDelta).toBe(32);
         scene.dispose();

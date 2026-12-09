@@ -143,23 +143,8 @@ export function createDynamicTexture(engine: EngineContext, width: number, heigh
  * @param source - A WebGPU external-image source sized `tex.width`×`tex.height`.
  * @param opts - Flip-Y / premultiply overrides.
  */
-export function updateDynamicTexture(tex: DynamicTexture2D, source: GPUCopyExternalImageSource, opts?: DynamicTextureUpdateOptions): void;
-/** @deprecated Use updateDynamicTexture(tex, ...) instead. */
-export function updateDynamicTexture(engine: EngineContext, tex: DynamicTexture2D, source: GPUCopyExternalImageSource, opts?: DynamicTextureUpdateOptions): void;
-export function updateDynamicTexture(
-    engineOrReceiver: EngineContext | DynamicTexture2D,
-    second: DynamicTexture2D | GPUCopyExternalImageSource,
-    third?: GPUCopyExternalImageSource | DynamicTextureUpdateOptions,
-    fourth?: DynamicTextureUpdateOptions
-): void {
-    if ("_device" in engineOrReceiver) {
-        uploadDynamicTexture(engineOrReceiver, second as DynamicTexture2D, third as GPUCopyExternalImageSource, fourth);
-    } else {
-        uploadDynamicTexture(engineOrReceiver._engine!, engineOrReceiver, second as GPUCopyExternalImageSource, third as DynamicTextureUpdateOptions);
-    }
-}
-
-function uploadDynamicTexture(engine: EngineContext, tex: DynamicTexture2D, source: GPUCopyExternalImageSource, opts: DynamicTextureUpdateOptions = {}): void {
+export function updateDynamicTexture(tex: DynamicTexture2D, source: GPUCopyExternalImageSource, opts: DynamicTextureUpdateOptions = {}): void {
+    const engine = tex._engine!;
     const invertY = opts.invertY ?? true;
     const premultipliedAlpha = opts.premultiplyAlpha ?? false;
 

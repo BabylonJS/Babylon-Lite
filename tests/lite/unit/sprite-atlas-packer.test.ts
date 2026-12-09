@@ -248,7 +248,7 @@ describe("appendSpriteAtlasFrames", () => {
         const atlas = createSpriteAtlasFromFrames(probe.engine, [seed], { capacityPx: [16, 16], paddingPx: 0 });
 
         const red = makePaddedFrame(2, 2, [255, 0, 0, 255]);
-        appendSpriteAtlasFrames(probe.engine, atlas, [red]);
+        appendSpriteAtlasFrames(atlas, [red]);
 
         expect(probe.writeTextureCalls).toHaveLength(1);
         const call = probe.writeTextureCalls[0]!;
@@ -269,7 +269,7 @@ describe("appendSpriteAtlasFrames", () => {
         const beforeUvMin = atlas.frames[0]!.uvMin;
         const beforeUvMax = atlas.frames[0]!.uvMax;
 
-        appendSpriteAtlasFrames(probe.engine, atlas, [makePaddedFrame(4, 4, [2, 2, 2, 2])]);
+        appendSpriteAtlasFrames(atlas, [makePaddedFrame(4, 4, [2, 2, 2, 2])]);
 
         // The frame[0] tuple instances must be the same references with unchanged values.
         expect(atlas.frames[0]!.uvMin).toBe(beforeUvMin);
@@ -284,7 +284,7 @@ describe("appendSpriteAtlasFrames", () => {
         const seed = makePaddedFrame(6, 4, [1, 1, 1, 1]);
         const atlas = createSpriteAtlasFromFrames(probe.engine, [seed], { capacityPx: [16, 16], maxWidthPx: 8, paddingPx: 0 });
         const next = makePaddedFrame(6, 4, [2, 2, 2, 2]);
-        appendSpriteAtlasFrames(probe.engine, atlas, [next]);
+        appendSpriteAtlasFrames(atlas, [next]);
         // Wrapped: new shelf starts at y=4.
         expect(atlas.frames[1]!.uvMin).toEqual([0, 4 / 16]);
         expect(atlas.frames[1]!.uvMax).toEqual([6 / 16, 8 / 16]);
@@ -296,13 +296,12 @@ describe("appendSpriteAtlasFrames", () => {
         const atlas = createSpriteAtlasFromFrames(probe.engine, [seed], { capacityPx: [4, 4], paddingPx: 0 });
         const before = atlas.frames.length;
         const tall = makePaddedFrame(2, 8, [2, 2, 2, 2]); // 8 > capacity height 4.
-        expect(() => appendSpriteAtlasFrames(probe.engine, atlas, [tall])).toThrow(/atlas height capacity 4 exhausted/);
+        expect(() => appendSpriteAtlasFrames(atlas, [tall])).toThrow(/atlas height capacity 4 exhausted/);
         expect(atlas.frames).toHaveLength(before);
         expect(probe.writeTextureCalls).toHaveLength(0);
     });
 
     it("throws when the atlas was not built by createSpriteAtlasFromFrames", () => {
-        const probe = makeMockEngine();
         const fakeAtlas = {
             texture: { texture: {} as GPUTexture } as never,
             textureSizePx: [64, 64] as const,
@@ -310,7 +309,7 @@ describe("appendSpriteAtlasFrames", () => {
             premultipliedAlpha: false,
             // No _packState — simulates createGridSpriteAtlas / loadSpriteAtlas output.
         };
-        expect(() => appendSpriteAtlasFrames(probe.engine, fakeAtlas as never, [makePaddedFrame(2, 2, [0, 0, 0, 0])])).toThrow(/was not built by createSpriteAtlasFromFrames/);
+        expect(() => appendSpriteAtlasFrames(fakeAtlas as never, [makePaddedFrame(2, 2, [0, 0, 0, 0])])).toThrow(/was not built by createSpriteAtlasFromFrames/);
     });
 
     it("is a no-op when given an empty source list", () => {
@@ -318,7 +317,7 @@ describe("appendSpriteAtlasFrames", () => {
         const seed = makePaddedFrame(2, 2, [1, 2, 3, 4]);
         const atlas = createSpriteAtlasFromFrames(probe.engine, [seed], { capacityPx: [16, 16] });
         const writesBefore = probe.writeTextureCalls.length;
-        const indices = appendSpriteAtlasFrames(probe.engine, atlas, []);
+        const indices = appendSpriteAtlasFrames(atlas, []);
         expect(indices).toEqual([]);
         expect(atlas.frames).toHaveLength(1);
         expect(probe.writeTextureCalls.length).toBe(writesBefore);

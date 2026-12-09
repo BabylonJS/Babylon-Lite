@@ -146,9 +146,9 @@ describe("slab meshes bind every stream they advertise", () => {
         const engine = makeEngine();
         const { mesh } = slabMesh(engine, { color: 40 });
 
-        expect(() => updateMeshPositions(engine, mesh, new Float32Array(3))).toThrow(/update the source StorageBuffer/);
-        expect(() => updateMeshColors(engine, mesh, new Float32Array(4))).toThrow(/update the source StorageBuffer/);
-        expect(() => resizeMeshGeometry(engine, mesh, new Float32Array(3), new Float32Array(3), new Uint32Array([0, 0, 0]))).toThrow(/update the source StorageBuffer/);
+        expect(() => updateMeshPositions(mesh, new Float32Array(3))).toThrow(/update the source StorageBuffer/);
+        expect(() => updateMeshColors(mesh, new Float32Array(4))).toThrow(/update the source StorageBuffer/);
+        expect(() => resizeMeshGeometry(mesh, new Float32Array(3), new Float32Array(3), new Uint32Array([0, 0, 0]))).toThrow(/update the source StorageBuffer/);
     });
 
     it("rejects negative, fractional, and out-of-range base vertices", () => {

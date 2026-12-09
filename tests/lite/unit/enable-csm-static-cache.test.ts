@@ -9,9 +9,10 @@ import { enableCsmStaticCache } from "../../../packages/babylon-lite/src/shadow/
 import { enableMorphTargetShadows } from "../../../packages/babylon-lite/src/shadow/enable-morph-target-shadows";
 import type { ShadowGenerator, ShadowTaskInternalState } from "../../../packages/babylon-lite/src/shadow/shadow-generator";
 
-function makeGenerator(type: ShadowGenerator["_shadowType"] = "csm") {
+function makeGenerator(engine?: EngineContext, type: ShadowGenerator["_shadowType"] = "csm") {
     const oldTexture = { destroy: vi.fn() };
     const generator = {
+        _engine: engine,
         _shadowType: type,
         _depthTexture: oldTexture,
         _config: { _mapSize: 512 },
@@ -40,12 +41,12 @@ function morphCaster(): Mesh {
 
 describe("enableCsmStaticCache", () => {
     it("loads the cache and replaces the live map with a copy destination", async () => {
-        const { generator, oldTexture } = makeGenerator();
         const texture = { destroy: vi.fn() };
         const createTexture = vi.fn(() => texture);
         const engine = { _device: { createTexture }, surfaces: [{ _renderingContexts: [] }] } as unknown as EngineContext;
+        const { generator, oldTexture } = makeGenerator(engine);
 
-        const enabled = enableCsmStaticCache(engine, generator, { refitAngle: 0.05, refitMaxIntervalMs: 250 });
+        const enabled = enableCsmStaticCache(generator, { refitAngle: 0.05, refitMaxIntervalMs: 250 });
 
         expect(createTexture).toHaveBeenCalledWith({
             size: { width: 512, height: 512, depthOrArrayLayers: 3 },
@@ -61,43 +62,43 @@ describe("enableCsmStaticCache", () => {
 
     it("stores the opt-in camera-coverage padding for stabilized cascades, 0 when omitted", async () => {
         const engine = { _device: { createTexture: vi.fn(() => ({ destroy: vi.fn() })) }, surfaces: [{ _renderingContexts: [] }] } as unknown as EngineContext;
-        const omitted = makeGenerator().generator;
-        await enableCsmStaticCache(engine, omitted, { refitAngle: 0.05 });
+        const omitted = makeGenerator(engine).generator;
+        await enableCsmStaticCache(omitted, { refitAngle: 0.05 });
         expect(omitted._csmCache?._cascadeCoveragePadding).toBe(0);
 
-        const stabilized = makeGenerator().generator;
+        const stabilized = makeGenerator(engine).generator;
         (stabilized._config as unknown as { _stabilizeCascades: boolean })._stabilizeCascades = true;
-        await enableCsmStaticCache(engine, stabilized, { refitAngle: 0.05, cascadeCoveragePadding: 0.1 });
+        await enableCsmStaticCache(stabilized, { refitAngle: 0.05, cascadeCoveragePadding: 0.1 });
         expect(stabilized._csmCache?._cascadeCoveragePadding).toBe(0.1);
 
         // The floor is 2 / mapSize (512 here: 0.00390625). Below it a fresh fit would fail its own coverage test.
-        const floor = makeGenerator().generator;
+        const floor = makeGenerator(engine).generator;
         (floor._config as unknown as { _stabilizeCascades: boolean })._stabilizeCascades = true;
-        await expect(enableCsmStaticCache(engine, floor, { refitAngle: 0.05, cascadeCoveragePadding: 0.0039 })).rejects.toThrow("at least 2 / mapSize");
-        await enableCsmStaticCache(engine, floor, { refitAngle: 0.05, cascadeCoveragePadding: 2 / 512 });
+        await expect(enableCsmStaticCache(floor, { refitAngle: 0.05, cascadeCoveragePadding: 0.0039 })).rejects.toThrow("at least 2 / mapSize");
+        await enableCsmStaticCache(floor, { refitAngle: 0.05, cascadeCoveragePadding: 2 / 512 });
         expect(floor._csmCache?._cascadeCoveragePadding).toBe(2 / 512);
     });
 
     it("rejects invalid generators, angles, and late activation", async () => {
         const engine = { _device: { createTexture: vi.fn() }, surfaces: [{ _renderingContexts: [] }] } as unknown as EngineContext;
-        await expect(enableCsmStaticCache(engine, makeGenerator("pcf").generator, { refitAngle: 0.05 })).rejects.toThrow("requires a CSM");
-        await expect(enableCsmStaticCache(engine, makeGenerator().generator, { refitAngle: 0 })).rejects.toThrow("positive finite");
+        await expect(enableCsmStaticCache(makeGenerator(engine, "pcf").generator, { refitAngle: 0.05 })).rejects.toThrow("requires a CSM");
+        await expect(enableCsmStaticCache(makeGenerator(engine).generator, { refitAngle: 0 })).rejects.toThrow("positive finite");
 
         for (const padding of [-0.1, 1.5, Number.NaN]) {
-            await expect(enableCsmStaticCache(engine, makeGenerator().generator, { refitAngle: 0.05, cascadeCoveragePadding: padding })).rejects.toThrow(
+            await expect(enableCsmStaticCache(makeGenerator(engine).generator, { refitAngle: 0.05, cascadeCoveragePadding: padding })).rejects.toThrow(
                 "cascadeCoveragePadding between 0 and 1"
             );
         }
         // The coverage test reads a stabilized fit's bounding sphere; a tight per-frame box has none to pad.
-        await expect(enableCsmStaticCache(engine, makeGenerator().generator, { refitAngle: 0.05, cascadeCoveragePadding: 0.1 })).rejects.toThrow("requires stabilizeCascades");
+        await expect(enableCsmStaticCache(makeGenerator(engine).generator, { refitAngle: 0.05, cascadeCoveragePadding: 0.1 })).rejects.toThrow("requires stabilizeCascades");
 
-        const late = makeGenerator().generator;
+        const late = makeGenerator(engine).generator;
         late._shadowTaskState = {} as ShadowGenerator["_shadowTaskState"];
-        await expect(enableCsmStaticCache(engine, late, { refitAngle: 0.05 })).rejects.toThrow("before scene registration");
+        await expect(enableCsmStaticCache(late, { refitAngle: 0.05 })).rejects.toThrow("before scene registration");
 
-        const registered = makeGenerator().generator;
         const registeredEngine = { _device: { createTexture: vi.fn() }, surfaces: [{ _renderingContexts: [{}] }] } as unknown as EngineContext;
-        await expect(enableCsmStaticCache(registeredEngine, registered, { refitAngle: 0.05 })).rejects.toThrow("before scene registration");
+        const registered = makeGenerator(registeredEngine).generator;
+        await expect(enableCsmStaticCache(registered, { refitAngle: 0.05 })).rejects.toThrow("before scene registration");
     });
 
     it("preserves a previously installed caster adapter when task hooks are replaced", async () => {
@@ -139,8 +140,8 @@ describe("enableCsmStaticCache", () => {
     });
 
     it.each(["deformation-first", "cache-first"] as const)("composes with deformable shadows when enabled %s", async (order) => {
-        const { generator } = makeGenerator();
         const engine = { _device: { createTexture: vi.fn(() => ({ destroy: vi.fn() })) }, surfaces: [{ _renderingContexts: [] }] } as unknown as EngineContext;
+        const { generator } = makeGenerator(engine);
         const caster = morphCaster();
         const casters = [caster];
         const taskState = {
@@ -162,7 +163,7 @@ describe("enableCsmStaticCache", () => {
         if (order === "deformation-first") {
             enableMorphTargetShadows(generator);
         }
-        await enableCsmStaticCache(engine, generator, { refitAngle: 0.05 });
+        await enableCsmStaticCache(generator, { refitAngle: 0.05 });
         if (order === "cache-first") {
             enableMorphTargetShadows(generator);
         }

@@ -109,7 +109,7 @@ describe("RenderDrawTask resize ordering", () => {
         const { engine, device, encoder, pass } = mockGpu();
         const result = createSurfaceRenderTargetTexture(engine, { format: "rgba8unorm", dFormat: "depth32float", samples: 1, size: engine }, withSampledDepthTexture);
         const facade = attachment === "color" ? result.texture : result.depthTexture!;
-        const wrapper = createTextureRenderTarget(engine, facade);
+        const wrapper = createTextureRenderTarget(facade);
         const shader = createRenderShader(engine, {
             renderSource:
                 "@vertex fn vertexMain() -> @builtin(position) vec4f { return vec4f(0.0, 0.0, 0.0, 1.0); }\n" +
@@ -227,7 +227,7 @@ describe("RenderDrawTask resize ordering", () => {
         const { engine, encoder } = mockGpu();
         const first = target(engine);
         const result = createSurfaceRenderTargetTexture(engine, { format: "rgba8unorm", samples: 1, size: engine });
-        const wrapper = createTextureRenderTarget(engine, result.texture);
+        const wrapper = createTextureRenderTarget(result.texture);
         const task = createRenderDrawTask(engine, { target: first, clear: true });
         const sourceTask = createClearTextureTask({ targetTexture: result.rt, clearColor: false }, engine);
         const record = sourceTask.record;
@@ -265,7 +265,7 @@ describe("RenderDrawTask resize ordering", () => {
     it("propagates wrapper disposal during recording synchronously", async () => {
         const { engine } = mockGpu();
         const result = createSurfaceRenderTargetTexture(engine, { format: "rgba8unorm", samples: 1, size: engine });
-        const wrapper = createTextureRenderTarget(engine, result.texture);
+        const wrapper = createTextureRenderTarget(result.texture);
         const task = createRenderDrawTask(engine, { target: wrapper });
         const graph = createFrameGraph(engine);
         addTask(graph, task);
@@ -293,7 +293,7 @@ describe("ClearTextureTask", () => {
         const { engine, device, encoder } = mockGpu();
         const result = createSurfaceRenderTargetTexture(engine, { format: "rgba8unorm", dFormat: "depth32float", samples: 1, size: engine });
         const facade = result.texture;
-        const wrapper = createTextureRenderTarget(engine, facade);
+        const wrapper = createTextureRenderTarget(facade);
         const originalView = wrapper._colorView;
         const task = createClearTextureTask({ targetTexture: wrapper, depthTexture: result.rt, clearDepth: true }, engine);
         try {
@@ -326,7 +326,7 @@ describe("ClearTextureTask", () => {
         const { engine, device, encoder } = mockGpu();
         const result = createSurfaceRenderTargetTexture(engine, { format: "rgba8unorm", dFormat: "depth32float", samples: 1, size: engine }, withSampledDepthTexture);
         const facade = attachment === "color" ? result.texture : result.depthTexture!;
-        const wrapper = createTextureRenderTarget(engine, facade);
+        const wrapper = createTextureRenderTarget(facade);
         const originalView = attachment === "color" ? wrapper._colorView : wrapper._depthView;
         const task = createClearTextureTask(attachment === "color" ? { targetTexture: wrapper } : { depthTexture: wrapper, clearDepth: true }, engine);
         const sourceTask = createClearTextureTask({ targetTexture: result.rt, depthTexture: result.rt }, engine);

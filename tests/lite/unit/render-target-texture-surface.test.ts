@@ -7,11 +7,13 @@ import { createMipMappedRenderTarget } from "../../../packages/babylon-lite/src/
 import { createResizableRenderTargetTexture, resizeRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target-resize";
 import { createEffectRenderer, createEffectWrapper, registerEffectRenderer, setEffectTexture } from "../../../packages/babylon-lite/src/effect/effect-renderer";
 import { acquireTexture, clearSamplerCache, releaseTexture, _textureOwners } from "../../../packages/babylon-lite/src/resource/gpu-pool";
+import { getOrCreateSampler } from "../../../packages/babylon-lite/src/resource/sampler-pool";
 import { disposeRenderTargetTexture } from "../../../packages/babylon-lite/src/texture/rtt";
 import { createSurfaceRenderTargetTexture, onRenderTargetTextureResize } from "../../../packages/babylon-lite/src/texture/rtt-surface";
 import { withSampledDepthTexture } from "../../../packages/babylon-lite/src/texture/rtt-depth";
 import { cloneTexture2D, type Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d";
 import { updateTextureSampling } from "../../../packages/babylon-lite/src/texture/texture-sampling";
+import { isTextureReady } from "../../../packages/babylon-lite/src/texture/texture-readiness";
 
 const gpuGlobals = globalThis as unknown as Omit<typeof globalThis, "GPUTextureUsage"> & {
     GPUTextureUsage?: Record<string, number>;
@@ -43,6 +45,39 @@ function makeEngine(): EngineContext {
 }
 
 describe("createSurfaceRenderTargetTexture", () => {
+    it("restores the exact pooled depth comparison and LOD descriptor on a replacement device", () => {
+        const engine = makeEngine();
+        const result = createSurfaceRenderTargetTexture(engine, { dFormat: "depth32float", samples: 1, size: engine }, withSampledDepthTexture);
+        const descriptor: GPUSamplerDescriptor = {
+            label: "depth comparison",
+            compare: "greater-equal",
+            lodMinClamp: 1,
+            lodMaxClamp: 4,
+            minFilter: "linear",
+            addressModeU: "repeat",
+        };
+        const depth = result.depthTexture!;
+        const previous = (depth.sampler = getOrCreateSampler(engine, descriptor));
+        clearSamplerCache(engine);
+        const replacement = makeEngine()._device;
+        engine._device = replacement;
+        buildRenderTarget(result.rt, engine);
+        expect(depth.sampler).not.toBe(previous);
+        expect(depth.sampler).toBe(getOrCreateSampler(engine, descriptor));
+        expect(replacement.createSampler).toHaveBeenCalledWith(descriptor);
+    });
+
+    it("marks a retained sampled depth facade unready when its target is disposed", () => {
+        const engine = makeEngine();
+        const result = createSurfaceRenderTargetTexture(engine, { dFormat: "depth32float", samples: 1, size: engine }, withSampledDepthTexture);
+        const depth = result.depthTexture!;
+        acquireTexture(depth);
+        expect(isTextureReady(depth)).toBe(true);
+        disposeRenderTargetTexture(result);
+        expect(depth.texture.destroy).not.toHaveBeenCalled();
+        expect(isTextureReady(depth)).toBe(false);
+        expect(releaseTexture(depth)).toBe(true);
+    });
     it("refreshes sampler and resized attachment bindings on a registered direct effect", () => {
         const engine = makeEngine();
         const rt = createRenderTarget({ format: "rgba8unorm", samples: 1, size: { width: 64, height: 32 } });
@@ -124,8 +159,8 @@ describe("createSurfaceRenderTargetTexture", () => {
         const notify = vi.fn(() => {
             expect(facades.map((facade) => facade.sampler)).toEqual([
                 expect.objectContaining({ device: replacement, descriptor: expect.objectContaining({ addressModeU: "repeat", minFilter: "linear" }) }),
-                expect.objectContaining({ device: replacement, descriptor: expect.objectContaining({ addressModeU: "clamp-to-edge", minFilter: "linear" }) }),
-                expect.objectContaining({ device: replacement, descriptor: expect.objectContaining({ addressModeW: "clamp-to-edge", minFilter: "nearest" }) }),
+                expect.objectContaining({ device: replacement, descriptor: { minFilter: "linear", magFilter: "linear" } }),
+                expect.objectContaining({ device: replacement, descriptor: { minFilter: "nearest", magFilter: "nearest" } }),
                 expect.objectContaining({ device: replacement, descriptor: expect.objectContaining({ addressModeW: "mirror-repeat", minFilter: "nearest" }) }),
             ]);
             facades.forEach((facade, i) => expect(facade.sampler).not.toBe(previous[i]));

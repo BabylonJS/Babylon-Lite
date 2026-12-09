@@ -21,8 +21,8 @@ function prepareShaderMaterialPipelineForTask(task: RenderTask, material: Shader
 ```
 
 `enableAsyncShaderPipelineCompilation` is idempotent. It must be called before ShaderMaterial renderables are built when automatic scene-registration preparation is desired. `prepareShaderMaterialPipeline` and `prepareShaderMaterialPipelineForTask` are explicit preparation queries and do not require a renderable or a prior `addMeshToTask`.
-The material-first form takes its engine from the render task or built render target. Use the
-deprecated engine-first overload if preparing against a standalone, unbuilt render target.
+`prepareShaderMaterialPipeline` takes the material first and obtains its engine from the render
+task or built render target. Build standalone targets before preparing against them.
 Pass `mesh` when preparing storage-backed or other noncanonical packing. Its validated stride,
 offsets, missing-stream defaults, and pipeline-key suffix are prepared exactly as at binding.
 Omitting `mesh` preserves canonical-layout preparation.

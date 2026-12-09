@@ -77,19 +77,8 @@ function index(value: number, count: number, name: string): number {
  * Rejects depth/stencil, integer, multisampled, non-sampleable, destroyed and wrong-device
  * textures. Only already-submitted rendering is observed; an active frame is not flushed.
  */
-export function readTexturePixelsRGBA8(texture: Texture2D | CubeTexture, options?: TextureReadbackOptions): Promise<TextureReadbackResult>;
-/** @deprecated Use readTexturePixelsRGBA8(texture, ...) instead. */
-export function readTexturePixelsRGBA8(engine: EngineContext, texture: Texture2D | CubeTexture, options?: TextureReadbackOptions): Promise<TextureReadbackResult>;
-export async function readTexturePixelsRGBA8(
-    engineOrReceiver: EngineContext | Texture2D | CubeTexture,
-    second?: Texture2D | CubeTexture | TextureReadbackOptions,
-    third?: TextureReadbackOptions
-): Promise<TextureReadbackResult> {
-    const legacy = "_device" in engineOrReceiver;
-    const texture = (legacy ? second : engineOrReceiver) as Texture2D | CubeTexture;
-    const engine = legacy ? engineOrReceiver : texture._engine!;
-    const inputOptions = (legacy ? third : second) as TextureReadbackOptions | undefined;
-    const options = inputOptions === undefined ? {} : inputOptions;
+export async function readTexturePixelsRGBA8(texture: Texture2D | CubeTexture, options: TextureReadbackOptions = {}): Promise<TextureReadbackResult> {
+    const engine = texture._engine!;
     const source = nativeTexture(texture);
     const info = getTextureReadbackInfo(texture);
     const mip = index(options.mipLevel ?? 0, info.mipLevelCount, "mipLevel");

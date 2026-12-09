@@ -32,7 +32,7 @@ describe("setMeshDrawRange", () => {
     it("exposes active counts through a readonly accessor without replacing geometry", () => {
         const f = fixture();
         const gpu = f.mesh._gpu;
-        setMeshDrawRange(f.engine, f.mesh, triangle);
+        setMeshDrawRange(f.mesh, triangle);
         const descriptor = Object.getOwnPropertyDescriptor(gpu, "indexCount");
         expect(typeof descriptor?.get).toBe("function");
         expect(descriptor?.set).toBeUndefined();
@@ -50,10 +50,10 @@ describe("setMeshDrawRange", () => {
         f.scene.meshes.push(clone);
         await _rebuildMeshes(f.engine, f.scene);
         expect(clone._gpu).not.toBe(f.mesh._gpu);
-        setMeshDrawRange(f.engine, f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 0, count: 6 } });
+        setMeshDrawRange(f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 0, count: 6 } });
         expect(f.mesh._gpu.indexCount).toBe(6);
         expect(clone._gpu.indexCount).toBe(3);
-        setMeshDrawRange(f.engine, clone, { vertices: { offset: 0, count: 0 }, indices: { offset: 0, count: 0 } });
+        setMeshDrawRange(clone, { vertices: { offset: 0, count: 0 }, indices: { offset: 0, count: 0 } });
         expect(clone._gpu.indexCount).toBe(0);
         expect(f.mesh._gpu.indexCount).toBe(6);
     });
@@ -79,7 +79,7 @@ describe("setMeshDrawRange", () => {
         f.writeBuffer.mockClear();
         const gpu = mesh._gpu;
         const version = f.scene._renderableVersion;
-        expect(() => setMeshDrawRange(f.engine, mesh, { vertices: { offset: 1, count: 3 }, indices: { offset: 0, count: 3 } })).toThrow("coherent retained CPU geometry");
+        expect(() => setMeshDrawRange(mesh, { vertices: { offset: 1, count: 3 }, indices: { offset: 0, count: 3 } })).toThrow("coherent retained CPU geometry");
         expect(gpu.indexCount).toBe(6);
         expect(gpu._drawRangeSource).toBeUndefined();
         expect(mesh._cpuPositions).toBe(f.positions);
@@ -94,7 +94,7 @@ describe("setMeshDrawRange", () => {
         expect(f.mesh._gpu.indexCount).toBe(6);
         f.writeBuffer.mockClear();
         const gpu = f.mesh._gpu;
-        setMeshDrawRange(f.engine, f.mesh, triangle);
+        setMeshDrawRange(f.mesh, triangle);
         expect(gpu.indexCount).toBe(3);
         expect(f.mesh._gpu).toBe(gpu);
         expect(f.createBuffer).not.toHaveBeenCalled();
@@ -105,7 +105,7 @@ describe("setMeshDrawRange", () => {
     it("shrinks, regrows and selects an empty range while keeping CPU snapshots independent", () => {
         const f = fixture();
         const gpu = f.mesh._gpu;
-        setMeshDrawRange(f.engine, f.mesh, triangle);
+        setMeshDrawRange(f.mesh, triangle);
         expect(getMeshGeometry(f.mesh)?.indices.length).toBe(3);
         expect(f.mesh.boundMax).toEqual([1, 1, 0]);
         expect(pickWithRay(f.scene, { origin: [10, 10, -1], direction: [0, 0, 1], length: 10 }).hit).toBe(false);
@@ -113,13 +113,13 @@ describe("setMeshDrawRange", () => {
         snapshot.positions.fill(999);
         expect(getMeshGeometry(f.mesh)?.positions[0]).toBe(0);
         const version = f.scene._renderableVersion;
-        setMeshDrawRange(f.engine, f.mesh, triangle);
+        setMeshDrawRange(f.mesh, triangle);
         expect(f.scene._renderableVersion).toBe(version);
-        setMeshDrawRange(f.engine, f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 0, count: 6 } });
+        setMeshDrawRange(f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 0, count: 6 } });
         expect(gpu.indexCount).toBe(6);
         expect(f.mesh.boundMax).toEqual([10, 10, 0]);
         expect(pickWithRay(f.scene, { origin: [10, 10, -1], direction: [0, 0, 1], length: 10 }).hit).toBe(true);
-        setMeshDrawRange(f.engine, f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 6, count: 0 } });
+        setMeshDrawRange(f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 6, count: 0 } });
         expect(gpu.indexCount).toBe(0);
         expect(f.mesh.boundMin).toBeUndefined();
         expect(pickWithRay(f.scene, { origin: [0, 0, -1], direction: [0, 0, 1], length: 10 }).hit).toBe(false);
@@ -130,13 +130,13 @@ describe("setMeshDrawRange", () => {
 
     it("supports odd point counts, independent offsets, and the indexed-indirect ABI", () => {
         const f = fixture(new Uint32Array([3, 0, 1, 2, 3]));
-        setMeshDrawRange(f.engine, f.mesh, { vertices: { offset: 1, count: 3 }, indices: { offset: 1, count: 3 } });
+        setMeshDrawRange(f.mesh, { vertices: { offset: 1, count: 3 }, indices: { offset: 1, count: 3 } });
         expect(getMeshGeometry(f.mesh)?.positions).toEqual(f.positions.subarray(3));
         expect(getMeshGeometry(f.mesh)?.indices).toEqual(new Uint32Array([0, 1, 2]));
         const args = new Uint32Array(5);
         writeMeshIndexedIndirectArgs(args, f.mesh._gpu, 2);
         expect(Array.from(args)).toEqual([3, 2, 1, 1, 0]);
-        setMeshDrawRange(f.engine, f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 0, count: 5 } });
+        setMeshDrawRange(f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 0, count: 5 } });
         expect(f.mesh._gpu.indexCount).toBe(5);
     });
 
@@ -148,7 +148,7 @@ describe("setMeshDrawRange", () => {
             { vertices: triangle.vertices, indices: { offset: value, count: 3 } },
             { vertices: triangle.vertices, indices: { offset: 0, count: value } },
         ]) {
-            expect(() => setMeshDrawRange(f.engine, f.mesh, range)).toThrow();
+            expect(() => setMeshDrawRange(f.mesh, range)).toThrow();
         }
         expect(f.mesh._gpu.indexCount).toBe(6);
         expect(f.mesh._cpuPositions).toBe(f.positions);
@@ -159,34 +159,34 @@ describe("setMeshDrawRange", () => {
 
     it("rejects out-of-window indices and shared geometry without altering a clone", () => {
         const f = fixture();
-        expect(() => setMeshDrawRange(f.engine, f.mesh, { vertices: triangle.vertices, indices: { offset: 0, count: 6 } })).toThrow("index");
-        expect(() => setMeshDrawRange(f.engine, f.mesh, { vertices: { offset: 0, count: 0 }, indices: triangle.indices })).toThrow("index");
-        setMeshDrawRange(f.engine, f.mesh, triangle);
+        expect(() => setMeshDrawRange(f.mesh, { vertices: triangle.vertices, indices: { offset: 0, count: 6 } })).toThrow("index");
+        expect(() => setMeshDrawRange(f.mesh, { vertices: { offset: 0, count: 0 }, indices: triangle.indices })).toThrow("index");
+        setMeshDrawRange(f.mesh, triangle);
         const clone = cloneTransformNode(f.mesh);
-        expect(() => setMeshDrawRange(f.engine, f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 0, count: 6 } })).toThrow("unshared");
+        expect(() => setMeshDrawRange(f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 0, count: 6 } })).toThrow("unshared");
         expect(getMeshGeometry(f.mesh)?.indices.length).toBe(3);
         expect(clone).toHaveProperty("_gpu", f.mesh._gpu);
     });
 
     it("restores the full source and range after device loss, including regrowth from zero", async () => {
         const f = fixture(new Uint32Array([3, 0, 1, 2, 3]));
-        setMeshDrawRange(f.engine, f.mesh, { vertices: { offset: 1, count: 3 }, indices: { offset: 1, count: 3 } });
+        setMeshDrawRange(f.mesh, { vertices: { offset: 1, count: 3 }, indices: { offset: 1, count: 3 } });
         await _rebuildMeshes(f.engine, f.scene);
         expect(f.mesh._gpu.indexCount).toBe(3);
         expect(f.mesh._gpu._firstIndex).toBe(1);
         expect(f.mesh._gpu._baseVertex).toBe(1);
         expect(Array.from(new Float32Array(f.mesh._gpu.positionBuffer.getMappedRange(), 0, 12))).toEqual(Array.from(f.positions));
-        setMeshDrawRange(f.engine, f.mesh, { vertices: { offset: 0, count: 0 }, indices: { offset: 0, count: 0 } });
+        setMeshDrawRange(f.mesh, { vertices: { offset: 0, count: 0 }, indices: { offset: 0, count: 0 } });
         await _rebuildMeshes(f.engine, f.scene);
-        setMeshDrawRange(f.engine, f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 0, count: 5 } });
+        setMeshDrawRange(f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 0, count: 5 } });
         expect(f.mesh._gpu.indexCount).toBe(5);
     });
 
     it("clears an explicit range on complete geometry updates", () => {
         const f = fixture();
-        setMeshDrawRange(f.engine, f.mesh, triangle);
+        setMeshDrawRange(f.mesh, triangle);
         const version = f.scene._renderableVersion;
-        updateMeshGeometry(f.engine, f.mesh, f.positions, f.normals, f.indices);
+        updateMeshGeometry(f.mesh, f.positions, f.normals, f.indices);
         expect(f.mesh._gpu.indexCount).toBe(6);
         expect(f.mesh._gpu._firstIndex ?? 0).toBe(0);
         expect(f.mesh._gpu._baseVertex ?? 0).toBe(0);
@@ -198,9 +198,9 @@ describe("setMeshDrawRange", () => {
         const f = fixture();
         const ray: Ray = { origin: [5, 5, -1], direction: [0, 0, 1], length: 10 };
         expect(pickWithRayPrecise(f.scene, ray).hit).toBe(true);
-        setMeshDrawRange(f.engine, f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 0, count: 3 } });
+        setMeshDrawRange(f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 0, count: 3 } });
         expect(pickWithRayPrecise(f.scene, ray).hit).toBe(false);
-        setMeshDrawRange(f.engine, f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 3, count: 3 } });
+        setMeshDrawRange(f.mesh, { vertices: { offset: 0, count: 4 }, indices: { offset: 3, count: 3 } });
         expect(pickWithRayPrecise(f.scene, ray).hit).toBe(true);
     });
 
@@ -211,21 +211,21 @@ describe("setMeshDrawRange", () => {
         const tangents = new Float32Array(16).fill(3);
         const colors = new Float32Array(16).fill(4);
         const mesh = createMeshFromData(f.engine, "attributes", f.positions, f.normals, f.indices, uvs, uvs2, tangents, colors);
-        setMeshDrawRange(f.engine, mesh, { vertices: { offset: 1, count: 3 }, indices: { offset: 0, count: 3 } });
+        setMeshDrawRange(mesh, { vertices: { offset: 1, count: 3 }, indices: { offset: 0, count: 3 } });
         const geometry = getMeshGeometry(mesh)!;
         expect(geometry.uvs).toEqual(uvs.subarray(2));
         expect(geometry.uvs2).toEqual(uvs2.subarray(2));
         expect(geometry.tangents).toEqual(tangents.subarray(4));
         expect(geometry.colors).toEqual(colors.subarray(4));
         const version = f.scene._renderableVersion;
-        updateMeshGeometryCapacity(f.engine, mesh, f.positions, f.normals, f.indices, uvs, uvs2, tangents, colors, 1);
+        updateMeshGeometryCapacity(mesh, f.positions, f.normals, f.indices, uvs, uvs2, tangents, colors, 1);
         expect(mesh._gpu.indexCount).toBe(6);
         expect(mesh._gpu._baseVertex ?? 0).toBe(0);
         expect(getMeshGeometry(mesh)?.positions.length).toBe(12);
         expect(f.scene._renderableVersion).toBeGreaterThan(version);
-        setMeshDrawRange(f.engine, mesh, triangle);
+        setMeshDrawRange(mesh, triangle);
         const old = mesh._gpu;
-        resizeMeshGeometry(f.engine, mesh, f.positions, f.normals, f.indices, uvs, uvs2, tangents, colors);
+        resizeMeshGeometry(mesh, f.positions, f.normals, f.indices, uvs, uvs2, tangents, colors);
         expect(mesh._gpu).not.toBe(old);
         expect(mesh._gpu.indexCount).toBe(6);
         expect(mesh._gpu._drawRangeSource).toBeUndefined();
@@ -235,23 +235,23 @@ describe("setMeshDrawRange", () => {
         for (const overrides of [{ _ownsVertexBuffers: false }, { _ownsIndexBuffer: false }, { _vbLayout: {} }, { indexFormat: "uint16" as const }]) {
             const f = fixture();
             Object.assign(f.mesh._gpu, overrides);
-            expect(() => setMeshDrawRange(f.engine, f.mesh, triangle)).toThrow("requires");
+            expect(() => setMeshDrawRange(f.mesh, triangle)).toThrow("requires");
             expect(f.createBuffer).not.toHaveBeenCalled();
             expect(f.writeBuffer).not.toHaveBeenCalled();
         }
         const disposed = fixture();
         disposed.mesh._disposed = true;
-        expect(() => setMeshDrawRange(disposed.engine, disposed.mesh, triangle)).toThrow("live");
+        expect(() => setMeshDrawRange(disposed.mesh, triangle)).toThrow("live");
     });
 
     it("rejects missing CPU geometry and deformation before changing draw state", () => {
         const missing = fixture();
         missing.mesh._cpuNormals = undefined;
-        expect(() => setMeshDrawRange(missing.engine, missing.mesh, triangle)).toThrow("retained CPU geometry");
+        expect(() => setMeshDrawRange(missing.mesh, triangle)).toThrow("retained CPU geometry");
         for (const field of ["skeleton", "morphTargets", "vat"] as const) {
             const f = fixture();
             Object.defineProperty(f.mesh, field, { value: {} });
-            expect(() => setMeshDrawRange(f.engine, f.mesh, triangle)).toThrow("undeformed");
+            expect(() => setMeshDrawRange(f.mesh, triangle)).toThrow("undeformed");
             expect(f.mesh._gpu.indexCount).toBe(6);
             expect(f.mesh._cpuPositions).toBe(f.positions);
             expect(f.createBuffer).not.toHaveBeenCalled();

@@ -176,7 +176,7 @@ describe("createRenderTargetTexture", () => {
         const texture = engine._device.createTexture({ format: "depth32float", size: [8, 8], sampleCount: 4, usage: GPUTextureUsage.RENDER_ATTACHMENT });
         rt._depthTexture = texture;
 
-        expect(() => withSampledDepthTexture(engine, rt)).toThrow(/single-sample depth attachment/);
+        expect(() => withSampledDepthTexture(rt)).toThrow(/single-sample depth attachment/);
         expect(texture.createView).not.toHaveBeenCalled();
         expect(engine._device.createSampler).not.toHaveBeenCalled();
         disposeRenderTarget(rt);

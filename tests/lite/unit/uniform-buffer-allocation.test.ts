@@ -26,7 +26,7 @@ describe("uniform allocation boundaries", () => {
         const buffer = createUniformBuffer(engine, 16);
         const data = Uint32Array.of(42);
         updateUniformBuffer(buffer, data, 4);
-        updateUniformBuffer(engine, buffer, data);
+        updateUniformBuffer(buffer, data);
         expect(writeBuffer.mock.calls).toEqual([
             [buffer._buffer, 4, data.buffer, 0, 4],
             [buffer._buffer, 0, data.buffer, 0, 4],

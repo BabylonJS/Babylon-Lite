@@ -32,13 +32,13 @@ describe("morph target discovery", () => {
         expect(data.weights[0]).toBe(0.75);
         expect(writeBuffer).toHaveBeenCalledOnce();
         data._disposed = true;
-        expect(() => setMorphTargetWeights(engine, data, [0])).toThrow("Cannot update disposed morph targets");
+        expect(() => setMorphTargetWeights(data, [0])).toThrow("Cannot update disposed morph targets");
     });
 
     it("writes the same weight slot with both argument orders", () => {
         const { engine, writeBuffer } = engineFixture();
         const data = createMorphTargets(engine, targets, 1, null);
-        setMorphTargetWeight(engine, data, 0, 0.25);
+        setMorphTargetWeight(data, 0, 0.25);
         setMorphTargetWeight(data, 0, 0.75);
         expect(data.weights[0]).toBe(0.75);
         expect(writeBuffer).toHaveBeenCalledTimes(2);

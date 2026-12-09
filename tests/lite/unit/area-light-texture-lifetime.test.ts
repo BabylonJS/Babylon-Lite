@@ -56,7 +56,7 @@ function fixture() {
     };
     const engine = { _device: device } as unknown as EngineContext;
     const texture = device.createTexture({ size: [64, 32], format: "rgba8unorm", usage: 6 });
-    const source = { texture, view: texture.createView(), sampler: { caller: true }, width: 64, height: 32 } as unknown as Texture2D;
+    const source = { texture, view: texture.createView(), sampler: { caller: true }, width: 64, height: 32, _engine: engine } as unknown as Texture2D;
     acquireTexture(source);
     return { engine, device, source, pass, texture };
 }
@@ -80,9 +80,14 @@ describe("public area texture processing ownership and failures", () => {
             addressModeV: "clamp-to-edge",
         });
         const original = f.source.sampler;
-        const result = await processAreaLightTexture(f.engine, f.source);
+        const result = await processAreaLightTexture(f.source);
         expect(f.source.sampler).toBe(original);
-        expect(getTextureSamplerDescriptor(f.engine, original)).toMatchObject({ minFilter: "nearest", magFilter: "nearest", mipmapFilter: "nearest", addressModeU: "repeat" });
+        expect(getTextureSamplerDescriptor(f.engine._device, original)).toMatchObject({
+            minFilter: "nearest",
+            magFilter: "nearest",
+            mipmapFilter: "nearest",
+            addressModeU: "repeat",
+        });
         expect(f.device.createSampler.mock.calls).toContainEqual([
             expect.objectContaining({ minFilter: "nearest", magFilter: "nearest", mipmapFilter: "nearest", addressModeU: "mirror-repeat", addressModeV: "mirror-repeat" }),
         ]);
@@ -92,7 +97,7 @@ describe("public area texture processing ownership and failures", () => {
     it("scales with its own mirror sampler, builds every mip, preserves source state and returns one caller-owned resource", async () => {
         const f = fixture();
         const state = { ...f.source };
-        const result = await processAreaLightTexture(f.engine, f.source);
+        const result = await processAreaLightTexture(f.source);
         expect(f.source).toEqual(state);
         expect(_textureOwners(f.source)).toBe(1);
         expect(_textureOwners(result)).toBe(1);
@@ -117,7 +122,7 @@ describe("public area texture processing ownership and failures", () => {
     it("corrects a top-origin wrapper without mutating its invertY flag or sampler", async () => {
         const f = fixture();
         f.source.invertY = true;
-        const result = await processAreaLightTexture(f.engine, f.source);
+        const result = await processAreaLightTexture(f.source);
         expect(f.device.createShaderModule.mock.calls[0]![0].code).toContain("1.0 - uv.y");
         expect(f.source.invertY).toBe(true);
         expect(f.source.sampler).toEqual({ caller: true });
@@ -138,11 +143,11 @@ describe("public area texture processing ownership and failures", () => {
                 throw new Error("sync write failed");
             });
         }
-        await expect(processAreaLightTexture(f.engine, f.source)).rejects.toThrow(/failed|wrong source device/);
+        await expect(processAreaLightTexture(f.source)).rejects.toThrow(/failed|wrong source device/);
         expect(_textureOwners(f.source)).toBe(1);
         expect(f.texture.destroy).not.toHaveBeenCalled();
         expect(f.device.createTexture.mock.results[1]!.value.destroy).toHaveBeenCalledTimes(1);
-        const retry = await processAreaLightTexture(f.engine, f.source);
+        const retry = await processAreaLightTexture(f.source);
         releaseTexture(retry);
         releaseTexture(f.source);
     });
@@ -151,7 +156,7 @@ describe("public area texture processing ownership and failures", () => {
         const f = fixture();
         const wait = deferred<GPUError | null>();
         f.device.popErrorScope.mockReturnValueOnce(wait.promise);
-        const work = processAreaLightTexture(f.engine, f.source);
+        const work = processAreaLightTexture(f.source);
         const rejected = expect(work).rejects.toThrow(failure === "release" ? /source was released/ : /device changed/);
         expect(_textureOwners(f.source)).toBe(1);
         if (failure === "release") {
@@ -186,7 +191,7 @@ describe("public area texture processing ownership and failures", () => {
         };
         const wait = deferred<GPUError | null>();
         f.device.popErrorScope.mockReturnValueOnce(wait.promise);
-        const work = processAreaLightTexture(f.engine, f.source);
+        const work = processAreaLightTexture(f.source);
         const rejected = expect(work).rejects.toThrow(/device changed/);
         expect(_textureOwners(f.source)).toBe(1);
         f.engine._device = replacement.engine._device;
@@ -203,7 +208,7 @@ describe("public area texture processing ownership and failures", () => {
         expect(_textureOwners({ ...f.source, texture: f.texture as unknown as GPUTexture })).toBe(1);
         settleRebuiltTextureOwnership(state);
         expect(_textureOwners(f.source)).toBe(1);
-        expect(getTextureSamplerDescriptor(f.engine, f.source.sampler)).toMatchObject({ addressModeU: "repeat", minFilter: "nearest", magFilter: "nearest" });
+        expect(getTextureSamplerDescriptor(f.engine._device, f.source.sampler)).toMatchObject({ addressModeU: "repeat", minFilter: "nearest", magFilter: "nearest" });
         releaseTexture(f.source);
         expect(_textureOwners(f.source)).toBe(0);
         expect(replacementGpu.destroy).toHaveBeenCalledTimes(1);
@@ -213,11 +218,11 @@ describe("public area texture processing ownership and failures", () => {
     it("rejects malformed and already released inputs before creating effects or destinations", async () => {
         const f = fixture();
         f.source.width = 0;
-        await expect(processAreaLightTexture(f.engine, f.source)).rejects.toThrow(/Texture2D/);
+        await expect(processAreaLightTexture(f.source)).rejects.toThrow(/Texture2D/);
         expect(f.device.createTexture).toHaveBeenCalledTimes(1);
         f.source.width = 64;
         releaseTexture(f.source);
-        await expect(processAreaLightTexture(f.engine, f.source)).rejects.toThrow(/released/);
+        await expect(processAreaLightTexture(f.source)).rejects.toThrow(/released/);
         expect(f.device.createShaderModule).not.toHaveBeenCalled();
     });
 });

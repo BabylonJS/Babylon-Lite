@@ -107,15 +107,15 @@ describe("updateMeshGeometry", () => {
     });
 
     it("rejects count and optional-layout changes before mutating CPU or GPU state", () => {
-        const { mesh, originalPositions, writeBuffer, captureMesh, engine } = makeFixture();
+        const { mesh, originalPositions, writeBuffer, captureMesh } = makeFixture();
         const geometry = replacementGeometry();
 
-        expect(() => updateMeshGeometry(engine, mesh, geometry.positions.subarray(0, 6), geometry.normals.subarray(0, 6), geometry.indices, geometry.uvs.subarray(0, 4))).toThrow(
+        expect(() => updateMeshGeometry(mesh, geometry.positions.subarray(0, 6), geometry.normals.subarray(0, 6), geometry.indices, geometry.uvs.subarray(0, 4))).toThrow(
             "unchanged vertex/index counts"
         );
-        expect(() =>
-            updateMeshGeometry(engine, mesh, geometry.positions, geometry.normals, geometry.indices, undefined, geometry.uvs2, geometry.tangents, geometry.colors)
-        ).toThrow("unchanged optional-attribute layout");
+        expect(() => updateMeshGeometry(mesh, geometry.positions, geometry.normals, geometry.indices, undefined, geometry.uvs2, geometry.tangents, geometry.colors)).toThrow(
+            "unchanged optional-attribute layout"
+        );
 
         expect(writeBuffer).not.toHaveBeenCalled();
         expect(captureMesh).not.toHaveBeenCalled();
@@ -129,23 +129,13 @@ describe("updateMeshGeometry", () => {
         const uint16 = makeFixture({ indexFormat: "uint16" });
 
         expect(() =>
-            updateMeshGeometry(shared.engine, shared.mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors)
+            updateMeshGeometry(shared.mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors)
         ).toThrow("unshared, tightly-packed");
         expect(() =>
-            updateMeshGeometry(
-                interleaved.engine,
-                interleaved.mesh,
-                geometry.positions,
-                geometry.normals,
-                geometry.indices,
-                geometry.uvs,
-                geometry.uvs2,
-                geometry.tangents,
-                geometry.colors
-            )
+            updateMeshGeometry(interleaved.mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors)
         ).toThrow("unshared, tightly-packed");
         expect(() =>
-            updateMeshGeometry(uint16.engine, uint16.mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors)
+            updateMeshGeometry(uint16.mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors)
         ).toThrow("unchanged vertex/index counts");
         expect(shared.writeBuffer).not.toHaveBeenCalled();
         expect(interleaved.writeBuffer).not.toHaveBeenCalled();
@@ -158,19 +148,7 @@ describe("updateMeshGeometryCapacity", () => {
         const { mesh, engine } = makeFixture({ indexCount: 6, _indexCapacity: 6, _vertexCapacity: 5 });
         const geometry = replacementGeometry();
         const update = (ranges?: MeshGeometryUpdateRanges) =>
-            updateMeshGeometryCapacity(
-                engine,
-                mesh,
-                geometry.positions,
-                geometry.normals,
-                geometry.indices,
-                geometry.uvs,
-                geometry.uvs2,
-                geometry.tangents,
-                geometry.colors,
-                1.25,
-                ranges
-            );
+            updateMeshGeometryCapacity(mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors, 1.25, ranges);
         update();
         geometry.positions[6] = 10;
         geometry.indices[2] = 1;
@@ -187,22 +165,10 @@ describe("updateMeshGeometryCapacity", () => {
     });
 
     it("writes explicit ranges with source view offsets and retains the complete geometry", () => {
-        const { buffers, mesh, gpu, engine, writeBuffer, captureMesh } = makeFixture();
+        const { buffers, mesh, gpu, writeBuffer, captureMesh } = makeFixture();
         const geometry = replacementGeometry();
         const update = (ranges?: MeshGeometryUpdateRanges) =>
-            updateMeshGeometryCapacity(
-                engine,
-                mesh,
-                geometry.positions,
-                geometry.normals,
-                geometry.indices,
-                geometry.uvs,
-                geometry.uvs2,
-                geometry.tangents,
-                geometry.colors,
-                1.25,
-                ranges
-            );
+            updateMeshGeometryCapacity(mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors, 1.25, ranges);
         update();
         writeBuffer.mockClear();
         // Use views with nonzero byte offsets for every attribute and the indices.
@@ -282,10 +248,10 @@ describe("updateMeshGeometryCapacity", () => {
     });
 
     it("clears retired indices on shrink, skips empty ranges, and writes newly active indices on regrowth", () => {
-        const { mesh, gpu, buffers, engine, writeBuffer } = makeFixture({ indexCount: 9, _indexCapacity: 9, _vertexCapacity: 3 });
+        const { mesh, gpu, buffers, writeBuffer } = makeFixture({ indexCount: 9, _indexCapacity: 9, _vertexCapacity: 3 });
         const geometry = replacementGeometry();
         const update = (indices: Uint32Array, ranges?: MeshGeometryUpdateRanges) =>
-            updateMeshGeometryCapacity(engine, mesh, geometry.positions, geometry.normals, indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors, 1.25, ranges);
+            updateMeshGeometryCapacity(mesh, geometry.positions, geometry.normals, indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors, 1.25, ranges);
         update(new Uint32Array([0, 1, 2, 2, 1, 0]));
         writeBuffer.mockClear();
         update(new Uint32Array([0, 1, 2]), { vertices: [], indices: [] });
@@ -302,10 +268,10 @@ describe("updateMeshGeometryCapacity", () => {
     });
 
     it("clears an existing draw tail on the first ranged capacity update", () => {
-        const { mesh, buffers, engine, writeBuffer } = makeFixture({ indexCount: 6 });
+        const { mesh, buffers, writeBuffer } = makeFixture({ indexCount: 6 });
         new Uint32Array(buffers.index.getMappedRange(), 0, 6).set([2, 1, 0, 1, 1, 1]);
         const geometry = replacementGeometry();
-        updateMeshGeometryCapacity(engine, mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors, 1.25, {
+        updateMeshGeometryCapacity(mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors, 1.25, {
             vertices: [{ offset: 0, count: 3 }],
             indices: [],
         });
@@ -323,7 +289,7 @@ describe("updateMeshGeometryCapacity", () => {
         { offset: NaN, count: 0 },
         { offset: 0, count: Infinity },
     ])("rejects invalid vertex and index ranges before mutation: %j", (invalid) => {
-        const { mesh, gpu, engine, writeBuffer, createBuffer, captureMesh, originalPositions } = makeFixture();
+        const { mesh, gpu, writeBuffer, createBuffer, captureMesh, originalPositions } = makeFixture();
         const geometry = replacementGeometry();
         for (const ranges of [
             { vertices: [invalid], indices: [] },
@@ -331,7 +297,6 @@ describe("updateMeshGeometryCapacity", () => {
         ]) {
             expect(() =>
                 updateMeshGeometryCapacity(
-                    engine,
                     mesh,
                     geometry.positions,
                     geometry.normals,
@@ -354,12 +319,12 @@ describe("updateMeshGeometryCapacity", () => {
     });
 
     it("uploads the complete geometry on growth despite partial ranges, with absent optional attributes", () => {
-        const { mesh, gpu, engine, writeBuffer, createBuffer } = makeFixture({ hasUv: false, hasUv2: false, hasTangent: false, hasColor: false });
+        const { mesh, gpu, writeBuffer, createBuffer } = makeFixture({ hasUv: false, hasUv2: false, hasTangent: false, hasColor: false });
         const positions = new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, -2, 1, 0]);
         const normals = new Float32Array(12).fill(1);
         const indices = new Uint32Array([0, 1, 2, 0, 2, 3]);
         const ranges = { vertices: [{ offset: 3, count: 1 }], indices: [{ offset: 3, count: 3 }] };
-        const update = () => updateMeshGeometryCapacity(engine, mesh, positions, normals, indices, undefined, undefined, undefined, undefined, 1.5, ranges);
+        const update = () => updateMeshGeometryCapacity(mesh, positions, normals, indices, undefined, undefined, undefined, undefined, 1.5, ranges);
         expect(update()).toEqual({ stable: false, vertexCapacity: 6, indexCapacity: 9 });
         expect(mesh._gpu).not.toBe(gpu);
         expect(Array.from(new Float32Array(mesh._gpu.positionBuffer.getMappedRange(), 0, 18))).toEqual([0, 0, 0, 1, 0, 0, 1, 1, 0, -2, 1, 0, 0, 0, 0, 0, 0, 0]);
@@ -378,7 +343,7 @@ describe("updateMeshGeometryCapacity", () => {
     });
 
     it("keeps geometry buffers stable and zeros the inactive index tail", () => {
-        const { buffers, gpu, mesh, writeBuffer, captureMesh, engine } = makeFixture({ indexCount: 6, _vertexCapacity: 5, _indexCapacity: 6 });
+        const { buffers, gpu, mesh, writeBuffer, captureMesh } = makeFixture({ indexCount: 6, _vertexCapacity: 5, _indexCapacity: 6 });
         const geometry = {
             positions: new Float32Array([-2, -1, -3, 4, 5, 6]),
             normals: new Float32Array([0, 1, 0, 0, 1, 0]),
@@ -389,17 +354,7 @@ describe("updateMeshGeometryCapacity", () => {
             colors: new Float32Array([1, 0, 0, 1, 0, 1, 0, 1]),
         };
 
-        const result = updateMeshGeometryCapacity(
-            engine,
-            mesh,
-            geometry.positions,
-            geometry.normals,
-            geometry.indices,
-            geometry.uvs,
-            geometry.uvs2,
-            geometry.tangents,
-            geometry.colors
-        );
+        const result = updateMeshGeometryCapacity(mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors);
 
         expect(result).toEqual({ stable: true, vertexCapacity: 5, indexCapacity: 6 });
         expect(mesh._gpu).toBe(gpu);
@@ -407,29 +362,19 @@ describe("updateMeshGeometryCapacity", () => {
         const indexWrite = writeBuffer.mock.calls[2]!;
         expect(Array.from(new Uint32Array(indexWrite[2] as ArrayBuffer, indexWrite[3] as number, (indexWrite[4] as number) / 4))).toEqual([0, 1, 1, 0, 0, 0]);
         writeBuffer.mockClear();
-        const stable = updateMeshGeometryCapacity(
-            engine,
-            mesh,
-            geometry.positions,
-            geometry.normals,
-            geometry.indices,
-            geometry.uvs,
-            geometry.uvs2,
-            geometry.tangents,
-            geometry.colors
-        );
+        const stable = updateMeshGeometryCapacity(mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors);
         expect(stable.stable).toBe(true);
         expect(mesh._cpuPositions).toBe(geometry.positions);
         expect(mesh._cpuIndices).toBe(geometry.indices);
         expect(captureMesh).toHaveBeenLastCalledWith(mesh, geometry.uvs2, geometry.tangents, geometry.colors, geometry.indices, "uint32");
         setThinInstances(mesh, new Float32Array(16), 1);
         expect(() =>
-            updateMeshGeometryCapacity(engine, mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors)
+            updateMeshGeometryCapacity(mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors)
         ).not.toThrow();
     });
 
     it("grows once with reserved capacity and retains exact active CPU geometry", () => {
-        const { gpu, mesh, createBuffer, captureMesh, engine } = makeFixture();
+        const { gpu, mesh, createBuffer, captureMesh } = makeFixture();
         const geometry = {
             positions: new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]),
             normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
@@ -441,7 +386,6 @@ describe("updateMeshGeometryCapacity", () => {
         };
 
         const result = updateMeshGeometryCapacity(
-            engine,
             mesh,
             geometry.positions,
             geometry.normals,
@@ -466,37 +410,27 @@ describe("updateMeshGeometryCapacity", () => {
     });
 
     it("rejects invalid factors, non-triangle indices, and optional-layout changes before mutation", () => {
-        const { mesh, writeBuffer, engine } = makeFixture();
+        const { mesh, writeBuffer } = makeFixture();
         const geometry = replacementGeometry();
 
         expect(() =>
-            updateMeshGeometryCapacity(engine, mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors, 0.9)
+            updateMeshGeometryCapacity(mesh, geometry.positions, geometry.normals, geometry.indices, geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors, 0.9)
         ).toThrow("reserveFactor >= 1");
         expect(() =>
-            updateMeshGeometryCapacity(
-                engine,
-                mesh,
-                geometry.positions,
-                geometry.normals,
-                geometry.indices.subarray(0, 2),
-                geometry.uvs,
-                geometry.uvs2,
-                geometry.tangents,
-                geometry.colors
-            )
+            updateMeshGeometryCapacity(mesh, geometry.positions, geometry.normals, geometry.indices.subarray(0, 2), geometry.uvs, geometry.uvs2, geometry.tangents, geometry.colors)
         ).toThrow("triangle-list geometry");
-        expect(() => updateMeshGeometryCapacity(engine, mesh, geometry.positions, geometry.normals, geometry.indices)).toThrow("unchanged optional-attribute layout");
+        expect(() => updateMeshGeometryCapacity(mesh, geometry.positions, geometry.normals, geometry.indices)).toThrow("unchanged optional-attribute layout");
         expect(writeBuffer).not.toHaveBeenCalled();
     });
 
     it("keeps empty optional arrays absent across capacity growth", () => {
-        const { mesh, engine } = makeFixture({ hasUv: false, hasUv2: false, hasTangent: false, hasColor: false, uv2Buffer: null, tangentBuffer: null, colorBuffer: null });
+        const { mesh } = makeFixture({ hasUv: false, hasUv2: false, hasTangent: false, hasColor: false, uv2Buffer: null, tangentBuffer: null, colorBuffer: null });
         const positions = new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]);
         const normals = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]);
         const indices = new Uint32Array([0, 1, 2, 0, 2, 3]);
         const empty = new Float32Array(0);
 
-        updateMeshGeometryCapacity(engine, mesh, positions, normals, indices, empty, empty, empty, empty);
+        updateMeshGeometryCapacity(mesh, positions, normals, indices, empty, empty, empty, empty);
 
         expect(mesh._gpu.hasUv).toBe(false);
         expect(mesh._gpu.hasUv2).toBe(false);
@@ -504,6 +438,6 @@ describe("updateMeshGeometryCapacity", () => {
         expect(mesh._gpu.hasColor).toBe(false);
         expect(mesh._cpuUvs).toBeUndefined();
         expect(getPickedUV({ pickedMesh: mesh, faceId: 0, bu: 0.2, bv: 0.3 } as PickingInfo)).toBeNull();
-        expect(() => updateMeshGeometryCapacity(engine, mesh, positions, normals, indices, empty, empty, empty, empty)).not.toThrow();
+        expect(() => updateMeshGeometryCapacity(mesh, positions, normals, indices, empty, empty, empty, empty)).not.toThrow();
     });
 });

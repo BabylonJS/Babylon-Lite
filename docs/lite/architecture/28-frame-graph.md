@@ -409,7 +409,7 @@ export interface RenderTargetTextureResult {
     readonly depthTexture: Texture2D | null;
 }
 
-export type RenderTargetDepthSampler = (engine: EngineContext, target: RenderTarget) => Texture2D;
+export type RenderTargetDepthSampler = (target: RenderTarget) => Texture2D;
 export function withSampledDepthTexture(target: RenderTarget): Texture2D;
 export function createRenderTargetTexture(engine: EngineContext, descriptor: RenderTargetDescriptor, sampleDepth?: RenderTargetDepthSampler): RenderTargetTextureResult;
 export function createSurfaceRenderTargetTexture(
@@ -422,6 +422,9 @@ export function onRenderTargetTextureResize(result: RenderTargetTextureResult, c
 ```
 
 Use this when a pass output must be wired into a material or compute binding before the frame graph is built. It eagerly allocates the render target and exposes the color attachment as `texture`. On a color target, a `dFormat` creates an owned depth-test attachment but no sampled depth facade by default. Pass `withSampledDepthTexture` as the third argument to opt into the additional `depthTexture`. A depth-only fixed or surface target must pass the helper; its `texture` and `depthTexture` then alias one sampled-depth wrapper.
+
+The depth facade samples the target's selected layer and mip, if any. Its readiness
+ends when the target is disposed, even when a material still holds a reference to the allocation.
 
 ```typescript
 const output = createSurfaceRenderTargetTexture(engine, { format: engine.format, dFormat: "depth32float", samples: 1, size: engine }, withSampledDepthTexture);

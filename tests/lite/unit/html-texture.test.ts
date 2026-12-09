@@ -353,7 +353,8 @@ describe("createHtmlTexture (native path)", () => {
         // Simulate device-lost recovery: the engine now exposes a brand-new GPUDevice
         // while the texture's cached staging texture still belongs to the dead device.
         const engine2 = makeEngine(host, cap);
-        updateHtmlTexture(engine2, tex);
+        engine._device = engine2._device;
+        updateHtmlTexture(tex);
 
         // Staging texture rebuilt on the new device rather than blitting into a dead one.
         expect(tex._flipSrc).not.toBe(firstSrc);
@@ -397,7 +398,7 @@ describe("createHtmlTexture (native path)", () => {
         expect(cap.copyElementCalls).toHaveLength(initial);
 
         // Explicit request forces the next paint to upload regardless of the filter.
-        requestHtmlTextureUpdate(engine, tex);
+        requestHtmlTextureUpdate(tex);
         expect(cap.copyElementCalls).toHaveLength(initial + 1);
     });
 });
@@ -435,7 +436,7 @@ describe("disposeHtmlTexture", () => {
         const count = cap.copyElementCalls.length;
         host.dispatchPaint([el]);
         updateHtmlTexture(tex);
-        requestHtmlTextureUpdate(engine, tex);
+        requestHtmlTextureUpdate(tex);
         expect(cap.copyElementCalls).toHaveLength(count);
     });
 

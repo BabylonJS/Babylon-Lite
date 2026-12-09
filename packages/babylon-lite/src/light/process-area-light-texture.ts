@@ -1,4 +1,3 @@
-import type { EngineContext } from "../engine/engine.js";
 import type { Texture2D } from "../texture/texture-2d.js";
 import { TU } from "../engine/gpu-flags.js";
 import { createEffectWrapper, disposeEffectWrapper, recordEffectToTexture, setEffectTexture } from "../effect/effect-renderer.js";
@@ -33,12 +32,8 @@ export async function prepareEmissionLighting(scene: SceneContext, lighting: Sce
 }
 
 /** Preprocess an ordinary color texture for RectAreaLight emission. The caller owns the returned texture. */
-export function processAreaLightTexture(source: Texture2D): Promise<Texture2D>;
-/** @deprecated Use processAreaLightTexture(source) instead. */
-export function processAreaLightTexture(engine: EngineContext, source: Texture2D): Promise<Texture2D>;
-export async function processAreaLightTexture(engineOrReceiver: EngineContext | Texture2D, second?: Texture2D): Promise<Texture2D> {
-    const source = ("_device" in engineOrReceiver ? second : engineOrReceiver) as Texture2D;
-    const engine = engineOrReceiver === source ? source._engine! : (engineOrReceiver as EngineContext);
+export async function processAreaLightTexture(source: Texture2D): Promise<Texture2D> {
+    const engine = source._engine!;
     validateAreaLightSource(source);
     const device = engine._device;
     const input = { ...source };
@@ -86,7 +81,7 @@ let sourceUV = vec2<f32>(uv.x, ${source.invertY ? "1.0 - uv.y" : "uv.y"});
 return textureSample(image,imageSampler,(sourceUV - vec2<f32>(0.125))/0.75);
 }`,
         });
-        const sampling = getTextureSamplerDescriptor(engine, source.sampler) ?? { minFilter: "linear", magFilter: "linear", mipmapFilter: "linear" };
+        const sampling = getTextureSamplerDescriptor(device, source.sampler, true) ?? { minFilter: "linear", magFilter: "linear", mipmapFilter: "linear" };
         const sampler = getOrCreateSampler(engine, { ...sampling, addressModeU: "mirror-repeat", addressModeV: "mirror-repeat" });
         setEffectTexture(effect, 0, { ...source, sampler });
         const encoder = device.createCommandEncoder();

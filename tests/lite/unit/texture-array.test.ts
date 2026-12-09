@@ -101,7 +101,7 @@ describe("uploadImageToArrayLayer", () => {
         const engine = makeEngine(cap);
         const tex = createTexture2DArray(engine, 4, 4, 3, { mipMaps: false });
 
-        uploadImageToArrayLayer(engine, tex, 2, fakeSource());
+        uploadImageToArrayLayer(tex, 2, fakeSource());
 
         expect(cap.copyCalls).toHaveLength(1);
         const call = cap.copyCalls[0]!;
@@ -127,9 +127,9 @@ describe("uploadImageToArrayLayer", () => {
         const engine = makeEngine(cap);
         const tex = createTexture2DArray(engine, 4, 4, 2, { mipMaps: false });
 
-        expect(() => uploadImageToArrayLayer(engine, tex, 2, fakeSource())).toThrow(/\[0, 2\)/);
-        expect(() => uploadImageToArrayLayer(engine, tex, -1, fakeSource())).toThrow(/\[0, 2\)/);
-        expect(() => uploadImageToArrayLayer(engine, tex, 1.5, fakeSource())).toThrow(/integer/);
+        expect(() => uploadImageToArrayLayer(tex, 2, fakeSource())).toThrow(/\[0, 2\)/);
+        expect(() => uploadImageToArrayLayer(tex, -1, fakeSource())).toThrow(/\[0, 2\)/);
+        expect(() => uploadImageToArrayLayer(tex, 1.5, fakeSource())).toThrow(/integer/);
         expect(cap.copyCalls).toHaveLength(0);
     });
 });
@@ -161,7 +161,7 @@ describe("loadImageToArrayLayer", () => {
         const tex = createTexture2DArray(engine, 4, 4, 1, { mipMaps: false });
         vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 404 }));
 
-        await expect(loadImageToArrayLayer(engine, tex, 0, "missing.png")).rejects.toThrow(/404/);
+        await expect(loadImageToArrayLayer(tex, 0, "missing.png")).rejects.toThrow(/404/);
         vi.unstubAllGlobals();
     });
 });
@@ -304,15 +304,15 @@ describe("updateTexture2DArrayFromPixels", () => {
         const cap: Captured = { copyCalls: [] };
         const engine = makeEngine(cap);
         const tex = createTexture2DArray(engine, 4, 4, 1, { mipMaps: false });
-        expect(() => updateTexture2DArrayFromPixels(engine, tex, new Uint8Array(64), 1)).toThrow(/\[0, 1\)/);
-        expect(() => updateTexture2DArrayFromPixels(engine, tex, new Uint8Array(64), -1)).toThrow(/\[0, 1\)/);
-        expect(() => updateTexture2DArrayFromPixels(engine, tex, new Uint8Array(64), 0.5)).toThrow(/integer/);
+        expect(() => updateTexture2DArrayFromPixels(tex, new Uint8Array(64), 1)).toThrow(/\[0, 1\)/);
+        expect(() => updateTexture2DArrayFromPixels(tex, new Uint8Array(64), -1)).toThrow(/\[0, 1\)/);
+        expect(() => updateTexture2DArrayFromPixels(tex, new Uint8Array(64), 0.5)).toThrow(/integer/);
     });
 
     it("rejects a buffer that is too short for the mip level", () => {
         const cap: Captured = { copyCalls: [] };
         const engine = makeEngine(cap);
         const tex = createTexture2DArray(engine, 8, 8, 2, { mipMaps: false });
-        expect(() => updateTexture2DArrayFromPixels(engine, tex, new Uint8Array(16))).toThrow(/data too short/);
+        expect(() => updateTexture2DArrayFromPixels(tex, new Uint8Array(16))).toThrow(/data too short/);
     });
 });

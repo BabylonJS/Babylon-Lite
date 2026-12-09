@@ -34,6 +34,7 @@ export async function runDeviceLostRecovery(engine: EngineContext, state: Device
     }
 
     const wasRunning = engine._renderFn !== null;
+    const resolveFirstFrame = engine._renderFn?._resolveFirstFrame;
     const restartRenderLoop = _captureRenderLoopRestart(engine);
     stopEngine(engine);
     assertEveryActiveContextKindIsRecoverable(engine, handlers);
@@ -106,7 +107,10 @@ export async function runDeviceLostRecovery(engine: EngineContext, state: Device
     }
 
     if (wasRunning) {
-        await runRecoveryStep("restarting rendering", restartRenderLoop ?? (() => startEngine(engine)));
+        await runRecoveryStep("restarting rendering", () => {
+            const firstFrame = restartRenderLoop ? restartRenderLoop() : startEngine(engine);
+            return resolveFirstFrame ? firstFrame?.then(resolveFirstFrame) : firstFrame;
+        });
     }
 }
 

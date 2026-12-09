@@ -77,14 +77,8 @@ export function createMorphTargets(
  *  @param morphTargets - Morph target data returned by `createMorphTargets()`.
  *  @param weights - New morph weights; missing slots are reset to 0.
  */
-export function setMorphTargetWeights(morphTargets: MorphTargetData, weights: ArrayLike<number>): void;
-/** @deprecated Use setMorphTargetWeights(morphTargets, ...) instead. */
-export function setMorphTargetWeights(engine: EngineContext, morphTargets: MorphTargetData, weights: ArrayLike<number>): void;
-export function setMorphTargetWeights(engineOrReceiver: EngineContext | MorphTargetData, second: MorphTargetData | ArrayLike<number>, third?: ArrayLike<number>): void {
-    const legacy = "_device" in engineOrReceiver;
-    const morphTargets = (legacy ? second : engineOrReceiver) as MorphTargetData;
-    const engine = legacy ? engineOrReceiver : morphTargets._engine!;
-    const weights = (legacy ? third : second) as ArrayLike<number>;
+export function setMorphTargetWeights(morphTargets: MorphTargetData, weights: ArrayLike<number>): void {
+    const engine = morphTargets._engine!;
     if (morphTargets._disposed) {
         throw new Error("Cannot update disposed morph targets");
     }

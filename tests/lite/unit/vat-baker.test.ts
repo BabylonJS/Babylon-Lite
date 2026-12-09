@@ -398,8 +398,9 @@ describe("VAT prepared payloads", () => {
         expect(queue.writeTexture).toHaveBeenCalledTimes(1);
         expect(baked[0]!.texture).toBe(baked[1]!.texture);
 
-        attachVat(engine, ma, baked[0]!);
-        attachVat(engine, mb, baked[1]!);
+        ma._engine = mb._engine = engine;
+        attachVat(ma, baked[0]!);
+        attachVat(mb, baked[1]!);
         disposeMeshGpu(ma);
         expect(baked[0]!.texture.destroy).not.toHaveBeenCalled();
         disposeMeshGpu(mb);
@@ -487,8 +488,9 @@ describe("VAT batching", () => {
         const baked = bakeVatMany(engine, [{ mesh: ma }, { mesh: mb }], [group]);
         const sharedTexture = baked[0]!.texture;
 
-        attachVat(engine, ma, baked[0]!);
-        attachVat(engine, mb, baked[1]!);
+        ma._engine = mb._engine = engine;
+        attachVat(ma, baked[0]!);
+        attachVat(mb, baked[1]!);
         disposeMeshGpu(ma);
         expect(sharedTexture.destroy).not.toHaveBeenCalled();
         disposeMeshGpu(mb);
@@ -504,7 +506,8 @@ describe("VAT batching", () => {
         const { engine } = makeEngine();
         const baked = bakeVatMany(engine, [{ mesh: vatMesh }, { mesh: liveMesh }], [group]);
 
-        attachVat(engine, vatMesh, baked[0]!);
+        vatMesh._engine = liveMesh._engine = engine;
+        attachVat(vatMesh, baked[0]!);
         disposeMeshGpu(liveMesh);
 
         expect(skeleton.boneTexture.destroy).toHaveBeenCalledTimes(1);
@@ -533,8 +536,8 @@ describe("VAT batching", () => {
         } as unknown as StorageBuffer;
         engine._storageBuffers = new Set([storage]);
 
-        setVatInstanceStorage(engine, mesh, storage);
-        setVatTime(engine, mesh, 2.5);
+        setVatInstanceStorage(mesh, storage);
+        setVatTime(mesh, 2.5);
 
         expect(mesh.vat?._instanceStorage).toBe(storage);
         expect(queue.writeBuffer).toHaveBeenLastCalledWith(mesh.vat!.settingsBuffer, 16, expect.any(Float32Array));

@@ -87,21 +87,8 @@ export function _getUniformBufferHandle(engine: EngineContext, buffer: UniformBu
 }
 
 /** Replace an aligned byte range without changing binding identity. */
-export function updateUniformBuffer(buffer: UniformBuffer, data: ArrayBufferView, byteOffset?: number): void;
-/** @deprecated Use updateUniformBuffer(buffer, ...) instead. */
-export function updateUniformBuffer(engine: EngineContext, buffer: UniformBuffer, data: ArrayBufferView, byteOffset?: number): void;
-export function updateUniformBuffer(
-    engineOrReceiver: EngineContext | UniformBuffer,
-    second: UniformBuffer | ArrayBufferView,
-    third?: ArrayBufferView | number,
-    fourth?: number
-): void {
-    const legacy = "_device" in engineOrReceiver;
-    const buffer = (legacy ? second : engineOrReceiver) as UniformBuffer;
-    const engine = legacy ? engineOrReceiver : buffer._engine!;
-    const data = (legacy ? third : second) as ArrayBufferView;
-    const inputByteOffset = (legacy ? fourth : third) as number | undefined;
-    const byteOffset = inputByteOffset === undefined ? 0 : inputByteOffset;
+export function updateUniformBuffer(buffer: UniformBuffer, data: ArrayBufferView, byteOffset: number = 0): void {
+    const engine = buffer._engine!;
     _getUniformBufferHandle(engine, buffer);
     if (!Number.isInteger(byteOffset) || byteOffset < 0 || (byteOffset & 3) !== 0) {
         throw new Error("UniformBuffer byteOffset must be a non-negative multiple of 4.");

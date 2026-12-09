@@ -147,26 +147,8 @@ export function createRenderTexture2D(engine: EngineContext, width: number, heig
  * @param width - Region width in texels (default `tex.width`).
  * @param height - Region height in texels (default `tex.height`).
  */
-export function updateTexture2DFromPixels(tex: Texture2D, data: Uint8Array, x?: number, y?: number, width?: number, height?: number): void;
-/** @deprecated Use updateTexture2DFromPixels(tex, ...) instead. */
-export function updateTexture2DFromPixels(engine: EngineContext, tex: Texture2D, data: Uint8Array, x?: number, y?: number, width?: number, height?: number): void;
-export function updateTexture2DFromPixels(
-    engineOrReceiver: EngineContext | Texture2D,
-    second: Texture2D | Uint8Array,
-    third?: Uint8Array | number,
-    fourth?: number,
-    fifth?: number,
-    sixth?: number,
-    seventh?: number
-): void {
-    if ("_device" in engineOrReceiver) {
-        writePixels(engineOrReceiver, second as Texture2D, third as Uint8Array, fourth, fifth, sixth, seventh);
-    } else {
-        writePixels(engineOrReceiver._engine!, engineOrReceiver, second as Uint8Array, third as number | undefined, fourth, fifth, sixth);
-    }
-}
-
-function writePixels(engine: EngineContext, tex: Texture2D, data: Uint8Array, x = 0, y = 0, width = tex.width, height = tex.height): void {
+export function updateTexture2DFromPixels(tex: Texture2D, data: Uint8Array, x = 0, y = 0, width = tex.width, height = tex.height): void {
+    const engine = tex._engine!;
     if (width < 1 || height < 1) {
         throw new Error(`updateTexture2DFromPixels: width/height must be >= 1 (got ${width}x${height})`);
     }

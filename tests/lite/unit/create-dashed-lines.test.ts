@@ -52,6 +52,6 @@ describe("createDashedLines", () => {
     });
 
     it("rejects meshes that were not created as dashed lines", () => {
-        expect(() => updateDashedLines(createEngine(), {} as never, { points: [point(0, 0, 0), point(1, 0, 0)] })).toThrow("requires a mesh created by createDashedLines");
+        expect(() => updateDashedLines({} as never, { points: [point(0, 0, 0), point(1, 0, 0)] })).toThrow("requires a mesh created by createDashedLines");
     });
 });

@@ -36,11 +36,11 @@ function makeBinding(name: string, z: number, drawOrders: Map<string, string[]>,
 describe("render-task overdraw probe", () => {
     it("rejects unsupported devices and invalid repeat counts before allocating GPU resources", async () => {
         const unsupported = { _device: { features: new Set<GPUFeatureName>() } } as unknown as EngineContext;
-        await expect(measureRenderTaskOverdrawCost(unsupported, {} as RenderTask)).rejects.toThrow("timestamp-query");
+        await expect(measureRenderTaskOverdrawCost({ engine: unsupported } as RenderTask)).rejects.toThrow("timestamp-query");
 
         const supported = { _device: { features: new Set<GPUFeatureName>(["timestamp-query"]) } } as unknown as EngineContext;
-        await expect(measureRenderTaskOverdrawCost(supported, {} as RenderTask, { repeats: 0 })).rejects.toThrow("positive integer");
-        await expect(measureRenderTaskOverdrawCost(supported, {} as RenderTask, { repeats: 1.5 })).rejects.toThrow("positive integer");
+        await expect(measureRenderTaskOverdrawCost({ engine: supported } as RenderTask, { repeats: 0 })).rejects.toThrow("positive integer");
+        await expect(measureRenderTaskOverdrawCost({ engine: supported } as RenderTask, { repeats: 1.5 })).rejects.toThrow("positive integer");
     });
 
     it("rejects tasks whose shipped pass loads existing depth", async () => {
@@ -49,17 +49,19 @@ describe("render-task overdraw probe", () => {
             _descriptor: { format: "rgba8unorm", samples: 1, size: { width: 64, height: 32 } },
         } as RenderTarget;
         const loadedTargetTask = {
+            engine,
             _config: { rt: colorTarget, depthClear: false },
         } as unknown as RenderTask;
         const eagerDepthTask = {
+            engine,
             _config: {
                 rt: colorTarget,
                 depth: { _eager: true, _descriptor: { dFormat: "depth32float", samples: 1, size: { width: 64, height: 32 } } },
             },
         } as unknown as RenderTask;
 
-        await expect(measureRenderTaskOverdrawCost(engine, loadedTargetTask, { repeats: 1 })).rejects.toThrow("load existing depth");
-        await expect(measureRenderTaskOverdrawCost(engine, eagerDepthTask, { repeats: 1 })).rejects.toThrow("load existing depth");
+        await expect(measureRenderTaskOverdrawCost(loadedTargetTask, { repeats: 1 })).rejects.toThrow("load existing depth");
+        await expect(measureRenderTaskOverdrawCost(eagerDepthTask, { repeats: 1 })).rejects.toThrow("load existing depth");
     });
 
     it("uses the task depth clear convention, skips invisible bindings, and preserves transparent order", async () => {
@@ -130,6 +132,7 @@ describe("render-task overdraw probe", () => {
         const direct = makeBinding("direct", 3, drawOrders);
         const transparent = makeBinding("transparent", 9, drawOrders);
         const task = {
+            engine: { _device: device },
             _config: { rt: colorTarget, depth: depthTarget, cam: camera },
             _targetSignature: { _colorFormat: "rgba8unorm", _depthStencilFormat: "depth32float", _sampleCount: 1 },
             _renderables: [],
@@ -144,7 +147,7 @@ describe("render-task overdraw probe", () => {
             scene: { camera: null },
         } as unknown as RenderTask;
 
-        const result = await measureRenderTaskOverdrawCost({ _device: device } as unknown as EngineContext, task, { repeats: 1 });
+        const result = await measureRenderTaskOverdrawCost(task, { repeats: 1 });
 
         expect(result).toEqual({
             width: 64,

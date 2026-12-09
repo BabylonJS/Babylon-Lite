@@ -42,8 +42,8 @@ function makeThinInstances(): ThinInstanceData {
 describe("shadow caster dirty tracking", () => {
     it.each([false, true])("redraws a cached shadow map after count-only and same-buffer geometry updates (ranged: %s)", (ranged) => {
         const updateGeometry = ranged
-            ? (engine: EngineContext, mesh: Mesh, positions: Float32Array, normals: Float32Array, indices: Uint32Array) => {
-                  updateMeshGeometryCapacity(engine, mesh, positions, normals, indices, undefined, undefined, undefined, undefined, 1.25, {
+            ? (mesh: Mesh, positions: Float32Array, normals: Float32Array, indices: Uint32Array) => {
+                  updateMeshGeometryCapacity(mesh, positions, normals, indices, undefined, undefined, undefined, undefined, 1.25, {
                       vertices: [{ offset: 1, count: 2 }],
                       indices: [{ offset: 1, count: 2 }],
                   });
@@ -70,6 +70,7 @@ describe("shadow caster dirty tracking", () => {
             name: "caster",
             children: [],
             _gpu: gpu,
+            _engine: engine,
             _cpuPositions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
             _cpuNormals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
             _cpuIndices: new Uint32Array([0, 1, 2]),
@@ -137,11 +138,12 @@ describe("shadow caster dirty tracking", () => {
             name: "unrelated",
             children: [],
             _gpu: { ...gpu },
+            _engine: engine,
             _cpuPositions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
             _cpuNormals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
             _cpuIndices: new Uint32Array([0, 1, 2]),
         });
-        updateGeometry(engine, unrelated, new Float32Array([0, 0, 0, 2, 0, 0, 0, 2, 0]), new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), new Uint32Array([0, 2, 1]));
+        updateGeometry(unrelated, new Float32Array([0, 0, 0, 2, 0, 0, 0, 2, 0]), new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), new Uint32Array([0, 2, 1]));
         expect(renderPcfShadowMap(engine, shadowGenerator, state, computeLightMatrix)).toBe(0);
 
         setThinInstanceDrawCount(mesh, 2);
@@ -159,7 +161,7 @@ describe("shadow caster dirty tracking", () => {
         expect(renderPcfShadowMap(engine, shadowGenerator, state, computeLightMatrix)).toBe(1);
         expect(renderPcfShadowMap(engine, shadowGenerator, state, computeLightMatrix)).toBe(0);
 
-        updateGeometry(engine, mesh, new Float32Array([0, 0, 0, 2, 0, 0, 0, 2, 0]), new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), new Uint32Array([0, 2, 1]));
+        updateGeometry(mesh, new Float32Array([0, 0, 0, 2, 0, 0, 0, 2, 0]), new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), new Uint32Array([0, 2, 1]));
         expect(renderPcfShadowMap(engine, shadowGenerator, state, computeLightMatrix)).toBe(1);
         expect(execute).toHaveBeenCalledTimes(8);
     });

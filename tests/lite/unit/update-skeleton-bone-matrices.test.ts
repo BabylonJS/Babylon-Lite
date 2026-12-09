@@ -50,13 +50,14 @@ describe("setMorphTargetWeights", () => {
         const writeBuffer = vi.fn();
         const engine = { _device: { queue: { writeBuffer } } } as unknown as EngineContext;
         const morphTargets = {
+            _engine: engine,
             count: 1,
             weights: new Float32Array(1),
             weightsBuffer: {} as GPUBuffer,
             _disposed: true,
         } as MorphTargetData;
 
-        expect(() => setMorphTargetWeights(engine, morphTargets, [1])).toThrow("Cannot update disposed morph targets");
+        expect(() => setMorphTargetWeights(morphTargets, [1])).toThrow("Cannot update disposed morph targets");
         expect(writeBuffer).not.toHaveBeenCalled();
     });
 });

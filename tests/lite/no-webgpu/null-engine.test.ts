@@ -57,7 +57,7 @@ describe("null engine (headless, no WebGPU)", () => {
         });
 
         const stepMs = 1000 / 60;
-        stepScene(engine, scene, stepMs);
+        stepScene(scene, stepMs);
         for (let i = 1; i < 60; i++) {
             stepScene(scene, stepMs);
         }
@@ -82,7 +82,7 @@ describe("null engine (headless, no WebGPU)", () => {
             ticks++;
         });
 
-        runHeadlessSteps(engine, scene, 60, 1000 / 60);
+        runHeadlessSteps(scene, 60, 1000 / 60);
         runHeadlessSteps(scene, 60);
         expect(ticks).toBe(120);
     });

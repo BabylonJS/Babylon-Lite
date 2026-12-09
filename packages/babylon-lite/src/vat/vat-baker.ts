@@ -470,14 +470,8 @@ export interface VatHandle {
 
 /** Publish the authoritative dual-clip instance params used by a custom VAT material.
  *  Derived mesh passes consume this same buffer, so their animated geometry cannot drift. */
-export function setVatInstanceStorage(mesh: Mesh, buffer: StorageBuffer | null): void;
-/** @deprecated Use setVatInstanceStorage(mesh, ...) instead. */
-export function setVatInstanceStorage(engine: EngineContext, mesh: Mesh, buffer: StorageBuffer | null): void;
-export function setVatInstanceStorage(engineOrReceiver: EngineContext | Mesh, second: Mesh | StorageBuffer | null, third?: StorageBuffer | null): void {
-    const legacy = "_device" in engineOrReceiver;
-    const mesh = (legacy ? second : engineOrReceiver) as Mesh;
-    const engine = legacy ? engineOrReceiver : mesh._engine!;
-    const buffer = (legacy ? third : second) as StorageBuffer | null;
+export function setVatInstanceStorage(mesh: Mesh, buffer: StorageBuffer | null): void {
+    const engine = mesh._engine!;
     const vat = mesh.vat;
     if (!vat) {
         throw new Error("setVatInstanceStorage: mesh has no VAT data.");
@@ -489,14 +483,8 @@ export function setVatInstanceStorage(engineOrReceiver: EngineContext | Mesh, se
 }
 
 /** Set the absolute VAT clock shared by a custom material and derived mesh passes. */
-export function setVatTime(mesh: Mesh, seconds: number): void;
-/** @deprecated Use setVatTime(mesh, ...) instead. */
-export function setVatTime(engine: EngineContext, mesh: Mesh, seconds: number): void;
-export function setVatTime(engineOrReceiver: EngineContext | Mesh, second: Mesh | number, third?: number): void {
-    const legacy = "_device" in engineOrReceiver;
-    const mesh = (legacy ? second : engineOrReceiver) as Mesh;
-    const engine = legacy ? engineOrReceiver : mesh._engine!;
-    const seconds = (legacy ? third : second) as number;
+export function setVatTime(mesh: Mesh, seconds: number): void {
+    const engine = mesh._engine!;
     const vat = mesh.vat;
     if (!vat) {
         throw new Error("setVatTime: mesh has no VAT data.");
@@ -515,15 +503,8 @@ export function setVatTime(engineOrReceiver: EngineContext | Mesh, second: Mesh 
  * @param baked  - The result of `bakeVat`.
  * @param clip   - Initial clip name to play (defaults to the first baked clip).
  */
-export function attachVat(mesh: Mesh, baked: VatBakeResult, clip?: string): VatHandle;
-/** @deprecated Use attachVat(mesh, ...) instead. */
-export function attachVat(engine: EngineContext, mesh: Mesh, baked: VatBakeResult, clip?: string): VatHandle;
-export function attachVat(engineOrReceiver: EngineContext | Mesh, second: Mesh | VatBakeResult, third?: VatBakeResult | string, fourth?: string): VatHandle {
-    const legacy = "_device" in engineOrReceiver;
-    const mesh = (legacy ? second : engineOrReceiver) as Mesh;
-    const engine = legacy ? engineOrReceiver : mesh._engine!;
-    const baked = (legacy ? third : second) as VatBakeResult;
-    const clip = (legacy ? fourth : third) as string | undefined;
+export function attachVat(mesh: Mesh, baked: VatBakeResult, clip?: string): VatHandle {
+    const engine = mesh._engine!;
     const skel = mesh.skeleton;
     if (!skel) {
         throw new Error("attachVat: mesh has no skeleton (bake first, attach before clearing it).");

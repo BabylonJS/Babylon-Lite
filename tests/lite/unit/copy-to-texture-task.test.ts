@@ -10,6 +10,7 @@ import { createSceneContext } from "../../../packages/babylon-lite/src/scene/sce
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import { createTexture2DArray } from "../../../packages/babylon-lite/src/texture/texture-array";
 import { createTextureRenderTarget } from "../../../packages/babylon-lite/src/texture/texture-render-target";
+import { createSurfaceRenderTargetTexture } from "../../../packages/babylon-lite/src/texture/rtt-surface";
 
 interface BeginPassCapture {
     descriptors: GPURenderPassDescriptor[];
@@ -160,6 +161,21 @@ describe("CopyToTextureTask", () => {
         expect(() => presentRenderTarget(surface, engine.scRT)).toThrow("offscreen");
     });
 
+    it("rejects a foreign eager source without mutating its owner or attachments", () => {
+        const capture: BeginPassCapture = { descriptors: [], viewports: [], scissors: [], draws: 0, copies: [], pipelines: [] };
+        const owner = makeMockEngine(capture);
+        const other = makeMockEngine(capture);
+        const { rt, texture } = createSurfaceRenderTargetTexture(owner, { format: "rgba8unorm", samples: 1, size: owner });
+        const original = texture.texture;
+        const view = texture.view;
+
+        expect(() => presentRenderTarget(other, rt).record()).toThrow("belongs to another engine");
+        expect(rt._engine).toBe(owner);
+        expect(rt._colorTexture).toBe(original);
+        expect(rt._colorView).toBe(view);
+        expect(presentRenderTarget(owner, rt).execute!()).toBe(1);
+    });
+
     it("uses the encoder-copy fast path when source/target match", () => {
         const capture: BeginPassCapture = { descriptors: [], viewports: [], scissors: [], draws: 0, copies: [], pipelines: [] };
         const engine = makeMockEngine(capture);
@@ -198,7 +214,7 @@ describe("CopyToTextureTask", () => {
         const source = makeOffscreenRT("rgba16float", width << lodLevel, height << lodLevel);
         buildColor(source, engine, lodLevel + 1);
         const tiles = createTexture2DArray(engine, 256, 128, 8, { format: "rgba16float" });
-        const target = createTextureRenderTarget(engine, tiles, { layer, mipLevel });
+        const target = createTextureRenderTarget(tiles, { layer, mipLevel });
         const view = target._colorView;
         const destroy = vi.spyOn(tiles.texture, "destroy");
         const task = createCopyToTextureTask({ sourceTexture: source, targetTexture: target, lodLevel }, engine, scene);
@@ -246,7 +262,7 @@ describe("CopyToTextureTask", () => {
         const tiles = createTexture2DArray(engine, 256, 128, 8, { format: "rgba16float" });
         copySource.mockRestore();
         const createView = vi.spyOn(tiles.texture, "createView");
-        const source = createTextureRenderTarget(engine, tiles, { layer, mipLevel });
+        const source = createTextureRenderTarget(tiles, { layer, mipLevel });
         const width = 256 >> mipLevel;
         const height = 128 >> mipLevel;
         const target = makeOffscreenRT("rgba16float", width, height);
@@ -286,7 +302,7 @@ describe("CopyToTextureTask", () => {
         const engine = makeMockEngine(capture);
         const scene = createSceneContext(engine);
         const tiles = createTexture2DArray(engine, 256, 128, 8, { format: "rgba16float" });
-        const source = createTextureRenderTarget(engine, tiles, { layer: 5, mipLevel: 1 });
+        const source = createTextureRenderTarget(tiles, { layer: 5, mipLevel: 1 });
         const target = makeOffscreenRT("rgba16float", 64, 32);
         buildColor(target, engine);
         const createBindGroup = vi.spyOn(engine._device, "createBindGroup");

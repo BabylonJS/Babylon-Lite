@@ -1,5 +1,5 @@
 import type { EngineContext } from "../engine/engine.js";
-import { _getPooledSamplerEntries, getOrCreateSampler, getTextureSamplerDescriptor } from "../resource/texture-sampler-pool.js";
+import { getOrCreateSampler, getTextureSamplerDescriptor } from "../resource/texture-sampler-pool.js";
 import { _getTextureReferenceCount } from "../resource/texture-reference-store.js";
 import { _validateFloat32Sampling } from "./typed-pixels-texture.js";
 import type { Texture2D } from "./texture-2d.js";
@@ -25,7 +25,8 @@ export interface TextureSamplingOptions {
 /**
  * Swap the facade's pooled sampler, like lite-gl `updateTextureSamplingMode` and `updateTextureWrapMode`.
  * Pass the owning engine. Omitted options retain their settings. Requires an ordinary Lite-pooled sampler; comparison
- * and custom LOD samplers are not supported. Released textures are ignored.
+ * and custom LOD samplers are not supported. Clearing the pool does not invalidate existing
+ * facades; the next update acquires a sampler from the current pool. Released textures are ignored.
  *
  * New or already-dirty bind groups use the replacement on their next build. For an existing
  * cached group, call `setEffectTexture` (rebuilds at the next task or direct renderer draw), `setShaderTexture` (refreshes
@@ -38,14 +39,7 @@ export function updateTextureSampling(texture: Texture2D, options: TextureSampli
     if (_getTextureReferenceCount(texture.texture) === 0) {
         return;
     }
-    let ordinary = false;
-    for (const [key, sampler] of _getPooledSamplerEntries(engine) ?? []) {
-        if (sampler === texture.sampler) {
-            ordinary = /^:(?:[^:]+:){6}[^:]+$/.test(key);
-            break;
-        }
-    }
-    const current = ordinary && getTextureSamplerDescriptor(engine, texture.sampler);
+    const current = getTextureSamplerDescriptor(engine._device, texture.sampler, true);
     if (!current || engine._surfaces?.length === 0) {
         throw new Error("updateTextureSampling: expected a live texture with an ordinary Lite-pooled sampler.");
     }

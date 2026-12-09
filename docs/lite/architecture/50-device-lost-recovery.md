@@ -54,8 +54,11 @@ context's kind has a handler, requests one replacement device with the original
 features and storage limits, rebuilds engine storage buffers, reconfigures every
 surface, refreshes swapchain render targets, resizes contexts, rebuilds every
 captured texture, invokes each registered kind handler, and restarts the engine
-only if it had been running. A registered context of a kind with no handler
-fails the recovery: leaving it on the lost device would let the application
+only if it had been running. Before stopping, it saves the pending first-frame
+resolver from the scheduled callback, if any. If recovery restarts the loop,
+the first resumed frame also resolves that original `startEngine` wait. A
+registered context of a kind with no handler fails the recovery: leaving it
+on the lost device would let the application
 resume and encode draws against freed native objects, which kills the browser's
 renderer process rather than producing a catchable error. The check runs after
 the engine stops but before anything is disposed or a replacement device is

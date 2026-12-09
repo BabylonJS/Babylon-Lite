@@ -135,7 +135,7 @@ describe("light cookie lifecycle", () => {
             _device: {
                 createBuffer: () => ({ destroy: vi.fn() }),
                 createTexture: (desc: GPUTextureDescriptor) => ({ width: (desc.size as GPUExtent3DDict).width, mipLevelCount: 1, createView: vi.fn(), destroy: vi.fn() }),
-                createSampler: vi.fn(),
+                createSampler: vi.fn(() => ({})),
                 createShaderModule: vi.fn(),
                 createRenderPipeline: () => ({ getBindGroupLayout: vi.fn() }),
                 createBindGroup,

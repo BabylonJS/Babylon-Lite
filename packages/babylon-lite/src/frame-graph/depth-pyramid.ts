@@ -371,6 +371,7 @@ export function createDepthPyramidTask(engine: EngineContext, scene: SceneContex
                         width: src._width,
                         height: src._height,
                         _sampleType: "depth",
+                        _engine: engine,
                     };
                 }
                 depth = attachment;

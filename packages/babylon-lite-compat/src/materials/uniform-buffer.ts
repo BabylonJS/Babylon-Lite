@@ -227,7 +227,7 @@ export class UniformBuffer {
     public update(): void {
         this.create();
         if (this._dynamic || this._needSync) {
-            updateUniformBuffer(this._engine._lite, this._buffer!, this._bufferData!);
+            updateUniformBuffer(this._buffer!, this._bufferData!);
             this._needSync = false;
         }
     }

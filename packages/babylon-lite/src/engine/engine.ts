@@ -2,6 +2,7 @@ import type { Mesh, MeshGPU } from "../mesh/mesh.js";
 import type { StorageBuffer } from "../resource/storage-buffer.js";
 import type { Texture2D, Texture2DOptions, Texture2DRecoverySource } from "../texture/texture-2d.js";
 import type { PixelsTexture2DOptions } from "../texture/pixels-texture.js";
+import type { TypedPixelsTexture2DOptions } from "../texture/typed-pixels-texture.js";
 import { _setHpmAllocator } from "../math/_matrix-allocator.js";
 import type { SurfaceContext, SurfaceOptions } from "./surface.js";
 import { _buildSurface, _refreshScRT, resizeSurface, setSurfaceSize } from "./surface.js";
@@ -154,8 +155,8 @@ export interface EngineContext extends SurfaceContext {
     _deviceLostRecovery?: DeviceLostRecoveryState;
     /** @internal */
     _animFrameId: number;
-    /** @internal */
-    _renderFn: ((now: number) => void) | null;
+    /** @internal Scheduled callback and its resolver, present until its first frame completes. */
+    _renderFn: (((now: number) => void) & { _resolveFirstFrame?: () => void }) | null;
 
     // ─── Per-frame transient state ─────────────────────────────────────
     /** @internal Encoder being filled this frame. Set by `renderFrame` before each context's
@@ -286,6 +287,7 @@ interface DeviceLostRecoveryCapture {
     s(tex: Texture2D, r: number, g: number, b: number, a: number): void;
     b(tex: Texture2D, bitmap: ImageBitmap | null, srgb: boolean, mipMaps: boolean, fallback?: Uint8Array): void;
     p(tex: Texture2D, data: Uint8Array, options: PixelsTexture2DOptions): void;
+    pt(tex: Texture2D, data: ArrayBufferView, options: TypedPixelsTexture2DOptions, format: GPUTextureFormat, stride: number): void;
     r(tex: Texture2D, width: number, height: number, format: GPUTextureFormat, samplerDesc: GPUSamplerDescriptor): void;
     w(tex: Texture2D, data: ArrayBufferView, x: number, y: number, width: number, height: number, dataOffset?: number, bytesPerRow?: number): void;
     m(
@@ -526,13 +528,14 @@ export function startEngine(engine: EngineContext): Promise<void> {
     return new Promise<void>((resolve) => {
         let firstRafFrame = true;
         let lastTime = 0;
-        engine._renderFn = function render(now: number): void {
+        const render: NonNullable<EngineContext["_renderFn"]> = function (now: number): void {
             const delta = firstRafFrame ? 0 : lastTime > 0 ? now - lastTime : 16.667;
             lastTime = now;
             resizeEngine(engine);
             _renderFrame(engine, delta);
             if (firstRafFrame) {
                 firstRafFrame = false;
+                render._resolveFirstFrame = undefined;
                 resolve();
             }
             // A callback can stop/restart the engine before the current frame returns.
@@ -540,7 +543,8 @@ export function startEngine(engine: EngineContext): Promise<void> {
                 engine._animFrameId = requestAnimationFrame(engine._renderFn);
             }
         };
-        engine._animFrameId = requestAnimationFrame(engine._renderFn);
+        render._resolveFirstFrame = resolve;
+        engine._animFrameId = requestAnimationFrame((engine._renderFn = render));
     });
 }
 

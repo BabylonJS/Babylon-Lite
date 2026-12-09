@@ -316,15 +316,8 @@ export function whenHtmlTextureReady(tex: HtmlTexture2D): Promise<void> {
  * @param tex - Target texture from {@link createHtmlTexture}.
  * @param invertY - Override the upright-orientation flag for this upload.
  */
-export function updateHtmlTexture(tex: HtmlTexture2D, invertY?: boolean): void;
-/** @deprecated Use updateHtmlTexture(tex, ...) instead. */
-export function updateHtmlTexture(engine: EngineContext, tex: HtmlTexture2D, invertY?: boolean): void;
-export function updateHtmlTexture(engineOrReceiver: EngineContext | HtmlTexture2D, second?: HtmlTexture2D | boolean, third?: boolean): void {
-    const legacy = "_device" in engineOrReceiver;
-    const tex = (legacy ? second : engineOrReceiver) as HtmlTexture2D;
-    const engine = legacy ? engineOrReceiver : tex._engine!;
-    const inputInvertY = (legacy ? third : second) as boolean | undefined;
-    const invertY = inputInvertY === undefined ? tex._invertY : inputInvertY;
+export function updateHtmlTexture(tex: HtmlTexture2D, invertY: boolean = tex._invertY): void {
+    const engine = tex._engine!;
     if (tex._disposed) {
         return;
     }
@@ -345,7 +338,7 @@ export function updateHtmlTexture(engineOrReceiver: EngineContext | HtmlTexture2
         return;
     }
     if (tex._useSvgFallback) {
-        void uploadSvgFallback(engine, tex, invertY);
+        void uploadSvgFallback(tex, invertY);
     }
 }
 
@@ -356,12 +349,8 @@ export function updateHtmlTexture(engineOrReceiver: EngineContext | HtmlTexture2
  *
  * @param tex - Target texture from {@link createHtmlTexture}.
  */
-export function requestHtmlTextureUpdate(tex: HtmlTexture2D): void;
-/** @deprecated Use requestHtmlTextureUpdate(tex) instead. */
-export function requestHtmlTextureUpdate(engine: EngineContext, tex: HtmlTexture2D): void;
-export function requestHtmlTextureUpdate(engineOrReceiver: EngineContext | HtmlTexture2D, second?: HtmlTexture2D): void {
-    const tex = ("_device" in engineOrReceiver ? second : engineOrReceiver) as HtmlTexture2D;
-    const engine = engineOrReceiver === tex ? tex._engine! : (engineOrReceiver as EngineContext);
+export function requestHtmlTextureUpdate(tex: HtmlTexture2D): void {
+    const engine = tex._engine!;
     if (tex._disposed) {
         return;
     }
@@ -371,7 +360,7 @@ export function requestHtmlTextureUpdate(engineOrReceiver: EngineContext | HtmlT
         tex._forceNext = true;
         host.requestPaint();
     } else if (!supportsNativeHtmlTexture && tex._useSvgFallback) {
-        updateHtmlTexture(engine, tex);
+        updateHtmlTexture(tex);
     }
 }
 
@@ -507,11 +496,11 @@ function releaseHtmlTextureElement(host: HTMLCanvasElement, element: HTMLElement
 /** Rasterise the element via an SVG `<foreignObject>` snapshot and upload it.
  *  Static, inline-style / same-origin only — a graceful degradation of the native
  *  path. Errors (e.g. a tainted cross-origin resource) leave the last pixels. */
-async function uploadSvgFallback(engine: EngineContext, tex: HtmlTexture2D, invertY: boolean): Promise<void> {
+async function uploadSvgFallback(tex: HtmlTexture2D, invertY: boolean): Promise<void> {
     try {
         const source = await loadSvgSnapshot(tex._element, tex.width, tex.height);
         if (!tex._disposed) {
-            updateDynamicTexture(engine, tex, source, { invertY });
+            updateDynamicTexture(tex, source, { invertY });
             completeFirstUpload(tex);
         }
     } catch (error) {

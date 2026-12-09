@@ -49,7 +49,7 @@ export class AreaLightTextureTools {
         if (!source._lite) {
             return null;
         }
-        const processed = await processAreaLightTexture(this._engine._lite, source._lite);
+        const processed = await processAreaLightTexture(source._lite);
         this._shaderLanguage = ShaderLanguage.WGSL;
         this._ready = true;
         return new ProcessedAreaLightTexture(processed, this._engine);

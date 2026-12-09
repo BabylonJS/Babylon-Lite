@@ -164,28 +164,8 @@ async function prepareScene(engine: EngineContext, scene: SceneContext, recipes:
 /** Prepare one ShaderMaterial pipeline for a RenderTask or allocated RenderTarget before its first draw.
  *  Uses the current material state, including enabled stencil settings.
  *  Supply `mesh` to prepare its packed vertex layout rather than the canonical layout. */
-export function prepareShaderMaterialPipeline(material: ShaderMaterial, layout: ShaderMaterialPipelineLayout, target: RenderTarget | RenderTask, mesh?: Mesh): Promise<void>;
-/** @deprecated Use prepareShaderMaterialPipeline(material, ...) instead. */
-export function prepareShaderMaterialPipeline(
-    engine: EngineContext,
-    material: ShaderMaterial,
-    layout: ShaderMaterialPipelineLayout,
-    target: RenderTarget | RenderTask,
-    mesh?: Mesh
-): Promise<void>;
-export async function prepareShaderMaterialPipeline(
-    engineOrMaterial: EngineContext | ShaderMaterial,
-    second: ShaderMaterial | ShaderMaterialPipelineLayout,
-    third: ShaderMaterialPipelineLayout | RenderTarget | RenderTask,
-    fourth?: RenderTarget | RenderTask | Mesh,
-    fifth?: Mesh
-): Promise<void> {
-    const legacy = "_device" in engineOrMaterial;
-    const material = (legacy ? second : engineOrMaterial) as ShaderMaterial;
-    const layout = (legacy ? third : second) as ShaderMaterialPipelineLayout;
-    const target = (legacy ? fourth : third) as RenderTarget | RenderTask;
-    const mesh = (legacy ? fifth : fourth) as Mesh | undefined;
-    const engine = legacy ? engineOrMaterial : isRenderTask(target) ? target.engine : target._engine;
+export async function prepareShaderMaterialPipeline(material: ShaderMaterial, layout: ShaderMaterialPipelineLayout, target: RenderTarget | RenderTask, mesh?: Mesh): Promise<void> {
+    const engine = isRenderTask(target) ? target.engine : target._engine;
     if (!engine) {
         throw new Error("prepareShaderMaterialPipeline requires a RenderTask or a built RenderTarget.");
     }

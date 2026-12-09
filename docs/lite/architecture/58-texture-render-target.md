@@ -64,6 +64,7 @@ origin to its texture loads, and only the rectangle is converted and copied into
 row-aligned staging buffer. Resolve MSAA first.
 
 `presentRenderTarget(surface, rt)` is the frame-graph version of lite-gl `presentRenderTarget`.
+The offscreen source must belong to the destination surface's engine.
 Add the returned task after the producers in a scene or standalone graph for that same surface.
 It borrows the source, uses the existing copy-to-texture blit pipeline and reads the
 current swapchain view at execution. It does not submit work, reconfigure the surface, or

@@ -27,7 +27,7 @@ export interface RenderTargetTextureResult {
 }
 
 /** Optional RTT depth-facade provider, such as `withSampledDepthTexture`. */
-export type RenderTargetDepthSampler = (engine: EngineContext, target: RenderTarget) => Texture2D;
+export type RenderTargetDepthSampler = (target: RenderTarget) => Texture2D;
 
 function releaseAttachments(this: RenderTarget, color: GPUTexture | null, depth: GPUTexture | null): void {
     this._disposed = true;
@@ -57,7 +57,7 @@ export function _createRenderTargetTexture(engine: EngineContext, descriptor: Re
     const rt = createRenderTarget(descriptor);
     try {
         buildRenderTarget(rt, engine);
-        const depthTexture = sampleDepth?.(engine, rt) ?? null;
+        const depthTexture = sampleDepth?.(rt) ?? null;
         const texture: Texture2D | null = hasColor
             ? {
                   texture: rt._colorTexture!,

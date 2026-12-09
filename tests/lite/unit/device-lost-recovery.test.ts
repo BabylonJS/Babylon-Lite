@@ -529,6 +529,24 @@ describe("device-lost recovery unreferenced texture rebuild", () => {
         } as unknown as EngineContext;
     }
 
+    it("delegates the original typed pixel view to opt-in recovery capture", () => {
+        const engine = trackingEngine();
+        const data = new Uint16Array([0, 0x3c00, 0x4000, 0]).subarray(1, 3);
+        const options = { format: "r16float" } as const;
+        const untracked = createTypedTexture2DFromPixels(engine, data, 2, 1, options);
+        expect(untracked._recoverySource).toBeUndefined();
+        releaseTexture(untracked);
+
+        const capture = enableDeviceLostSpriteRecovery(engine);
+        const hook = vi.spyOn(engine._dlr!, "pt");
+        const texture = createTypedTexture2DFromPixels(engine, data, 2, 1, options);
+        expect(hook).toHaveBeenCalledExactlyOnceWith(texture, data, options, "r16float", 2);
+        data.fill(0);
+        expect(texture._recoverySource).toMatchObject({ kind: "pixels", bytesPerTexel: 2, data: new Uint8Array(new Uint16Array([0x3c00, 0x4000]).buffer) });
+        releaseTexture(texture);
+        capture.disable();
+    });
+
     it.each(["before", "during"] as const)("restores CPU-backed storage registered %s the replacement-device request", async (timing) => {
         const engine = trackingEngine();
         const createBuffer = (descriptor: GPUBufferDescriptor): GPUBuffer => {
@@ -692,7 +710,7 @@ describe("device-lost recovery unreferenced texture rebuild", () => {
         try {
             updateTextureRegion(atlas, data, region);
             expect(atlas._recoverySource).toMatchObject({ kind: "pixels", data: expected });
-            expect(() => updateTextureRegion(engine, atlas, new DataView(bytes.buffer, 6, 8), region)).toThrow(/cannot hold/);
+            expect(() => updateTextureRegion(atlas, new DataView(bytes.buffer, 6, 8), region)).toThrow(/cannot hold/);
             expect(engine._device.queue.writeTexture).toHaveBeenCalledTimes(2);
             expect(atlas._recoverySource).toMatchObject({ kind: "pixels", data: expected });
             bytes.fill(99);
@@ -719,7 +737,7 @@ describe("device-lost recovery unreferenced texture rebuild", () => {
         const engine = trackingEngine();
         const texture = createTexture2DFromPixels(engine, new Uint8Array(16), 2, 2);
         try {
-            updateTextureRegion(engine, texture, new DataView(new ArrayBuffer(8), 2, 4), { x: 1, y: 1, width: 1, height: 1, bytesPerRow: 4 });
+            updateTextureRegion(texture, new DataView(new ArrayBuffer(8), 2, 4), { x: 1, y: 1, width: 1, height: 1, bytesPerRow: 4 });
             expect(engine._dlr).toBeUndefined();
             expect(texture._recoverySource).toBeUndefined();
             expect(engine._device.queue.writeTexture).toHaveBeenCalledTimes(2);

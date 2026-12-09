@@ -1,6 +1,5 @@
 /** GGX prefiltering of a loaded cube texture, for roughness-dependent environment reflections. */
 import { releaseGPUTexture } from "../resource/gpu-texture-release.js";
-import type { EngineContext } from "../engine/engine.js";
 import { TU } from "../engine/gpu-flags.js";
 import { F32 } from "../engine/typed-arrays.js";
 import { getTrilinearSampler } from "../resource/samplers.js";
@@ -93,18 +92,8 @@ export interface PrefilterCubeTextureOptions {
  *  `createScreenSpaceReflectionTask`'s `environment`. Sparse samples read the source's mips, so a mipmapped cube such as
  *  `loadCubeTexture` returns filters best; a source without mips takes twice the samples. The work is queued
  *  immediately; the source may be destroyed once this returns. */
-export function prefilterCubeTexture(cube: CubeTexture, options?: PrefilterCubeTextureOptions): CubeTexture;
-/** @deprecated Use prefilterCubeTexture(cube, ...) instead. */
-export function prefilterCubeTexture(engine: EngineContext, cube: CubeTexture, options?: PrefilterCubeTextureOptions): CubeTexture;
-export function prefilterCubeTexture(
-    engineOrReceiver: EngineContext | CubeTexture,
-    second?: CubeTexture | PrefilterCubeTextureOptions,
-    third?: PrefilterCubeTextureOptions
-): CubeTexture {
-    const legacy = "_device" in engineOrReceiver;
-    const cube = (legacy ? second : engineOrReceiver) as CubeTexture;
-    const engine = legacy ? engineOrReceiver : cube._engine!;
-    const options = (legacy ? third : second) as PrefilterCubeTextureOptions | undefined;
+export function prefilterCubeTexture(cube: CubeTexture, options?: PrefilterCubeTextureOptions): CubeTexture {
+    const engine = cube._engine!;
     const device = engine._device;
     const source = cube._texture;
     const size = source.width;

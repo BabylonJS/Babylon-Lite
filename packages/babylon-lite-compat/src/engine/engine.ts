@@ -664,7 +664,7 @@ export abstract class AbstractEngine {
      * does) works unchanged.
      */
     public updateTextureArrayLayerFromImageSource(texture: Texture2DArray, source: GPUCopyExternalImageSource, layer: number, invertY = false, premultiplyAlpha = false): void {
-        uploadImageToArrayLayer(this._lite, texture, layer, source, { invertY, premultiplyAlpha });
+        uploadImageToArrayLayer(texture, layer, source, { invertY, premultiplyAlpha });
     }
 
     private _start(): Promise<void> {
@@ -851,7 +851,7 @@ export class NullEngine extends WebGPUEngine {
             const deltaMs = current - last;
             last = current;
             for (const scene of this._scenes) {
-                stepScene(this._lite, scene._lite, deltaMs);
+                stepScene(scene._lite, deltaMs);
             }
             for (const cb of this._loopCallbacks) {
                 cb();

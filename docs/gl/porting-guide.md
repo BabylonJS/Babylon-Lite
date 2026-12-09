@@ -210,6 +210,8 @@ In-repo, this harness is `tests/gl/parity/` driven by `scene-config-webgl.json`
 ## Same-name APIs that differ from `@babylonjs/lite`
 
 Don't copy calls from the WebGPU package without checking the receiver, defaults, and timing.
+Lite's receiver-first update APIs, such as `updateDynamicTexture(texture, source, options)`
+and `updateStorageBuffer(buffer, data)`, infer the engine from the resource rather than accepting it first.
 For the reverse move, see [Porting from Lite-GL to Lite](../lite/porting-from-lite-gl.md).
 
 | API                    | `@babylonjs/lite` (WebGPU)                                                                                                                                                                                             | `@babylonjs/lite-gl` (WebGL2)                                                                                                                                                                                                                                                                                            |

@@ -126,7 +126,7 @@ describe("async ShaderMaterial pipeline compilation", () => {
             if (taskHelper) {
                 await prepareShaderMaterialPipelineForTask(task, material, layout, mesh);
             } else {
-                await prepareShaderMaterialPipeline(engine, material, layout, task, mesh);
+                await prepareShaderMaterialPipeline(material, layout, task, mesh);
             }
             const bindings = getOrCreateShaderPipelineBindings(engine, material);
             const expected = layoutArgs(layout, bindings);
@@ -234,7 +234,7 @@ describe("async ShaderMaterial pipeline compilation", () => {
         const material = makeMaterial();
         const task = targetTask(engine);
 
-        const first = prepareShaderMaterialPipeline(engine, material, "mesh", task);
+        const first = prepareShaderMaterialPipeline(material, "mesh", task);
         const second = prepareShaderMaterialPipeline(material, "mesh", task);
 
         expect(createShaderModule).toHaveBeenCalledTimes(2);
@@ -254,8 +254,8 @@ describe("async ShaderMaterial pipeline compilation", () => {
         enableShaderPipelineCache(engine, [{ material }]);
         const task = targetTask(engine);
 
-        const first = prepareShaderMaterialPipeline(engine, material, "mesh", task);
-        const second = prepareShaderMaterialPipeline(engine, material, "mesh", task);
+        const first = prepareShaderMaterialPipeline(material, "mesh", task);
+        const second = prepareShaderMaterialPipeline(material, "mesh", task);
 
         expect(createShaderModule).toHaveBeenCalledTimes(2);
         expect(createRenderPipelineAsync).toHaveBeenCalledTimes(1);
@@ -274,7 +274,7 @@ describe("async ShaderMaterial pipeline compilation", () => {
         enableShaderPipelineCache(engine, [{ material }]);
         const cache = material._shaderPipelineCache;
         const task = targetTask(engine);
-        const firstPreparation = prepareShaderMaterialPipeline(engine, material, layoutName, task);
+        const firstPreparation = prepareShaderMaterialPipeline(material, layoutName, task);
         const bindings = getOrCreateShaderPipelineBindings(engine, material);
         const pending = bindings._P;
         expect(pending?.size).toBe(1);
@@ -282,7 +282,7 @@ describe("async ShaderMaterial pipeline compilation", () => {
         enableShaderMaterialPipelineSharing();
         enableShaderMaterialPipelineSharing();
         const late = makeMaterial();
-        const secondPreparation = prepareShaderMaterialPipeline(engine, late, layoutName, task);
+        const secondPreparation = prepareShaderMaterialPipeline(late, layoutName, task);
         expect(late._shaderPipelineCache).toBe(cache);
         expect(getOrCreateShaderPipelineBindings(engine, late)).toBe(bindings);
         expect(bindings._P).toBe(pending);
@@ -312,8 +312,8 @@ describe("async ShaderMaterial pipeline compilation", () => {
             const second = makeMaterial();
             const task = targetTask(engine);
 
-            const firstPreparation = prepareShaderMaterialPipeline(engine, first, layoutName, task);
-            const secondPreparation = prepareShaderMaterialPipeline(engine, second, layoutName, task);
+            const firstPreparation = prepareShaderMaterialPipeline(first, layoutName, task);
+            const secondPreparation = prepareShaderMaterialPipeline(second, layoutName, task);
             const bindings = getOrCreateShaderPipelineBindings(engine, first);
 
             expect(getOrCreateShaderPipelineBindings(engine, second)).toBe(bindings);
@@ -338,7 +338,7 @@ describe("async ShaderMaterial pipeline compilation", () => {
         const material = makeMaterial();
         const task = targetTask(prepared.engine);
 
-        await prepareShaderMaterialPipeline(prepared.engine, material, layoutName, task);
+        await prepareShaderMaterialPipeline(material, layoutName, task);
         const bindings = getOrCreateShaderPipelineBindings(prepared.engine, material);
         const layout = layoutArgs(layoutName, bindings);
         const pipeline = getOrCreateShaderPipeline(prepared.engine, signature, material, bindings, layout.variantKey, layout.vertexBuffers, layout.instanceAttrs);
@@ -421,7 +421,7 @@ describe("async ShaderMaterial pipeline compilation", () => {
         });
         enableShaderMaterialFinalColor(material);
 
-        await prepareShaderMaterialPipeline(engine, material, "thin-instances-color", targetTask(engine));
+        await prepareShaderMaterialPipeline(material, "thin-instances-color", targetTask(engine));
 
         const vertexSource = createShaderModule.mock.calls.map((call) => call[0].code).find((code) => code.includes("@vertex fn mainVertex"));
         expect(vertexSource).toContain("return input.instanceColor;");
@@ -439,7 +439,8 @@ describe("async ShaderMaterial pipeline compilation", () => {
             size: { width: 64, height: 64 },
         });
 
-        await prepareShaderMaterialPipeline(engine, material, "mesh", target);
+        target._engine = engine;
+        await prepareShaderMaterialPipeline(material, "mesh", target);
         const descriptor = createRenderPipelineAsync.mock.calls[0]![0];
 
         expect(descriptor.fragment?.targets).toEqual([{ format: "rgba16float" }]);
@@ -618,7 +619,7 @@ describe("async ShaderMaterial pipeline compilation", () => {
         const material = makeMaterial();
         const task = targetTask(engine);
 
-        await expect(prepareShaderMaterialPipeline(engine, material, "mesh", task)).rejects.toBe(failure);
+        await expect(prepareShaderMaterialPipeline(material, "mesh", task)).rejects.toBe(failure);
         const bindings = getOrCreateShaderPipelineBindings(engine, material);
         expect(bindings._P?.size).toBe(0);
 
@@ -672,9 +673,9 @@ describe("async ShaderMaterial pipeline compilation", () => {
             enableShaderPipelineCache(first.engine, [{ material }]);
         }
 
-        await prepareShaderMaterialPipeline(first.engine, material, "mesh", targetTask(first.engine));
+        await prepareShaderMaterialPipeline(material, "mesh", targetTask(first.engine));
         const firstBindings = getOrCreateShaderPipelineBindings(first.engine, material);
-        await prepareShaderMaterialPipeline(second.engine, material, "mesh", targetTask(second.engine));
+        await prepareShaderMaterialPipeline(material, "mesh", targetTask(second.engine));
         const secondBindings = getOrCreateShaderPipelineBindings(second.engine, material);
 
         expect(secondBindings).not.toBe(firstBindings);

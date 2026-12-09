@@ -11,6 +11,7 @@ import { TU } from "../engine/gpu-flags.js";
 import { acquireTexture } from "../resource/texture-acquire.js";
 import { getOrCreateSampler } from "../resource/texture-sampler-pool.js";
 import type { EngineContext } from "../engine/engine.js";
+import type { RenderTarget } from "../engine/render-target.js";
 import type { PixelsTexture2DOptions } from "./pixels-texture.js";
 import type { AreaLightImage } from "../light/area-light-image.js";
 
@@ -25,6 +26,8 @@ export interface Texture2D {
     height: number;
     /** @internal Engine that owns this facade's allocation, when created by Lite. */
     readonly _engine?: EngineContext;
+    /** @internal Target whose depth attachment this facade samples. */
+    readonly _depthTarget?: RenderTarget;
     /** Per-texture UV transform fields. All optional; defaults make identity.
      *  Match BJS Texture.uScale/vScale/uOffset/vOffset/uAng semantics. These
      *  fields are **build-time**: they are sampled when a material pipeline

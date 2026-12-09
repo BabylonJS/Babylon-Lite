@@ -18,10 +18,17 @@ export interface PresentRenderTargetTask extends Task {
  * Add the task after the producers in a graph for the supplied surface. This only records
  * into the graph's frame, not an immediate submission. Use a float-sampleable color source;
  * single-sample sources must be filterable. The task overwrites the canvas contents and
- * rebinds automatically if the source's view was replaced by a resize.
+ * rebinds automatically if the source's view was replaced by a resize. The source
+ * and destination must belong to the same engine.
  */
 export function presentRenderTarget(surface: SurfaceContext, rt: RenderTarget): PresentRenderTargetTask {
     const engine = surface.engine;
+    function assertSourceEngine(): void {
+        if (rt._engine && rt._engine !== engine) {
+            throw new Error("presentRenderTarget: source render target belongs to another engine.");
+        }
+    }
+    assertSourceEngine();
     if (engine.scRT === rt || engine.surfaces?.some((candidate) => candidate.scRT === rt)) {
         throw new Error("presentRenderTarget: expected an offscreen render target on the surface's engine.");
     }
@@ -33,6 +40,7 @@ export function presentRenderTarget(surface: SurfaceContext, rt: RenderTarget): 
     let pipeline: GPURenderPipeline;
     let bindGroup: GPUBindGroup | undefined;
     const record = (): void => {
+        assertSourceEngine();
         if (rt._syncEager) {
             buildRenderTarget(rt, engine);
         }
@@ -61,6 +69,7 @@ export function presentRenderTarget(surface: SurfaceContext, rt: RenderTarget): 
         _passes: [],
         record,
         execute(): number {
+            assertSourceEngine();
             if (!bindGroup || device !== engine._device || view !== (rt._colorSamplingView ?? rt._colorView)) {
                 record();
             }

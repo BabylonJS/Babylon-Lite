@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine.js";
 import { acquireTexture } from "../../../packages/babylon-lite/src/resource/texture-acquire.js";
 import { releaseTexture } from "../../../packages/babylon-lite/src/resource/texture-release.js";
-import { getOrCreateSampler } from "../../../packages/babylon-lite/src/resource/sampler-pool.js";
+import { clearSamplerCache, getOrCreateSampler } from "../../../packages/babylon-lite/src/resource/sampler-pool.js";
 import { createTexture2DFromPixels, updateTexture2DFromPixels } from "../../../packages/babylon-lite/src/texture/pixels-texture.js";
 import { cloneTexture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
 import { isTextureReady } from "../../../packages/babylon-lite/src/texture/texture-readiness.js";
@@ -43,16 +43,12 @@ describe("portable raw texture uploads", () => {
         expect(() => updateTypedTexture2DFromPixels(tex, pixels, { format: "rgba8unorm" })).toThrow("does not match");
     });
 
-    it.each(["texture-first", "engine-first"])("keeps the %s positional RGBA8 updater separate from typed validation", (form) => {
+    it("keeps the positional RGBA8 updater separate from typed validation", () => {
         const { engine, device } = fixture();
         const texture = createTexture2DFromPixels(engine, new Uint8Array(8), 2, 1, { srgb: true });
         expect(texture.texture.format).toBe("rgba8unorm-srgb");
         const bytes = Uint8Array.of(10, 20, 30, 40);
-        if (form === "texture-first") {
-            updateTexture2DFromPixels(texture, bytes, 1, 0, 1, 1);
-        } else {
-            updateTexture2DFromPixels(engine, texture, bytes, 1, 0, 1, 1);
-        }
+        updateTexture2DFromPixels(texture, bytes, 1, 0, 1, 1);
         expect(device.queue.writeTexture).toHaveBeenLastCalledWith(
             { texture: texture.texture, origin: { x: 1, y: 0 } },
             bytes,
@@ -115,6 +111,16 @@ describe("texture facade sampling and readiness", () => {
         tex.sampler = custom;
         expect(() => updateTextureSampling(tex, { addressModeU: "repeat" }, engine)).toThrow("ordinary Lite-pooled sampler");
         expect(tex.sampler).toBe(custom);
+    });
+
+    it("reacquires a pooled sampler after a cache clear without losing existing settings", () => {
+        const { engine } = fixture();
+        const tex = createTexture2DFromPixels(engine, new Uint8Array(4), 1, 1, { addressModeV: "repeat" });
+        const previous = tex.sampler;
+        clearSamplerCache(engine);
+        updateTextureSampling(tex, { minFilter: "linear" }, engine);
+        expect(tex.sampler).not.toBe(previous);
+        expect(tex.sampler).toBe(getOrCreateSampler(engine, { addressModeV: "repeat", minFilter: "linear" }));
     });
 
     it("distinguishes pending and failed uploads from a live shared allocation or a final release", () => {

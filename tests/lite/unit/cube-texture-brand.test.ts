@@ -33,7 +33,7 @@ describe("CubeTexture brand", () => {
         expect(mat._reflectionCubeTexture).toBeNull();
     });
 
-    it("prefilters an explicitly owned or receiver-owned cube with the same linear mip-zero copy", () => {
+    it("prefilters a receiver-owned cube with a linear mip-zero copy", () => {
         const copyTextureToTexture = vi.fn();
         const texture = { width: 1, mipLevelCount: 1, format: "rgba16float", usage: TU.COPY_SRC, createView: () => ({}) };
         const device = {
@@ -45,13 +45,10 @@ describe("CubeTexture brand", () => {
             queue: { submit: vi.fn() },
         };
         const engine = { _device: device } as unknown as EngineContext;
-        const externalCube = { _texture: texture, _view: texture.createView() } as unknown as CubeTexture;
-        const ownedCube = { ...externalCube, _engine: engine };
-        const first = prefilterCubeTexture(engine, externalCube, { gammaSpace: false });
-        const second = prefilterCubeTexture(ownedCube, { gammaSpace: false });
+        const ownedCube = { _texture: texture, _view: texture.createView(), _engine: engine } as unknown as CubeTexture;
+        const filtered = prefilterCubeTexture(ownedCube, { gammaSpace: false });
 
-        expect(copyTextureToTexture).toHaveBeenNthCalledWith(1, { texture }, { texture: first._texture }, { width: 1, height: 1, depthOrArrayLayers: 6 });
-        expect(copyTextureToTexture).toHaveBeenNthCalledWith(2, { texture }, { texture: second._texture }, { width: 1, height: 1, depthOrArrayLayers: 6 });
+        expect(copyTextureToTexture).toHaveBeenCalledExactlyOnceWith({ texture }, { texture: filtered._texture }, { width: 1, height: 1, depthOrArrayLayers: 6 });
     });
 
     it("reports a prefiltered cube as no longer ready after disposal", () => {

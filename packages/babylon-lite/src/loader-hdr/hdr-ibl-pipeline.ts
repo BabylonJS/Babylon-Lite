@@ -79,7 +79,7 @@ export function equirectToCubemapGPU(engine: EngineContext, hdr: HdrImage, faceS
 
 /** GGX-prefilter the linear equirect cube (mip 0 copied exactly) and destroy it. */
 export function prefilterHdrCubemap(engine: EngineContext, source: GPUTexture): GPUTexture {
-    const specular = prefilterCubeTexture(engine, { _texture: source, _view: source.createView({ dimension: "cube" }) } as CubeTexture, { gammaSpace: false })._texture;
+    const specular = prefilterCubeTexture({ _texture: source, _view: source.createView({ dimension: "cube" }), _engine: engine } as CubeTexture, { gammaSpace: false })._texture;
     source.destroy();
     return specular;
 }
