@@ -374,8 +374,11 @@ Semantics shared by every family:
   deferred builders, so it builds with the scene's other deferred work at `registerScene`. Once the scene has
   built (`_built`, which stays true across unregister/re-register), an add loads
   `scene-renderable-staging.ts` on demand and chains that load at once onto `_renderableAttach` for
-  `whenSceneBuildsComplete`. That module owns the whole runtime attachment (the bind, the sorted insert and the
-  error delivery), so scenes that only add members before registration carry none of it. It acquires the
+  `whenSceneBuildsComplete`. That module owns the runtime attachment (the bind and the sorted insert), so scenes
+  that only add members before registration carry none of it. The collection catches a failed module load and a
+  failed attachment under the same entry-owned handler, so a chunk that fails to load is delivered from the next
+  frame like any other attachment failure, removal cancels it, and the chain never rejects, so later adds still
+  extend `whenSceneBuildsComplete`. It acquires the
   attachment only after it loads, so a member removed (or moved
   to another scene) while the module loads never acquires one. When the attachment resolves, the renderable is
   bound once to each render task then drawing the scene's draw list, including tasks nested in composite

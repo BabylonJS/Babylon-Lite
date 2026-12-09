@@ -99,9 +99,26 @@ export function _addSceneRenderable(
     };
     if (scene._built) {
         // Attaching to a built scene is loaded on demand, so scenes that only add members before `registerScene`
-        // don't carry it. Chained at once so `whenSceneBuildsComplete` also waits for the module load.
-        const previous = scene._renderableAttach;
-        scene._renderableAttach = import("./scene-renderable-staging.js").then((staging) => staging.V(scene, entry, live, attach, commit, previous));
+        // don't carry it. A failed load or attachment leaves the member listed but undrawn and, while it is still
+        // live, is thrown once from the next frame: the callback removes itself as it throws, and the throw ends that
+        // frame's callback loop, so the removal cannot make the loop skip another callback. The entry owns the
+        // callback, so the member's removal drops it undelivered. Chained at once, after the previous attachment,
+        // so `whenSceneBuildsComplete` waits for the module load too; the chain never rejects, and resolving to
+        // `undefined` lets each settled link be collected instead of nesting every earlier result.
+        const attaching = import("./scene-renderable-staging.js")
+            .then((staging) => staging.V(scene, live, attach, commit))
+            .catch((error: unknown) => {
+                if (live()) {
+                    const callbacks = scene._beforeRender;
+                    const raise = (): void => {
+                        callbacks.splice(callbacks.indexOf(raise), 1);
+                        entry._raise = undefined;
+                        throw error;
+                    };
+                    callbacks.push((entry._raise = raise));
+                }
+            });
+        scene._renderableAttach = Promise.all([scene._renderableAttach, attaching]).then(() => undefined);
     } else {
         scene._deferredBuilders.push(async () => {
             if (live()) {

@@ -1,7 +1,7 @@
 /**
  * Attachment of a custom renderable added after its scene's first build (see `_addSceneRenderable` in
- * `scene-renderable-collection.ts`): binds it to the scene's render tasks before it joins the draw list, keeps the
- * draw list sorted, and delivers a failure from the next frame.
+ * `scene-renderable-collection.ts`): binds it to the scene's render tasks before it joins the draw list and keeps the
+ * draw list sorted. The collection delivers a failure.
  *
  * Reached only through `await import(...)`, so scenes that never attach a renderable at runtime keep it out of their
  * bundle. It must not import `scene-renderable-collection.ts` or `scene-core.ts` at runtime
@@ -14,62 +14,42 @@ import type { EngineContext } from "../engine/engine.js";
 import type { Renderable } from "../render/renderable.js";
 import type { RenderTaskBase } from "../frame-graph/render-task-base.js";
 import type { SceneContext } from "./scene-core.js";
-import type { SceneRenderableAttachment, SceneRenderableEntry } from "./scene-renderable-collection.js";
+import type { SceneRenderableAttachment } from "./scene-renderable-collection.js";
 import { drawBindingLifecycle } from "../render/draw-binding-lifecycle.js";
 
 type TaskNode = Partial<RenderTaskBase> & { _task?: TaskNode; _tasks?: TaskNode[]; _staticTasks?: TaskNode[] };
 
 const byOrder = (a: Renderable, b: Renderable): number => a.order - b.order;
 
-/** @internal Attach `entry`'s member to built `scene`, chained after `previous`; the result settles once both have
- *  and never rejects. The attachment is acquired only while `live()`. A render task rebinds the whole draw list when it
- *  changes, so a renderable it cannot bind (e.g. a billboard on a colour-only pass) would throw from every frame:
- *  while still live, the renderable is first bound once to every render task then drawing the scene's draw list.
- *  `commit` rechecks liveness (a bind runs the renderable's code synchronously and may remove the member or dispose
- *  the scene) and appends it; the sorted draw list's version is then bumped so the render tasks rebind it. A failed
- *  acquire or bind releases the attachment and, while live, is thrown once from the next frame by a callback the
- *  entry owns, so the member's removal drops it undelivered. */
-export function V(
+/** @internal Attach a member to built `scene`; the returned promise rejects with a failed acquire or bind. The
+ *  attachment is acquired only while `live()`. A render task rebinds the whole draw list when it changes, so a
+ *  renderable it cannot bind (e.g. a billboard on a colour-only pass) would throw from every frame: while still live,
+ *  the renderable is first bound once to every render task then drawing the scene's draw list. `commit` rechecks
+ *  liveness (a bind runs the renderable's code synchronously and may remove the member or dispose the scene) and
+ *  appends it; the sorted draw list's version is then bumped so the render tasks rebind it. A failed bind releases
+ *  the attachment. The caller delivers the failure. */
+export async function V(
     scene: SceneContext,
-    entry: SceneRenderableEntry,
     live: () => boolean,
     attach: (engine: EngineContext) => SceneRenderableAttachment | Promise<SceneRenderableAttachment>,
-    commit: (attachment: SceneRenderableAttachment) => boolean,
-    previous: Promise<void> | undefined
+    commit: (attachment: SceneRenderableAttachment) => boolean
 ): Promise<void> {
-    const attaching = (async () => {
-        if (!live()) {
-            return;
+    if (!live()) {
+        return;
+    }
+    const attachment = await attach(scene.surface.engine);
+    if (live()) {
+        try {
+            bindToRenderTasks(scene, attachment._renderable);
+        } catch (error) {
+            attachment._detach?.()();
+            throw error;
         }
-        const attachment = await attach(scene.surface.engine);
-        if (live()) {
-            try {
-                bindToRenderTasks(scene, attachment._renderable);
-            } catch (error) {
-                attachment._detach?.()();
-                throw error;
-            }
-        }
-        if (commit(attachment)) {
-            scene._renderables.sort(byOrder);
-            scene._renderableVersion++;
-        }
-    })().catch((error: unknown) => {
-        if (live()) {
-            // Thrown once, from the next frame: the callback removes itself as it throws, and the throw ends that
-            // frame's callback loop, so the removal cannot make the loop skip another callback. The member stays
-            // listed, so its entry drops the delivered callback (and with it the error).
-            const callbacks = scene._beforeRender;
-            const raise = (): void => {
-                callbacks.splice(callbacks.indexOf(raise), 1);
-                entry._raise = undefined;
-                throw error;
-            };
-            callbacks.push((entry._raise = raise));
-        }
-    });
-    // Resolving to `undefined` lets each settled link be collected instead of nesting every earlier result.
-    return Promise.all([previous, attaching]).then(() => undefined);
+    }
+    if (commit(attachment)) {
+        scene._renderables.sort(byOrder);
+        scene._renderableVersion++;
+    }
 }
 
 /** Bind `renderable` once to every render task that now draws `scene`'s draw list, and retire the bindings. Throws

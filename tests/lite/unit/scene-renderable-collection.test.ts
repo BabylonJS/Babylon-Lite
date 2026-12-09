@@ -515,4 +515,56 @@ describe("scene custom-renderable collections after the scene builds", () => {
             disposeScene(scene);
         }
     });
+
+    it("delivers a failed staging-module load like a failed attachment, and later adds still extend readiness", async () => {
+        const stagingPath = "../../../packages/babylon-lite/src/scene/scene-renderable-staging";
+        const loadFailure = new Error("chunk load failed");
+        let failedLoads = 0;
+        vi.resetModules();
+        vi.doMock(stagingPath, async () => {
+            if (failedLoads++ === 0) {
+                throw loadFailure;
+            }
+            return vi.importActual(stagingPath);
+        });
+        try {
+            const core = await import("../../../packages/babylon-lite/src/scene/scene-core");
+            const collection = await import("../../../packages/babylon-lite/src/scene/scene-renderable-collection");
+            const readiness = await import("../../../packages/babylon-lite/src/scene/scene-builds-complete");
+            const scene = core.createSceneContext(createNullEngine(), { defaultRenderTask: false });
+            await core.buildScene(scene);
+            const kept = {};
+            const gone = {};
+            const keptGate = gatedAttach();
+            const goneGate = gatedAttach();
+            const callbacks = scene._beforeRender.length;
+            collection._addSceneRenderable(scene, "test", kept, keptGate.attach);
+            collection._addSceneRenderable(scene, "test", gone, goneGate.attach);
+            collection._removeSceneRenderable(scene, "test", gone);
+
+            await expect(readiness.whenSceneBuildsComplete(scene)).resolves.toBeUndefined();
+
+            expect(keptGate.attach).not.toHaveBeenCalled();
+            expect(goneGate.attach).not.toHaveBeenCalled();
+            // Only the still-listed member's failure is pending, once, and it goes as it is delivered.
+            expect(scene._beforeRender).toHaveLength(callbacks + 1);
+            expect(() => scene._beforeRender.at(-1)!(16)).toThrow(expect.objectContaining({ cause: loadFailure }));
+            expect(scene._beforeRender).toHaveLength(callbacks);
+            expect(collection._getSceneRenderables(scene, "test")).toEqual([kept]);
+
+            const later = gatedAttach();
+            let complete = false;
+            collection._addSceneRenderable(scene, "test", {}, later.attach);
+            const waiting = readiness.whenSceneBuildsComplete(scene).then(() => (complete = true));
+            await vi.waitFor(() => expect(later.attach).toHaveBeenCalled());
+            expect(complete).toBe(false);
+            later.resolve();
+            await waiting;
+            expect(scene._renderables).toEqual([later.renderable]);
+            core.disposeScene(scene);
+        } finally {
+            vi.doUnmock(stagingPath);
+            vi.resetModules();
+        }
+    });
 });
