@@ -2,13 +2,12 @@ import type { GltfFeature } from "./gltf-feature.js";
 import type { GltfSpzData } from "./gltf-spz-decode.js";
 import type { GaussianSplattingMesh } from "../mesh/GaussianSplatting/gaussian-splatting-mesh.js";
 import type { TransformNode } from "../scene/transform-node.js";
-import { attachParsedSplat } from "../loader-splat/load-splat.js";
 import { _prependEnabledGltfFeature } from "./gltf-feature-hooks.js";
 import { decodeGltfSpz } from "./gltf-spz-decode.js";
 import { gsSpzCompensationFragment } from "./gltf-spz-compensation.js";
 import { addDeferredSceneRenderables } from "../scene/scene-core.js";
 import { _registerAssetContainerSceneCleanup } from "./gltf-scene-cleanup.js";
-import { detachGaussianSplattingMesh } from "../mesh/GaussianSplatting/gaussian-splatting-pipeline.js";
+import { attachSpzSplat } from "./gltf-spz-attach.js";
 import { setSubtreeVisible } from "../scene/visibility.js";
 
 /** Decoder options for opt-in SPZ-compressed glTF Gaussian splats. */
@@ -135,7 +134,7 @@ export function enableGltfSpzCompression(options: GltfSpzCompressionOptions = {}
                 _gaussianSplats: [],
                 _sceneSetup(scene, container) {
                     const ready: Promise<GaussianSplattingMesh>[] = (container._gaussianSplats ??= []);
-                    const attached: Array<{ parent: TransformNode; mesh: GaussianSplattingMesh }> = [];
+                    const attached: Array<{ parent: TransformNode; mesh: GaussianSplattingMesh; detach: () => void }> = [];
                     let removed = false;
                     for (const [nodeIndex, node] of (json.nodes ?? []).entries()) {
                         const parent = ctx._nodeMap?.[nodeIndex];
@@ -144,10 +143,10 @@ export function enableGltfSpzCompression(options: GltfSpzCompressionOptions = {}
                         }
                         for (const record of recordsByMesh.get(node.mesh!) ?? []) {
                             ready.push(
-                                attachParsedSplat(scene, record.name, record.parsed, record.parsed.trainedWithAntialiasing ? [gsSpzCompensationFragment] : undefined).then(
-                                    (mesh) => {
+                                attachSpzSplat(scene, record.name, record.parsed, record.parsed.trainedWithAntialiasing ? [gsSpzCompensationFragment] : undefined).then(
+                                    ({ mesh, detach }) => {
                                         if (removed) {
-                                            detachGaussianSplattingMesh(mesh);
+                                            detach();
                                             return mesh;
                                         }
                                         // Undo buildSplatGeometry's Y reflection; the glTF parent owns handedness and node transforms.
@@ -157,7 +156,7 @@ export function enableGltfSpzCompression(options: GltfSpzCompressionOptions = {}
                                         if (parent.visible === false) {
                                             setSubtreeVisible(mesh, false);
                                         }
-                                        attached.push({ parent, mesh });
+                                        attached.push({ parent, mesh, detach });
                                         return mesh;
                                     }
                                 )
@@ -170,13 +169,13 @@ export function enableGltfSpzCompression(options: GltfSpzCompressionOptions = {}
                     });
                     _registerAssetContainerSceneCleanup(container, scene, () => {
                         removed = true;
-                        for (const { parent, mesh } of attached.splice(0)) {
+                        for (const { parent, mesh, detach } of attached.splice(0)) {
                             const index = parent.children.indexOf(mesh);
                             if (index >= 0) {
                                 parent.children.splice(index, 1);
                             }
                             mesh.parent = null;
-                            detachGaussianSplattingMesh(mesh);
+                            detach();
                         }
                     });
                 },

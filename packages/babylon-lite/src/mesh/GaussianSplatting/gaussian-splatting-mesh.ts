@@ -32,7 +32,7 @@ export interface GsShaderFragment {
     readonly id: string;
     readonly fragmentSlots?: Partial<Record<GsFragmentSlot, string>>;
     /** @internal */
-    readonly _vertexSlots?: Partial<Record<"GS_VERTEX_BEFORE_KERNEL" | "GS_VERTEX_AFTER_KERNEL", string>>;
+    readonly _vertexSlots?: Partial<Record<"GS_VERTEX_KERNEL", string>>;
     readonly helperFunctions?: string;
 }
 
@@ -116,8 +116,6 @@ export interface GaussianSplattingMesh extends SceneNode {
     _gs: GaussianSplattingGpu;
     /** @internal Shader modifiers used by rendering and GPU picking. */
     _gsShaderFragments?: readonly GsShaderFragment[];
-    /** @internal Paired scene detach/disposal installed by the owning pipeline. */
-    _detachFromScene?: () => void;
     /** Raw 32-byte/splat row buffer. Mirrors BJS `splatsData` (with
      *  `keepInRam:true`) — exposed for inspection + `updateData` round-trips. */
     readonly splatsData: ArrayBuffer;

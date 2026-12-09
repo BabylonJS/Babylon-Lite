@@ -143,11 +143,10 @@ fn vs(@location(0) corner: vec2<f32>, @location(1) splatIndex: f32) -> VOut {
   let T = transpose(mv3) * J;
   var cov2d = transpose(T) * Vrk * T;
 
-  var kernelSize: f32 = 0.3;
-  /*GS_VERTEX_BEFORE_KERNEL*/
+  let kernelSize: f32 = 0.3;
+  /*GS_VERTEX_KERNEL*/
   cov2d[0][0] += kernelSize;
   cov2d[1][1] += kernelSize;
-  /*GS_VERTEX_AFTER_KERNEL*/
 
   let mid = (cov2d[0][0] + cov2d[1][1]) * 0.5;
   let dxy = (cov2d[0][0] - cov2d[1][1]) * 0.5;

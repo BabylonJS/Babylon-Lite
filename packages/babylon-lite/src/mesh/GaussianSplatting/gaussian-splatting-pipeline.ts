@@ -30,7 +30,6 @@ import { getRenderTargetSize } from "../../engine/engine.js";
 import { disposeGaussianSplattingMesh, uploadPendingSplatOrder, postSplatSortIfDirty, type GaussianSplattingMesh, type GsShaderFragment } from "./gaussian-splatting-mesh.js";
 import { registerPickSource } from "../../picking/pick-contributor.js";
 import { applyGsFragments } from "./gs-apply-fragments.js";
-import { retireGpuResources } from "../../engine/gpu-resource-retirement.js";
 import WGSL from "../../../shaders/gaussian-splatting.wgsl?raw";
 
 interface PipelineEntry {
@@ -194,9 +193,6 @@ export function buildGaussianSplattingRenderable(scene: SceneContext, mesh: Gaus
                 pipeline: entry.pipeline,
                 update,
                 draw(pass) {
-                    if (mesh.visible === false) {
-                        return 0;
-                    }
                     pass.setBindGroup(1, bindGroup);
                     pass.setVertexBuffer(0, mesh._gs._quadBuffer);
                     pass.setVertexBuffer(1, mesh._gs._splatIndexBuffer);
@@ -210,51 +206,15 @@ export function buildGaussianSplattingRenderable(scene: SceneContext, mesh: Gaus
     return r;
 }
 
-/** @internal Register a DC or SH splat renderable with shared scene ownership and cleanup. */
-export function _registerGaussianSplattingRenderable(scene: SceneContext, mesh: GaussianSplattingMesh, renderable: Renderable): void {
-    const ctx = scene as unknown as { _renderables: Renderable[]; _disposables: (() => void)[] };
-    ctx._renderables.push(renderable);
-    scene._renderableVersion++;
-    const unregisterPick = registerPickSource(scene, mesh, () => import("../../picking/gs-picking-pipeline.js"));
-    let attached = true;
-    const release = (retire: boolean): void => {
-        if (!attached) {
-            return;
-        }
-        attached = false;
-        unregisterPick();
-        const index = ctx._renderables.indexOf(renderable);
-        if (index >= 0) {
-            ctx._renderables.splice(index, 1);
-            scene._renderableVersion++;
-        }
-        mesh._detachFromScene = undefined;
-        if (retire) {
-            retireGpuResources(scene.surface.engine, () => disposeGaussianSplattingMesh(mesh));
-        } else {
-            disposeGaussianSplattingMesh(mesh);
-        }
-    };
-    const dispose = (): void => release(false);
-    mesh._detachFromScene = () => {
-        const index = ctx._disposables.indexOf(dispose);
-        if (index >= 0) {
-            ctx._disposables.splice(index, 1);
-        }
-        release(true);
-    };
-    ctx._disposables.push(dispose);
-}
-
 /** Wire a `GaussianSplattingMesh` into a scene: pushes its renderable +
  *  registers a disposer that frees per-mesh GPU buffers and the worker.
  *  Called from the deferred builder installed by `addToScene`. */
 export function attachGaussianSplattingMesh(scene: SceneContext, mesh: GaussianSplattingMesh, fragments?: readonly GsShaderFragment[]): void {
-    mesh._gsShaderFragments = fragments;
-    _registerGaussianSplattingRenderable(scene, mesh, buildGaussianSplattingRenderable(scene, mesh, fragments));
-}
-
-/** @internal Detach one feature-owned splat renderable and retire its GPU resources safely. */
-export function detachGaussianSplattingMesh(mesh: GaussianSplattingMesh): void {
-    mesh._detachFromScene?.();
+    const ctx = scene as unknown as { _renderables: Renderable[]; _disposables: (() => void)[] };
+    ctx._renderables.push(buildGaussianSplattingRenderable(scene, mesh, fragments));
+    const unregisterPick = registerPickSource(scene, mesh, () => import("../../picking/gs-picking-pipeline.js"));
+    ctx._disposables.push(() => {
+        unregisterPick();
+        disposeGaussianSplattingMesh(mesh);
+    });
 }

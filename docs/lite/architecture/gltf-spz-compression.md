@@ -56,15 +56,17 @@ reachable referencing node. Unreferenced meshes are not attached. Mixed
 triangle/uncompressed/compressed assets retain their other primitives and hooks.
 
 The returned fragment contributes `_sceneSetup` and `_gaussianSplats`.
-`_sceneSetup` appends one `attachParsedSplat` promise per instance and registers
+`_sceneSetup` appends one `attachSpzSplat` promise per instance and registers
 a deferred scene builder that awaits all pending attachments before scene
 registration completes. The promise resolves after the new mesh has its node
 parent and local Y reflection; callers can await `mesh.firstSortReady` before
 marking the canvas ready. Hidden node visibility is inherited by late splat
 children. Asset-container cleanup cancels publication of pending attachments
 and detaches completed splats from their parents, picking registration and GPU
-resources. The Gaussian-splat draw closure checks inherited node visibility,
-keeping GS-specific visibility logic behind the feature. Existing asset fragment
+resources. `attachSpzSplat` (in the feature-owned `gltf-spz-attach.ts`) wraps the
+shared attachment, owns the exact renderable and disposer it registered, gates
+the draw on inherited node visibility and provides the idempotent detach, keeping
+SPZ-specific visibility and cleanup logic out of shared Gaussian-splat code. Existing asset fragment
 composition preserves other setup callbacks.
 
 ## Decoder layouts and coordinate math
@@ -104,33 +106,33 @@ SH evaluation already compensates the geometry's Y reflection.
 
 ## Pipeline configuration and shader logic
 
-No new GPU layouts. Reuse `attachParsedSplat` and the existing DC/SH pipelines,
+No new GPU layouts. Reuse the shared splat attachment and existing DC/SH pipelines,
 worker sorting, alpha blending, resource ownership and disposal.
 Degree-zero data never fetches the SH shader module. Gzip data never fetches WASM.
 
 The decoder carries `trainedWithAntialiasing` on its internal parsed-data shape.
 When true, pass `gsSpzCompensationFragment` as the fourth argument to attachment.
 The public `GsFragmentSlot` union and `fragmentSlots` API remain unchanged.
-SPZ compensation uses separate internal vertex injection points (`_vertexSlots`):
-
-- `GS_VERTEX_BEFORE_KERNEL`: after declaring mutable `kernelSize`, before dilation.
-- `GS_VERTEX_AFTER_KERNEL`: after dilation, before eigenvalue computation.
+SPZ compensation uses one internal vertex injection point (`_vertexSlots`),
+`GS_VERTEX_KERNEL`, placed immediately before the shared 0.3 dilation in the DC,
+SH and picking shaders.
 
 The sampled `color` is mutable in both DC and SH shaders. The compensation
-fragment selects `kernelSize = 0.1`, records `detOriginal = C00*C11-C01*C01`,
-then multiplies `color.a` by `sqrt(max(0, detOriginal/detBlurred))`, matching
+fragment records `detOriginal = C00*C11-C01*C01` and `detBlurred` with a 0.1
+kernel, multiplies `color.a` by `sqrt(max(0, detOriginal/detBlurred))`, then
+pre-subtracts 0.2 from the diagonal so the shared 0.3 dilation nets to 0.1, matching
 Babylon.js's COMPENSATION variant. Ordinary shaders retain kernel 0.3 and
 contain no compensation math. The internal vertex slots and their referenced
 local identifiers survive production minification; the existing shared mangling
 table normalizes the injected code. Public fragment slot types remain
 backward-compatible.
 
-The SPZ vertex hooks and asset-container lifecycle changes are confined to
-Gaussian-splat scenes. Against the saved base manifest, measured runtime deltas
-are +435 bytes for scene 123, +392 bytes for scene 127, and +422 bytes for scene
-226; scene 1 remains byte-identical at 88,212 bytes. Existing scene ceilings
-remain unchanged. Scenes 375/376 measure 73.2/73.3 KiB against their 75 KiB
-ceilings.
+The single SPZ vertex marker and its preserved identifiers are the only shared
+cost. Against the master manifest, measured runtime deltas are +43 bytes for
+DC-only Gaussian-splat scenes (120, 121, 125, 126, 226), +104 bytes for scene 122
+and +182 bytes for scene 123 (SH chunk); non-splat scenes are unchanged. Existing
+scene ceilings remain unchanged. Scenes 375/376 measure 73.6/73.7 KiB against
+their 75 KiB ceilings.
 
 ## Lifecycle and dependencies
 

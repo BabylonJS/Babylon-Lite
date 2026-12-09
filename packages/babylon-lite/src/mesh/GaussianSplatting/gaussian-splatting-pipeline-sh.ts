@@ -36,8 +36,8 @@ import { targetSignatureKey } from "../../engine/render-target-signature.js";
 import { getViewMatrix, getProjectionMatrix, getCameraPosition } from "../../camera/camera.js";
 import { getSceneBindGroupLayout } from "../../render/scene-helpers.js";
 import { getRenderTargetSize } from "../../engine/engine.js";
-import { uploadPendingSplatOrder, postSplatSortIfDirty, type GaussianSplattingMesh, type GsShaderFragment } from "./gaussian-splatting-mesh.js";
-import { _registerGaussianSplattingRenderable } from "./gaussian-splatting-pipeline.js";
+import { disposeGaussianSplattingMesh, uploadPendingSplatOrder, postSplatSortIfDirty, type GaussianSplattingMesh, type GsShaderFragment } from "./gaussian-splatting-mesh.js";
+import { registerPickSource } from "../../picking/pick-contributor.js";
 import { applyGsFragments } from "./gs-apply-fragments.js";
 import { wgsl, type WgslSource } from "../../shader/wgsl.js";
 
@@ -249,11 +249,10 @@ fn vs(@location(0) corner: vec2<f32>, @location(1) splatIndex: f32) -> VOut {
   let T = transpose(mv3) * J;
   var cov2d = transpose(T) * Vrk * T;
 
-  var kernelSize: f32 = 0.3;
-  /*GS_VERTEX_BEFORE_KERNEL*/
+  let kernelSize: f32 = 0.3;
+  /*GS_VERTEX_KERNEL*/
   cov2d[0][0] += kernelSize;
   cov2d[1][1] += kernelSize;
-  /*GS_VERTEX_AFTER_KERNEL*/
 
   let mid = (cov2d[0][0] + cov2d[1][1]) * 0.5;
   let dxy = (cov2d[0][0] - cov2d[1][1]) * 0.5;
@@ -449,9 +448,6 @@ export function buildGaussianSplattingRenderableSH(scene: SceneContext, mesh: Ga
                 pipeline: entry.pipeline,
                 update,
                 draw(pass) {
-                    if (mesh.visible === false) {
-                        return 0;
-                    }
                     pass.setBindGroup(1, bindGroup);
                     pass.setVertexBuffer(0, mesh._gs._quadBuffer);
                     pass.setVertexBuffer(1, mesh._gs._splatIndexBuffer);
@@ -509,6 +505,11 @@ export function attachGaussianSplattingMeshSH(scene: SceneContext, mesh: Gaussia
     mesh._gs._shTextures = textures;
     mesh._gs._shViews = views;
 
-    mesh._gsShaderFragments = fragments;
-    _registerGaussianSplattingRenderable(scene, mesh, buildGaussianSplattingRenderableSH(scene, mesh, fragments));
+    const ctx = scene as unknown as { _renderables: Renderable[]; _disposables: (() => void)[] };
+    ctx._renderables.push(buildGaussianSplattingRenderableSH(scene, mesh, fragments));
+    const unregisterPick = registerPickSource(scene, mesh, () => import("../../picking/gs-picking-pipeline.js"));
+    ctx._disposables.push(() => {
+        unregisterPick();
+        disposeGaussianSplattingMesh(mesh);
+    });
 }

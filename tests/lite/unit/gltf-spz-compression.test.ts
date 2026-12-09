@@ -8,7 +8,7 @@ import { createTransformNode } from "../../../packages/babylon-lite/src/scene/tr
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 
 const mocks = vi.hoisted(() => ({ attach: vi.fn(), wasm: vi.fn() }));
-vi.mock("../../../packages/babylon-lite/src/loader-splat/load-splat", () => ({ attachParsedSplat: mocks.attach }));
+vi.mock("../../../packages/babylon-lite/src/loader-gltf/gltf-spz-attach", () => ({ attachSpzSplat: mocks.attach }));
 vi.mock("../../../packages/babylon-lite/src/loader-gltf/gltf-spz-wasm", async (importOriginal) => ({
     ...(await importOriginal<object>()),
     decodeSpzWasm: mocks.wasm,
@@ -73,7 +73,7 @@ function testScene(): SceneContext {
 
 beforeEach(() => {
     vi.resetModules();
-    mocks.attach.mockReset().mockImplementation(async (_scene, name: string) => createTransformNode(name));
+    mocks.attach.mockReset().mockImplementation(async (_scene, name: string) => ({ mesh: createTransformNode(name), detach: vi.fn() }));
     mocks.wasm.mockReset();
 });
 
@@ -352,10 +352,9 @@ describe("opt-in SPZ glTF feature", () => {
         const { gsSpzCompensationFragment } = await import("../../../packages/babylon-lite/src/loader-gltf/gltf-spz-compensation");
         const { _buildPickingWgsl } = await import("../../../packages/babylon-lite/src/picking/gs-picking-pipeline");
         const shader = _buildPickingWgsl(false, [gsSpzCompensationFragment]);
-        expect(shader).toContain("ks = 0.1;");
         expect(shader).toContain("spzDetOriginal");
-        expect(shader).toContain("spzDetBlurred");
-        expect(shader).not.toContain("GS_VERTEX_BEFORE_KERNEL");
+        expect(shader).toContain("c2[0][0] -= 0.2;");
+        expect(shader).not.toContain("GS_VERTEX_KERNEL");
     });
 
     it("waits for async attachments during scene registration and inherits hidden-node state", async () => {
@@ -371,7 +370,7 @@ describe("opt-in SPZ glTF feature", () => {
         let release!: () => void;
         mocks.attach.mockReturnValueOnce(
             new Promise((resolve) => {
-                release = () => resolve(createTransformNode("splat"));
+                release = () => resolve({ mesh: createTransformNode("splat"), detach: vi.fn() });
             })
         );
         container._sceneSetup!(scene, container);
@@ -403,7 +402,7 @@ describe("opt-in SPZ glTF feature", () => {
         const pendingDetach = vi.fn();
         mocks.attach.mockReturnValueOnce(
             new Promise((resolve) => {
-                release = () => resolve(Object.assign(createTransformNode("pending"), { _detachFromScene: pendingDetach }));
+                release = () => resolve({ mesh: createTransformNode("pending"), detach: pendingDetach });
             })
         );
         pendingContainer._sceneSetup!(pendingScene, pendingContainer);
@@ -421,7 +420,7 @@ describe("opt-in SPZ glTF feature", () => {
         const completeContainer: AssetContainer = { entities: [parent], ...completeFragment };
         const completeScene = testScene();
         const completeDetach = vi.fn();
-        mocks.attach.mockReturnValueOnce(Promise.resolve(Object.assign(createTransformNode("complete"), { _detachFromScene: completeDetach })));
+        mocks.attach.mockReturnValueOnce(Promise.resolve({ mesh: createTransformNode("complete"), detach: completeDetach }));
         completeContainer._sceneSetup!(completeScene, completeContainer);
         await Promise.all(completeScene._deferredBuilders.splice(0).map((build) => build()));
         expect(parent.children).toHaveLength(1);
