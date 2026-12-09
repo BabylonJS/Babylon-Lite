@@ -125,25 +125,27 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
     const materialUBO = createUniformBuffer(engine, materialData);
     resources?._lifetimeDisposers.push(() => materialUBO.destroy());
 
+    // The mesh UBO and its change tracking belong to the renderable, so rebinding allocates nothing.
+    const meshData = new F32(16);
+    const meshUBO = createUniformBuffer(engine, meshData);
+    resources?._lifetimeDisposers.push(() => meshUBO.destroy());
+    const bindGroup = engine._device.createBindGroup({
+        layout: getMeshBindGroupLayout(engine),
+        entries: [
+            { binding: 0, resource: { buffer: meshUBO } },
+            { binding: 1, resource: { buffer: materialUBO } },
+        ],
+    });
+    let lastWorldVersion = -1;
+    let lastCamera: DrawUpdateContext["_camera"] = undefined;
+    let lastCameraVersion = -1;
+
     const renderable: Renderable = {
         order: mesh.renderOrder ?? 1000,
         isTransparent: false,
         _direct: true,
         mesh,
         bind(eng, sig) {
-            const meshData = new F32(16);
-            const meshUBO = createUniformBuffer(eng as EngineContext, meshData);
-            resources?._lifetimeDisposers.push(() => meshUBO.destroy());
-            const bindGroup = eng._device.createBindGroup({
-                layout: getMeshBindGroupLayout(eng as EngineContext),
-                entries: [
-                    { binding: 0, resource: { buffer: meshUBO } },
-                    { binding: 1, resource: { buffer: materialUBO } },
-                ],
-            });
-            let lastWorldVersion = -1;
-            let lastCamera: DrawUpdateContext["_camera"] = undefined;
-            let lastCameraVersion = -1;
             return {
                 renderable,
                 pipeline: getOrCreateLinePipeline(eng as EngineContext, sig),

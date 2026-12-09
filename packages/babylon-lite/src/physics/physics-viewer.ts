@@ -10,6 +10,7 @@ import { createStandardMaterial } from "../material/standard/create-standard-mat
 import type { PhysicsBody, PhysicsWorld, PhysicsConstraint } from "./havok.js";
 import { getPhysicsBodyDebugGeometry } from "./havok.js";
 import { createPhysicsDebugLineMaterial } from "./physics-debug-line-material.js";
+import type { HavokQTransform } from "./havok-parented-bodies.js";
 
 /** Options used when creating a physics debug viewer. */
 export interface PhysicsViewerOptions {
@@ -328,6 +329,7 @@ function updatePhysicsViewer(viewer: PhysicsViewer): void {
     for (let i = 0; i < viewer._bodies.length; i++) {
         copyBodyTransform(viewer._bodies[i]!, viewer._meshes[i]!);
     }
+    viewerUpdating = true;
     for (let i = 0; i < viewer._constraintLines.length; i++) {
         updateConstraintLine(viewer, viewer._constraintLines[i]!);
     }
@@ -337,24 +339,34 @@ function updatePhysicsViewer(viewer: PhysicsViewer): void {
     for (let i = 0; i < viewer._constraintArrowheads.length; i++) {
         updateConstraintArrowhead(viewer._constraintArrowheads[i]!);
     }
+    viewerUpdating = false;
 }
 
 function copyBodyTransform(body: PhysicsBody, mesh: Mesh): void {
     _copyPhysicsBodyPose(body, mesh);
 }
 
-/** @internal Copies the authoritative simulated pose without querying a released body. */
-export function _copyPhysicsBodyPose(body: PhysicsBody, mesh: Mesh): boolean {
+/** Native simulated pose in world space, or `null` for a released body or disposed world. */
+function readSimulatedPose(body: PhysicsBody): HavokQTransform | null {
     const world = body._world;
     if (world._disposed || !world._bodies.includes(body)) {
+        return null;
+    }
+    const transform = world._hknp.HP_Body_GetQTransform(world._thin?.instance(body, 0) ?? body._hkBody)[1];
+    const p = transform[0]!;
+    const origin = body._region?.origin;
+    return [[p[0]! + (origin?.x ?? 0), p[1]! + (origin?.y ?? 0), p[2]! + (origin?.z ?? 0)], transform[1]!];
+}
+
+/** @internal Copies the authoritative simulated pose without querying a released body. */
+export function _copyPhysicsBodyPose(body: PhysicsBody, mesh: Mesh): boolean {
+    const transform = readSimulatedPose(body);
+    if (!transform) {
         return false;
     }
-    const nativeBody = world._thin?.instance(body, 0) ?? body._hkBody;
-    const transform = world._hknp.HP_Body_GetQTransform(nativeBody)[1];
-    const p = transform[0] as number[];
-    const q = transform[1] as number[];
-    const origin = body._region?.origin;
-    mesh.position.set(p[0]! + (origin?.x ?? 0), p[1]! + (origin?.y ?? 0), p[2]! + (origin?.z ?? 0));
+    const p = transform[0]!;
+    const q = transform[1]!;
+    mesh.position.set(p[0]!, p[1]!, p[2]!);
     mesh.rotationQuaternion.set(q[0]!, q[1]!, q[2]!, q[3]!);
     mesh.scaling.set(1, 1, 1);
     return true;
@@ -440,16 +452,18 @@ function updateConstraintLine(viewer: PhysicsViewer, line: ConstraintLine): void
 
 let rigidScratch: Float64Array | null = null;
 let rigidQuat: Quat | null = null;
+let viewerUpdating = false;
 
 /** World pose of the simulated rigid frame that Havok constraint pivots/axes are expressed in.
- *  Ordinary bodies use the node world pose with unit scale (as written to Havok);
- *  thin bodies use instance 0 (carrier × instance matrix) with scale stripped. JS-only, no native calls. */
+ *  Ordinary bodies use the native Havok pose during viewer updates, else the node world pose with
+ *  unit scale (as written to Havok); thin bodies use instance 0 (carrier × instance matrix) with
+ *  scale stripped. Show/hide paths stay JS-only. */
 function rigidMatrix(body: PhysicsBody): Float64Array {
     const m = (rigidScratch ??= new Float64Array(16));
     const node = body.node as Mesh;
     const thin = body._world._thin?.count(body) !== undefined ? node.thinInstances : null;
     if (!thin || thin.count === 0) {
-        const pose = body._world._parent?.read(node);
+        const pose = (viewerUpdating && readSimulatedPose(body)) || body._world._parent?.read(node);
         if (pose) {
             const [p, q] = pose;
             composeMat4IntoBuffer(m, 0, p[0]!, p[1]!, p[2]!, q[0]!, q[1]!, q[2]!, q[3]!, 1, 1, 1);

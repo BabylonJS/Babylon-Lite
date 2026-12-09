@@ -75,9 +75,9 @@ export function createHavokParentContext(): HavokParentContext {
                 p[2] = parentMatrix[2]! * lx + parentMatrix[6]! * ly + parentMatrix[10]! * lz + parentMatrix[14]!;
                 const mirroredParent = writeBasisRotation(parentMatrix, parentRotation);
                 let qx: number, qy: number, qz: number, qw: number;
-                let mirroredLocal = false;
                 if (localMatrix) {
-                    mirroredLocal = writeBasisRotation(localMatrix, rawRotation);
+                    // A local reflection stays in the decomposed scale, exactly like the equivalent TRS node.
+                    writeBasisRotation(localMatrix, rawRotation);
                     qx = rawRotation.x;
                     qy = rawRotation.y;
                     qz = rawRotation.z;
@@ -89,8 +89,7 @@ export function createHavokParentContext(): HavokParentContext {
                     qz = q.z;
                     qw = q.w;
                 }
-                const reflected = mirroredParent !== mirroredLocal;
-                const s = reflected ? -1 : 1;
+                const s = mirroredParent ? -1 : 1;
                 multiplyQuat(parentRotation, s * qx, qy, s * qz, qw, pose[1]);
             } else {
                 p[0] = localMatrix![12]!;
@@ -137,13 +136,14 @@ export function createHavokParentContext(): HavokParentContext {
             let hasCyclicBody = false;
             for (let i = 0; i < bodies.length; i++) {
                 const body = bodies[i]!;
-                if (body.motionType !== PhysicsMotionType.DYNAMIC || body._world._thin?.count(body) !== undefined) {
+                if (body.motionType !== PhysicsMotionType.DYNAMIC) {
                     depths[i] = -1;
                     continue;
                 }
                 let depth = 0;
                 let cyclic = false;
-                let p = body.node.parent;
+                // Thin bodies sync their instances in world space, so they order like roots.
+                let p = body._world._thin?.count(body) !== undefined ? null : body.node.parent;
                 let slow = p;
                 let fast = p;
                 while (p) {

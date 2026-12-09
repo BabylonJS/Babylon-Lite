@@ -183,6 +183,30 @@ describe("parented body pose conversion", () => {
         expect(() => ctx.write(matNode, 1, 2, 3, 0, 0, 0, 1)).toThrow(/contains shear/);
     });
 
+    it("reads a mirrored raw-matrix node like its equivalent TRS node and round-trips the write", () => {
+        const ctx = createHavokParentContext();
+        const root = node("root");
+        const c = Math.cos(40 * DEG);
+        const s = Math.sin(40 * DEG);
+        // Rx(40°) * scale(1, -1, 1), column-major.
+        const matrix = createTranslationMat4(0, 0, 0);
+        (matrix as unknown as Mat4Storage).set([1, 0, 0, 0, 0, -c, -s, 0, 0, -s, c, 0, 0, 0, 0, 1]);
+        const matNode = createSceneNodeFromMatrix("mirrored", matrix);
+        matNode.parent = root;
+        root.children.push(matNode);
+        const q40x: [number, number, number, number] = [Math.sin(20 * DEG), 0, 0, Math.cos(20 * DEG)];
+        const trs = node("trs", 0, 0, 0, q40x, 1, -1, 1, root);
+
+        const pose = ctx.read(matNode)!;
+        expectQuat(pose[1], q40x);
+        expectQuat(ctx.read(trs)![1], q40x);
+
+        const q = [...pose[1]];
+        expect(ctx.write(matNode, 0, 0, 0, q[0]!, q[1]!, q[2]!, q[3]!)).toBe("written");
+        expectQuat(matNode.rotationQuaternion, q40x);
+        expect(matNode.scaling.y).toBeCloseTo(-1, 6);
+    });
+
     it("orders bodies ancestors first and reuses the input when nothing is parented", () => {
         const ctx = createHavokParentContext();
         const a = node("a");
@@ -195,6 +219,19 @@ describe("parented body pose conversion", () => {
         expect(ordered.map((x) => x.node.name)).toEqual(["a", "b", "c"]);
         ctx.releaseOrder();
         expect(ordered).toEqual([]);
+    });
+
+    it("keeps dynamic thin-instance bodies, ordered like roots", () => {
+        const ctx = createHavokParentContext();
+        const a = node("a");
+        const b = node("b", 0, 0, 0, yaw(0), 1, 1, 1, a);
+        const carrier = node("carrier", 0, 0, 0, yaw(0), 1, 1, 1, a);
+        const body = (n: SceneNode, world: object = {}, motionType: number = PhysicsMotionType.DYNAMIC) => ({ node: n, motionType, _world: world }) as PhysicsBody;
+        const thinWorld = { _thin: { count: () => 3 } };
+        const bodies = [body(b), body(carrier, thinWorld), body(node("static"), {}, PhysicsMotionType.STATIC), body(a)];
+
+        expect(ctx.order(bodies).map((x) => x.node.name)).toEqual(["carrier", "a", "b"]);
+        ctx.releaseOrder();
     });
 
     it("stops ordering at a cyclic custom parent chain", () => {
