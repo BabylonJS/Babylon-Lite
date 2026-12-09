@@ -38,8 +38,10 @@ vi.mock("../../../packages/babylon-lite/src/texture/generate-mipmaps.js", () => 
 
 /** Decoded PNG images are 8×8, KTX2 textures 4×4, factor fallbacks 1×1. */
 const IMAGE_SIZE = 8;
+let offscreenWrites: Uint8ClampedArray[];
 
 beforeEach(() => {
+    offscreenWrites = [];
     vi.stubGlobal(
         "createImageBitmap",
         vi.fn(async (source: { width?: number; height?: number }) => ({ width: source.width ?? IMAGE_SIZE, height: source.height ?? IMAGE_SIZE, close: vi.fn() }))
@@ -53,7 +55,17 @@ beforeEach(() => {
                 public height: number
             ) {}
             getContext() {
-                return { drawImage: vi.fn(), getImageData: (_x: number, _y: number, w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData: vi.fn() };
+                return {
+                    drawImage: vi.fn(),
+                    getImageData: (_x: number, _y: number, w: number, h: number) => {
+                        const data = new Uint8ClampedArray(w * h * 4);
+                        for (let i = 0; i < data.length; i += 4) {
+                            data.set([128, 64, 200, 255], i);
+                        }
+                        return { data };
+                    },
+                    putImageData: vi.fn((imageData: ImageData) => offscreenWrites.push(imageData.data.slice())),
+                };
             }
         }
     );
@@ -399,11 +411,12 @@ describe("glTF material textures displaced by a material feature", () => {
         expect(subjects[0]!.alpha).toBe(alphaMode === "OPAQUE" ? undefined : 0.75);
     });
 
-    it.each(["fast", "uv-transform"] as const)("applies factor-only spec-gloss roughness exactly once (%s path)", async (path) => {
-        const { subjects, fallbackPixels } = await load(
+    it.each(["fast", "uv-transform"] as const)("keeps factor-only spec-gloss roughness independent of AO (%s path)", async (path) => {
+        const { subjects } = await load(
             {
                 extensionsUsed: [SPEC_GLOSS],
                 subject: {
+                    occlusionTexture: { index: 1 },
                     extensions: {
                         KHR_materials_pbrSpecularGlossiness: {
                             diffuseTexture: { index: 0 },
@@ -412,15 +425,17 @@ describe("glTF material textures displaced by a material feature", () => {
                         },
                     },
                 },
-                textures: [png(0)],
-                images: ["png"],
+                textures: [png(0), png(1)],
+                images: ["png", "png"],
             },
             path
         );
         const subject = subjects[0]!;
         expect(subject.specGlossTexture).toBeUndefined();
         expect(subject.roughnessFactor).toBe(0.25);
-        expect(fallbackPixels.get(subject.ormTexture!.texture)?.[1]).toBe(255);
+        expect(subject.ormTexture?.width).toBe(IMAGE_SIZE);
+        expect(offscreenWrites).toHaveLength(1);
+        expect([...offscreenWrites[0]!.slice(0, 4)]).toEqual([128, 255, 0, 255]);
     });
 
     it("multiplies KTX2 spec-gloss samples by their material factors before shading", async () => {

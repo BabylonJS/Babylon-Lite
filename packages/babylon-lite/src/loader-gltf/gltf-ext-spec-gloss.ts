@@ -12,6 +12,19 @@ import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
 import type { BasisuMaterialHost } from "./gltf-ext-basisu.js";
 import { getGltfBaseColorRgbFactor } from "./gltf-pbr-builder.js";
 
+async function packOcclusionAsOrm(image: ImageBitmap): Promise<ImageBitmap> {
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const context = canvas.getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    const pixels = context.getImageData(0, 0, image.width, image.height);
+    for (let i = 0; i < pixels.data.length; i += 4) {
+        pixels.data[i + 1] = 255;
+        pixels.data[i + 2] = 0;
+    }
+    context.putImageData(pixels, 0, 0);
+    return createImageBitmap(canvas);
+}
+
 const ext: GltfFeature = {
     id: "KHR_materials_pbrSpecularGlossiness",
     async preParse(json) {
@@ -49,6 +62,16 @@ const ext: GltfFeature = {
         }
         if (specGloss) {
             out.specGlossTexture = specGloss;
+        }
+        if (mat._occlusionImage && !mat._metallicRoughnessImage) {
+            const orm = await packOcclusionAsOrm(mat._occlusionImage);
+            try {
+                out.ormTexture = ctx._uploadImage(orm, false);
+            } finally {
+                if (!out.ormTexture || !ctx._engine._dlr) {
+                    orm.close();
+                }
+            }
         }
         return out;
     },

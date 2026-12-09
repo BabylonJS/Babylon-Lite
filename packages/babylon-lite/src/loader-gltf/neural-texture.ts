@@ -95,14 +95,14 @@ function validateInputLimits(device: GPUDevice, definition: NeuralTextureDefinit
     }
 }
 
-async function rebuildBakedTexture(
+async function rebuildBakedTextures(
     engine: EngineContext,
     def: NeuralTextureDefinition,
     packed: Float32Array<ArrayBuffer>,
     mips: "generate" | "neural",
-    output: ReturnType<typeof neuralOutputs>[number],
+    outputs: readonly ReturnType<typeof neuralOutputs>[number][],
     reloadLatents: () => Promise<ImageBitmap[]>
-): Promise<Texture2D> {
+): Promise<Partial<PbrMaterialProps>> {
     const bitmaps = await reloadLatents();
     const device = engine._device;
     const inputs: Texture2D[] = [];
@@ -119,7 +119,7 @@ async function rebuildBakedTexture(
             }
             weights = uploadWeights(device, packed, nearest);
         }
-        return (await bakeNeuralTextures(engine, def, inputs, legacySampler, weights, filtered, mips, [output]))[output.slot]!;
+        return await bakeNeuralTextures(engine, def, inputs, legacySampler, weights, filtered, mips, outputs);
     } finally {
         bitmaps.forEach((bitmap) => bitmap.close());
         inputs.forEach((texture) => texture.texture.destroy());
@@ -153,6 +153,9 @@ export async function createNeuralTextures(
     const legacySampler = legacy ? filteredSampler : undefined;
     const mips = options.bakeMips ?? "generate";
     const recovery = engine._dlr;
+    const recoveryTargets: { readonly output: ReturnType<typeof neuralOutputs>[number]; readonly texture: WeakRef<Texture2D> }[] = [];
+    let recoveryDevice: GPUDevice | undefined;
+    let recoveryBake: Promise<Partial<PbrMaterialProps>> | undefined;
     if (options.allowCPUFallback) {
         console.warn(`${NAME}: Lite does not implement the optional CPU fallback`);
     }
@@ -170,9 +173,18 @@ export async function createNeuralTextures(
         const result = await bakeNeuralTextures(engine, definition, uploaded, legacySampler, weightTexture, filteredSampler, mips, outputs);
         if (recovery && reloadLatents) {
             for (const output of outputs) {
-                recovery.t(result[output.slot]!, {
+                const texture = result[output.slot]!;
+                recoveryTargets.push({ output, texture: new WeakRef(texture) });
+                recovery.t(texture, {
                     kind: "generated",
-                    rebuild: (current) => rebuildBakedTexture(current, definition, packed, mips, output, reloadLatents),
+                    rebuild: (current) => {
+                        if (current._device !== recoveryDevice) {
+                            recoveryDevice = current._device;
+                            const live = recoveryTargets.flatMap(({ output: target, texture: ref }) => (ref.deref() || target === output ? [target] : []));
+                            recoveryBake = rebuildBakedTextures(current, definition, packed, mips, live, reloadLatents);
+                        }
+                        return recoveryBake!.then((rebuilt) => rebuilt[output.slot]!);
+                    },
                 });
             }
         }

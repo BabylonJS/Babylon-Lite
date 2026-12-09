@@ -93,9 +93,12 @@ bounded by the declared glTF buffer view and binary chunk.
 
 When device-loss recovery is enabled before loading, live latent/weight and
 placeholder textures record their recoverable sources. Baked outputs register
-generators that re-decode the glTF latent images and re-bake on the new device.
-The texture wrappers keep their identities; runtime bindings resolve their
-current GPU handles instead of capturing the original views or samplers.
+generators that share one per-material re-decode and bake on each replacement
+device. All live baked outputs are regenerated together, subject to the device's
+storage-texture binding limit; each recovery source receives its own replacement
+texture while the texture wrappers keep their identities. Runtime bindings
+resolve their current GPU handles instead of capturing the original views or
+samplers.
 
 Demo updates are serialized and coalesced. Each rebuild snapshots the requested
 asset, mode, comparison flag and runtime options. Superseded loads are not
@@ -127,6 +130,10 @@ glossiness 1) against a neutral ORM roughness channel, so it is applied only
 once. The spec-gloss uniform defaults to ones when
 the factors were already applied during a CPU or GPU bake. Ordinary KTX2 and
 spec-gloss scenes never fetch the mixed-workflow helper.
+When spec-gloss has an occlusion image without an active metallic-roughness
+image, the extension packs occlusion into ORM red with neutral roughness green
+and metallic blue channels. This keeps AO independent from the glossiness-derived
+roughness factor.
 
 ## Dependencies
 
@@ -142,8 +149,11 @@ Lite scene/render-target/effect/readback APIs. No additional npm dependency.
 - Overlapping URL loads on one engine retain the options in effect at invocation.
 - KTX2 spec-gloss factors reach the shader before F0 and roughness calculation;
   overlapping requests share an upload without sharing slot UV metadata.
+- Factor-only spec-gloss roughness remains unchanged by the green channel of an
+  occlusion-only texture.
 - Variant switches preserve live decoder textures. Both decode modes restore
-  the rendered material after device loss and reject unsupported GPU limits.
+  the rendered material after device loss, share one latent preparation for
+  multiple baked outputs, and reject unsupported GPU limits.
 - Real assets render in bake/runtime modes and all panel controls remain usable.
 - Non-neural assets do not fetch neural decoder/shader chunks.
 - Check affected bundle ceilings without changing ceilings or existing
