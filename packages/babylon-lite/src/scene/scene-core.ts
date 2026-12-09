@@ -734,7 +734,7 @@ export async function registerScene(scene: SceneContext): Promise<void> {
         return;
     }
     await buildScene(scene);
-    ctx._renderables.sort(_byRenderOrder);
+    ctx._renderables.sort(byOrder);
     // Promise.all treats tasks without a preload hook as already resolved.
     // eslint-disable-next-line @typescript-eslint/await-thenable
     await Promise.all(ctx._frameGraph._tasks.map((task) => task._preload?.()));
@@ -757,7 +757,7 @@ export async function registerSceneWithShadowSupport(scene: SceneContext): Promi
         return;
     }
     await buildScene(scene);
-    ctx._renderables.sort(_byRenderOrder);
+    ctx._renderables.sort(byOrder);
     await ensureShadowTask(surface.engine, ctx);
     // Promise.all treats tasks without a preload hook as already resolved.
     // eslint-disable-next-line @typescript-eslint/await-thenable
@@ -769,8 +769,7 @@ export async function registerSceneWithShadowSupport(scene: SceneContext): Promi
     _lateCleanup?.get(ctx)?.() || (registerRenderingContext(surface, ctx) && _overlaySceneRegistered?.(ctx));
 }
 
-/** @internal Draw-list comparator: ascending `Renderable.order`. */
-export const _byRenderOrder = (a: Renderable, b: Renderable): number => a.order - b.order;
+const byOrder = (a: Renderable, b: Renderable): number => a.order - b.order;
 
 async function ensureShadowTask(engine: EngineContext, scene: SceneContext): Promise<void> {
     // Idempotent: the scene keeps its `_frameGraph` (and its `_tasks`) across unregister/re-register

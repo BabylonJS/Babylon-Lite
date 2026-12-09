@@ -372,9 +372,11 @@ Semantics shared by every family:
   re-added after removal moves to the end of the discovery order.
 - **Build.** Before the scene's first build, an add queues the member's render attachment on the scene's
   deferred builders, so it builds with the scene's other deferred work at `registerScene`. Once the scene has
-  built (`_built`, which stays true across unregister/re-register), an add starts the build at once and
-  chains it onto `_renderableAttach` for `whenSceneBuildsComplete`. The build first loads
-  `scene-renderable-staging.ts` on demand and only then acquires the attachment, so a member removed (or moved
+  built (`_built`, which stays true across unregister/re-register), an add loads
+  `scene-renderable-staging.ts` on demand and chains that load at once onto `_renderableAttach` for
+  `whenSceneBuildsComplete`. That module owns the whole runtime attachment (the bind, the sorted insert and the
+  error delivery), so scenes that only add members before registration carry none of it. It acquires the
+  attachment only after it loads, so a member removed (or moved
   to another scene) while the module loads never acquires one. When the attachment resolves, the renderable is
   bound once to each render task then drawing the scene's draw list, including tasks nested in composite
   tasks, the bindings are retired, and the renderable is inserted into the sorted draw list with a

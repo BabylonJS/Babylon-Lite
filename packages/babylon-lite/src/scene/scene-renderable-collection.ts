@@ -1,5 +1,4 @@
 import type { SceneContext } from "./scene-core.js";
-import { _byRenderOrder } from "./scene-core.js";
 import type { EngineContext } from "../engine/engine.js";
 import type { Renderable } from "../render/renderable.js";
 import { retireGpuResources } from "../engine/gpu-resource-retirement.js";
@@ -85,60 +84,30 @@ export function _addSceneRenderable(
     members.set(entity, entry);
     const live = (): boolean => !scene._z && members.get(entity) === entry;
     // A member removed before it attaches never attaches, so its detach cannot release GPU state that a scene it
-    // moved to now owns. After the attach resolves, the renderable is bound only while its member is live, then
-    // appended with no `await` between them. A bind runs the renderable's code synchronously and may itself remove
-    // the member or dispose the scene, so liveness is checked again after binding, right before the append.
-    const build = async (): Promise<void> => {
-        // A render task rebinds the whole draw list when it changes, so a renderable it cannot bind (e.g. a billboard
-        // on a colour-only pass) would throw from every frame; an attachment made after the first build is bound to
-        // those tasks first instead. Loaded on demand, and before the attach, so no await follows it.
-        const staging = scene._built && (await import("./scene-renderable-staging.js"));
-        if (!live()) {
-            return;
-        }
-        const attachment = await attach(scene.surface.engine);
+    // moved to now owns. Liveness is checked again right before the append, with no `await` between them, so a
+    // removal can never race a draw-list append. Returns whether the attachment was appended.
+    const commit = (attachment: SceneRenderableAttachment): boolean => {
         const release = (): void => attachment._detach?.()();
-        if (live() && staging) {
-            try {
-                staging.V(scene, attachment._renderable);
-            } catch (error) {
-                release();
-                throw error;
-            }
-        }
         if (!live()) {
             release();
-            return;
+            return false;
         }
         entry._attachment = attachment;
         scene._renderables.push(attachment._renderable);
-        if (scene._built) {
-            // Registration sorted the draw list once; keep it sorted, and make the render tasks rebind it.
-            scene._renderables.sort(_byRenderOrder);
-            scene._renderableVersion++;
-        }
         scene._disposables.push((entry._dispose = release));
+        return true;
     };
     if (scene._built) {
-        const attaching = build().catch((error: unknown) => {
+        // Attaching to a built scene is loaded on demand, so scenes that only add members before `registerScene`
+        // don't carry it. Chained at once so `whenSceneBuildsComplete` also waits for the module load.
+        const previous = scene._renderableAttach;
+        scene._renderableAttach = import("./scene-renderable-staging.js").then((staging) => staging.V(scene, entry, live, attach, commit, previous));
+    } else {
+        scene._deferredBuilders.push(async () => {
             if (live()) {
-                // Thrown once, from the next frame: the callback removes itself as it throws, and the throw ends that
-                // frame's callback loop, so the removal cannot make the loop skip another callback. The member stays
-                // listed, so its entry drops the delivered callback (and with it the error).
-                const callbacks = scene._beforeRender;
-                const raise = (): void => {
-                    callbacks.splice(callbacks.indexOf(raise), 1);
-                    entry._raise = undefined;
-                    throw error;
-                };
-                callbacks.push((entry._raise = raise));
+                commit(await attach(scene.surface.engine));
             }
         });
-        // Chained so `whenSceneBuildsComplete` waits for every attachment started so far. Resolving to `undefined`
-        // lets each settled link be collected instead of nesting every earlier result.
-        scene._renderableAttach = Promise.all([scene._renderableAttach, attaching]).then(() => undefined);
-    } else {
-        scene._deferredBuilders.push(build);
     }
     collection._publish?.({ type: "added", entity });
 }
