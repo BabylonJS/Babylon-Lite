@@ -11,7 +11,7 @@ uncompressed Gaussian-splat extension, so existing scenes pay no dispatch bytes.
 
 ```ts
 interface GltfSpzCompressionOptions {
-    spzLibraryUrl?: string;
+    spzLibraryUrl?: string | undefined;
 }
 function enableGltfSpzCompression(options?: GltfSpzCompressionOptions): void;
 ```
@@ -27,7 +27,7 @@ addToScene(scene, container);
 ```
 
 Gzip SPZ V2/V3 uses Lite's existing JavaScript decoder without fetching a codec.
-Non-gzip V4 uses a lazily imported adapter for Adobe's SPZ WASM module, defaulting
+V4 uses a lazily imported adapter for Adobe's SPZ WASM module, defaulting
 to `https://unpkg.com/@adobe/spz@0.2.2/dist/spz.js`. An explicit
 `{ spzLibraryUrl: undefined }` disables this path; a URL overrides it.
 Codec fetch/decode failures reject the load, never fall back silently.
@@ -41,30 +41,40 @@ function or the core loader. Its implementation tree-shakes away when unused.
 
 The feature's `preParse` walks primitive arrays, validates POINTS mode (or the
 omitted mode accepted by Babylon.js), resolves the nested extension's bufferView,
-and removes only compressed primitives before the uncompressed GS feature runs.
+and removes compressed primitives before the uncompressed GS feature runs.
 Read bufferView bytes relative to the active binary DataView, including its
 byteOffset. External glTF buffers have already been merged and their offsets
 rewritten by the core JSON-asset resolver. Reject missing/out-of-range views,
 nonintegral offsets/lengths and truncated SPZ streams.
 
 Keep prepared data in a per-enabler WeakMap keyed by the load's JSON object.
-Capture mesh and primitive indices before removal. `applyAsset` walks scene nodes
-in the existing `_nodeMap`, attaching one instance per reachable referencing node.
-Unreferenced meshes are not attached. Mixed triangle/uncompressed/compressed
-assets retain their other primitives and feature hooks.
+Capture mesh and primitive indices before removal. Decode only meshes reachable
+from the selected glTF scene, but strip compressed primitives from every scene
+so inactive scene data is not passed to later feature hooks. `applyAsset` walks
+the selected scene nodes in the existing `_nodeMap`, attaching one instance per
+reachable referencing node. Unreferenced meshes are not attached. Mixed
+triangle/uncompressed/compressed assets retain their other primitives and hooks.
 
 The returned fragment contributes `_sceneSetup` and `_gaussianSplats`.
-`_sceneSetup` appends one `attachParsedSplat` promise per instance. The promise
-resolves after the new mesh has its node parent and local Y reflection; callers
-can await `mesh.firstSortReady` before marking the canvas ready. Existing asset
-fragment composition preserves other scene-setup callbacks.
+`_sceneSetup` appends one `attachParsedSplat` promise per instance and registers
+a deferred scene builder that awaits all pending attachments before scene
+registration completes. The promise resolves after the new mesh has its node
+parent and local Y reflection; callers can await `mesh.firstSortReady` before
+marking the canvas ready. Hidden node visibility is inherited by late splat
+children. Asset-container cleanup cancels publication of pending attachments
+and detaches completed splats from their parents, picking registration and GPU
+resources. The Gaussian-splat draw closure checks inherited node visibility,
+keeping GS-specific visibility logic behind the feature. Existing asset fragment
+composition preserves other setup callbacks.
 
 ## Decoder layouts and coordinate math
 
-Reuse internal exports `decompressGzip` and `parseSpz` from `load-spz.ts`;
-standalone `loadSPZ` remains unchanged. Validate the decompressed 16-byte header
-before allocating output: magic NGSP, version 2/3, reserved zero, nonzero count,
-SH degree 0..4 and sufficient body bytes. Body bytes per point are
+Reuse `parseSpz` from `load-spz.ts`; standalone `loadSPZ` remains unchanged.
+Gzip decompression is streaming and capped at 128 MiB. V2/V3 parsing operates on
+the supplied byte view (including nonzero byte offsets) without copying its
+payload. Validate the decompressed 16-byte header before allocating output:
+magic NGSP, version 2/3, reserved zero, nonzero count, SH degree 0..4 and
+sufficient body bytes. Body bytes per point are
 `9 + 1 + 3 + 3 + (version === 2 ? 3 : 4) + 3 * ((degree + 1)^2 - 1)`.
 
 Packed output is 32 bytes per splat: float32 XYZ, float32 linear scales,
@@ -82,8 +92,9 @@ The V4 WASM adapter requests `CoordinateSystem.LUF` directly. Pack positions,
 exponentiated log scales, `255 * (0.5 + C0 * dc)`, sigmoid opacity,
 reordered WXYZ quaternion and `128 * (sh + 1)`, rounding/clamping as Babylon.js.
 It does not apply the RUB-to-LUF conversion a second time.
-V4 byte 15 is a stream count, not V2/V3's zero-reserved byte; defer its validation
-to the codec.
+V4 byte 15 is a stream count, not V2/V3's zero-reserved byte. Before loading the
+codec, validate the 32-byte header, stream count, table-of-contents bounds,
+per-stream compressed and expected expanded sizes, and aggregate payload limits.
 
 `buildSplatGeometry` reflects Y in positions/covariances; set the attached mesh's
 local `scaling.y = -1` to undo that reflection. Parenting to the original glTF
@@ -99,8 +110,8 @@ Degree-zero data never fetches the SH shader module. Gzip data never fetches WAS
 
 The decoder carries `trainedWithAntialiasing` on its internal parsed-data shape.
 When true, pass `gsSpzCompensationFragment` as the fourth argument to attachment.
-The existing fragment API gains two generic vertex injection points, carried by
-its historical `fragmentSlots` field:
+The public `GsFragmentSlot` union and `fragmentSlots` API remain unchanged.
+SPZ compensation uses separate internal vertex injection points (`_vertexSlots`):
 
 - `GS_VERTEX_BEFORE_KERNEL`: after declaring mutable `kernelSize`, before dilation.
 - `GS_VERTEX_AFTER_KERNEL`: after dilation, before eigenvalue computation.
@@ -109,15 +120,17 @@ The sampled `color` is mutable in both DC and SH shaders. The compensation
 fragment selects `kernelSize = 0.1`, records `detOriginal = C00*C11-C01*C01`,
 then multiplies `color.a` by `sqrt(max(0, detOriginal/detBlurred))`, matching
 Babylon.js's COMPENSATION variant. Ordinary shaders retain kernel 0.3 and
-contain no compensation math. Vertex slots and referenced local identifiers
-survive production minification; the existing shared mangling table normalizes
-the injected code. Public slot types remain backward-compatible.
+contain no compensation math. The internal vertex slots and their referenced
+local identifiers survive production minification; the existing shared mangling
+table normalizes the injected code. Public fragment slot types remain
+backward-compatible.
 
-The user explicitly approved the small shared vertex-hook footprint in other
-Gaussian-splat scenes. Measured runtime deltas are +135 bytes for scene 123
-(DC and SH pipelines) and +80 bytes for scenes 127/226 (DC only). Scene 1
-remains byte-identical at 88,212 bytes. Existing scene ceilings remain unchanged;
-the new scenes use 71.0/71.1 KiB against initial 75 KiB ceilings.
+The SPZ vertex hooks and asset-container lifecycle changes are confined to
+Gaussian-splat scenes. Against the saved base manifest, measured runtime deltas
+are +435 bytes for scene 123, +392 bytes for scene 127, and +422 bytes for scene
+226; scene 1 remains byte-identical at 88,212 bytes. Existing scene ceilings
+remain unchanged. Scenes 375/376 measure 73.2/73.3 KiB against their 75 KiB
+ceilings.
 
 ## Lifecycle and dependencies
 
@@ -142,11 +155,14 @@ Scene 376 imports the source scene with the existing right-handed build shim.
 ## Test specification
 
 Focused unit tests cover both aliases, V2/V3 quaternions, degree 0..4 SH sign
-changes, nonzero DataView and bufferView offsets, truncation/invalid mode/views,
-mixed primitives, duplicate enabler calls, multiple nodes and concurrent loads.
-Mock only GPU attachment; use real gzip and parser bytes. Check compensated
-dispatch for V2/V3 and V4, preserving alpha/SH bytes while setting the flag.
-Cover optional V4 dispatch and LUF cloud packing without a network dependency.
+changes, bounded gzip expansion, nonzero byte and bufferView offsets,
+truncation/invalid mode/views, mixed primitives, selected-scene decode,
+duplicate enabler calls, multiple nodes and concurrent loads. Mock only GPU
+attachment; use real gzip and parser bytes. Check compensated dispatch for
+V2/V3 and V4, preserving alpha/SH bytes while setting the flag. Cover V4
+preflight, optional codec retry and dispatch, and LUF cloud packing without a
+network dependency. Verify deferred attachment, hidden-parent visibility, and
+cleanup of both pending and completed splats.
 Build tests prove the enabler and codec disappear from unrelated root imports.
 
 Capture initial BJS goldens/thumbnails for scenes 375/376, then compare both dev
@@ -170,5 +186,5 @@ size ceilings.
 - `packages/babylon-lite/src/loader-gltf/gltf-spz-compensation.ts`
 - Internal decoder exports in `loader-splat/load-spz.ts`
 - Opt-in hook in `loader-gltf/gltf-feature-hooks.ts` and root API exports
-- Generic vertex hooks in the existing GS shaders, slot API and shader minifier
+- Internal SPZ vertex hooks in the existing GS shaders and shader minifier
 - Focused unit/build tests and scenes 375/376 with config, parity and images

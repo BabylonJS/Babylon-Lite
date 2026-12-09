@@ -17,12 +17,12 @@ async function main(): Promise<void> {
     enableGltfSpzCompression();
     const container = await loadGltf(engine, ASSET);
     addToScene(scene, container);
+    await registerScene(scene);
     const splats = await Promise.all(container._gaussianSplats ?? []);
     if (splats.length !== 1 || splats[0]!.vertexCount !== 786233 || splats[0]!.shDegree !== 3) {
         throw new Error("Scene 375: expected the complete degree-three horned-lizard cloud");
     }
 
-    await registerScene(scene);
     await startEngine(engine);
     await Promise.all(splats.map((mesh) => mesh.firstSortReady));
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));

@@ -1,15 +1,20 @@
 import type { GltfFeature } from "./gltf-feature.js";
 import type { GltfSpzData } from "./gltf-spz-decode.js";
 import type { GaussianSplattingMesh } from "../mesh/GaussianSplatting/gaussian-splatting-mesh.js";
+import type { TransformNode } from "../scene/transform-node.js";
 import { attachParsedSplat } from "../loader-splat/load-splat.js";
 import { _prependEnabledGltfFeature } from "./gltf-feature-hooks.js";
 import { decodeGltfSpz } from "./gltf-spz-decode.js";
 import { gsSpzCompensationFragment } from "./gltf-spz-compensation.js";
+import { addDeferredSceneRenderables } from "../scene/scene-core.js";
+import { _registerAssetContainerSceneCleanup } from "./gltf-scene-cleanup.js";
+import { detachGaussianSplattingMesh } from "../mesh/GaussianSplatting/gaussian-splatting-pipeline.js";
+import { setSubtreeVisible } from "../scene/visibility.js";
 
 /** Decoder options for opt-in SPZ-compressed glTF Gaussian splats. */
 export interface GltfSpzCompressionOptions {
-    /** Optional V4 WASM ES-module URL. Omit for Adobe's default; explicitly undefined disables V4. */
-    spzLibraryUrl?: string;
+    /** Optional V4 WASM ES-module URL. Omit for Adobe's default; undefined disables V4. */
+    spzLibraryUrl?: string | undefined;
 }
 
 interface Primitive {
@@ -22,7 +27,9 @@ interface Primitive {
 interface SpzGltf {
     extensionsUsed?: string[];
     meshes?: { name?: string; primitives: Primitive[] }[];
-    nodes?: { mesh?: number }[];
+    nodes?: { mesh?: number; children?: number[] }[];
+    scenes?: { nodes?: number[] }[];
+    scene?: number;
     bufferViews?: { byteOffset?: number; byteLength: number }[];
 }
 
@@ -36,6 +43,31 @@ let enabled = false;
 let decoderOptions: GltfSpzCompressionOptions = {};
 
 const NAME = "KHR_gaussian_splatting_compression_spz";
+
+function getSelectedSceneMeshIndices(json: SpzGltf): Set<number> {
+    const nodes = json.nodes ?? [];
+    const roots = json.scenes?.[json.scene ?? 0]?.nodes ?? [];
+    const pending = roots.slice();
+    const visited = new Set<number>();
+    const meshes = new Set<number>();
+    while (pending.length) {
+        const nodeIndex = pending.pop()!;
+        if (!Number.isInteger(nodeIndex) || nodeIndex < 0 || nodeIndex >= nodes.length || visited.has(nodeIndex)) {
+            continue;
+        }
+        visited.add(nodeIndex);
+        const node = nodes[nodeIndex]!;
+        if (Number.isInteger(node.mesh)) {
+            meshes.add(node.mesh!);
+        }
+        if (node.children) {
+            for (const child of node.children) {
+                pending.push(child);
+            }
+        }
+    }
+    return meshes;
+}
 
 /** Enable both draft names of SPZ-compressed glTF splats before calling loadGltf.
  * Unused scenes ship no extension dispatch, decoder or codec code. */
@@ -51,6 +83,7 @@ export function enableGltfSpzCompression(options: GltfSpzCompressionOptions = {}
         async preParse(json: SpzGltf, binary) {
             const records: PreparedSplat[] = [];
             const optionsForLoad = decoderOptions;
+            const selectedMeshes = getSelectedSceneMeshIndices(json);
             for (const [meshIndex, mesh] of (json.meshes ?? []).entries()) {
                 const kept: Primitive[] = [];
                 for (const [primitiveIndex, primitive] of mesh.primitives.entries()) {
@@ -69,12 +102,14 @@ export function enableGltfSpzCompression(options: GltfSpzCompressionOptions = {}
                     if (!view || !Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length <= 0 || offset + length > binary.byteLength) {
                         throw new Error("glTF SPZ: invalid bufferView");
                     }
-                    const bytes = new Uint8Array(binary.buffer, binary.byteOffset + offset, length);
-                    records.push({
-                        meshIndex,
-                        name: `${mesh.name ?? "splat"}_${meshIndex}_${primitiveIndex}`,
-                        parsed: await decodeGltfSpz(bytes, optionsForLoad),
-                    });
+                    if (selectedMeshes.has(meshIndex)) {
+                        const bytes = new Uint8Array(binary.buffer, binary.byteOffset + offset, length);
+                        records.push({
+                            meshIndex,
+                            name: `${mesh.name ?? "splat"}_${meshIndex}_${primitiveIndex}`,
+                            parsed: await decodeGltfSpz(bytes, optionsForLoad),
+                        });
+                    }
                 }
                 mesh.primitives = kept;
             }
@@ -84,32 +119,66 @@ export function enableGltfSpzCompression(options: GltfSpzCompressionOptions = {}
             const json = ctx._json as SpzGltf;
             const records = prepared.get(json) ?? [];
             prepared.delete(json);
+            if (!records.length) {
+                return {};
+            }
+            const recordsByMesh = new Map<number, PreparedSplat[]>();
+            for (const record of records) {
+                const meshRecords = recordsByMesh.get(record.meshIndex);
+                if (meshRecords) {
+                    meshRecords.push(record);
+                } else {
+                    recordsByMesh.set(record.meshIndex, [record]);
+                }
+            }
             return {
                 _gaussianSplats: [],
                 _sceneSetup(scene, container) {
                     const ready: Promise<GaussianSplattingMesh>[] = (container._gaussianSplats ??= []);
+                    const attached: Array<{ parent: TransformNode; mesh: GaussianSplattingMesh }> = [];
+                    let removed = false;
                     for (const [nodeIndex, node] of (json.nodes ?? []).entries()) {
                         const parent = ctx._nodeMap?.[nodeIndex];
-                        if (!parent) {
+                        if (!parent || !Number.isInteger(node.mesh)) {
                             continue;
                         }
-                        for (const record of records) {
-                            if (record.meshIndex !== node.mesh) {
-                                continue;
-                            }
+                        for (const record of recordsByMesh.get(node.mesh!) ?? []) {
                             ready.push(
                                 attachParsedSplat(scene, record.name, record.parsed, record.parsed.trainedWithAntialiasing ? [gsSpzCompensationFragment] : undefined).then(
                                     (mesh) => {
+                                        if (removed) {
+                                            detachGaussianSplattingMesh(mesh);
+                                            return mesh;
+                                        }
                                         // Undo buildSplatGeometry's Y reflection; the glTF parent owns handedness and node transforms.
                                         mesh.scaling.y = -1;
                                         mesh.parent = parent;
                                         parent.children.push(mesh);
+                                        if (parent.visible === false) {
+                                            setSubtreeVisible(mesh, false);
+                                        }
+                                        attached.push({ parent, mesh });
                                         return mesh;
                                     }
                                 )
                             );
                         }
                     }
+                    addDeferredSceneRenderables(scene, async () => {
+                        await Promise.all(ready);
+                        return { renderables: [] };
+                    });
+                    _registerAssetContainerSceneCleanup(container, scene, () => {
+                        removed = true;
+                        for (const { parent, mesh } of attached.splice(0)) {
+                            const index = parent.children.indexOf(mesh);
+                            if (index >= 0) {
+                                parent.children.splice(index, 1);
+                            }
+                            mesh.parent = null;
+                            detachGaussianSplattingMesh(mesh);
+                        }
+                    });
                 },
             };
         },

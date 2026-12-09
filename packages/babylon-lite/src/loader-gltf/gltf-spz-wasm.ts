@@ -22,6 +22,27 @@ let modulePromise: Promise<SpzModule> | undefined;
 
 const byte = (value: number): number => Math.max(0, Math.min(255, Math.floor(value + 0.5)));
 
+async function importSpzModule(url: string): Promise<SpzModule> {
+    const module = (await import(/* @vite-ignore */ /* webpackIgnore: true */ url)) as { default: () => Promise<SpzModule> };
+    return module.default();
+}
+
+/** @internal Cache codec initialization and evict only the promise that failed. */
+export function _loadSpzModule(url: string, load: (url: string) => Promise<SpzModule> = importSpzModule): Promise<SpzModule> {
+    if (!modulePromise || moduleUrl !== url) {
+        moduleUrl = url;
+        const pending = load(url);
+        modulePromise = pending;
+        void pending.catch(() => {
+            if (modulePromise === pending) {
+                modulePromise = undefined;
+                moduleUrl = undefined;
+            }
+        });
+    }
+    return modulePromise;
+}
+
 /** @internal Pack an already-LUF WASM cloud, without applying the fallback decoder's rotation twice. */
 export function packSpzCloud(cloud: SpzCloud): GltfSpzData {
     const count = cloud.numPoints;
@@ -66,10 +87,6 @@ export async function decodeSpzWasm(bytes: Uint8Array, url: string): Promise<Glt
     if (typeof WebAssembly !== "object") {
         throw new Error("glTF SPZ: V4 requires WebAssembly");
     }
-    if (!modulePromise || moduleUrl !== url) {
-        moduleUrl = url;
-        modulePromise = import(/* @vite-ignore */ url).then((module: { default: () => Promise<SpzModule> }) => module.default());
-    }
-    const module = await modulePromise;
+    const module = await _loadSpzModule(url);
     return packSpzCloud(module.loadSpzFromBuffer(bytes, { to: module.CoordinateSystem.LUF }));
 }

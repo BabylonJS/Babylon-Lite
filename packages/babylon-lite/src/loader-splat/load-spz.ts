@@ -23,7 +23,7 @@
  *  All SPZ-specific code lives here so non-SPZ scenes don't pay the bundle
  *  cost. */
 
-import { F32, U32, I32, U8C, U8 } from "../engine/typed-arrays.js";
+import { F32, I32, U8C, U8 } from "../engine/typed-arrays.js";
 import type { SceneContext } from "../scene/scene-core.js";
 import type { ParsedSplat } from "./splat-data.js";
 import type { GaussianSplattingMesh } from "../mesh/GaussianSplatting/gaussian-splatting-mesh.js";
@@ -50,20 +50,21 @@ function read24bComponent(u8: Uint8Array, offset: number, positionScale: number,
 const clamp255 = (v: number): number => (v < 0 ? 0 : v > 255 ? 255 : v);
 
 /** Parse a decompressed SPZ buffer into the engine's standard ParsedSplat. */
-export function parseSpz(data: ArrayBuffer): ParsedSplat {
-    const ubuf = new U8(data);
+export function parseSpz(data: ArrayBuffer | Uint8Array): ParsedSplat {
+    const ubuf = data instanceof Uint8Array ? data : new U8(data);
     if (ubuf.byteLength < 16) {
         throw new Error("loadSPZ: file too short to contain header");
     }
-    const ubuf32 = new U32(data.slice(0, 12));
-    const splatCount = ubuf32[2]!;
+    const header = new DataView(ubuf.buffer, ubuf.byteOffset, ubuf.byteLength);
+    const magic = header.getUint32(0, true);
+    const version = header.getUint32(4, true);
+    const splatCount = header.getUint32(8, true);
     const shDegree = ubuf[12]!;
     const fractionalBits = ubuf[13]!;
     /* const flags = ubuf[14]; */
     const reserved = ubuf[15]!;
-    const version = ubuf32[1]!;
-    if (reserved !== 0 || ubuf32[0] !== MAGIC_NGSP || version < 2 || version > 3) {
-        throw new Error(`loadSPZ: unsupported SPZ stream (magic=0x${ubuf32[0]!.toString(16)} version=${version})`);
+    if (reserved !== 0 || magic !== MAGIC_NGSP || version < 2 || version > 3) {
+        throw new Error(`loadSPZ: unsupported SPZ stream (magic=0x${magic.toString(16)} version=${version})`);
     }
 
     const ROW = 32;
@@ -188,7 +189,7 @@ export async function loadSPZ(scene: SceneContext, url: string): Promise<Gaussia
     const raw = new U8(await response.arrayBuffer());
     // SPZ files are conventionally gzip-wrapped; auto-detect the magic.
     const isGzip = raw[0] === 0x1f && raw[1] === 0x8b;
-    const data: ArrayBuffer = isGzip ? ((await decompressGzip(raw)).buffer as ArrayBuffer) : (raw.buffer as ArrayBuffer);
+    const data = isGzip ? await decompressGzip(raw) : raw;
     const parsed = parseSpz(data);
     const friendly = url.substring(url.lastIndexOf("/") + 1) || "spz";
     const mesh = await attachParsedSplat(scene, friendly, parsed);

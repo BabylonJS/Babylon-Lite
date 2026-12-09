@@ -24,14 +24,15 @@ import { buildSplatGeometry, type SplatGeometry, type ParsedSplat } from "../../
 /** Names of the WGSL slots a `GsShaderFragment` may inject into the
  *  Gaussian-splat shaders. Markers in the WGSL source look like
  *  `\/*GS_FRAGMENT_MAIN_END*\/` — valid comments when no plugin is present. */
-export type GsFragmentSlot =
-    "GS_FRAGMENT_DEFINITIONS" | "GS_FRAGMENT_MAIN_BEGIN" | "GS_FRAGMENT_BEFORE_FRAGCOLOR" | "GS_FRAGMENT_MAIN_END" | "GS_VERTEX_BEFORE_KERNEL" | "GS_VERTEX_AFTER_KERNEL";
+export type GsFragmentSlot = "GS_FRAGMENT_DEFINITIONS" | "GS_FRAGMENT_MAIN_BEGIN" | "GS_FRAGMENT_BEFORE_FRAGCOLOR" | "GS_FRAGMENT_MAIN_END";
 
 /** Data-only descriptor of a GS shader plugin. Lite equivalent of a BJS
  *  `MaterialPluginBase`: snippets get spliced into named GS shader slots. */
 export interface GsShaderFragment {
     readonly id: string;
     readonly fragmentSlots?: Partial<Record<GsFragmentSlot, string>>;
+    /** @internal */
+    readonly _vertexSlots?: Partial<Record<"GS_VERTEX_BEFORE_KERNEL" | "GS_VERTEX_AFTER_KERNEL", string>>;
     readonly helperFunctions?: string;
 }
 
@@ -113,6 +114,10 @@ export interface GaussianSplattingMesh extends SceneNode {
     _firstSortResolve: (() => void) | null;
     /** @internal GPU resources, populated by `createGaussianSplattingMesh`. */
     _gs: GaussianSplattingGpu;
+    /** @internal Shader modifiers used by rendering and GPU picking. */
+    _gsShaderFragments?: readonly GsShaderFragment[];
+    /** @internal Paired scene detach/disposal installed by the owning pipeline. */
+    _detachFromScene?: () => void;
     /** Raw 32-byte/splat row buffer. Mirrors BJS `splatsData` (with
      *  `keepInRam:true`) — exposed for inspection + `updateData` round-trips. */
     readonly splatsData: ArrayBuffer;

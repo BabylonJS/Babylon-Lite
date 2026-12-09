@@ -12,6 +12,9 @@ export function applyGsFragments(wgsl: string, fragments: readonly GsShaderFragm
         for (const [slot, code] of Object.entries(frag.fragmentSlots ?? {})) {
             slotCode[slot] = (slotCode[slot] ?? "") + code + "\n";
         }
+        for (const [slot, code] of Object.entries(frag._vertexSlots ?? {})) {
+            slotCode[slot] = (slotCode[slot] ?? "") + code + "\n";
+        }
     }
     const spliced = wgsl.replace(/\/\*(GS_(?:FRAGMENT|VERTEX)_\w+)\*\//g, (_, slot: string) => slotCode[slot] ?? "");
 

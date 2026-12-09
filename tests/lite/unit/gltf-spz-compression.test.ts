@@ -2,8 +2,10 @@ import { gzipSync } from "node:zlib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GltfFeature, GltfLoadCtx } from "../../../packages/babylon-lite/src/loader-gltf/gltf-feature";
 import type { AssetContainer } from "../../../packages/babylon-lite/src/asset-container";
+import type { GltfSpzCompressionOptions } from "../../../packages/babylon-lite/src/loader-gltf/gltf-feature-spz-compression";
 import type { GltfSpzData } from "../../../packages/babylon-lite/src/loader-gltf/gltf-spz-decode";
 import { createTransformNode } from "../../../packages/babylon-lite/src/scene/transform-node";
+import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 
 const mocks = vi.hoisted(() => ({ attach: vi.fn(), wasm: vi.fn() }));
 vi.mock("../../../packages/babylon-lite/src/loader-splat/load-splat", () => ({ attachParsedSplat: mocks.attach }));
@@ -35,9 +37,38 @@ function spz(version = 2, degree = 0): Uint8Array<ArrayBuffer> {
     return bytes;
 }
 
-async function decode(bytes: Uint8Array, options = {}): Promise<GltfSpzData> {
+function spzV4(): Uint8Array<ArrayBuffer> {
+    const streamSizes = [9, 1, 3, 3, 4];
+    const tocOffset = 32;
+    const bytes = new Uint8Array(tocOffset + streamSizes.length * 16 + streamSizes.length);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(0, 0x5053474e, true);
+    view.setUint32(4, 4, true);
+    view.setUint32(8, 1, true);
+    bytes[13] = 12;
+    bytes[15] = streamSizes.length;
+    view.setUint32(16, tocOffset, true);
+    streamSizes.forEach((size, index) => {
+        const entry = tocOffset + index * 16;
+        view.setBigUint64(entry, 1n, true);
+        view.setBigUint64(entry + 8, BigInt(size), true);
+    });
+    return bytes;
+}
+
+async function decode(bytes: Uint8Array, options: GltfSpzCompressionOptions = {}): Promise<GltfSpzData> {
     const { decodeGltfSpz } = await import("../../../packages/babylon-lite/src/loader-gltf/gltf-spz-decode");
     return decodeGltfSpz(bytes, options);
+}
+
+function testScene(): SceneContext {
+    return {
+        surface: { engine: {} },
+        _deferredBuilders: [],
+        _renderables: [],
+        _disposables: [],
+        _renderableVersion: 0,
+    } as unknown as SceneContext;
 }
 
 beforeEach(() => {
@@ -87,6 +118,17 @@ describe("glTF SPZ decoding", () => {
         await expect(decode(new Uint8Array([0x1f, 0x8b, 0]))).rejects.toThrow();
     });
 
+    it("bounds gzip expansion and decodes a view with a nonzero byte offset", async () => {
+        const { decompressGltfSpzGzip } = await import("../../../packages/babylon-lite/src/loader-gltf/gltf-spz-decode");
+        await expect(decompressGltfSpzGzip(gzipSync(new Uint8Array(1024)), 512)).rejects.toThrow("exceeds 512 bytes");
+
+        const source = spz(2);
+        const padded = new Uint8Array(source.byteLength + 5);
+        padded.set(source, 3);
+        const result = await decode(padded.subarray(3, 3 + source.byteLength));
+        expect(Array.from(new Float32Array(result.data).slice(0, 3))).toEqual([-1, -2, -3]);
+    });
+
     it.each([2, 3])("retains the V%i antialiased-training flag without changing splat data", async (version) => {
         const source = spz(version, 1);
         const original = await decode(source);
@@ -98,9 +140,7 @@ describe("glTF SPZ decoding", () => {
     });
 
     it("loads the V4 adapter only for V4, respecting explicit codec disable and URL override", async () => {
-        const bytes = spz();
-        new DataView(bytes.buffer).setUint32(4, 4, true);
-        bytes[15] = 5; // V4 uses this byte for its stream count, not the V2/V3 reserved field.
+        const bytes = spzV4();
         mocks.wasm.mockResolvedValue({ data: new ArrayBuffer(32) });
         await expect(decode(bytes, { spzLibraryUrl: undefined })).rejects.toThrow("V4 requires");
         expect(mocks.wasm).not.toHaveBeenCalled();
@@ -110,6 +150,38 @@ describe("glTF SPZ decoding", () => {
         expect(mocks.wasm).toHaveBeenLastCalledWith(bytes, "https://unpkg.com/@adobe/spz@0.2.2/dist/spz.js");
         mocks.wasm.mockRejectedValueOnce(new Error("codec failure"));
         await expect(decode(bytes)).rejects.toThrow("codec failure");
+    });
+
+    it("rejects inconsistent V4 stream sizes before loading the codec", async () => {
+        const bytes = spzV4();
+        new DataView(bytes.buffer).setUint32(8, 0xffffffff, true);
+        await expect(decode(bytes)).rejects.toThrow("V4 stream sizes");
+        expect(mocks.wasm).not.toHaveBeenCalled();
+    });
+
+    it("rejects V4 tables outside the payload and oversized expanded streams before loading the codec", async () => {
+        const invalidToc = spzV4();
+        new DataView(invalidToc.buffer).setUint32(16, 0xffffffff, true);
+        await expect(decode(invalidToc)).rejects.toThrow("header or table of contents");
+
+        const oversized = spzV4();
+        const view = new DataView(oversized.buffer);
+        const count = 11_000_000;
+        view.setUint32(8, count, true);
+        [9, 1, 3, 3, 4].forEach((size, index) => {
+            view.setBigUint64(32 + index * 16 + 8, BigInt(count * size), true);
+        });
+        await expect(decode(oversized)).rejects.toThrow("V4 payload exceeds its declared bounds");
+        expect(mocks.wasm).not.toHaveBeenCalled();
+    });
+
+    it("retries codec initialization after a rejected promise", async () => {
+        const { _loadSpzModule } = await import("../../../packages/babylon-lite/src/loader-gltf/gltf-spz-wasm");
+        const codec = { CoordinateSystem: { LUF: 0 }, loadSpzFromBuffer: vi.fn() };
+        const load = vi.fn().mockRejectedValueOnce(new Error("transient")).mockResolvedValue(codec);
+        await expect(_loadSpzModule("retry-test", load)).rejects.toThrow("transient");
+        await expect(_loadSpzModule("retry-test", load)).resolves.toBe(codec);
+        expect(load).toHaveBeenCalledTimes(2);
     });
 
     it("packs a V4 LUF cloud without another coordinate conversion", async () => {
@@ -160,6 +232,8 @@ function asset(name = NAME + "_2", antialiased = false) {
         bufferViews: [{ byteOffset: 12, byteLength: payload.length }],
         meshes: [{ primitives: [compressed, triangle] }],
         nodes: [{ mesh: 0 }, { mesh: 0 }, { mesh: 0 }],
+        scenes: [{ nodes: [0, 1] }],
+        scene: 0,
     };
     return { json, triangle, compressed, binary: new DataView(binary.buffer, 4) };
 }
@@ -175,11 +249,12 @@ describe("opt-in SPZ glTF feature", () => {
         const ctx = { _json: json, _nodeMap: [parent, second, undefined] } as unknown as GltfLoadCtx;
         const fragment = await feature.applyAsset!([], parent, ctx);
         const container: AssetContainer = { entities: [parent], ...fragment };
+        const scene = testScene();
         // A mixed asset's uncompressed feature may already have contributed its own promises.
         const existing = Promise.resolve(createTransformNode("existing"));
         container._gaussianSplats = [existing] as unknown as NonNullable<AssetContainer["_gaussianSplats"]>;
-        container._sceneSetup!({} as never, container);
-        await Promise.all(container._gaussianSplats!);
+        container._sceneSetup!(scene, container);
+        await Promise.all(scene._deferredBuilders.splice(0).map((build) => build()));
         expect(container._gaussianSplats).toHaveLength(3);
         expect(container._gaussianSplats![0]).toBe(existing);
         expect(mocks.attach).toHaveBeenCalledTimes(2);
@@ -205,8 +280,9 @@ describe("opt-in SPZ glTF feature", () => {
             const parent = createTransformNode("parent");
             const fragment = await feature.applyAsset!([], parent, { _json: source.json, _nodeMap: [parent] } as unknown as GltfLoadCtx);
             const container: AssetContainer = { entities: [parent], ...fragment };
-            container._sceneSetup!({} as never, container);
-            await Promise.all(container._gaussianSplats!);
+            const scene = testScene();
+            container._sceneSetup!(scene, container);
+            await Promise.all(scene._deferredBuilders.splice(0).map((build) => build()));
             const fragments = mocks.attach.mock.lastCall![3] as { id: string }[] | undefined;
             expect(fragments?.map((fragment) => fragment.id)).toEqual(antialiased ? ["spzCompensation"] : undefined);
         }
@@ -240,9 +316,117 @@ describe("opt-in SPZ glTF feature", () => {
             const parent = createTransformNode("parent");
             const fragment = await feature.applyAsset!([], parent, { _json: source.json, _nodeMap: [parent] } as unknown as GltfLoadCtx);
             const container: AssetContainer = { entities: [parent], ...fragment };
-            container._sceneSetup!({} as never, container);
-            expect(container._gaussianSplats).toHaveLength(expected);
-            await Promise.all(container._gaussianSplats!);
+            if (expected) {
+                const scene = testScene();
+                container._sceneSetup!(scene, container);
+                expect(container._gaussianSplats).toHaveLength(expected);
+                await Promise.all(scene._deferredBuilders.splice(0).map((build) => build()));
+            } else {
+                expect(container._gaussianSplats ?? []).toHaveLength(0);
+            }
         }
+    });
+
+    it("does not decode compressed primitives outside the selected glTF scene", async () => {
+        const feature = await enabledFeature();
+        const source = asset();
+        source.json.meshes[0]!.primitives = [source.triangle];
+        source.json.meshes.push({ primitives: [source.compressed] });
+        source.json.nodes = [{ mesh: 0 }, { mesh: 1 }];
+        source.json.scenes = [{ nodes: [0] }, { nodes: [1] }];
+        source.json.bufferViews[0]!.byteOffset = 0;
+        const bytes = spzV4();
+        source.binary = new DataView(bytes.buffer);
+        source.json.bufferViews[0]!.byteLength = bytes.byteLength;
+        await feature.preParse!(source.json, source.binary);
+
+        const parent = createTransformNode("selected");
+        const fragment = await feature.applyAsset!([], parent, { _json: source.json, _nodeMap: [parent, createTransformNode("other")] } as unknown as GltfLoadCtx);
+        expect(source.json.meshes[1]!.primitives).toEqual([]);
+        expect(fragment).toEqual({});
+        expect(mocks.wasm).not.toHaveBeenCalled();
+        expect(mocks.attach).not.toHaveBeenCalled();
+    });
+
+    it("applies the SPZ compensation fragment to the GPU picking shader", async () => {
+        const { gsSpzCompensationFragment } = await import("../../../packages/babylon-lite/src/loader-gltf/gltf-spz-compensation");
+        const { _buildPickingWgsl } = await import("../../../packages/babylon-lite/src/picking/gs-picking-pipeline");
+        const shader = _buildPickingWgsl(false, [gsSpzCompensationFragment]);
+        expect(shader).toContain("ks = 0.1;");
+        expect(shader).toContain("spzDetOriginal");
+        expect(shader).toContain("spzDetBlurred");
+        expect(shader).not.toContain("GS_VERTEX_BEFORE_KERNEL");
+    });
+
+    it("waits for async attachments during scene registration and inherits hidden-node state", async () => {
+        const feature = await enabledFeature();
+        const source = asset();
+        await feature.preParse!(source.json, source.binary);
+        const parent = createTransformNode("hidden");
+        const { setSubtreeVisible } = await import("../../../packages/babylon-lite/src/scene/visibility");
+        setSubtreeVisible(parent, false);
+        const fragment = await feature.applyAsset!([], parent, { _json: source.json, _nodeMap: [parent] } as unknown as GltfLoadCtx);
+        const container: AssetContainer = { entities: [parent], ...fragment };
+        const scene = testScene();
+        let release!: () => void;
+        mocks.attach.mockReturnValueOnce(
+            new Promise((resolve) => {
+                release = () => resolve(createTransformNode("splat"));
+            })
+        );
+        container._sceneSetup!(scene, container);
+        const build = scene._deferredBuilders[0]!();
+        let settled = false;
+        void Promise.resolve(build).then(() => {
+            settled = true;
+        });
+        await Promise.resolve();
+        expect(settled).toBe(false);
+        release();
+        await build;
+        const splat = parent.children[0]!;
+        expect(splat.visible).toBe(false);
+        expect(splat.parent).toBe(parent);
+    });
+
+    it("cancels a pending splat attachment and detaches completed splats when the container is removed", async () => {
+        const feature = await enabledFeature();
+        const source = asset();
+        source.json.nodes = [{ mesh: 0 }];
+        source.json.scenes = [{ nodes: [0] }];
+        await feature.preParse!(source.json, source.binary);
+        const parent = createTransformNode("parent");
+        const fragment = await feature.applyAsset!([], parent, { _json: source.json, _nodeMap: [parent] } as unknown as GltfLoadCtx);
+        const pendingContainer: AssetContainer = { entities: [parent], ...fragment };
+        const pendingScene = testScene();
+        let release!: () => void;
+        const pendingDetach = vi.fn();
+        mocks.attach.mockReturnValueOnce(
+            new Promise((resolve) => {
+                release = () => resolve(Object.assign(createTransformNode("pending"), { _detachFromScene: pendingDetach }));
+            })
+        );
+        pendingContainer._sceneSetup!(pendingScene, pendingContainer);
+        pendingContainer._sceneCleanups!.get(pendingScene)!();
+        release();
+        await Promise.all(pendingContainer._gaussianSplats!);
+        expect(parent.children).toHaveLength(0);
+        expect(pendingDetach).toHaveBeenCalledOnce();
+
+        const completeSource = asset();
+        completeSource.json.nodes = [{ mesh: 0 }];
+        completeSource.json.scenes = [{ nodes: [0] }];
+        await feature.preParse!(completeSource.json, completeSource.binary);
+        const completeFragment = await feature.applyAsset!([], parent, { _json: completeSource.json, _nodeMap: [parent] } as unknown as GltfLoadCtx);
+        const completeContainer: AssetContainer = { entities: [parent], ...completeFragment };
+        const completeScene = testScene();
+        const completeDetach = vi.fn();
+        mocks.attach.mockReturnValueOnce(Promise.resolve(Object.assign(createTransformNode("complete"), { _detachFromScene: completeDetach })));
+        completeContainer._sceneSetup!(completeScene, completeContainer);
+        await Promise.all(completeScene._deferredBuilders.splice(0).map((build) => build()));
+        expect(parent.children).toHaveLength(1);
+        completeContainer._sceneCleanups!.get(completeScene)!();
+        expect(parent.children).toHaveLength(0);
+        expect(completeDetach).toHaveBeenCalledOnce();
     });
 });

@@ -24,7 +24,7 @@
 import { F32 } from "../engine/typed-arrays.js";
 import { BU, SS } from "../engine/gpu-flags.js";
 import type { EngineContext } from "../engine/engine.js";
-import type { GaussianSplattingMesh } from "../mesh/GaussianSplatting/gaussian-splatting-mesh.js";
+import type { GaussianSplattingMesh, GsShaderFragment } from "../mesh/GaussianSplatting/gaussian-splatting-mesh.js";
 import { applyGsFragments } from "../mesh/GaussianSplatting/gs-apply-fragments.js";
 import { gsGpuPickingFragment, encodeIdToColor } from "../mesh/GaussianSplatting/gs-gpu-picking-fragment.js";
 import { getPickingSceneBGL } from "./picking-scene-bgl.js";
@@ -68,7 +68,8 @@ const _gsPickMx = new F32(16);
  *  goes through `minifyTemplateWgsl` (preserves block comments) in the
  *  bundle pipeline, so the slot markers survive minification.
  */
-function buildPickingWgsl(detailed: boolean): string {
+/** @internal Build the picking variant with the same per-mesh vertex fragments as color rendering. */
+export function _buildPickingWgsl(detailed: boolean, fragments: readonly GsShaderFragment[]): string {
     const source = wgsl`
 struct GsPickScene { pickMatrix: mat4x4<f32> };
 @group(0) @binding(0) var<uniform> gsPickScene: GsPickScene;
@@ -107,7 +108,7 @@ fn vs(@location(0) corner: vec2<f32>, @location(1) splatIndex: f32) -> VOut {
   var out: VOut;
   let uv = dataUv(splatIndex);
   let center = textureSampleLevel(centersTex, samp, uv, 0.0).xyz;
-  let color  = textureSampleLevel(colorsTex,  samp, uv, 0.0);
+  var color  = textureSampleLevel(colorsTex,  samp, uv, 0.0);
   let covA   = textureSampleLevel(covATex,    samp, uv, 0.0).xyz;
   let covB   = textureSampleLevel(covBTex,    samp, uv, 0.0).xyz;
 
@@ -142,9 +143,11 @@ fn vs(@location(0) corner: vec2<f32>, @location(1) splatIndex: f32) -> VOut {
   let T = transpose(mv3) * J;
   var cov2d = transpose(T) * Vrk * T;
 
-  let kernelSize: f32 = 0.3;
+  var kernelSize: f32 = 0.3;
+  /*GS_VERTEX_BEFORE_KERNEL*/
   cov2d[0][0] += kernelSize;
   cov2d[1][1] += kernelSize;
+  /*GS_VERTEX_AFTER_KERNEL*/
 
   let mid = (cov2d[0][0] + cov2d[1][1]) * 0.5;
   let dxy = (cov2d[0][0] - cov2d[1][1]) * 0.5;
@@ -190,7 +193,7 @@ fn fs(in: VOut) -> FsOut {
   return FsOut(finalColor, in.pos.z${detailed ? ", vec4u(0xffffffffu, 0u, 0u, 0u)" : ""});
 }
 `;
-    return applyGsFragments(source, [gsGpuPickingFragment]);
+    return applyGsFragments(source, [...fragments, gsGpuPickingFragment]);
 }
 
 function getCache(engine: EngineContext): GsPickingCache {
@@ -223,15 +226,15 @@ function getCache(engine: EngineContext): GsPickingCache {
     return _cache;
 }
 
-function getPickingPipeline(engine: EngineContext, detailed: boolean): GPURenderPipeline {
+function getPickingPipeline(engine: EngineContext, detailed: boolean, fragments: readonly GsShaderFragment[]): GPURenderPipeline {
     const cache = getCache(engine);
-    const key = detailed ? "detailed" : "basic";
+    const key = `${detailed ? "detailed" : "basic"}:${JSON.stringify(fragments.map((fragment) => fragment.id))}`;
     const cached = cache.pipelines.get(key);
     if (cached) {
         return cached;
     }
     const device = engine._device;
-    const module = device.createShaderModule({ label: `gs-picking-${key}-shader`, code: buildPickingWgsl(detailed) });
+    const module = device.createShaderModule({ label: `gs-picking-${key}-shader`, code: _buildPickingWgsl(detailed, fragments) });
     const pipeline = device.createRenderPipeline({
         label: `gs-picking-${key}-pipeline`,
         layout: device.createPipelineLayout({ bindGroupLayouts: [getPickingSceneBGL(engine), cache.meshBGL, cache.pickingBGL] }),
@@ -365,7 +368,7 @@ export function drawGsForPicking(
     res.pickingCpu[3] = 0;
     engine._device.queue.writeBuffer(res.pickingUbo, 0, res.pickingCpu.buffer, 0, 16);
 
-    pass.setPipeline(getPickingPipeline(engine, detailed));
+    pass.setPipeline(getPickingPipeline(engine, detailed, mesh._gsShaderFragments ?? []));
     pass.setBindGroup(1, res.meshBG);
     pass.setBindGroup(2, res.pickingBG);
     pass.setVertexBuffer(0, mesh._gs._quadBuffer);
