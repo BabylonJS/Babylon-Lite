@@ -27,6 +27,7 @@ import { addFacingBillboardSystemWithParticleBlend } from "../../../packages/bab
 import { createParticleBlend } from "../../../packages/babylon-lite/src/particle/particle-blend";
 import { createSceneContext, disposeScene } from "../../../packages/babylon-lite/src/scene/scene";
 import { registerScene } from "../../../packages/babylon-lite/src/scene/scene-core";
+import { whenSceneBuildsComplete } from "../../../packages/babylon-lite/src/scene/scene-builds-complete";
 import type { Mat4 } from "../../../packages/babylon-lite/src/math/types";
 import type { Camera } from "../../../packages/babylon-lite/src/camera/camera";
 import type { SpriteAtlas } from "../../../packages/babylon-lite/src/sprite/shared/sprite-atlas";
@@ -644,9 +645,7 @@ describe("addFacingBillboardSystemWithParticleBlend", () => {
 
         removeBillboardSystemFromScene(scene, system);
         addBillboardSystemToScene(scene, system);
-        for (const build of scene._deferredBuilders.splice(0)) {
-            await build();
-        }
+        await whenSceneBuildsComplete(scene);
 
         expect(scene._renderables).toHaveLength(1);
         const device = engine._device as unknown as { createRenderPipeline: ReturnType<typeof vi.fn> };

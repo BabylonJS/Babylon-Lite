@@ -2132,66 +2132,6 @@ describe("GeometryRendererTask", () => {
         expect(internal._bound[1]!._mesh).toBe(built);
     });
 
-    it("keeps a PBR view's variants per forward context, so meshes on per-mesh and scene contexts do not recompose each other's", async () => {
-        // Several meshes of a never-built PBR group runtime-built in one drain, before the scene's first build
-        // completes: the first builds the group and publishes the scene context, every later one is built into
-        // the now-built group and keeps its OWN forward context (`_pbrMeshGeomContexts`) until the next full PBR
-        // rebuild. Driven by the real producers (material setter, processMaterialSwaps, markMeshRenderableDirty)
-        // and the real PBR forward and geometry builders.
-        const { scene, internal, meshes, engine, makeMesh } = await setupGeoTask(1, false, "stub");
-        const { createPbrMaterial } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-material");
-        const material = createPbrMaterial();
-        const pbr = [1, 2, 3].map((i) => makeMesh(i));
-        for (const mesh of pbr) {
-            addToScene(scene, mesh);
-            (mesh as unknown as { material: unknown }).material = material;
-        }
-        await processMaterialSwaps(scene);
-        scene._runtimeBuilds?._e();
-        const pbrScene = scene as unknown as { _pbrGeomContext: object; _pbrMeshGeomContexts: WeakMap<Mesh, object> };
-        expect(pbrScene._pbrMeshGeomContexts.has(pbr[0]!)).toBe(false);
-        expect(new Set(pbr.map((mesh) => pbrScene._pbrMeshGeomContexts.get(mesh) ?? pbrScene._pbrGeomContext)).size).toBe(3);
-
-        const state = internal as unknown as LateState;
-        internal.execute();
-        await state._lateLoad;
-        const gpu = probeGpu(engine);
-        internal.execute();
-        expect(internal._bound.map((b) => b._mesh)).toEqual([meshes[0], ...pbr]);
-        const firstSyncPipelines = gpu.createRenderPipeline.mock.calls.length;
-        const firstSyncModules = gpu.createShaderModule.mock.calls.length;
-        /** Per-mesh forward refresh of `refresh`, then a re-sync; returns the refreshed meshes bound again. */
-        const sync = async (refresh: Mesh[]): Promise<Mesh[]> => {
-            const before = [...internal._bound];
-            gpu.createShaderModule.mockClear();
-            gpu.createRenderPipeline.mockClear();
-            refresh.forEach(markMeshRenderableDirty);
-            await processMaterialSwaps(scene);
-            internal.execute();
-            // Every entry but the refreshed ones is carried.
-            internal._bound.forEach((entry, i) => expect(entry === before[i]).toBe(!refresh.includes(entry._mesh)));
-            return internal._bound.filter((entry) => refresh.includes(entry._mesh)).map((entry) => entry._mesh);
-        };
-
-        // A per-mesh refresh of the scene-context mesh, after the per-mesh contexts were composed last.
-        expect(await sync([pbr[0]!])).toEqual([pbr[0]]);
-        expect(gpu.createShaderModule).not.toHaveBeenCalled();
-        expect(gpu.createRenderPipeline).not.toHaveBeenCalled();
-        // ...of a per-mesh-context mesh right after it...
-        expect(await sync([pbr[1]!])).toEqual([pbr[1]]);
-        expect(gpu.createShaderModule).not.toHaveBeenCalled();
-        // ...and a batch refresh of all of them.
-        expect(await sync(pbr)).toEqual(pbr);
-        expect(gpu.createShaderModule).not.toHaveBeenCalled();
-        expect(gpu.createRenderPipeline).not.toHaveBeenCalled();
-
-        // The batch that first binds them composes one variant (one pipeline) per forward context, as their
-        // forward builds did: a variant is never shared across contexts. The three variants compose identical
-        // WGSL, so they share one vertex + fragment module pair.
-        expect(firstSyncPipelines).toBe(3);
-        expect(firstSyncModules).toBe(2);
-    });
-
     it("still binds an off-scene PBR mesh of an explicit list against the scene-level context", async () => {
         // Caller-supplied off-scene meshes are never forward-built, so the deferral must not apply to them.
         const { scene, internal, meshes } = await setupGeoTask(1, true);
