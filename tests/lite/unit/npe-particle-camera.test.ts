@@ -42,16 +42,23 @@ function attachAlignAngle(system: ReturnType<typeof createParticleSystem>, scene
     void alignAngleBlock.build(block("AlignAngleBlock", serialized), ctx);
 }
 
-async function buildCameraPosition(scene: SceneContext): Promise<NpeGetter> {
+/** Run a simulation call's frame preparation, then the update chain for particle 0. */
+function updateFirstParticle(system: ReturnType<typeof createParticleSystem>): void {
+    system._prepareFrame?.();
+    system.updateSteps[0]!(0);
+}
+
+async function buildCameraPosition(scene: SceneContext): Promise<{ system: ReturnType<typeof createParticleSystem>; getter: NpeGetter }> {
     let getter: NpeGetter | undefined;
+    const system = createParticleSystem(1);
     const ctx = {
-        state: { system: createParticleSystem(1), scene },
+        state: { system, scene },
         setOutput: (_id: number, _name: string, output: NpeGetter) => {
             getter = output;
         },
     } as unknown as NpeBuildContext;
     await particleInputBlock.build(block("ParticleInputBlock", { type: 8, systemSource: 4 }), ctx);
-    return getter!;
+    return { system, getter: getter! };
 }
 
 /** Babylon.js's left-handed ArcRotate eye and view basis, built independently of Lite's camera matrices. */
@@ -79,7 +86,7 @@ describe("NPE AlignAngleBlock", () => {
         system.buffer.dirZ[0] = 0.5;
         attachAlignAngle(system, scene, { alignment: 0.25 });
 
-        system.updateSteps[0]!(0);
+        updateFirstParticle(system);
 
         const { right, up } = arcRotateView(alpha, beta, radius);
         const expected = Math.atan2(dot(up, 0.3, -0.8, 0.5), dot(right, 0.3, -0.8, 0.5)) + 0.25;
@@ -92,7 +99,7 @@ describe("NPE AlignAngleBlock", () => {
         system.buffer.dirX[0] = 1;
         attachAlignAngle(system, scene);
 
-        system.updateSteps[0]!(0);
+        updateFirstParticle(system);
 
         expect(system.buffer.angle[0]).toBeCloseTo(Math.PI / 2, 6);
     });
@@ -104,11 +111,11 @@ describe("NPE AlignAngleBlock", () => {
         system.buffer.dirY[0] = 1;
         attachAlignAngle(system, scene, { alignment: 0 });
 
-        system.updateSteps[0]!(0);
+        updateFirstParticle(system);
         expect(system.buffer.angle[0]).toBe(0.75);
 
         scene.camera = createArcRotateCamera(-Math.PI / 2, Math.PI / 2, 10, { x: 0, y: 0, z: 0 });
-        system.updateSteps[0]!(0);
+        updateFirstParticle(system);
         expect(system.buffer.angle[0]).toBeCloseTo(Math.PI / 2, 6);
     });
 
@@ -117,30 +124,75 @@ describe("NPE AlignAngleBlock", () => {
         const system = createParticleSystem(1);
         system.buffer.dirX[0] = 1;
         attachAlignAngle(system, scene, { alignment: 0 });
-        system.updateSteps[0]!(0);
+        updateFirstParticle(system);
         expect(system.buffer.angle[0]).toBeCloseTo(0, 6);
 
         disposeCameraScene(scene);
         system.buffer.angle[0] = 0.5;
-        system.updateSteps[0]!(0);
+        updateFirstParticle(system);
 
         expect(system.buffer.angle[0]).toBe(0.5);
+    });
+
+    it("resolves the camera once per simulation call, not once per particle", () => {
+        const scene = createCameraScene(null);
+        const camera = createArcRotateCamera(-Math.PI / 2, Math.PI / 2, 10, { x: 0, y: 0, z: 0 });
+        let cameraReads = 0;
+        Object.defineProperty(scene, "camera", {
+            get: () => {
+                cameraReads++;
+                return camera;
+            },
+        });
+        const system = createParticleSystem(3);
+        attachAlignAngle(system, scene);
+
+        system._prepareFrame!();
+        for (let i = 0; i < 3; i++) {
+            system.updateSteps[0]!(i);
+        }
+
+        expect(cameraReads).toBe(1);
+    });
+
+    it("follows camera movement and replacement between simulation calls", () => {
+        const camera = createArcRotateCamera(-Math.PI / 2, Math.PI / 2, 10, { x: 0, y: 0, z: 0 });
+        const scene = createCameraScene(camera);
+        const system = createParticleSystem(1);
+        system.buffer.dirX[0] = 1;
+        attachAlignAngle(system, scene, { alignment: 0 });
+        updateFirstParticle(system);
+        expect(system.buffer.angle[0]).toBeCloseTo(0, 6);
+
+        camera.beta = Math.PI / 4;
+        camera.alpha = Math.PI;
+        updateFirstParticle(system);
+        const moved = arcRotateView(Math.PI, Math.PI / 4, 10);
+        expect(system.buffer.angle[0]).toBeCloseTo(Math.atan2(dot(moved.up, 1, 0, 0), dot(moved.right, 1, 0, 0)), 5);
+
+        scene.camera = createArcRotateCamera(0, Math.PI / 3, 6, { x: 0, y: 0, z: 0 });
+        updateFirstParticle(system);
+        const replaced = arcRotateView(0, Math.PI / 3, 6);
+        expect(system.buffer.angle[0]).toBeCloseTo(Math.atan2(dot(replaced.up, 1, 0, 0), dot(replaced.right, 1, 0, 0)), 5);
     });
 });
 
 describe("NPE CameraPosition system source", () => {
-    it("reads the active camera world position on every call", async () => {
+    it("samples the active camera world position once per simulation call", async () => {
         const { alpha, beta, radius } = SCENE378_CAMERA;
         const camera = createArcRotateCamera(alpha, beta, radius, { x: 0, y: 0, z: 0 });
-        const getter = await buildCameraPosition(createCameraScene(camera));
+        const { system, getter } = await buildCameraPosition(createCameraScene(camera));
 
         const { eye } = arcRotateView(alpha, beta, radius);
+        system._prepareFrame!();
         const position = getter(0) as Vec3;
         expect(position.x).toBeCloseTo(eye.x, 5);
         expect(position.y).toBeCloseTo(eye.y, 5);
         expect(position.z).toBeCloseTo(eye.z, 5);
 
         camera.radius = 2 * radius;
+        expect((getter(0) as Vec3).x).toBeCloseTo(eye.x, 5);
+        system._prepareFrame!();
         const moved = getter(0) as Vec3;
         expect(moved.x).toBeCloseTo(2 * eye.x, 5);
         expect(moved.y).toBeCloseTo(2 * eye.y, 5);
@@ -149,13 +201,16 @@ describe("NPE CameraPosition system source", () => {
 
     it("returns zero without an active camera and after scene disposal", async () => {
         const scene = createCameraScene(null);
-        const getter = await buildCameraPosition(scene);
+        const { system, getter } = await buildCameraPosition(scene);
+        system._prepareFrame!();
         expect(getter(0)).toEqual({ x: 0, y: 0, z: 0 });
 
         scene.camera = createArcRotateCamera(0, Math.PI / 2, 4, { x: 0, y: 0, z: 0 });
+        system._prepareFrame!();
         expect((getter(0) as Vec3).x).toBeCloseTo(4, 5);
 
         disposeCameraScene(scene);
+        system._prepareFrame!();
         expect(getter(0)).toEqual({ x: 0, y: 0, z: 0 });
     });
 });

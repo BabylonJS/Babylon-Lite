@@ -484,7 +484,7 @@ Starting a stopped system resets simulated time and permits emission while retai
 
 `_prepareFrame` is one optional zero-argument callback. A normal static system leaves it absent. `animateParticleSystem` invokes it after the `_started` guard and before scaled-speed, dynamic emit-rate, existing-particle, or birth work. The public animation signature remains exactly `(system, scaledRatio)`; camera and target dimensions are not simulation inputs.
 
-The base particle system has no camera or target-size preparation API. Camera-dependent optional features own their preparation behind their enabler. Once its flow map decodes, UpdateFlowMap composes a callback into `_prepareFrame`, with the same previous-then-new ordering, and that callback snapshots the current view-projection matrix at the start of every simulation call. Because the system owns the callback, a failed decode or a discarded or rejected build leaves no frame work behind, and manual `animateParticleSystem` calls re-snapshot after the camera or target size changes. The callback reaches the scene only through the shared per-scene source that scene disposal detaches (section 9.24), so a system stepped after its scene is disposed keeps its last snapshot and retains no scene. AlignAngle (section 9.44) and the CameraPosition source (section 8.4) need no preparation: they read the camera through the same source each time they run.
+The base particle system has no camera or target-size preparation API. Camera-dependent optional features own their preparation behind their enabler. Once its flow map decodes, UpdateFlowMap composes a callback into `_prepareFrame`, with the same previous-then-new ordering, and that callback snapshots the current view-projection matrix at the start of every simulation call. Because the system owns the callback, a failed decode or a discarded or rejected build leaves no frame work behind, and manual `animateParticleSystem` calls re-snapshot after the camera or target size changes. The callback reaches the scene only through the shared per-scene source that scene disposal detaches (section 9.24), so a system stepped after its scene is disposed keeps its last snapshot and retains no scene. AlignAngle (section 9.44) and the CameraPosition source (section 8.4) compose their own callbacks at build time, with the same ordering: AlignAngle resolves the camera view matrix and CameraPosition copies the camera world position, so a simulation call resolves the camera once rather than once per particle.
 
 `withNodeParticleEmitterProvider(provider, options)` is the build-time opt-in. It samples and validates the provider immediately, returns a shallow copy of the supplied options with one internal `_setupEmitter` callback, and preserves extension-specific option fields through its generic intersection return type. The result can be passed to every node-particle builder or to `parseNodeParticleSetFromSnippet`. Each builder calls the callback with its temporary `NpeBuildState` immediately after constructing that state and before evaluator traversal. The callback replaces any caller-owned static matrix reference with a fresh provider-owned stable matrix, copies the initial matrix and translation into stable evaluator references, assigns a fresh provider-owned inverse list, and installs frame preparation on that system. Provider setup does not mutate the original options or their `emitterWorldMatrix`.
 
@@ -894,11 +894,11 @@ For a valid read, `step = 0` when `age[i] === 0`; otherwise `step = system._scal
 | `1` | Time           | `system._actualFrame`                                                                                          |
 | `2` | Delta          | `system._scaledUpdateSpeed`                                                                                    |
 | `3` | Emitter        | the stable build-state emitter `Vec3`, refreshed in provider-backed builds before each started simulation call |
-| `4` | CameraPosition | the active camera's world position, read on every call; zero without a camera or after scene disposal          |
+| `4` | CameraPosition | the active camera's world position, sampled once per simulation call; zero without a camera or after disposal  |
 
 Other ids throw `NodeParticle: unsupported system source <decimal id>` during build.
 
-CameraPosition loads `particle-input-camera-position.ts` through a dynamic import, so graphs that never read it fetch none of its code. Its getter reads translation entries 12 to 14 of `scene.camera.worldMatrix` through the shared per-scene source (section 9.24) into one getter-owned `Vec3`, so it allocates nothing per call and retains no scene after disposal. Babylon.js returns `activeCamera.globalPosition`, also zero without a camera.
+CameraPosition loads `particle-input-camera-position.ts` through a dynamic import, so graphs that never read it fetch none of its code. The factory composes a `_prepareFrame` callback (section 7) that copies translation entries 12 to 14 of `scene.camera.worldMatrix`, read through the shared per-scene source (section 9.24), into one getter-owned `Vec3`; the getter returns that `Vec3`. Like the emitter position, the value is sampled once per simulation call, so per-particle reads allocate nothing, a camera moved or replaced between calls takes effect on the next call, and the getter retains no scene after disposal. Babylon.js returns `activeCamera.globalPosition`, also zero without a camera.
 
 Time has three observable phases in an animation call. A dynamic emit-rate getter sees the value before increment. Update steps and creation getters see the incremented value when the system was emitting at call entry. A call that was already stopped does not increment it.
 
@@ -1752,18 +1752,20 @@ These four blocks read and write only built-in columns (section 4.1), so they al
 
 ### 9.44 AlignAngleBlock
 
-The block reads `particle` and the serialized number `alignment`, defaulting to `pi / 2` when absent or not a number, as Babylon.js does. It allocates no column and appends one `updateSteps` function:
+The block reads `particle` and the serialized number `alignment`, defaulting to `pi / 2` when absent or not a number, as Babylon.js does. It allocates no column. It composes one `_prepareFrame` callback (section 7) and appends one `updateSteps` function:
 
 ```text
-camera = scene.camera            // through the shared per-scene source (section 9.24)
-if camera is missing: return     // the angle keeps its previous value
-view = getViewMatrix(camera)
-x = dir · (view[0], view[4], view[8])
-y = dir · (view[1], view[5], view[9])
-angle[i] = atan2(y, x) + alignment
+prepare (once per simulation call):
+    camera = scene.camera            // through the shared per-scene source (section 9.24)
+    view = camera ? getViewMatrix(camera) : null
+update step (per particle, at the block's place in the update chain):
+    if view is null: return          // the angle keeps its previous value
+    x = dir · (view[0], view[4], view[8])
+    y = dir · (view[1], view[5], view[9])
+    angle[i] = atan2(y, x) + alignment
 ```
 
-Babylon.js transforms the direction by its left-handed view matrix and takes the same `atan2`. Lite's right-handed view differs only by the sign of the view z row, which the formula never reads, so both engines compute the same angle. Babylon.js documents the 90° default as aligning sprite +Y with the direction. Because its sprites rotate counter-clockwise, that default actually points +Y against the direction; Lite keeps the formula, so the pixels match. The step reads the camera each time it runs, so a camera assigned or moved after the build takes effect on the next update, and after scene disposal the detached source leaves the angle untouched. The block loads through the extension table and installs no output getter.
+Babylon.js transforms the direction by its left-handed view matrix and takes the same `atan2`. Lite's right-handed view differs only by the sign of the view z row, which the formula never reads, so both engines compute the same angle. Babylon.js documents the 90° default as aligning sprite +Y with the direction. Because its sprites rotate counter-clockwise, that default actually points +Y against the direction; Lite keeps the formula, so the pixels match. The view matrix (the camera's own cached matrix, which nothing rewrites during a simulation call) is resolved once per call, so a camera assigned, moved, or replaced after the build takes effect on the next call, and after scene disposal the detached source leaves the angle untouched. The block loads through the extension table and installs no output getter.
 
 ## 10. Rendering and live registration
 
@@ -2126,7 +2128,7 @@ The fourteen frozen billboard oracle Lite scenes seed after build, synchronize o
 | 262 `scene262-npe-size`               | Basic Properties - Size, Box                                                  | alpha `-pi/2`, beta `1.2`, radius `4`, target `(0,0.3,0)`      | `0.01`      | `44.1 KB`   |
 | 263 `scene263-npe-sphere`             | Sphere emitter                                                                | alpha `-pi/2`, beta `1.2`, radius `14`, target origin          | `0.01`      | `44.1 KB`   |
 | 264 `scene264-npe-change-size`        | Gradient, GradientValue, UpdateSize                                           | alpha `-pi/2`, beta `1.2`, radius `12`, target `(0,0.7,0)`     | `0.01`      | `44.1 KB`   |
-| 276 `scene276-npe-animations`         | deterministic sprite sheet, cells 0 through 9, 64 by 64 cells, speed 30       | alpha `-pi/2`, beta `1.2`, radius `4`, target `(-1,0,0)`       | `0.01`      | `45.5 KB`   |
+| 276 `scene276-npe-animations`         | deterministic sprite sheet, cells 0 through 9, 64 by 64 cells, speed 30       | alpha `-pi/2`, beta `1.2`, radius `4`, target `(-1,0,0)`       | `0.01`      | `45.9 KB`   |
 | 277 `scene277-npe-attractor`          | UpdateAttractor after position integration, attractor `(0,2,0)`, strength `8` | alpha `-pi/2`, beta `1.2`, radius `5`, target `(0,0.8,0)`      | `0.01`      | `45.0 KB`   |
 | 280 `scene280-npe-flow-map`           | UpdateFlowMap after integration, flipped repel map, strength `15`, size `0.6` | alpha `pi/2`, beta `pi/2`, radius `9`, target `(-5,0,0)`       | `0.01`      | `45.0 KB`   |
 | 281 `scene281-npe-noise-texture`      | UpdateNoise after integration, cached 8x8 noise, strength `(1.5,0.5,1.5)`     | alpha `-pi/2`, beta `1.2`, radius `11`, target `(0,1,0)`       | `0.01`      | `45.0 KB`   |
@@ -2134,10 +2136,10 @@ The fourteen frozen billboard oracle Lite scenes seed after build, synchronize o
 | 284 `scene284-npe-multiply-add-blend` | MultiplyAdd blend with a sparse procedural radial-alpha field                 | alpha `-pi/2`, beta `pi/2`, radius `12`, target origin         | `0.01`      | `45.0 KB`   |
 | 302 `scene302-npe-moving-emitter`     | local Point, moving provider, `LocalPositionUpdated`, live/frozen modes       | alpha `-pi/2`, beta `1.2`, radius `8.5`, target `(0,0.35,0)`   | `0.01`      | `61.5 KB`   |
 | 305 `scene305-npe-teleport`           | Teleport/Elbow/Debug routing plus Particle LocalVariable size snapshot        | alpha `-pi/2`, beta `1.2`, radius `4`, target `(0,0.3,0)`      | `0.01`      | `45.0 KB`   |
-| 359 `scene359-npe-values-math`        | Values/math family driving position, color, size, and sprite cell             | alpha `-pi/2`, beta `1.25`, radius `7`, target `(0,2,0)`       | `0.01`      | `46.7 KB`   |
+| 359 `scene359-npe-values-math`        | Values/math family driving position, color, size, and sprite cell             | alpha `-pi/2`, beta `1.25`, radius `7`, target `(0,2,0)`       | `0.01`      | `47.1 KB`   |
 | 372 `scene372-npe-lifecycle`          | SystemBlock lifecycle settings and the four core update blocks                | alpha `-pi/2`, beta `1.3`, radius `5.5`, target `(0,1.2,0)`    | `0.02`      | `41.2 KB`   |
-| 377 `scene377-npe-alpha-rotation`     | Standard-blend draw order and rotation direction of an asymmetric glyph       | alpha `-pi/2`, beta `pi/2`, radius `7`, target origin          | `0.02`      | `37.4 KB`   |
-| 378 `scene378-npe-camera`             | AlignAngle view-space angles and a CameraPosition distance color              | alpha `-pi/2+0.6`, beta `pi/2-0.45`, radius `8`, target origin | `0.02`      | `42.3 KB`   |
+| 377 `scene377-npe-alpha-rotation`     | Standard-blend draw order and rotation direction of an asymmetric glyph       | alpha `-pi/2`, beta `pi/2`, radius `7`, target origin          | `0.02`      | `37.8 KB`   |
+| 378 `scene378-npe-camera`             | AlignAngle view-space angles and a CameraPosition distance color              | alpha `-pi/2+0.6`, beta `pi/2-0.45`, radius `8`, target origin | `0.02`      | `42.8 KB`   |
 
 Each camera uses near plane `0.1` and far plane `100`. The fourteen always-frozen scenes set both `canvas.dataset.animationFrozen` and `canvas.dataset.ready` to `"true"` after engine start. Scene 302 sets `ready` in both modes and sets `animationFrozen` only for a finite nonnegative `seekTime`.
 
@@ -2248,15 +2250,15 @@ Scene 359 is not a canonical scene. It deliberately fetches value/math block chu
 - `particle-component-map`
 - the Point shape block
 
-It fetches no emitter provider, no graph-plumbing module, no LocalVariable evaluator, and no camera controls. A focused filtered build measures `47,789` raw bytes, below its approved `46.7 KB` (`47,820` byte) ceiling.
+It fetches no emitter provider, no graph-plumbing module, no LocalVariable evaluator, and no camera controls. A focused filtered build measures `48,220` raw bytes, below its approved `47.1 KB` (`48,230` byte) ceiling.
 
 Its non-payload runtime is about the same size as Scene 276's: the value/math chunks replace the random, lerp, converter, box-shape, and basic sprite-update chunks. The raw totals still differ because bundle accounting subtracts each `*-npe.ts` payload's unminified esbuild size. That subtraction is larger than the payload's real minified size. Scene 359's graph is therefore a data-only serialized literal, like the other NPE payloads. A helper-function encoding of the same graph is smaller unminified, so it would get a smaller discount and measure about `52.8 KB` raw for identical shipped code.
 
 Scene 372 is not a canonical scene either. It is the only scene that fetches the four core-update block chunks: UpdateAge, UpdateScale, BasicPositionUpdate, and BasicColorUpdate. The table rejects them in the canonical scenes. Scene 372 fetches no emitter provider, no graph-plumbing module, and no LocalVariable evaluator. A focused filtered build measures `41,000` raw bytes, below its `41.2 KB` ceiling.
 
-Scene 377 fetches the same particle and block modules as scene 262. It adds the generated-texture module and drops the URL texture's mipmap and sampler modules and the camera controls. It fetches no emitter provider, graph-plumbing module, LocalVariable evaluator, or exact-blend module: standard blending needs no exact-blend path, so it builds through `buildNodeParticleSet`. A focused filtered build measures `38,239` raw bytes, below its `37.4 KB` (`38,297` byte) ceiling.
+Scene 377 fetches the same particle and block modules as scene 262. It adds the generated-texture module and drops the URL texture's mipmap and sampler modules and the camera controls. It fetches no emitter provider, graph-plumbing module, LocalVariable evaluator, or exact-blend module: standard blending needs no exact-blend path, so it builds through `buildNodeParticleSet`. A focused filtered build measures `38,671` raw bytes, below its `37.8 KB` (`38,707` byte) ceiling.
 
-Scene 378 fetches scene 377's modules minus the Converter block. It adds AlignAngle, the CameraPosition input module, the shared scene source, the extension class table, and the Clamp, VectorMath, and component-map modules that its distance-color chain uses. It fetches no emitter provider, graph-plumbing module, LocalVariable evaluator, exact-blend module, or camera controls. A focused filtered build measures `43,277` raw bytes, below its `42.3 KB` (`43,315` byte) ceiling.
+Scene 378 fetches scene 377's modules minus the Converter block. It adds AlignAngle, the CameraPosition input module, the shared scene source, the extension class table, and the Clamp, VectorMath, and component-map modules that its distance-color chain uses. It fetches no emitter provider, graph-plumbing module, LocalVariable evaluator, exact-blend module, or camera controls. A focused filtered build measures `43,785` raw bytes, below its `42.8 KB` (`43,827` byte) ceiling.
 
 The camera blocks cost every NPE scene about `130 B` for the CameraPosition case and its lazy import in the ParticleInputBlock chunk. Scenes that fetch the extension class table pay about `70 B` more for the AlignAngle entry. Scene 280 also pays about `140 B` because the flow map's scene source moved into a shared chunk. Scenes 359 and 377 needed their ceilings raised from `46.5 KB` to `46.7 KB` and from `37.3 KB` to `37.4 KB`; the other ceilings absorb the cost.
 

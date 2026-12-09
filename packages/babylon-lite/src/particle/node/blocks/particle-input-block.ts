@@ -69,7 +69,7 @@ export const npeBlock: NpeBlockEvaluator = {
                     getter = () => emitter;
                     break;
                 case SYS_CAMERA_POSITION:
-                    getter = (await import("./particle-input-camera-position.js")).createCameraPositionGetter(ctx.state.scene);
+                    getter = (await import("./particle-input-camera-position.js")).createCameraPositionGetter(system, ctx.state.scene);
                     break;
                 default:
                     throw new Error(`NodeParticle: unsupported system source ${systemSource}`);
