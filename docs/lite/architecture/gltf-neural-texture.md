@@ -93,10 +93,12 @@ bounded by the declared glTF buffer view and binary chunk.
 
 When device-loss recovery is enabled before loading, live latent/weight and
 placeholder textures record their recoverable sources. Baked outputs register
-generators that share one per-material re-decode and bake on each replacement
-device. All live baked outputs are regenerated together, subject to the device's
-storage-texture binding limit; each recovery source receives its own replacement
-texture while the texture wrappers keep their identities. Runtime bindings
+generators that collect requested slots before starting a shared per-material
+re-decode and bake. The recovery pass requests its live sources synchronously,
+including sources reached only through texture clones. The bake starts in the
+next microtask and regenerates only those slots, subject to the device's
+storage-texture binding limit. Wrappers sharing a source adopt the same
+replacement texture while keeping their identities. Runtime bindings
 resolve their current GPU handles instead of capturing the original views or
 samplers.
 
@@ -131,12 +133,14 @@ once. The spec-gloss uniform defaults to ones when
 the factors were already applied during a CPU or GPU bake. Ordinary KTX2 and
 spec-gloss scenes never fetch the mixed-workflow helper.
 Factor-only spec-gloss materials that use an occlusion image as ORM import
-`uploadSpecGlossOcclusion(ctx, image, texInfo)` on demand. It leaves occlusion in
-red, writes neutral roughness and metallic channels, and uploads with the
-occlusion texture's authored sampler and UV transform. The upload retains the
-generated bitmap for device-loss recovery when enabled; otherwise the helper
-closes it. When a spec-gloss texture supplies roughness, the loader samples AO
-directly and never fetches the repacking helper.
+`uploadSpecGlossOcclusion(ctx, image, texInfo)` on demand. It copies the decoded
+bitmap into a temporary linear RGBA8 texture without premultiplying, reads the
+packed pixel bytes, and destroys the temporary texture. It preserves red even
+at zero alpha, sets green to 255, blue to 0 and alpha to 255, then uses the
+regular mipmapped upload with the occlusion texture's authored sampler and UV
+transform. The upload retains the generated bitmap for device-loss recovery
+when enabled; otherwise the helper closes it. When a spec-gloss texture supplies
+roughness, the loader samples AO directly and never fetches the repacking helper.
 
 ## Dependencies
 
@@ -153,12 +157,14 @@ Lite scene/render-target/effect/readback APIs. No additional npm dependency.
 - KTX2 spec-gloss factors reach the shader before F0 and roughness calculation;
   overlapping requests share an upload without sharing slot UV metadata.
 - Factor-only spec-gloss roughness remains unchanged by the green channel of an
-  occlusion-only texture. Repacked AO retains a nonzero authored UV offset and
-  non-default sampler, including on variant materials.
+  occlusion-only texture. Repacked AO retains red for transparent PNG texels,
+  a nonzero authored UV offset, and a non-default sampler, including on variant
+  materials.
 - Textured spec-gloss preserves the same AO sampling without repacking.
 - Variant switches preserve live decoder textures. Both decode modes restore
-  the rendered material after device loss, share one latent preparation for
-  multiple baked outputs, and reject unsupported GPU limits.
+  the rendered material after device loss and reject unsupported GPU limits.
+  Baked outputs share one latent preparation, including a slot requested only
+  through cloned wrappers, without allocating unrequested outputs.
 - Real assets render in bake/runtime modes and all panel controls remain usable.
 - Non-neural assets do not fetch neural decoder/shader chunks.
 - Check affected bundle ceilings without changing ceilings or existing

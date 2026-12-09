@@ -18,6 +18,7 @@ import { _computePbrMaterialFeatures } from "../../../packages/babylon-lite/src/
 import { PBR2_HAS_BASE_COLOR_FACTOR } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
 import { _writeMaterialData } from "../../../packages/babylon-lite/src/material/pbr/pbr-renderable.js";
 import { computeUboLayout } from "../../../packages/babylon-lite/src/shader/ubo-layout.js";
+import { readTexturePixels } from "../../../packages/babylon-lite/src/texture/read-texture-pixels.js";
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
 import { uploadKtx2Texture2D } from "../../../packages/babylon-lite/src/texture/ktx2-loader.js";
 
@@ -36,18 +37,26 @@ vi.mock("../../../packages/babylon-lite/src/texture/ktx2-loader.js", () => ({
 }));
 // Mip generation needs real pipelines; the upload itself is what is counted here.
 vi.mock("../../../packages/babylon-lite/src/texture/generate-mipmaps.js", () => ({ generateMipmaps: vi.fn() }));
+vi.mock("../../../packages/babylon-lite/src/texture/read-texture-pixels.js", () => ({
+    readTexturePixels: vi.fn(async (_device: GPUDevice, texture: GPUTexture) => {
+        const bytes = new Uint8Array(texture.width * texture.height * 4);
+        bytes.set([128, 64, 200, 0]);
+        return bytes;
+    }),
+}));
 
 /** Decoded PNG images are 8×8, KTX2 textures 4×4, factor fallbacks 1×1. */
 const IMAGE_SIZE = 8;
-let offscreenWrites: Uint8ClampedArray[];
+let imageDataWrites: Uint8ClampedArray[];
 
 beforeEach(() => {
-    offscreenWrites = [];
+    imageDataWrites = [];
+    vi.mocked(readTexturePixels).mockClear();
     vi.stubGlobal(
         "createImageBitmap",
         vi.fn(async (source: { width?: number; height?: number }) => ({ width: source.width ?? IMAGE_SIZE, height: source.height ?? IMAGE_SIZE, close: vi.fn() }))
     );
-    // ORM compositing draws the two images into canvases; only the pixel plumbing is stubbed.
+    // The independent metallic-roughness/AO composite still uses a canvas.
     vi.stubGlobal(
         "OffscreenCanvas",
         class {
@@ -58,15 +67,21 @@ beforeEach(() => {
             getContext() {
                 return {
                     drawImage: vi.fn(),
-                    getImageData: (_x: number, _y: number, w: number, h: number) => {
-                        const data = new Uint8ClampedArray(w * h * 4);
-                        for (let i = 0; i < data.length; i += 4) {
-                            data.set([128, 64, 200, 255], i);
-                        }
-                        return { data };
-                    },
-                    putImageData: vi.fn((imageData: ImageData) => offscreenWrites.push(imageData.data.slice())),
+                    getImageData: (_x: number, _y: number, width: number, height: number) => ({ data: new Uint8ClampedArray(width * height * 4) }),
+                    putImageData: vi.fn(),
                 };
+            }
+        }
+    );
+    vi.stubGlobal(
+        "ImageData",
+        class {
+            constructor(
+                data: Uint8ClampedArray,
+                public width: number,
+                public height: number
+            ) {
+                imageDataWrites.push(data.slice());
             }
         }
     );
@@ -239,8 +254,8 @@ function makeMockEngine(): { engine: EngineContext; created: CreatedTexture[]; f
             return sampler;
         }),
         createTexture: vi.fn((descriptor: GPUTextureDescriptor) => {
-            const texture = { createView: vi.fn(() => ({}) as GPUTextureView), destroy: vi.fn() } as unknown as GPUTexture;
             const size = descriptor.size as GPUExtent3DDict;
+            const texture = { width: size.width, height: size.height ?? 1, createView: vi.fn(() => ({}) as GPUTextureView), destroy: vi.fn() } as unknown as GPUTexture;
             created.push({ texture, label: `${descriptor.format} ${size.width}x${size.height ?? 1}` });
             return texture;
         }),
@@ -292,7 +307,7 @@ async function load(
     return {
         subjects: materials.filter((material) => material.name === "subject"),
         factors: materials.filter((material) => material.name === "factors"),
-        unowned: created.filter(({ texture }) => !bound.has(texture)).map(({ label }) => label),
+        unowned: created.filter(({ texture }) => !bound.has(texture) && vi.mocked(texture.destroy).mock.calls.length === 0).map(({ label }) => label),
         fallbackPixels,
         samplers,
         animationGroups: container.animationGroups,
@@ -454,8 +469,8 @@ describe("glTF material textures displaced by a material feature", () => {
         if (path !== "fast") {
             expect(samplers.get(orm.sampler)).toMatchObject({ addressModeU: "clamp-to-edge", addressModeV: "mirror-repeat" });
         }
-        expect(offscreenWrites).toHaveLength(1);
-        expect([...offscreenWrites[0]!.slice(0, 4)]).toEqual([128, 255, 0, 255]);
+        expect(imageDataWrites).toHaveLength(1);
+        expect([...imageDataWrites[0]!.slice(0, 4)]).toEqual([128, 255, 0, 255]);
         expect(unowned).toEqual([]);
     });
 
@@ -478,7 +493,7 @@ describe("glTF material textures displaced by a material feature", () => {
         expect(specGlossTexture?.width).toBe(IMAGE_SIZE);
         expect([ormTexture?.uOffset, ormTexture?.vOffset]).toEqual([0.25, 0.5]);
         expect(samplers.get(ormTexture!.sampler)).toMatchObject({ addressModeU: "clamp-to-edge", addressModeV: "mirror-repeat" });
-        expect(offscreenWrites).toEqual([]);
+        expect(readTexturePixels).not.toHaveBeenCalled();
         expect(unowned).toEqual([]);
     });
 

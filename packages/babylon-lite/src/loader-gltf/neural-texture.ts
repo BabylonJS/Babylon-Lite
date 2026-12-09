@@ -153,9 +153,6 @@ export async function createNeuralTextures(
     const legacySampler = legacy ? filteredSampler : undefined;
     const mips = options.bakeMips ?? "generate";
     const recovery = engine._dlr;
-    const recoveryTargets: { readonly output: ReturnType<typeof neuralOutputs>[number]; readonly texture: WeakRef<Texture2D> }[] = [];
-    let recoveryDevice: GPUDevice | undefined;
-    let recoveryBake: Promise<Partial<PbrMaterialProps>> | undefined;
     if (options.allowCPUFallback) {
         console.warn(`${NAME}: Lite does not implement the optional CPU fallback`);
     }
@@ -172,18 +169,25 @@ export async function createNeuralTextures(
     const bake = async (): Promise<Partial<PbrMaterialProps>> => {
         const result = await bakeNeuralTextures(engine, definition, uploaded, legacySampler, weightTexture, filteredSampler, mips, outputs);
         if (recovery && reloadLatents) {
+            let pending: { device: GPUDevice; requested: Set<(typeof outputs)[number]>; baked: Promise<Partial<PbrMaterialProps>> } | undefined;
             for (const output of outputs) {
                 const texture = result[output.slot]!;
-                recoveryTargets.push({ output, texture: new WeakRef(texture) });
                 recovery.t(texture, {
                     kind: "generated",
                     rebuild: (current) => {
-                        if (current._device !== recoveryDevice) {
-                            recoveryDevice = current._device;
-                            const live = recoveryTargets.flatMap(({ output: target, texture: ref }) => (ref.deref() || target === output ? [target] : []));
-                            recoveryBake = rebuildBakedTextures(current, definition, packed, mips, live, reloadLatents);
+                        if (pending?.device !== current._device) {
+                            const requested = new Set<(typeof outputs)[number]>();
+                            // Recovery starts live source rebuilds synchronously. Let clones request their slots too before baking.
+                            const baked = Promise.resolve().then(() => {
+                                if (pending?.requested === requested) {
+                                    pending = undefined;
+                                }
+                                return rebuildBakedTextures(current, definition, packed, mips, [...requested], reloadLatents);
+                            });
+                            pending = { device: current._device, requested, baked };
                         }
-                        return recoveryBake!.then((rebuilt) => rebuilt[output.slot]!);
+                        pending.requested.add(output);
+                        return pending.baked.then((rebuilt) => rebuilt[output.slot]!);
                     },
                 });
             }

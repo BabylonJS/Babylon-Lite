@@ -5,7 +5,8 @@ import { createNeuralTextures } from "../../../packages/babylon-lite/src/loader-
 import type { NeuralTextureDefinition } from "../../../packages/babylon-lite/src/loader-gltf/neural-types.js";
 import { bakeNeuralTextures } from "../../../packages/babylon-lite/src/loader-gltf/neural-bake.js";
 import type { PbrMaterialProps } from "../../../packages/babylon-lite/src/material/pbr/pbr-material.js";
-import type { Texture2D, Texture2DRecoverySource } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
+import { cloneTexture2D, type Texture2D, type Texture2DRecoverySource } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
+import { rebuildTexture2D } from "../../../packages/babylon-lite/src/texture/texture-recovery.js";
 
 const mockOutputs = vi.hoisted(() => [
     { slot: "baseColorTexture" as const, expression: "vec4f(1.0)" },
@@ -65,16 +66,14 @@ function makeDevice(): GPUDevice {
     } as unknown as GPUDevice;
 }
 
-function makeEngine(device: GPUDevice, sources?: Map<Texture2D, Texture2DRecoverySource>): EngineContext {
+function makeEngine(device: GPUDevice): EngineContext {
     return {
         _device: device,
-        _dlr: sources
-            ? {
-                  t(texture: Texture2D, source: Texture2DRecoverySource) {
-                      sources.set(texture, source);
-                  },
-              }
-            : undefined,
+        _dlr: {
+            t(texture: Texture2D, source: Texture2DRecoverySource) {
+                texture._recoverySource = source;
+            },
+        },
     } as unknown as EngineContext;
 }
 
@@ -97,42 +96,36 @@ function definition(): NeuralTextureDefinition {
 }
 
 describe("neural baked texture recovery", () => {
-    it("shares one latent reload and bake across a material's live output textures", async () => {
-        const sources = new Map<Texture2D, Texture2DRecoverySource>();
+    it("batches only requested output sources, including a slot reached only through clones", async () => {
         const initialDevice = makeDevice();
-        const engine = makeEngine(initialDevice, sources);
+        const engine = makeEngine(initialDevice);
         const latent = (width: number, height: number): ImageBitmap => ({ width, height, close: vi.fn() }) as unknown as ImageBitmap;
         const loadLatents = (): ImageBitmap[] => [latent(2, 2), latent(2, 2), latent(1, 1), latent(1, 1)];
         const initialLatents = loadLatents();
         const reloadLatents = vi.fn(async () => loadLatents());
 
         const initial = await createNeuralTextures(engine, definition(), new DataView(new ArrayBuffer(4)), initialLatents, {}, reloadLatents);
-        const tracked = [...sources.entries()];
-        expect(tracked).toHaveLength(mockOutputs.length);
+        const baseColor = initial.baseColorTexture!;
+        const normal = cloneTexture2D(initial.normalTexture!, { uOffset: 0.25 });
+        const normalAlias = cloneTexture2D(initial.normalTexture!, { uOffset: 0.5 });
+        delete initial.normalTexture;
+        const oldColor = baseColor.texture;
+        const oldNormal = normal.texture;
+        const oldOrm = initial.ormTexture!.texture;
 
         const replacementDevice = makeDevice();
         const replacementEngine = makeEngine(replacementDevice);
-        const rebuilt = await Promise.all(
-            tracked.map(async ([original, source]) => {
-                if (source.kind !== "generated") {
-                    throw new Error("Expected generated neural output recovery source");
-                }
-                return [original, await source.rebuild(replacementEngine)] as const;
-            })
-        );
-        const replacements = new Map(rebuilt);
+        await Promise.all([baseColor, normal, normalAlias].map((texture) => rebuildTexture2D(replacementEngine, texture)));
 
         expect(reloadLatents).toHaveBeenCalledOnce();
         expect(vi.mocked(bakeNeuralTextures)).toHaveBeenCalledTimes(2);
-        expect(vi.mocked(bakeNeuralTextures).mock.calls[1]![7]).toEqual(mockOutputs);
+        expect(vi.mocked(bakeNeuralTextures).mock.calls[1]![7]).toEqual(mockOutputs.slice(0, 2));
         expect(replacementDevice.queue.copyExternalImageToTexture).toHaveBeenCalledTimes(4);
-        expect(new Set(rebuilt.map(([, texture]) => texture.texture)).size).toBe(mockOutputs.length);
-        for (const output of mockOutputs) {
-            const original = initial[output.slot]!;
-            const replacement = replacements.get(original);
-            expect(replacement).toBeDefined();
-            expect(replacement?.texture).not.toBe(original.texture);
-            expect(replacement?.width).toBe(2);
-        }
+        expect(baseColor.texture).not.toBe(oldColor);
+        expect(normal.texture).not.toBe(oldNormal);
+        expect(normalAlias.texture).toBe(normal.texture);
+        expect(normal.texture).not.toBe(baseColor.texture);
+        expect(normalAlias.uOffset).toBe(0.5);
+        expect(initial.ormTexture!.texture).toBe(oldOrm);
     });
 });
