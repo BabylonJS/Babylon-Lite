@@ -85,8 +85,9 @@ export function _addSceneRenderable(
     members.set(entity, entry);
     const live = (): boolean => !scene._z && members.get(entity) === entry;
     // A member removed before it attaches never attaches, so its detach cannot release GPU state that a scene it
-    // moved to now owns. After the attach resolves, liveness is rechecked, the renderable bound and appended with no
-    // `await` between them, so neither a removal nor scene disposal can race the bind or the draw-list append.
+    // moved to now owns. After the attach resolves, the renderable is bound only while its member is live, then
+    // appended with no `await` between them. A bind runs the renderable's code synchronously and may itself remove
+    // the member or dispose the scene, so liveness is checked again after binding, right before the append.
     const build = async (): Promise<void> => {
         // A render task rebinds the whole draw list when it changes, so a renderable it cannot bind (e.g. a billboard
         // on a colour-only pass) would throw from every frame; an attachment made after the first build is bound to
@@ -97,17 +98,17 @@ export function _addSceneRenderable(
         }
         const attachment = await attach(scene.surface.engine);
         const release = (): void => attachment._detach?.()();
-        if (!live()) {
-            release();
-            return;
-        }
-        if (staging) {
+        if (live() && staging) {
             try {
                 staging.V(scene, attachment._renderable);
             } catch (error) {
                 release();
                 throw error;
             }
+        }
+        if (!live()) {
+            release();
+            return;
         }
         entry._attachment = attachment;
         scene._renderables.push(attachment._renderable);

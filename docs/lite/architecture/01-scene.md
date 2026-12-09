@@ -386,9 +386,11 @@ Semantics shared by every family:
   from a later frame. Feature registrations (the billboard pick source) are installed before the addition is
   published.
   Each add creates a fresh entry; liveness (scene not disposed, member still this entry) is checked before the
-  attachment is acquired and rechecked when it resolves, with no `await` before the renderable is bound and
-  appended, so an attachment that finishes after its member was removed or re-added, or after its scene was
-  disposed, releases its GPU state instead of being bound or drawn, and a remove→re-add before build draws once.
+  attachment is acquired, before the renderable is bound, and again right before it is appended, with no `await`
+  between the bind and the append. A bind runs the renderable's own code synchronously and may itself remove the
+  member or dispose the scene, so the last check follows the bind. An attachment that finishes after its member
+  was removed or re-added, or after its scene was disposed, therefore releases its GPU state instead of being
+  drawn, and a remove→re-add before build draws once.
 - **Removal.** The built renderable is spliced from `_renderables` synchronously (bumping
   `_renderableVersion`), a failed attachment's pending error is dropped, feature registrations such as the
   billboard pick source are unregistered, and the
