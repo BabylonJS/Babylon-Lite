@@ -89,6 +89,11 @@ export interface BillboardSpriteSystem<TOrientation extends BillboardOrientation
     /** @internal Scene renderable builder for feature variants (particle blend passes); absent on plain systems. */
     _sceneBuilder?: BillboardRenderableBuilder;
     /**
+     * @internal Draw transparent sprites in index order instead of back to front. Particle billboards set it, because
+     * Babylon.js draws particles in buffer order; absent on plain systems.
+     */
+    _unsorted?: boolean;
+    /**
      * Per-system custom-shader params (`fx.params`); set via `setBillboardShaderParams`.
      * **Absent** on plain systems (only allocated for custom-shader systems, or lazily by the setter).
      */

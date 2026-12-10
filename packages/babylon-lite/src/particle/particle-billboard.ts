@@ -32,7 +32,10 @@ export function createParticleBillboard(system: ParticleSystem): FacingBillboard
         cellWidthPx: sheet && sheet.cellWidth > 0 ? sheet.cellWidth : texture.width,
         cellHeightPx: sheet && sheet.cellHeight > 0 ? sheet.cellHeight : texture.height,
     });
-    return createFacingBillboardSystem(atlas, { capacity: system.buffer.capacity, blendMode: blendForMode(system.blendMode) });
+    const billboard = createFacingBillboardSystem(atlas, { capacity: system.buffer.capacity, blendMode: blendForMode(system.blendMode) });
+    // Babylon.js never depth-sorts particles; alpha blending shows the difference wherever particles overlap.
+    billboard._unsorted = true;
+    return billboard;
 }
 
 /** Upload the current set of alive particles into the billboard instance buffer (call once per frame). */
@@ -57,7 +60,9 @@ export function syncParticleBillboard(system: ParticleSystem, billboard: FacingB
             position: [posX[i]!, posY[i]!, posZ[i]!],
             sizeWorld: [size[i]! * scaleX[i]!, size[i]! * scaleY[i]!],
             color: [colR[i]!, colG[i]!, colB[i]!, colA[i]!],
-            rotation: angle[i]!,
+            // Particle angles turn counter-clockwise on screen (Babylon.js rotates in Y-up view space), while
+            // billboard rotation turns clockwise (billboard-local Y points down the screen).
+            rotation: -angle[i]!,
             frame: cellIndex ? cellIndex[i]! : 0,
         });
     }

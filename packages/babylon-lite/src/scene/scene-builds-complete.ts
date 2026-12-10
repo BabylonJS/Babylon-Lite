@@ -3,11 +3,13 @@ import { _reportRuntimeBuildError, processMaterialSwaps } from "./scene-material
 
 /**
  * Resolves once the meshes added to the scene, or given a new material, after `registerScene()`
- * have been built.
+ * have been built, together with the billboards, depth-hosted sprite layers, text and particle
+ * systems added after it.
  *
  * Such meshes are built asynchronously when they need a material group or pipeline variant the
- * scene has not built yet, and appear in a later frame. A scene that renders on demand can await
- * this and then render again (or take a screenshot) so those meshes are not missing.
+ * scene has not built yet, and appear in a later frame; the other renderables are always built
+ * asynchronously. A scene that renders on demand can await this and then render again (or take a
+ * screenshot) so they are not missing.
  *
  * Meshes still queued for the next frame are handed to the build here, so no frame has to be
  * rendered first. Builds started while waiting are waited for too.
@@ -23,6 +25,7 @@ import { _reportRuntimeBuildError, processMaterialSwaps } from "./scene-material
  */
 export async function whenSceneBuildsComplete(scene: SceneContext): Promise<void> {
     let drain: Promise<void> | undefined;
+    let attached: Promise<unknown> | undefined;
     let drainQueue = true;
     for (;;) {
         if (scene._z) {
@@ -41,11 +44,13 @@ export async function whenSceneBuildsComplete(scene: SceneContext): Promise<void
             }
         }
         const next = scene._swapDrain;
+        const attach = scene._renderableAttach;
         const inFlight = scene._runtimeBuilds?.inFlight() ?? [];
-        if (next === drain && !inFlight.length) {
+        if (next === drain && attach === attached && !inFlight.length) {
             return;
         }
         drain = next;
-        await Promise.allSettled([next, ...inFlight]);
+        attached = attach;
+        await Promise.allSettled([next, attach, ...inFlight]);
     }
 }
