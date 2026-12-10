@@ -107,6 +107,7 @@ function makeMockEngine(capture: BeginPassCapture): EngineContext {
     } as unknown as EngineContext;
     const _surfaces = [eng];
     Object.assign(eng, { engine: eng, surfaces: _surfaces, _surfaces });
+    eng.scRT._engine = eng;
     return eng;
 }
 
@@ -120,6 +121,7 @@ function makeOffscreenRT(format: GPUTextureFormat, width: number, height: number
 }
 
 function buildColor(rt: ReturnType<typeof makeOffscreenRT>, engine: EngineContext, mipLevelCount = 1, copyDestination = true, copySource = true): void {
+    rt._engine = engine;
     const tex = engine._device.createTexture({
         size: { width: (rt._descriptor.size as { width: number }).width, height: (rt._descriptor.size as { height: number }).height },
         format: rt._descriptor.format!,
@@ -169,7 +171,7 @@ describe("CopyToTextureTask", () => {
         const original = texture.texture;
         const view = texture.view;
 
-        expect(() => presentRenderTarget(other, rt).record()).toThrow("belongs to another engine");
+        expect(() => presentRenderTarget(other, rt).record()).toThrow("foreign owning engine");
         expect(rt._engine).toBe(owner);
         expect(rt._colorTexture).toBe(original);
         expect(rt._colorView).toBe(view);

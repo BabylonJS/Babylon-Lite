@@ -156,8 +156,8 @@ export interface HtmlTexture2D extends DynamicTexture2D {
     _resolveReady: () => void;
     /** @internal Settles {@link _ready} after terminal unavailability or early disposal. */
     _rejectReady: (reason?: unknown) => void;
-    /** @internal Terminal state for first-upload readiness. */
-    _readyState: "pending" | "ready" | "failed";
+    /** @internal First-upload state shared by all sampling facades of this allocation. */
+    _readyState: { state: "pending" | "ready" | "failed" };
 }
 
 /** Options for {@link createHtmlTexture}. */
@@ -249,7 +249,7 @@ export function createHtmlTexture(engine: EngineContext, element: HTMLElement, o
     tex._ready = ready;
     tex._resolveReady = resolveReady;
     tex._rejectReady = rejectReady;
-    tex._readyState = "pending";
+    tex._readyState = { state: "pending" };
 
     if (hostsElement) {
         // Host the element only when an update path exists. The host opt-in lays
@@ -510,15 +510,15 @@ async function uploadSvgFallback(tex: HtmlTexture2D, invertY: boolean): Promise<
 }
 
 function completeFirstUpload(tex: HtmlTexture2D): void {
-    if (!tex._disposed && tex._readyState === "pending") {
-        tex._readyState = "ready";
+    if (!tex._disposed && tex._readyState.state === "pending") {
+        tex._readyState.state = "ready";
         tex._resolveReady();
     }
 }
 
 function failFirstUpload(tex: HtmlTexture2D, reason: unknown): void {
-    if (tex._readyState === "pending") {
-        tex._readyState = "failed";
+    if (tex._readyState.state === "pending") {
+        tex._readyState.state = "failed";
         tex._rejectReady(reason instanceof Error ? reason : new Error("HtmlTexture first upload failed.", { cause: reason }));
     }
 }

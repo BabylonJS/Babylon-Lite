@@ -90,6 +90,7 @@ function makeMockEngine(): EngineContext {
     } as unknown as EngineContext;
     const _surfaces = [eng];
     Object.assign(eng, { engine: eng, surfaces: _surfaces, _surfaces });
+    eng.scRT._engine = eng;
     return eng;
 }
 

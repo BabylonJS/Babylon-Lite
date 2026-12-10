@@ -1,4 +1,4 @@
-import { buildRenderTarget, type RenderTarget } from "../engine/render-target.js";
+import { _assertRenderTargetOwner, buildRenderTarget, type RenderTarget } from "../engine/render-target.js";
 import type { SurfaceContext } from "../engine/surface.js";
 import { getBilinearSampler } from "../resource/samplers.js";
 import { _getOrCreateCopyPipeline, _resetCopyPipelineCache } from "./copy-to-texture-task.js";
@@ -23,12 +23,7 @@ export interface PresentRenderTargetTask extends Task {
  */
 export function presentRenderTarget(surface: SurfaceContext, rt: RenderTarget): PresentRenderTargetTask {
     const engine = surface.engine;
-    function assertSourceEngine(): void {
-        if (rt._engine && rt._engine !== engine) {
-            throw new Error("presentRenderTarget: source render target belongs to another engine.");
-        }
-    }
-    assertSourceEngine();
+    _assertRenderTargetOwner(rt, engine);
     if (engine.scRT === rt || engine.surfaces?.some((candidate) => candidate.scRT === rt)) {
         throw new Error("presentRenderTarget: expected an offscreen render target on the surface's engine.");
     }
@@ -40,7 +35,7 @@ export function presentRenderTarget(surface: SurfaceContext, rt: RenderTarget): 
     let pipeline: GPURenderPipeline;
     let bindGroup: GPUBindGroup | undefined;
     const record = (): void => {
-        assertSourceEngine();
+        _assertRenderTargetOwner(rt, engine);
         if (rt._syncEager) {
             buildRenderTarget(rt, engine);
         }
@@ -69,7 +64,7 @@ export function presentRenderTarget(surface: SurfaceContext, rt: RenderTarget): 
         _passes: [],
         record,
         execute(): number {
-            assertSourceEngine();
+            _assertRenderTargetOwner(rt, engine);
             if (!bindGroup || device !== engine._device || view !== (rt._colorSamplingView ?? rt._colorView)) {
                 record();
             }

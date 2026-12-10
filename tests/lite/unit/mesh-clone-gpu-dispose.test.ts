@@ -377,7 +377,7 @@ describe("mesh clone GPU buffer ownership", () => {
         const clone = cloneTransformNode(src) as Mesh;
         expect(clone.skeleton).toBe(skel);
 
-        // Simulate `attachVat(engine, clone, baked)`: release this mesh's claim on the shared
+        // Simulate `attachVat(clone, baked)`: release this mesh's claim on the shared
         // skeleton, destroy `boneTexture` only if that made it the last owner (it isn't here —
         // `src` still holds a claim), then drop the reference.
         const wasLastOwner = release(skel);

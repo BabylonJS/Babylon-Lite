@@ -1,6 +1,6 @@
 import type { EngineContext } from "../engine/engine.js";
 import type { RenderTarget } from "../engine/render-target.js";
-import { buildRenderTarget, _resolveRenderTargetSize } from "../engine/render-target.js";
+import { _assertRenderTargetOwner, buildRenderTarget, _resolveRenderTargetSize } from "../engine/render-target.js";
 import type { Task } from "../frame-graph/task.js";
 import { createTextureTaskPass } from "../frame-graph/texture-task-pass.js";
 import { _ensureComputeBindingGroups } from "../compute/compute-bindings.js";
@@ -58,6 +58,7 @@ function offsetsEqual(a: readonly number[] | null, b: readonly number[]): boolea
 }
 
 function prepareTarget(target: RenderTarget, engine: EngineContext): void {
+    _assertRenderTargetOwner(target, engine);
     if (target._eager) {
         buildRenderTarget(target, engine);
         return;
@@ -219,6 +220,7 @@ export function createRenderDrawTask(engine: EngineContext, config: RenderDrawTa
     function initialize(): void {
         const target = task._target;
         if (target._eager) {
+            _assertRenderTargetOwner(target, engine);
             target._syncEager?.(engine);
             buildAttachments(task);
         }

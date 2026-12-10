@@ -203,6 +203,7 @@ function makeMockEngine(options?: {
     } as unknown as EngineContext;
     const _surfaces = [eng];
     Object.assign(eng, { engine: eng, surfaces: _surfaces, _surfaces });
+    eng.scRT._engine = eng;
     return eng;
 }
 
@@ -1201,6 +1202,7 @@ describe("RenderPassTask transparent sorting", () => {
         const scene = createSceneContext(engine);
         const color = createRenderTarget({ format: "rgba8unorm", samples: 1, size: { width: 16, height: 16 } });
         color._eager = true;
+        color._engine = engine;
         color._colorTexture = engine._device.createTexture({
             size: { width: 16, height: 16 },
             format: "rgba8unorm",
@@ -1210,6 +1212,7 @@ describe("RenderPassTask transparent sorting", () => {
         color._syncEager = vi.fn();
         const depth = createRenderTarget({ dFormat: "depth32float", samples: 1, size: { width: 16, height: 16 } });
         depth._eager = true;
+        depth._engine = engine;
         depth._depthTexture = engine._device.createTexture({
             size: { width: 16, height: 16 },
             format: "depth32float",
@@ -1229,6 +1232,7 @@ describe("RenderPassTask transparent sorting", () => {
         const engine = makeMockEngine({ msaaSamples: 4 });
         const scene = createSceneContext(engine);
         const color = createRenderTarget({ format: "rgba8unorm", samples: 4, size: { width: 500, height: 300 } });
+        color._engine = engine;
         color._colorTexture = engine._device.createTexture({
             size: { width: 500, height: 300 },
             format: "rgba8unorm",
@@ -1240,6 +1244,7 @@ describe("RenderPassTask transparent sorting", () => {
         color._height = 300;
         const resolve = createRenderTarget({ format: "rgba8unorm", samples: 1, size: { width: 500, height: 300 } });
         resolve._eager = true;
+        resolve._engine = engine;
         resolve._colorTexture = engine._device.createTexture({
             size: { width: 400, height: 300 },
             format: "rgba8unorm",
@@ -1546,6 +1551,7 @@ describe("RenderPassTask transparent sorting", () => {
             msaaSamples: 1,
             format: engine.format,
             scRT: {
+                _engine: engine,
                 _colorTexture: {},
                 _colorView: initialView,
                 _depthTexture: null,
@@ -1596,6 +1602,7 @@ describe("RenderPassTask transparent sorting", () => {
         const sentinelDepthView = { tag: "external-depth-view" } as unknown as GPUTextureView;
         externalDepth._depthView = sentinelDepthView;
         externalDepth._depthTexture = {} as unknown as GPUTexture;
+        externalDepth._engine = engine;
         externalDepth._width = 16;
         externalDepth._height = 16;
         externalDepth._eager = true;

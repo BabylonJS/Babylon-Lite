@@ -91,6 +91,7 @@ function makeMockEngine(msaaSamples = 4): EngineContext {
     } as unknown as EngineContext;
     const _surfaces = [eng];
     Object.assign(eng, { engine: eng, surfaces: _surfaces, _surfaces });
+    eng.scRT._engine = eng;
     return eng;
 }
 
@@ -214,7 +215,7 @@ describe("registerScene / unregisterScene", () => {
         const engine = makeMockEngine(1);
         const main = createSceneContext(engine);
         const gpu = engine._device.createTexture({ format: engine.format, size: { width: 64, height: 64 }, usage: 16 });
-        const texture: Texture2D = { texture: gpu, view: gpu.createView(), sampler: {} as GPUSampler, width: 64, height: 64, invertY: false };
+        const texture: Texture2D = { texture: gpu, view: gpu.createView(), sampler: {} as GPUSampler, width: 64, height: 64, invertY: false, _engine: engine };
         const rt = createTextureRenderTarget(texture);
         const overlay = createOverlayScene(main, { rt });
         await registerScene(overlay);
@@ -793,7 +794,8 @@ describe("registerScene / unregisterScene", () => {
         it("orders the layer on its main scene's surface", async () => {
             const engine = makeMockEngine();
             const surface = makeMockEngine();
-            Object.assign(surface, { engine });
+            Object.assign(surface, { engine, _device: engine._device });
+            surface.scRT._engine = engine;
             const main = createSceneContext(surface);
             const utility = createUtilityLayer(main, { ...targets(main), addDefaultLight: false });
             const text = { ...makeRenderingContext(), _kind: "text-renderer" };

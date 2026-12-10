@@ -445,6 +445,7 @@ describe("GeometryRendererTask", () => {
         const scene = createSceneContext(engine) as SceneContext;
         const target = createRenderTarget({ format: "bgra8unorm", samples: 1, size: { width: 32, height: 24 } });
         target._eager = true;
+        target._engine = engine;
         target._colorTexture = engine._device.createTexture({
             size: { width: 32, height: 24 },
             format: "bgra8unorm",
@@ -454,6 +455,7 @@ describe("GeometryRendererTask", () => {
         target._syncEager = vi.fn();
         const depth = createRenderTarget({ dFormat: "depth32float", samples: 1, size: { width: 32, height: 24 } });
         depth._eager = true;
+        depth._engine = engine;
         depth._depthTexture = engine._device.createTexture({
             size: { width: 32, height: 24 },
             format: "depth32float",

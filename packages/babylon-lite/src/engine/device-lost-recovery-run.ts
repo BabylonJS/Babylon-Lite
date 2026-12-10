@@ -1,11 +1,11 @@
 import type { EngineContext } from "./engine.js";
-import { resizeEngine, startEngine, stopEngine } from "./engine.js";
-import { _captureRenderLoopRestart } from "./engine-render-loop.js";
+import { resizeEngine } from "./engine.js";
 import { _getAdapterOptions } from "./device.js";
 import { disposeGpuResourceRetirements } from "./gpu-resource-retirement.js";
 import { TU } from "./gpu-flags.js";
 import { _refreshScRT } from "./surface.js";
-import type { DeviceLostRecoveryRegistration, DeviceLostRecoveryState } from "./device-lost-recovery.js";
+import { _suspendForDeviceLoss } from "./device-lost-recovery.js";
+import type { DeviceLostRecoveryRegistration, DeviceLostRecoveryState, DeviceLostRenderLoop } from "./device-lost-recovery.js";
 import type { Texture2D } from "../texture/texture-2d.js";
 import type * as CpuStorageRecovery from "../resource/storage-buffer-recovery.js";
 
@@ -27,16 +27,33 @@ function loadCpuStorageRecovery(): Promise<typeof CpuStorageRecovery> {
  * and `material/standard/std-mirrored-support.ts`. It stays out of `index.ts`, so it is not public API.
  * @internal
  */
-export async function runDeviceLostRecovery(engine: EngineContext, state: DeviceLostRecoveryState, registrations: readonly DeviceLostRecoveryRegistration[]): Promise<void> {
+export async function runDeviceLostRecovery(
+    engine: EngineContext,
+    state: DeviceLostRecoveryState,
+    registrations: readonly DeviceLostRecoveryRegistration[],
+    loop: DeviceLostRenderLoop = _suspendForDeviceLoss(engine)
+): Promise<void> {
+    try {
+        await rebuildDevice(engine, state, registrations, loop);
+    } finally {
+        loop._settle();
+    }
+}
+
+async function rebuildDevice(
+    engine: EngineContext,
+    state: DeviceLostRecoveryState,
+    registrations: readonly DeviceLostRecoveryRegistration[],
+    loop: DeviceLostRenderLoop
+): Promise<void> {
+    if (loop._cancelled) {
+        return;
+    }
     const handlers = new Map<string, DeviceLostRecoveryRegistration>();
     for (const registration of registrations) {
         handlers.set(registration._kind, registration);
     }
 
-    const wasRunning = engine._renderFn !== null;
-    const resolveFirstFrame = engine._renderFn?._resolveFirstFrame;
-    const restartRenderLoop = _captureRenderLoopRestart(engine);
-    stopEngine(engine);
     assertEveryActiveContextKindIsRecoverable(engine, handlers);
     // Run every outstanding retirement NOW, before any handler rebuilds anything. They must not be
     // dropped — each also carries logical ref-count releases (texture pool counts, and a removed
@@ -52,6 +69,9 @@ export async function runDeviceLostRecovery(engine: EngineContext, state: Device
     // Reapply any installed adapter options (e.g. `xrCompatible` from `enableXrCompatibleAdapter`)
     // so a recovered adapter keeps the XR-compatibility the original engine was created with.
     const adapter = await runRecoveryStep("requesting a replacement adapter", () => navigator.gpu.requestAdapter({ powerPreference: "high-performance", ..._getAdapterOptions() }));
+    if (loop._cancelled) {
+        return;
+    }
     if (!adapter) {
         throw new Error("WebGPU adapter not available during device recovery");
     }
@@ -60,6 +80,9 @@ export async function runDeviceLostRecovery(engine: EngineContext, state: Device
         throw new Error(`WebGPU device recovery missing required features: ${missingFeatures.join(", ")}`);
     }
     const storageRecovery = engine._storageBuffers?.size ? await loadCpuStorageRecovery() : undefined;
+    if (loop._cancelled) {
+        return;
+    }
     const device = await runRecoveryStep("requesting a replacement device", () =>
         adapter.requestDevice({
             requiredFeatures: state._requiredFeatures,
@@ -67,12 +90,22 @@ export async function runDeviceLostRecovery(engine: EngineContext, state: Device
             requiredLimits: { ...engine.device._options?.requiredLimits, ...storageRecovery?.getCpuStorageRecoveryLimits(engine) },
         })
     );
+    if (loop._cancelled) {
+        device.destroy();
+        return;
+    }
     engine._device = engine.device._device = device;
     engine._attachGpuEvents?.(engine);
+    const disposed = (): boolean => loop._cancelled && !engine.surfaces.length;
     await runRecoveryStep("rebuilding engine storage buffers", async () => {
         const recovery = storageRecovery ?? (engine._storageBuffers?.size ? await loadCpuStorageRecovery() : undefined);
-        recovery?.rebuildCpuStorageBuffers(engine);
+        if (!disposed()) {
+            recovery?.rebuildCpuStorageBuffers(engine);
+        }
     });
+    if (disposed()) {
+        return;
+    }
 
     await runRecoveryStep("reconfiguring rendering surfaces", () => {
         for (const surface of engine.surfaces) {
@@ -88,11 +121,20 @@ export async function runDeviceLostRecovery(engine: EngineContext, state: Device
         }
     });
 
+    if (disposed()) {
+        return;
+    }
     await runRecoveryStep("resizing rendering surfaces", () => resizeEngine(engine));
+    if (disposed()) {
+        return;
+    }
     const settleTextureOwnership = await rebuildRecoverableTextures(engine, state);
     const orderedHandlers = Array.from(handlers.values()).sort((a, b) => (a._recoverOrder ?? 0) - (b._recoverOrder ?? 0));
     try {
         for (const handler of orderedHandlers) {
+            if (disposed()) {
+                break;
+            }
             await runRecoveryStep(`running "${handler._kind}" recovery`, () => handler._recover(engine));
         }
     } finally {
@@ -106,11 +148,8 @@ export async function runDeviceLostRecovery(engine: EngineContext, state: Device
         settleTextureOwnership?.();
     }
 
-    if (wasRunning) {
-        await runRecoveryStep("restarting rendering", () => {
-            const firstFrame = restartRenderLoop ? restartRenderLoop() : startEngine(engine);
-            return resolveFirstFrame ? firstFrame?.then(resolveFirstFrame) : firstFrame;
-        });
+    if (!loop._cancelled) {
+        await runRecoveryStep("restarting rendering", loop._resume);
     }
 }
 

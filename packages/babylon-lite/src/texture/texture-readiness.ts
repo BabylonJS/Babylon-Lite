@@ -18,7 +18,7 @@ export function isTextureReady(texture: Texture2D | CubeTexture): boolean {
     return (
         !!native &&
         !html._disposed &&
-        (html._readyState === undefined || html._readyState === "ready") &&
+        (!html._readyState || html._readyState.state === "ready") &&
         (!depthTarget || (!depthTarget._disposed && depthTarget._depthTexture === native)) &&
         _getTextureReferenceCount(native) !== 0
     );

@@ -195,7 +195,7 @@ The built-in material texture slots expect filterable bindings; choose half floa
 when the feature is not available.
 
 `isTextureReady` matches lite-gl `isTextureReady`: a URL loader returns a handle only after its
-promise resolves, HTML texture handles remain unready until their first upload, and releasing
+promise resolves, HTML texture handles (including clones) share readiness for their first upload, and releasing
 the last texture reference makes the handle unready. Replace lite-gl `disposeTexture` with
 `releaseTexture` in Lite. Dedicated disposers, such as `disposePrefilteredCubeTexture`, also make
 the destroyed facade report not ready. The check covers facade lifetime, not device loss or GPU completion.

@@ -1097,7 +1097,8 @@ tap blur at least the spacing, taps clamped at the screen edge, normalization by
 traced coverage), the
 dominant direction of the environment lookup, and the environment resolve of both
 final passes. `depth-pyramid.test.ts` covers the task's name and render-target source
-(cached depth-only view, resize, missing attachment), and the `nearestFarthest`
+(depth-only view cached by attachment view, selected array layer and mip, resize,
+missing attachment), and the `nearestFarthest`
 pyramid's half-size levels, its first pass reducing the source depth (odd rows and
 columns folded), and its `source`. The right-handed pair test
 checks that only the normal load and the cube direction's Z differ between builds,

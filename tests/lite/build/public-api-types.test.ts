@@ -146,10 +146,9 @@ void [interpolation, closed];
                 probePath,
                 `import {
     readTexturePixelsRGBA8, getTextureReadbackInfo,
-    type EngineContext, type Texture2D, type Texture2DArray, type Texture3D, type CubeTexture,
+    type Texture2D, type Texture2DArray, type Texture3D, type CubeTexture,
     type TextureReadbackInfo, type TextureReadbackOptions, type TextureReadbackResult,
 } from "./index.js";
-declare const engine: EngineContext;
 declare const texture: Texture2D;
 declare const array: Texture2DArray;
 declare const volume: Texture3D;
@@ -157,12 +156,12 @@ declare const cube: CubeTexture;
 declare const native: GPUTexture;
 const options: TextureReadbackOptions = { mipLevel: 1, flipY: true };
 const info: TextureReadbackInfo = getTextureReadbackInfo(cube);
-const pixels: Promise<TextureReadbackResult> = readTexturePixelsRGBA8(engine, texture, options);
-readTexturePixelsRGBA8(engine, array, { layer: 1 });
-readTexturePixelsRGBA8(engine, volume, { slice: 1 });
-readTexturePixelsRGBA8(engine, cube, { face: 5 });
+const pixels: Promise<TextureReadbackResult> = readTexturePixelsRGBA8(texture, options);
+readTexturePixelsRGBA8(array, { layer: 1 });
+readTexturePixelsRGBA8(volume, { slice: 1 });
+readTexturePixelsRGBA8(cube, { face: 5 });
 // @ts-expect-error Native handles cannot stand in for public wrappers.
-readTexturePixelsRGBA8(engine, native);
+readTexturePixelsRGBA8(native);
 // @ts-expect-error Cubes remain opaque.
 cube._texture;
 // @ts-expect-error Engine device stays internal.
@@ -830,7 +829,7 @@ void [exactSignature, sceneTasks, standaloneTasks];
 } from "./index.js";
 declare const engine: EngineContext;
 declare const texture: Texture2D;
-const wrapper: RenderTarget = createTextureRenderTarget(engine, texture, { layer: 0, mipLevel: 0 });
+const wrapper: RenderTarget = createTextureRenderTarget(texture, { layer: 0, mipLevel: 0 });
 disposeRenderTarget(wrapper);
 const target = createMipMappedRenderTarget({ format: "rgba8unorm", samples: 1, size: engine });
 const config: ClearTextureTaskConfig = {
@@ -1108,7 +1107,7 @@ shader._deferPacketUpdate;
 enableShaderMaterialVisiblePacketUpdates({});
 setShaderAttributeFormats(shader, { position: "float32x4" });
 storageMesh.material = shader;
-const prepared: Promise<void> = prepareShaderMaterialPipeline(engine, shader, "mesh", task, storageMesh);
+const prepared: Promise<void> = prepareShaderMaterialPipeline(shader, "mesh", task, storageMesh);
 const preparedForTask: Promise<void> = prepareShaderMaterialPipelineForTask(task, shader, "mesh", storageMesh);
 void prepared;
 void preparedForTask;
@@ -1118,10 +1117,10 @@ void readback;
 void rangedReadback;
 // @ts-expect-error GPU allocation handles remain internal.
 storage._buffer;
-resizeSharedMeshGeometry(engine, [mesh], new Float32Array(9), new Float32Array(9), new Uint32Array([0, 1, 2]));
+resizeSharedMeshGeometry([mesh], new Float32Array(9), new Float32Array(9), new Uint32Array([0, 1, 2]));
 const vertices: MeshGeometryRange = { offset: 1, count: 3 };
 const range: MeshDrawRange = { vertices, indices: { offset: 3, count: 3 } };
-setMeshDrawRange(engine, mesh, range);
+setMeshDrawRange(mesh, range);
 // @ts-expect-error Draw ranges are immutable inputs, not mesh-owned mutable state.
 range.vertices.count = 4;
 declare const geometry: MeshGPU;

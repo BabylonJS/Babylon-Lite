@@ -927,6 +927,7 @@ describe("screen-space global illumination task lifecycle", () => {
         const source = makeSceneColorDepthRT(64, 64);
         const albedo = makeSceneColorDepthRT(64, 64);
         const target = makeSceneColorDepthRT(64, 64);
+        target._engine = engine;
         const task = createScreenSpaceGlobalIlluminationPostProcessTask({ sourceTexture: source, camera, composition, albedoTexture: albedo, targetTexture: target }, engine);
         task.record();
         task.execute!();

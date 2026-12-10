@@ -1,7 +1,7 @@
 import { _setSharedTextureCloneHook, type Texture2D } from "./texture-2d.js";
 import type { EngineContext } from "../engine/engine.js";
 import { getOrCreateSampler } from "../resource/sampler-pool.js";
-import { getTextureSamplerDescriptor } from "../resource/texture-sampler-pool.js";
+import { _decodeTextureSamplerKey, _getPooledSamplerKey } from "../resource/texture-sampler-pool.js";
 
 type AttachmentGeneration = Pick<Texture2D, "texture" | "view" | "width" | "height">;
 
@@ -72,7 +72,7 @@ export function _prepareTextureBackingSamplers(facade: Texture2D, engine: Engine
     for (const ref of backing.facades) {
         const member = ref.deref();
         if (member) {
-            const descriptor = getTextureSamplerDescriptor(previousDevice, member.sampler) ?? (member._sampleType === "depth" ? {} : { minFilter: "linear", magFilter: "linear" });
+            const descriptor = recoverSamplerDescriptor(previousDevice, member.sampler) ?? (member._sampleType === "depth" ? {} : { minFilter: "linear", magFilter: "linear" });
             replacements.push([member, getOrCreateSampler(engine, descriptor)]);
         }
     }
@@ -81,6 +81,22 @@ export function _prepareTextureBackingSamplers(facade: Texture2D, engine: Engine
             member.sampler = sampler;
         }
     };
+}
+
+function recoverSamplerDescriptor(device: GPUDevice, sampler: GPUSampler): GPUSamplerDescriptor | undefined {
+    const key = _getPooledSamplerKey(device, sampler);
+    if (!key) {
+        return;
+    }
+    const parts = key.split(":");
+    const descriptor: GPUSamplerDescriptor = _decodeTextureSamplerKey(parts);
+    if (parts.length === 3) {
+        const [compare, min, max] = parts;
+        descriptor.compare = (compare || undefined) as GPUCompareFunction | undefined;
+        descriptor.lodMinClamp = Number(min);
+        descriptor.lodMaxClamp = Number(max);
+    }
+    return descriptor;
 }
 
 /** @internal Publish one replacement allocation to all related wrappers. */

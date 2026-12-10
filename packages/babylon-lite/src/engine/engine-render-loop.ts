@@ -11,7 +11,7 @@ interface RenderLoopState {
 let loops: WeakMap<EngineContext, RenderLoopState> | undefined;
 
 function dispatch(engine: EngineContext, deltaMs: number): void {
-    const callbacks = loops!.get(engine)?.callbacks;
+    const callbacks = loops?.get(engine)?.callbacks;
     if (callbacks) {
         for (const cb of callbacks) {
             try {
@@ -24,10 +24,24 @@ function dispatch(engine: EngineContext, deltaMs: number): void {
 }
 
 function adopt(engine: EngineContext): Promise<void> | undefined {
-    const active = loops!.get(engine)?.started;
+    const active = loops?.get(engine)?.started;
     if (active?.render && active.render === engine._renderFn) {
         active.owned = false;
-        return active.firstFrame;
+        return engine._startLoop?.() ?? active.firstFrame;
+    }
+    return engine._startLoop?.();
+}
+
+/** @internal Install the shared callback and adoption seams for opt-in loop features. */
+export function _enableRenderLoopHooks(): void {
+    _installEngineRenderLoopHooks(dispatch, adopt);
+}
+
+/** @internal Keep callback-loop ownership paired to the suspended callback. */
+export function _replaceRenderLoopCallback(engine: EngineContext, render: NonNullable<EngineContext["_renderFn"]>): void {
+    const active = loops?.get(engine)?.started;
+    if (active && active.render === engine._renderFn) {
+        active.render = render;
     }
 }
 
@@ -57,7 +71,7 @@ export function _captureRenderLoopRestart(engine: EngineContext): (() => Promise
 export function runRenderLoop(engine: EngineContext, cb: (deltaMs: number) => void): void {
     if (!loops) {
         loops = new WeakMap();
-        _installEngineRenderLoopHooks(dispatch, adopt);
+        _enableRenderLoopHooks();
     }
     let state = loops.get(engine);
     if (!state) {

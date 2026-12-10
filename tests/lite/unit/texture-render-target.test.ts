@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import { buildRenderTarget, disposeRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target";
 import { withSampledDepthTexture } from "../../../packages/babylon-lite/src/texture/rtt-depth";
+import { createClearTextureTask } from "../../../packages/babylon-lite/src/frame-graph/clear-texture-task";
+import { presentRenderTarget } from "../../../packages/babylon-lite/src/frame-graph/present-render-target";
 import { createTexture2DArray, createTexture2DArrayFromPixels, updateTexture2DArrayFromPixels } from "../../../packages/babylon-lite/src/texture/texture-array";
 import { releaseTexture } from "../../../packages/babylon-lite/src/resource/texture-release";
 import { createTextureRenderTarget } from "../../../packages/babylon-lite/src/texture/texture-render-target";
@@ -80,6 +82,43 @@ describe("any-format texture arrays", () => {
 });
 
 describe("createTextureRenderTarget", () => {
+    it("rejects an ownerless public texture facade before it can be presented on a foreign engine", () => {
+        const { engine } = makeEngine();
+        const foreign = makeEngine().engine;
+        Object.assign(foreign, { engine: foreign });
+        const { texture, view, sampler, width, height } = createTexture2DArray(engine, 8, 8, 1, { mipMaps: false });
+        const publicFacade = { texture, view, sampler, width, height };
+        const createView = vi.mocked(texture.createView);
+        const viewsBefore = createView.mock.calls.length;
+        expect(() => presentRenderTarget(foreign, createTextureRenderTarget(publicFacade))).toThrow(/no owning engine/);
+        expect(createView).toHaveBeenCalledTimes(viewsBefore);
+    });
+
+    it("rejects presentation of an already-allocated target whose owner is missing", () => {
+        const { engine } = makeEngine();
+        Object.assign(engine, { engine });
+        const tiles = createTexture2DArray(engine, 8, 8, 1, { mipMaps: false });
+        const target = { ...createTextureRenderTarget(tiles), _engine: undefined };
+        const sync = vi.spyOn(target, "_syncEager");
+        expect(() => presentRenderTarget(engine, target)).toThrow(/missing or foreign owning engine/);
+        expect(target._engine).toBeUndefined();
+        expect(sync).not.toHaveBeenCalled();
+    });
+
+    it("rejects a foreign clear-task build before it relabels or synchronizes a wrapped attachment", () => {
+        const { engine } = makeEngine();
+        const foreign = makeEngine().engine;
+        const tiles = createTexture2DArray(engine, 8, 8, 1, { mipMaps: false });
+        const target = createTextureRenderTarget(tiles);
+        const view = target._colorView;
+        const synchronize = vi.spyOn(target, "_syncEager");
+        const clear = createClearTextureTask({ targetTexture: target }, foreign);
+        expect(() => clear.record()).toThrow(/foreign owning engine/);
+        expect(synchronize).not.toHaveBeenCalled();
+        expect(target._engine).toBe(engine);
+        expect(target._colorView).toBe(view);
+    });
+
     it("samples only the selected layer and mip of a wrapped depth attachment", () => {
         const { engine } = makeEngine();
         const layers = createTexture2DArray(engine, 64, 32, 6, { format: "depth32float" });

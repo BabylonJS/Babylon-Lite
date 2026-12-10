@@ -99,6 +99,37 @@ describe("depth pyramid reduction", () => {
 });
 
 describe("depth pyramid task", () => {
+    it("samples the selected mip and switches views when the same allocation changes layers", () => {
+        const engine = { _currentEncoder: {} } as EngineContext;
+        const build = vi.fn();
+        const pyramid = { texture: { sampler: {} }, mipCount: 1, build, resize: vi.fn() } as unknown as DepthPyramid;
+        const depth = { sampleCount: 1, createView: vi.fn(() => ({}) as GPUTextureView) } as unknown as GPUTexture;
+        const createTarget = (layer: number): RenderTarget =>
+            Object.assign(createRenderTarget({ dFormat: "depth32float", samples: 1, size: { width: 8, height: 4 } }), {
+                _engine: engine,
+                _depthTexture: depth,
+                _depthView: {} as GPUTextureView,
+                _sampledDepthViewDescriptor: {
+                    aspect: "depth-only",
+                    dimension: "2d",
+                    baseArrayLayer: layer,
+                    arrayLayerCount: 1,
+                    baseMipLevel: 2,
+                    mipLevelCount: 1,
+                } as const,
+                _width: 8,
+                _height: 4,
+            });
+        let target = createTarget(1);
+        const task = createDepthPyramidTask(engine, {} as SceneContext, { pyramid, source: () => target });
+        task.execute!();
+        target = createTarget(2);
+        task.execute!();
+        expect(depth.createView).toHaveBeenNthCalledWith(1, { ...target._sampledDepthViewDescriptor, baseArrayLayer: 1 });
+        expect(depth.createView).toHaveBeenNthCalledWith(2, target._sampledDepthViewDescriptor);
+        expect(build.mock.calls[0]![0]).not.toBe(build.mock.calls[1]![0]);
+    });
+
     it("builds from a render target's depth attachment and follows its size", () => {
         const encoder = {} as GPUCommandEncoder;
         const engine = { _device: {}, _currentEncoder: encoder } as unknown as EngineContext;

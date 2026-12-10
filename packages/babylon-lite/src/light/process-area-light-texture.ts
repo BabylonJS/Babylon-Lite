@@ -81,7 +81,7 @@ let sourceUV = vec2<f32>(uv.x, ${source.invertY ? "1.0 - uv.y" : "uv.y"});
 return textureSample(image,imageSampler,(sourceUV - vec2<f32>(0.125))/0.75);
 }`,
         });
-        const sampling = getTextureSamplerDescriptor(device, source.sampler, true) ?? { minFilter: "linear", magFilter: "linear", mipmapFilter: "linear" };
+        const sampling = getTextureSamplerDescriptor(device, source.sampler) ?? { minFilter: "linear", magFilter: "linear", mipmapFilter: "linear" };
         const sampler = getOrCreateSampler(engine, { ...sampling, addressModeU: "mirror-repeat", addressModeV: "mirror-repeat" });
         setEffectTexture(effect, 0, { ...source, sampler });
         const encoder = device.createCommandEncoder();

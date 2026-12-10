@@ -357,6 +357,7 @@ describe("base RenderTask ownership", () => {
         await preloadPcfShadowTaskState([f.mainMesh]);
         const depthTexture = f.device.createTexture({ format: "depth32float", size: [16, 16], usage: 16 });
         const generator = {
+            _engine: f.engine,
             _config: { _mapSize: 16 },
             _depthTexture: depthTexture,
             _lightMatrix: new Float32Array(16),

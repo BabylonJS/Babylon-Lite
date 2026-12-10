@@ -96,16 +96,18 @@ function makeEngine() {
     return { engine, device, passes, pipelines, layouts };
 }
 
-function makeTarget(format: GPUTextureFormat, label: string): RenderTarget {
+function makeTarget(engine: EngineContext, format: GPUTextureFormat, label: string): RenderTarget {
     const target = createRenderTarget({ lbl: label, format, samples: 1, size: { width: 8, height: 8 } });
+    target._engine = engine;
     target._colorTexture = { label } as unknown as GPUTexture;
     target._colorView = { label } as unknown as GPUTextureView;
     target._eager = true;
     return target;
 }
 
-function makeDepthTarget(format: GPUTextureFormat): RenderTarget {
+function makeDepthTarget(engine: EngineContext, format: GPUTextureFormat): RenderTarget {
     const target = createRenderTarget({ dFormat: format, samples: 1, size: { width: 8, height: 8 } });
+    target._engine = engine;
     target._depthTexture = { label: format } as GPUTexture;
     target._depthView = { label: format } as GPUTextureView;
     target._eager = true;
@@ -166,9 +168,9 @@ describe("render shaders", () => {
     it("compiles one pipeline per target format, with the target's format and the shader's fixed-function state", () => {
         const { engine, pipelines, passes } = makeEngine();
         const { draw } = createDabProgram(engine);
-        const strokeA = makeTarget("r16float", "stroke-a");
-        const strokeB = makeTarget("r16float", "stroke-b");
-        const layer = makeTarget("rgba16float", "layer");
+        const strokeA = makeTarget(engine, "r16float", "stroke-a");
+        const strokeB = makeTarget(engine, "r16float", "stroke-b");
+        const layer = makeTarget(engine, "rgba16float", "layer");
         const task = createRenderDrawTask(engine, { name: "dabs", target: strokeA });
         addRenderDraw(task, draw);
         task.record();
@@ -193,7 +195,7 @@ describe("render shaders", () => {
     it("records instanced draws with vertex buffers into one pass that loads the target by default", () => {
         const { engine, passes } = makeEngine();
         const { draw, instances } = createDabProgram(engine);
-        const task = createRenderDrawTask(engine, { target: makeTarget("r16float", "stroke") });
+        const task = createRenderDrawTask(engine, { target: makeTarget(engine, "r16float", "stroke") });
         addRenderDraw(task, draw);
         task.record();
         setRenderDrawCount(draw, 4, 12);
@@ -210,7 +212,7 @@ describe("render shaders", () => {
     it("opens no pass when every draw is disabled and nothing is cleared, but still clears on request", () => {
         const { engine, passes } = makeEngine();
         const { draw } = createDabProgram(engine);
-        const task = createRenderDrawTask(engine, { target: makeTarget("r16float", "stroke") });
+        const task = createRenderDrawTask(engine, { target: makeTarget(engine, "r16float", "stroke") });
         addRenderDraw(task, draw);
         task.record();
         draw.enabled = false;
@@ -227,7 +229,7 @@ describe("render shaders", () => {
 
     it.each(["color", "depth"] as const)("synchronizes eager targets on each record and when switching to a %s target", (aspect) => {
         const { engine, passes } = makeEngine();
-        const first = aspect === "color" ? makeTarget("r16float", "first") : makeDepthTarget("depth32float");
+        const first = aspect === "color" ? makeTarget(engine, "r16float", "first") : makeDepthTarget(engine, "depth32float");
         first._syncEager = vi.fn(() => {
             const view = { label: "refreshed" } as GPUTextureView;
             if (aspect === "color") {
@@ -247,7 +249,7 @@ describe("render shaders", () => {
         );
         const descriptor = passes[1]!.descriptor;
 
-        const next = aspect === "color" ? makeTarget("r16float", "next") : makeDepthTarget("depth32float");
+        const next = aspect === "color" ? makeTarget(engine, "r16float", "next") : makeDepthTarget(engine, "depth32float");
         const view = { label: "switched" } as GPUTextureView;
         next._syncEager = vi.fn(() => {
             if (aspect === "color") {
@@ -305,7 +307,7 @@ describe("render shaders", () => {
     it.each(["format", "dFormat", "depthCompare", "samples"] as const)("checks %s before reusing a target-identity pipeline hit", (field) => {
         const { engine, pipelines } = makeEngine();
         const { shader } = createDabProgram(engine);
-        const target = makeTarget("rgba8unorm", "mutable");
+        const target = makeTarget(engine, "rgba8unorm", "mutable");
         target._descriptor.dFormat = "depth32float";
         const descriptor = { ...target._descriptor };
         const first = _getRenderPipeline(shader, target);
@@ -439,7 +441,7 @@ describe("render shaders", () => {
         const indices = createStorageBuffer(engine, new Uint32Array([0, 1, 2]), { index: true });
         const args = createStorageBuffer(engine, 20, { writable: true, indirect: true });
         const draw = createRenderDraw(shader, bindings, { vertexCount: 3, indexBuffer: indices });
-        const task = createRenderDrawTask(engine, { target: makeTarget("rgba8unorm", "target") });
+        const task = createRenderDrawTask(engine, { target: makeTarget(engine, "rgba8unorm", "target") });
         addRenderDraw(task, draw);
         task.record();
 
@@ -466,7 +468,7 @@ describe("render shaders", () => {
         const first = createRenderDraw(shader, bindings, { vertexCount: 3 });
         const second = createRenderDraw(shader, bindings, { vertexCount: 3 });
         setRenderDrawDynamicOffset(second, "stack", 256);
-        const task = createRenderDrawTask(engine, { target: makeTarget("rgba16float", "tile") });
+        const task = createRenderDrawTask(engine, { target: makeTarget(engine, "rgba16float", "tile") });
         addRenderDraw(task, first);
         addRenderDraw(task, second);
         task.record();
@@ -490,7 +492,7 @@ describe("render shaders", () => {
     it("prepares pipelines asynchronously and reuses them on the frame path", async () => {
         const { engine, device } = makeEngine();
         const { shader, draw } = createDabProgram(engine);
-        const target = makeTarget("r16float", "stroke");
+        const target = makeTarget(engine, "r16float", "stroke");
 
         await prepareRenderShader(shader, target);
         const task = createRenderDrawTask(engine, { target });
@@ -508,8 +510,8 @@ describe("render shaders", () => {
         const { shader, draw } = createDabProgram(engine);
         const gate = deferred<GPURenderPipeline>();
         vi.mocked(device.createRenderPipelineAsync).mockReturnValueOnce(gate.promise);
-        const first = prepareRenderShader(shader, makeTarget("r16float", "first"));
-        const target = makeTarget("r16float", "second");
+        const first = prepareRenderShader(shader, makeTarget(engine, "r16float", "first"));
+        const target = makeTarget(engine, "r16float", "second");
         const second = prepareRenderShader(shader, target);
 
         expect(device.createRenderPipelineAsync).toHaveBeenCalledTimes(1);
@@ -532,7 +534,10 @@ describe("render shaders", () => {
         const first = deferred<GPURenderPipeline>();
         const second = deferred<GPURenderPipeline>();
         vi.mocked(device.createRenderPipelineAsync).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
-        const prepared = Promise.all([prepareRenderShader(shader, makeTarget("r16float", "first")), prepareRenderShader(shader, makeTarget("rgba16float", "second"))]);
+        const prepared = Promise.all([
+            prepareRenderShader(shader, makeTarget(engine, "r16float", "first")),
+            prepareRenderShader(shader, makeTarget(engine, "rgba16float", "second")),
+        ]);
 
         expect(device.createRenderPipelineAsync).toHaveBeenCalledTimes(2);
         first.resolve({ label: "first" } as GPURenderPipeline);
@@ -544,7 +549,7 @@ describe("render shaders", () => {
     it("propagates a shared rejection and permits a later retry", async () => {
         const { engine, device } = makeEngine();
         const { shader } = createDabProgram(engine);
-        const target = makeTarget("r16float", "stroke");
+        const target = makeTarget(engine, "r16float", "stroke");
         const gate = deferred<GPURenderPipeline>();
         const error = new Error("pipeline compilation failed");
         vi.mocked(device.createRenderPipelineAsync).mockReturnValueOnce(gate.promise);
@@ -564,7 +569,7 @@ describe("render shaders", () => {
         const { shader } = createDabProgram(engine);
         const gate = deferred<GPURenderPipeline>();
         vi.mocked(device.createRenderPipelineAsync).mockReturnValueOnce(gate.promise);
-        const prepared = prepareRenderShader(shader, makeTarget("r16float", "stroke"));
+        const prepared = prepareRenderShader(shader, makeTarget(engine, "r16float", "stroke"));
         const cache = shader._pipelines;
         const rejected = expect(prepared).rejects.toThrow(change === "disposed" ? /disposed/ : /recreate the compute graph/);
         if (change === "disposed") {
@@ -587,7 +592,7 @@ describe("render shaders", () => {
         const { shader, draw } = createDabProgram(engine);
         const gate = deferred<GPURenderPipeline>();
         vi.mocked(device.createRenderPipelineAsync).mockReturnValueOnce(gate.promise);
-        const target = makeTarget("r16float", "first");
+        const target = makeTarget(engine, "r16float", "first");
         const prepared = prepareRenderShader(shader, target);
         const task = createRenderDrawTask(engine, { target });
         addRenderDraw(task, draw);
@@ -598,7 +603,7 @@ describe("render shaders", () => {
         gate.resolve({ label: "late" } as GPURenderPipeline);
         await prepared;
 
-        setRenderDrawTaskTarget(task, makeTarget("r16float", "second"));
+        setRenderDrawTaskTarget(task, makeTarget(engine, "r16float", "second"));
         task.execute!();
         expect(device.createRenderPipeline).toHaveBeenCalledTimes(1);
         expect(passes[1]!.calls[0]![1]).toBe(synchronous);
@@ -608,7 +613,7 @@ describe("render shaders", () => {
         const { engine, passes } = makeEngine();
         const shader = createRenderShader(engine, { renderSource: "@vertex fn vertexMain() -> @builtin(position) vec4f { return vec4f(0.0); }" });
         const draw = createRenderDraw(shader, createRenderBindingSet(shader, {}), { vertexCount: 3 });
-        const task = createRenderDrawTask(engine, { target: makeDepthTarget(format), clear: true });
+        const task = createRenderDrawTask(engine, { target: makeDepthTarget(engine, format), clear: true });
         addRenderDraw(task, draw);
         task.record();
         task.execute!();
@@ -644,18 +649,18 @@ describe("render shaders", () => {
             depth: { depthWriteEnabled: true, depthCompare: "less" },
         });
         const draw = createRenderDraw(shader, createRenderBindingSet(shader, {}), { vertexCount: 3 });
-        const task = createRenderDrawTask(engine, { target: makeDepthTarget("depth32float"), clear: true });
+        const task = createRenderDrawTask(engine, { target: makeDepthTarget(engine, "depth32float"), clear: true });
         addRenderDraw(task, draw);
         task.record();
         task.execute!();
         expect(passes[0]!.descriptor.depthStencilAttachment).not.toHaveProperty("stencilLoadOp");
 
-        setRenderDrawTaskTarget(task, makeDepthTarget("depth24plus-stencil8"));
+        setRenderDrawTaskTarget(task, makeDepthTarget(engine, "depth24plus-stencil8"));
         task.execute!();
         expect(passes[1]!.descriptor.depthStencilAttachment).toMatchObject({ depthLoadOp: "clear", stencilLoadOp: "clear" });
         expect(pipelines[1]!.depthStencil).toMatchObject({ format: "depth24plus-stencil8", depthWriteEnabled: true, depthCompare: "less" });
 
-        setRenderDrawTaskTarget(task, makeDepthTarget("stencil8"));
+        setRenderDrawTaskTarget(task, makeDepthTarget(engine, "stencil8"));
         task.execute!();
         expect(passes[2]!.descriptor.depthStencilAttachment).not.toHaveProperty("depthLoadOp");
         expect(passes[2]!.descriptor.depthStencilAttachment).toMatchObject({ stencilLoadOp: "clear" });
@@ -665,7 +670,7 @@ describe("render shaders", () => {
     it("requires the program to be recreated after the device is replaced or the shader disposed", () => {
         const { engine } = makeEngine();
         const { shader, bindings, draw } = createDabProgram(engine);
-        const task = createRenderDrawTask(engine, { target: makeTarget("r16float", "stroke") });
+        const task = createRenderDrawTask(engine, { target: makeTarget(engine, "r16float", "stroke") });
         addRenderDraw(task, draw);
         task.record();
         engine._device = makeEngine().device;
@@ -681,7 +686,7 @@ describe("render shaders", () => {
         const other = makeEngine();
         const { draw } = createDabProgram(engine);
         const foreign = createDabProgram(other.engine).draw;
-        const task = createRenderDrawTask(engine, { target: makeTarget("r16float", "stroke") });
+        const task = createRenderDrawTask(engine, { target: makeTarget(engine, "r16float", "stroke") });
 
         addRenderDraw(task, draw);
         addRenderDraw(task, draw);

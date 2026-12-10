@@ -1,4 +1,6 @@
 import type { EngineContext } from "./engine.js";
+import { startEngine } from "./engine.js";
+import { _captureRenderLoopRestart, _enableRenderLoopHooks, _replaceRenderLoopCallback } from "./engine-render-loop.js";
 import type { DeviceLostRecoveryHandle } from "./device-lost-recovery-types.js";
 import type { Texture2D } from "../texture/texture-2d.js";
 
@@ -115,6 +117,76 @@ export function markNextDeviceLossForRecovery(engine: EngineContext): boolean {
     return !!state?._registrations.length && (state._forceNextLoss = true);
 }
 
+/** @internal A suspended loop and its first-frame waiters belong to exactly one recovery run. */
+export interface DeviceLostRenderLoop {
+    /** @internal Whether the app stopped or disposed the engine during this run. */
+    _cancelled: boolean;
+    /** @internal Re-enable rAF and wait for a frame unless there is no active loop. */
+    _resume(): Promise<void>;
+    /** @internal Release waiters without rendering on cancellation or failure. */
+    _settle(): void;
+}
+
+/** @internal Suspend before notifying listeners or yielding to a dynamic import. */
+export function _suspendForDeviceLoss(engine: EngineContext): DeviceLostRenderLoop {
+    _enableRenderLoopHooks();
+    const previous = engine._renderFn;
+    let resumed: EngineContext["_renderFn"] = null;
+    let settled = false;
+    const paused = (): void => {};
+    let resolveFirstFrame!: () => void;
+    const firstFrame = new Promise<void>((resolve) => (resolveFirstFrame = resolve));
+    if (previous) {
+        _replaceRenderLoopCallback(engine, paused);
+        engine._renderFn = paused;
+    }
+    if (engine._animFrameId) {
+        cancelAnimationFrame(engine._animFrameId);
+        engine._animFrameId = 0;
+    }
+    const startWhileSuspended = (): Promise<void> => {
+        engine._renderFn ??= paused;
+        return firstFrame;
+    };
+    const loop: DeviceLostRenderLoop = {
+        _cancelled: false,
+        async _resume(): Promise<void> {
+            if (!loop._cancelled && engine._renderFn) {
+                const restart = _captureRenderLoopRestart(engine);
+                engine._renderFn = null;
+                engine._startLoop = undefined;
+                const frame = restart ? restart() : startEngine(engine);
+                resumed = engine._renderFn;
+                engine._startLoop = startWhileSuspended;
+                if (frame) {
+                    // stopEngine can cancel even after a replacement rAF has been queued.
+                    await Promise.race([firstFrame, frame]);
+                }
+            }
+            loop._settle();
+        },
+        _settle(): void {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            engine._startLoop = engine._stopLoop = undefined;
+            if (engine._renderFn === paused) {
+                engine._renderFn = null;
+            }
+            previous?.();
+            resumed?.();
+            resolveFirstFrame();
+        },
+    };
+    engine._startLoop = startWhileSuspended;
+    engine._stopLoop = () => {
+        loop._cancelled = true;
+        loop._settle();
+    };
+    return loop;
+}
+
 function arm(engine: EngineContext, state: DeviceLostRecoveryState): void {
     const device = engine._device;
     if (state._armedDevice === device || state._recovering) {
@@ -122,7 +194,7 @@ function arm(engine: EngineContext, state: DeviceLostRecoveryState): void {
     }
     state._armedDevice = device;
     void device.lost.then((info) => {
-        if (state._registrations.length === 0 || state._armedDevice !== device) {
+        if (state._registrations.length === 0 || state._armedDevice !== device || engine._surfaces?.length === 0) {
             return;
         }
         if (info.reason === "destroyed" && !state._forceNextLoss) {
@@ -130,33 +202,40 @@ function arm(engine: EngineContext, state: DeviceLostRecoveryState): void {
         }
         state._forceNextLoss = false;
         state._recovering = true;
+        const loop = _suspendForDeviceLoss(engine);
 
         const registrations = [...state._registrations];
-        for (const registration of registrations) {
-            registration._onLost?.(info);
+        async function recover(): Promise<void> {
+            for (const registration of registrations) {
+                registration._onLost?.(info);
+            }
+            const { runDeviceLostRecovery } = await import("./device-lost-recovery-run.js");
+            await runDeviceLostRecovery(engine, state, registrations, loop);
         }
-
-        void import("./device-lost-recovery-run.js")
-            .then(({ runDeviceLostRecovery }) => runDeviceLostRecovery(engine, state, registrations))
-            .then(
-                () => {
-                    state._recovering = false;
-                    // Arms whatever device the engine settled on. If that device was itself lost
-                    // while this run held arming off, its already-resolved `lost` fires here and
-                    // the deferred recovery runs now, after this one, rather than alongside it.
+        void recover().then(
+            () => {
+                state._recovering = false;
+                // Arm a live replacement even if the app stopped rendering after we installed it.
+                // Its lost promise may already have settled during this run; do not miss that loss.
+                if (engine._surfaces?.length !== 0) {
                     arm(engine, state);
+                }
+                if (!loop._cancelled) {
                     for (const registration of registrations) {
                         registration._onRecovered?.();
                     }
-                },
-                (error) => {
-                    // Cleared but deliberately not re-armed: a failed run leaves the engine on a
-                    // device that may already be lost, and arming it would spin recovery forever.
-                    state._recovering = false;
+                }
+            },
+            (error) => {
+                loop._settle();
+                // A failed run isn't re-armed: that could repeatedly recover the same lost device.
+                state._recovering = false;
+                if (!loop._cancelled) {
                     for (const registration of registrations) {
                         registration._onRecoveryFailed?.(error);
                     }
                 }
-            );
+            }
+        );
     });
 }

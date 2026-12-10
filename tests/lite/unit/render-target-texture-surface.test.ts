@@ -45,7 +45,7 @@ function makeEngine(): EngineContext {
 }
 
 describe("createSurfaceRenderTargetTexture", () => {
-    it("restores the exact pooled depth comparison and LOD descriptor on a replacement device", () => {
+    it("restores pooled depth comparison and LOD settings on a replacement device", () => {
         const engine = makeEngine();
         const result = createSurfaceRenderTargetTexture(engine, { dFormat: "depth32float", samples: 1, size: engine }, withSampledDepthTexture);
         const descriptor: GPUSamplerDescriptor = {
@@ -64,7 +64,31 @@ describe("createSurfaceRenderTargetTexture", () => {
         buildRenderTarget(result.rt, engine);
         expect(depth.sampler).not.toBe(previous);
         expect(depth.sampler).toBe(getOrCreateSampler(engine, descriptor));
-        expect(replacement.createSampler).toHaveBeenCalledWith(descriptor);
+        expect(replacement.createSampler).toHaveBeenCalledWith(
+            expect.objectContaining({ compare: "greater-equal", lodMinClamp: 1, lodMaxClamp: 4, minFilter: "linear", addressModeU: "repeat" })
+        );
+    });
+
+    it("recovers inherited sampler settings from an evicted pool key", () => {
+        class InheritedSampler {
+            get compare(): GPUCompareFunction {
+                return "less";
+            }
+            get lodMaxClamp(): number {
+                return 4;
+            }
+            get addressModeV(): GPUAddressMode {
+                return "repeat";
+            }
+        }
+        const engine = makeEngine();
+        const { rt, depthTexture } = createSurfaceRenderTargetTexture(engine, { dFormat: "depth32float", samples: 1, size: engine }, withSampledDepthTexture);
+        const descriptor = new InheritedSampler();
+        depthTexture!.sampler = getOrCreateSampler(engine, descriptor);
+        clearSamplerCache(engine);
+        engine._device = makeEngine()._device;
+        buildRenderTarget(rt, engine);
+        expect(depthTexture!.sampler).toBe(getOrCreateSampler(engine, descriptor));
     });
 
     it("marks a retained sampled depth facade unready when its target is disposed", () => {
@@ -159,8 +183,8 @@ describe("createSurfaceRenderTargetTexture", () => {
         const notify = vi.fn(() => {
             expect(facades.map((facade) => facade.sampler)).toEqual([
                 expect.objectContaining({ device: replacement, descriptor: expect.objectContaining({ addressModeU: "repeat", minFilter: "linear" }) }),
-                expect.objectContaining({ device: replacement, descriptor: { minFilter: "linear", magFilter: "linear" } }),
-                expect.objectContaining({ device: replacement, descriptor: { minFilter: "nearest", magFilter: "nearest" } }),
+                expect.objectContaining({ device: replacement, descriptor: expect.objectContaining({ minFilter: "linear", magFilter: "linear" }) }),
+                expect.objectContaining({ device: replacement, descriptor: expect.objectContaining({ minFilter: "nearest", magFilter: "nearest" }) }),
                 expect.objectContaining({ device: replacement, descriptor: expect.objectContaining({ addressModeW: "mirror-repeat", minFilter: "nearest" }) }),
             ]);
             facades.forEach((facade, i) => expect(facade.sampler).not.toBe(previous[i]));

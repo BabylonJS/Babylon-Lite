@@ -8,6 +8,8 @@ import {
     whenHtmlTextureReady,
 } from "../../../packages/babylon-lite/src/texture/html-texture";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
+import { cloneTexture2D } from "../../../packages/babylon-lite/src/texture/texture-2d";
+import { isTextureReady } from "../../../packages/babylon-lite/src/texture/texture-readiness";
 
 /** A minimal fake DOM element implementing only what html-texture touches.
  *  Constructed structurally, then surfaced to the API as an `HTMLElement`. */
@@ -277,6 +279,18 @@ describe("createHtmlTexture (native path)", () => {
         host.dispatchPaint();
         await whenHtmlTextureReady(tex);
         expect(ready).toBe(true);
+    });
+
+    it("shares first-upload readiness with clones made before the first paint", async () => {
+        const host = makeHost({ withRequestPaint: false });
+        const tex = createHtmlTexture(makeEngine(host, newCap()), makeElement());
+        const clone = cloneTexture2D(tex, {});
+        expect(isTextureReady(tex)).toBe(false);
+        expect(isTextureReady(clone)).toBe(false);
+        host.dispatchPaint();
+        await whenHtmlTextureReady(tex);
+        expect(isTextureReady(tex)).toBe(true);
+        expect(isTextureReady(clone)).toBe(true);
     });
 
     it("keeps readiness pending after a transient native upload failure and resolves after retry", async () => {

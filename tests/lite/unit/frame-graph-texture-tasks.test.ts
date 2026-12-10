@@ -963,7 +963,8 @@ describe("Mipmapped render target allocation", () => {
         expect(old.destroy).toHaveBeenCalledOnce();
         const resized = rt._colorTexture!;
         const next = mockGpu();
-        buildRenderTarget(rt, next.engine);
+        first.engine._device = next.engine._device;
+        buildRenderTarget(rt, first.engine);
         expect(next.device.createTexture).toHaveBeenCalledOnce();
         expect(resized.destroy).toHaveBeenCalledOnce();
     });

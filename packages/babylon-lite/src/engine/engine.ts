@@ -155,8 +155,12 @@ export interface EngineContext extends SurfaceContext {
     _deviceLostRecovery?: DeviceLostRecoveryState;
     /** @internal */
     _animFrameId: number;
-    /** @internal Scheduled callback and its resolver, present until its first frame completes. */
-    _renderFn: (((now: number) => void) & { _resolveFirstFrame?: () => void }) | null;
+    /** @internal Scheduled callback. A call without a timestamp settles the startup wait without rendering. */
+    _renderFn: ((now?: number) => void) | null;
+    /** @internal Optional override for starting a suspended loop. */
+    _startLoop?: () => Promise<void>;
+    /** @internal Optional notification when a suspended or restarting loop is stopped. */
+    _stopLoop?: () => void;
 
     // ─── Per-frame transient state ─────────────────────────────────────
     /** @internal Encoder being filled this frame. Set by `renderFrame` before each context's
@@ -519,33 +523,38 @@ export function _installEngineRenderLoopHooks(frame: NonNullable<typeof beforeRe
  * Scenes registered via `registerScene()` before this call are included in
  * the first frame; later registrations join on subsequent frames. Adopts an
  * active loop started by `runRenderLoop` without scheduling another one.
+ * If opt-in device recovery is canceled or fails, a pending wait fulfills
+ * without a frame; recovery failures are reported through their own callback.
  */
 export function startEngine(engine: EngineContext): Promise<void> {
-    const active = adoptRenderLoop?.(engine);
-    if (active) {
-        return active;
-    }
-    return new Promise<void>((resolve) => {
-        let firstRafFrame = true;
-        let lastTime = 0;
-        const render: NonNullable<EngineContext["_renderFn"]> = function (now: number): void {
-            const delta = firstRafFrame ? 0 : lastTime > 0 ? now - lastTime : 16.667;
-            lastTime = now;
-            resizeEngine(engine);
-            _renderFrame(engine, delta);
-            if (firstRafFrame) {
-                firstRafFrame = false;
-                render._resolveFirstFrame = undefined;
-                resolve();
-            }
-            // A callback can stop/restart the engine before the current frame returns.
-            if (engine._renderFn && (!adoptRenderLoop || engine._renderFn === render)) {
-                engine._animFrameId = requestAnimationFrame(engine._renderFn);
-            }
-        };
-        render._resolveFirstFrame = resolve;
-        engine._animFrameId = requestAnimationFrame((engine._renderFn = render));
-    });
+    return (
+        adoptRenderLoop?.(engine) ??
+        new Promise<void>((resolve) => {
+            let lastTime = -1;
+            engine._renderFn = function render(now?: number): void {
+                if (adoptRenderLoop) {
+                    if (now === undefined) {
+                        return resolve();
+                    }
+                    if (engine._renderFn !== render) {
+                        return;
+                    }
+                }
+                const first = lastTime < 0;
+                resizeEngine(engine);
+                _renderFrame(engine, first ? 0 : lastTime ? now! - lastTime : 16.667);
+                lastTime = now!;
+                if (first) {
+                    resolve();
+                }
+                // A callback can stop/restart the engine before the current frame returns.
+                if (engine._renderFn && (!adoptRenderLoop || engine._renderFn === render)) {
+                    engine._animFrameId = requestAnimationFrame(engine._renderFn);
+                }
+            };
+            engine._animFrameId = requestAnimationFrame(engine._renderFn);
+        })
+    );
 }
 
 /** Resolve when every GPU command submitted before this call has completed.
@@ -563,6 +572,7 @@ export function stopEngine(engine: EngineContext): void {
     }
     engine._animFrameId = 0;
     engine._renderFn = null;
+    engine._stopLoop?.();
     // No further frame will submit, so retirements queued by (say) a `removeFromScene` issued right
     // before the stop would otherwise sit pending until `disposeEngine`. Flush them behind a fence.
     engine._flushGpuRetirements?.(engine);

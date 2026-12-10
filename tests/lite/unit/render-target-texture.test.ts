@@ -255,7 +255,7 @@ describe("createRenderTargetTexture", () => {
         disposeRenderTargetTexture(result);
         expect(result.texture.texture.destroy).toHaveBeenCalledOnce();
         expect(result.depthTexture!.texture.destroy).toHaveBeenCalledOnce();
-        expect(() => buildRenderTarget(result.rt, makeEngine())).toThrow(/disposed/);
+        expect(() => buildRenderTarget(result.rt, result.rt._engine!)).toThrow(/disposed/);
     });
 
     it("releases unsampled color while a depth sampler retains the last image after task disposal", () => {

@@ -20,7 +20,7 @@ function attach(target: RenderTarget, texture: Texture2D, layer: number, mipLeve
     if (target._descriptor.dFormat) {
         target._depthTexture = gpu;
         target._depthView = view;
-        target._depthViewDescriptor = viewDescriptor;
+        target._sampledDepthViewDescriptor = { ...viewDescriptor, aspect: "depth-only" };
     } else {
         target._colorTexture = gpu;
         target._colorSubresource = { layer, mipLevel };
@@ -31,13 +31,18 @@ function attach(target: RenderTarget, texture: Texture2D, layer: number, mipLeve
 /**
  * Wrap one layer and mip level of an existing renderable texture as a `RenderTarget`, so a frame-graph task
  * (a render-draw task, an effect task, a clear) can draw into it: a tile slot of a texture array, a mip of a
- * pyramid, or a plain render texture of any size and format.
+ * pyramid, or a plain render texture of any size and format. The texture must be a
+ * Lite-owned facade, not a structural copy of its public GPU handles.
  *
  * The target holds one reference on the texture (released by `disposeRenderTarget`) and owns no attachment:
  * disposing it never destroys the texture another owner still uses. One target per subresource is created
  * once and reused; switching a task between targets of the same format allocates nothing.
  */
 export function createTextureRenderTarget(texture: Texture2D, options?: TextureRenderTargetOptions): RenderTarget {
+    const engine = texture._engine;
+    if (!engine) {
+        throw new Error("createTextureRenderTarget: the texture has no owning engine.");
+    }
     const gpu = texture.texture;
     const layer = options?.layer ?? 0;
     const mipLevel = options?.mipLevel ?? 0;
@@ -67,13 +72,16 @@ export function createTextureRenderTarget(texture: Texture2D, options?: TextureR
     target._width = width;
     target._height = height;
     target._eager = true;
-    target._engine = texture._engine;
+    target._engine = engine;
     // Re-attach when the facade's GPU texture was replaced in place (device-lost recovery rebuilds it).
     target._syncEager = function (this: RenderTarget): void {
         if (this._disposed) {
             throw new Error("Texture render target has been disposed.");
         }
         if ((this._colorTexture ?? this._depthTexture) !== texture.texture) {
+            if (texture._engine !== engine) {
+                throw new Error("Texture render target's replacement belongs to another engine.");
+            }
             attach(this, texture, layer, mipLevel);
             const width = Math.max(1, texture.texture.width >> mipLevel);
             const height = Math.max(1, texture.texture.height >> mipLevel);

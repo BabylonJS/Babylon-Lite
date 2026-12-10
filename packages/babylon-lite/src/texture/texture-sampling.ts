@@ -39,7 +39,7 @@ export function updateTextureSampling(texture: Texture2D, options: TextureSampli
     if (_getTextureReferenceCount(texture.texture) === 0) {
         return;
     }
-    const current = getTextureSamplerDescriptor(engine._device, texture.sampler, true);
+    const current = getTextureSamplerDescriptor(engine._device, texture.sampler);
     if (!current || engine._surfaces?.length === 0) {
         throw new Error("updateTextureSampling: expected a live texture with an ordinary Lite-pooled sampler.");
     }

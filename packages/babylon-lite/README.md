@@ -105,7 +105,7 @@ const scene = createSceneContext(engine, { defaultRenderTask: false });
 
 // ...add physics bodies / onBeforeRender callbacks...
 
-for (let i = 0; i < 180; i++) stepScene(engine, scene, 1000 / 60); // simulate 3s
+for (let i = 0; i < 180; i++) stepScene(scene, 1000 / 60); // simulate 3s
 ```
 
 It needs no WebGPU and runs on plain Node (recommended), Deno, Web Workers, or

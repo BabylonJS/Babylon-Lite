@@ -126,11 +126,11 @@ describe("texture facade sampling and readiness", () => {
     it("distinguishes pending and failed uploads from a live shared allocation or a final release", () => {
         const { engine } = fixture();
         const tex = createTexture2DFromPixels(engine, new Uint8Array(4), 1, 1);
-        const html = Object.assign(tex, { _readyState: "pending" });
+        const html = Object.assign(tex, { _readyState: { state: "pending" } });
         expect(isTextureReady(html)).toBe(false);
-        html._readyState = "failed";
+        html._readyState.state = "failed";
         expect(isTextureReady(html)).toBe(false);
-        html._readyState = "ready";
+        html._readyState.state = "ready";
         acquireTexture(html);
         expect(releaseTexture(html)).toBe(false);
         expect(isTextureReady(html)).toBe(true);

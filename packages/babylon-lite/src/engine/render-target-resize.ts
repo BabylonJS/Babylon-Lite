@@ -1,5 +1,5 @@
 import { flushGpuResourceRetirements, retireGpuResources, runGpuResourceCallbacks } from "./gpu-resource-retirement.js";
-import { buildRenderTarget, createRenderTarget, disposeRenderTarget, type RenderTarget } from "./render-target.js";
+import { _assertRenderTargetOwner, buildRenderTarget, createRenderTarget, disposeRenderTarget, type RenderTarget } from "./render-target.js";
 import { createRenderTargetTexture, disposeRenderTargetTexture, type RenderTargetDepthSampler, type RenderTargetTextureResult } from "../texture/rtt.js";
 import { _installRenderTargetResizeSync } from "../texture/rtt-surface.js";
 import type { EngineContext } from "./engine.js";
@@ -43,6 +43,9 @@ export function resizeRenderTarget(rt: RenderTarget, width: number, height: numb
     }
     if (rt._engine && engine && engine !== rt._engine) {
         throw new Error("resizeRenderTarget: the supplied engine does not own the target.");
+    }
+    if (engine) {
+        _assertRenderTargetOwner(rt, engine);
     }
     const sampled = rt._resizable === "sampled";
     if (sampled) {
@@ -89,7 +92,6 @@ export function resizeRenderTarget(rt: RenderTarget, width: number, height: numb
     const color = rt._colorTexture;
     const depth = rt._depthTexture;
     rt._descriptor = descriptor;
-    rt._engine = engine;
     rt._width = width;
     rt._height = height;
     rt._colorTexture = replacement._colorTexture;

@@ -115,8 +115,10 @@ Uses a weak device map of per-device sampler caches keyed by descriptor:
 - `getOrCreateSampler(engine, desc)` reads `engine._device`, passes the original descriptor unchanged to `device.createSampler`, and caches the result under the computed key
 - `clearSamplerCache(engine)` removes all cached samplers for `engine._device`
   without invalidating existing sampler handles. Each cache entry retains the original descriptor for facade sampling
-  updates and replacement-device allocation, including comparison and LOD settings. Eviction keeps that descriptor
-  weakly keyed by the live sampler on its original device.
+  updates and replacement-device allocation, including comparison and LOD settings. The live pool
+  keeps only sampler handles and their keys. Eviction keeps the key weakly keyed by the live sampler
+  on its original device. When needed, the descriptor is reconstructed from the normalized key,
+  including values originally supplied through inherited properties.
 
 glTF non-mipmap samplers (`lodMaxClamp: 0`) use this same cache; no separate allocation bypass
 is needed now that every sampling parameter participates in identity.

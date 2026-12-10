@@ -92,8 +92,8 @@ export interface RenderTarget {
     _depthTexture: GPUTexture | null;
     /** @internal */
     _depthView: GPUTextureView | null;
-    /** @internal Depth attachment view settings when it selects a specific subresource. */
-    _depthViewDescriptor?: GPUTextureViewDescriptor;
+    /** @internal Depth-only sampling settings when the attachment selects a specific subresource. */
+    _sampledDepthViewDescriptor?: GPUTextureViewDescriptor;
     /** @internal */
     _width: number;
     /** @internal */
@@ -155,7 +155,8 @@ export function createRenderTarget(descriptor: RenderTargetDescriptor): RenderTa
  *  color texture is allocated whenever the descriptor has a `format`; depth
  *  is allocated whenever it has a `depthStencilFormat`. */
 export function buildRenderTarget(rt: RenderTarget, engine: EngineContext): void {
-    rt._engine = engine;
+    _assertRenderTargetOwner(rt, engine);
+    rt._engine ??= engine;
     if (rt._eager) {
         rt._syncEager?.(engine);
         return;
@@ -178,6 +179,14 @@ export function buildRenderTarget(rt: RenderTarget, engine: EngineContext): void
     if (desc.dFormat) {
         rt._depthTexture = device.createTexture(_createRenderTargetTextureDescriptor(desc, size, desc.dFormat, TU.RENDER_ATTACHMENT | TU.TEXTURE_BINDING));
         rt._depthView = rt._depthTexture.createView();
+    }
+}
+
+/** @internal Allow unallocated descriptors to acquire an owner, never live attachments. */
+export function _assertRenderTargetOwner(rt: RenderTarget, engine: EngineContext): void {
+    const owner = rt._engine;
+    if (owner ? owner !== engine : rt._colorTexture || rt._depthTexture) {
+        throw new Error("Render target: missing or foreign owning engine.");
     }
 }
 

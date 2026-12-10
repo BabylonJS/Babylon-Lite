@@ -48,15 +48,24 @@ exported from the package root.
 | Sprite  | `sprite-renderer` | `SpriteRenderer`    |
 | Text    | `text-renderer`   | `TextRenderer`      |
 
-On loss, the coordinator snapshots active registrations and collapses them to
-one handler per kind. It stops the engine, verifies that every registered
+On loss, the coordinator synchronously cancels the old rAF before `onLost` or
+loading the recovery runner. It snapshots active registrations and collapses
+them to one handler per kind, verifies that every registered
 context's kind has a handler, requests one replacement device with the original
 features and storage limits, rebuilds engine storage buffers, reconfigures every
 surface, refreshes swapchain render targets, resizes contexts, rebuilds every
-captured texture, invokes each registered kind handler, and restarts the engine
-only if it had been running. Before stopping, it saves the pending first-frame
-resolver from the scheduled callback, if any. If recovery restarts the loop,
-the first resumed frame also resolves that original `startEngine` wait. A
+captured texture, invokes each registered kind handler, and restarts the loop
+only if it was active or requested during recovery. A `runRenderLoop` or
+`startEngine` call during recovery joins the suspended loop without scheduling
+on the lost device. The first recovered frame settles both the original startup
+wait and any startup waits added during recovery.
+
+`stopEngine` and `disposeEngine` cancel the restart, and they fulfill pending
+startup waits without rendering a frame. They don't emit `onRecovered` or
+`onRecoveryFailed`. A replacement device acquired after cancellation is destroyed
+without being installed. `stopEngine` does not destroy a replacement already
+installed; `disposeEngine` does. A recovery error also fulfills startup waits
+without rendering and is reported separately through `onRecoveryFailed`. A
 registered context of a kind with no handler fails the recovery: leaving it
 on the lost device would let the application
 resume and encode draws against freed native objects, which kills the browser's

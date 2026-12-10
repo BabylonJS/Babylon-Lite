@@ -35,6 +35,7 @@ import type { EngineContext } from "../engine/engine.js";
 import type { RenderTarget } from "../engine/render-target.js";
 import type { SceneContext } from "../scene/scene-core.js";
 import type { Texture2D } from "../texture/texture-2d.js";
+import { _createSampledDepthView } from "../texture/rtt-depth.js";
 import type { Task } from "./task.js";
 import { wgsl } from "../shader/wgsl.js";
 
@@ -340,6 +341,7 @@ export function createDepthPyramidTask(engine: EngineContext, scene: SceneContex
     const { pyramid, source } = opts;
     const name = opts.name ?? "depth-pyramid";
     let attachment: Texture2D | null = null;
+    let attachmentView: GPUTextureView | null = null;
     return {
         name,
         engine,
@@ -363,10 +365,11 @@ export function createDepthPyramidTask(engine: EngineContext, scene: SceneContex
                     throw new Error(`"${name}": the source depth attachment must be single-sample; resolve multisampled depth first.`);
                 }
                 pyramid.resize(src._width, src._height);
-                if (attachment?.texture !== texture) {
+                if (attachment?.texture !== texture || attachmentView !== src._depthView) {
+                    attachmentView = src._depthView;
                     attachment = {
                         texture,
-                        view: texture.createView({ aspect: "depth-only" }),
+                        view: _createSampledDepthView(src, texture),
                         sampler: pyramid.texture.sampler,
                         width: src._width,
                         height: src._height,
@@ -388,6 +391,7 @@ export function createDepthPyramidTask(engine: EngineContext, scene: SceneContex
         },
         dispose(): void {
             attachment = null;
+            attachmentView = null;
             pyramid.dispose();
         },
     };

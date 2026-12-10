@@ -7,6 +7,9 @@
 Borrow one array layer and mip of an existing render-attachment texture as a `RenderTarget`.
 No new texture is allocated. Color, depth-only, stencil-only, and combined depth/stencil formats
 use the corresponding attachment slots instead of treating every texture as a color attachment.
+Wrap a Lite-owned texture facade, not a plain object reconstructed from native handles.
+An allocated target keeps its owning engine; graph builds and presentation reject foreign or
+unowned allocations before refreshing the attachments.
 
 ## Public API Surface
 
