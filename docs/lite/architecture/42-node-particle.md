@@ -1848,7 +1848,7 @@ Mode `4` draws the normal Multiply binding first. The primary draw leaves its in
 }
 ```
 
-The angle is negated because the two runtimes rotate in opposite screen directions. Babylon.js rotates particle corners in Y-up view space, so a positive angle turns counter-clockwise on screen. The facing billboard basis is right and screen-down, so a positive billboard rotation turns clockwise. The texture mirror of the right-handed build changes only UVs, so the negation holds for both handedness builds.
+The angle is negated because the two runtimes rotate in opposite screen directions. Babylon.js rotates particle corners in Y-up view space, so a positive angle turns counter-clockwise on screen. The facing billboard basis is right and screen-down, so a positive billboard rotation turns clockwise. The particle shader does not mirror the texture in a right-handed build, unlike generic billboards: Babylon.js mirrors U for right-handed sprites only, and its particle shader has no right-handed branch. The billboard basis comes from the view's right and up rows (or from world space for mode Y), which the right-handed build's Z mirror leaves unchanged, so the same negation and the same UVs hold in both builds.
 
 The property value and its position, size, and color tuples are transient allocations for each live particle. The billboard writes them into its packed Float32 instance arrays. Since the billboard starts at particle capacity and `alive <= capacity`, normal synchronization does not grow it.
 
@@ -2051,7 +2051,7 @@ Additional behavior is observable:
 - Simulation is CPU-only.
 - Rendering is selected explicitly by the caller: camera-facing billboards or pure-2D Sprite2D. The Sprite2D bridges ignore the render settings.
 - The stretched billboard modes (`8` and `9`) and `isBillboardBased: false` draw as camera-facing quads. Babylon.js aligns them to each particle's direction.
-- Billboard picking tests camera-facing quads around each particle's centre, so it ignores billboard mode Y and the translation pivot.
+- Billboard picking tests camera-facing quads around each particle's centre, so it ignores billboard mode Y and the translation pivot. In a right-handed build, its alpha-tested picking also samples the texture mirrored, as for generic billboards.
 - The Sprite2D bridge maps only NPE world XY. It ignores `posZ` and does not support XZ/YZ projection.
 - Exact particle blend factors and specialized Multiply/MultiplyAdd output are explicit per render target. Billboards require `buildNodeParticleSetWithBlendModes` or `enableNodeParticleBlendModes`; Sprite2D requires `createParticleSprite2DBridgeWithBlendModes` or `registerNodeParticleSet2DWithBlendModes` and works with a set from any builder.
 - The plain billboard path maps mode `0` to OneOne, mode `1` to alpha, and modes `2`, `3`, `4`, and unknown values to Add. The baseline Sprite2D bridge independently maps mode `0` to `spriteBlendOneOne`, mode `1` to `spriteBlendAlpha`, and every other value to `spriteBlendAdditive`. These fallback contracts remain intentionally unchanged for callers that do not opt in.

@@ -6,8 +6,12 @@
  * It reproduces Babylon.js's particle vertex and fragment math in Lite's billboard convention, where billboard-local Y
  * points down the screen. Babylon.js corner offsets map to Lite corners as `(q.x, 1 - q.y)` and its rotation as
  * `-angle`, so a pivot `P` becomes `P' = (P.x, -P.y)`: `corner = rotate((q - o - P') * size, -angle) + P'`, where `o` is
- * the frame pivot (the quad centre). With the default settings it computes exactly what the generic billboard shader
- * does.
+ * the frame pivot (the quad centre). With the default settings it computes what the generic billboard shader does.
+ *
+ * Unlike generic billboards, it does not mirror the texture in a right-handed build: Babylon.js mirrors U for
+ * right-handed sprites only, and its particle shader has no right-handed branch. The basis comes from the view's right
+ * and up rows (or from world space for mode Y), which the right-handed build's Z mirror leaves unchanged, so quads and
+ * their textures land as Babylon.js draws them in both builds.
  */
 import type { EngineContext } from "../engine/engine.js";
 import { SS } from "../engine/gpu-flags.js";
@@ -19,7 +23,6 @@ import type { BillboardCustomShader } from "../sprite/billboard-custom-shader.js
 import type { BillboardSpriteSystemOptions, FacingBillboardSpriteSystem } from "../sprite/billboard-sprite.js";
 import type { BillboardFxHook } from "../sprite/sprite-fx-hook.js";
 import { _registerBillboardFxHook } from "../sprite/sprite-fx-hook.js";
-import { _rightHanded } from "#coordinate-system";
 import type { ParticleSystem } from "./particle-system.js";
 
 /** Babylon.js `PARTICLES_BILLBOARDMODE_Y`: quads turn only around the world Y axis to face the camera. */
@@ -105,7 +108,7 @@ return vec4f(baseColor.rgb * sourceAlpha + vec3f(1.0) * (1.0 - sourceAlpha), bas
 export function makeParticleWgsl(billboardMode: number, multiply: boolean): string {
     // Only the leading scene-uniform fields this shader reads: importing the full declaration would split it into a
     // shared chunk.
-    const code = wgsl`struct SceneUniforms {
+    return wgsl`struct SceneUniforms {
 viewProjection: mat4x4<f32>,
 view: mat4x4<f32>,
 vEyePosition: vec4<f32>,
@@ -160,11 +163,6 @@ let sampled = textureSample(atlasTex, atlasSamp, in.uv);
 let masked = sampled * particle.mask + (vec4f(1.0) - particle.mask);
 ${makeOutputWgsl(multiply)}
 }`;
-    // A right-handed engine mirrors the texture horizontally, as the generic billboard shader does.
-    if (_rightHanded !== null) {
-        return code.replace(/mix\(in\.a,\s*in\.b,\s*q\)/, "mix(in.a,in.b,vec2f(1.0-q.x,q.y))");
-    }
-    return code;
 }
 
 function getModule(engine: EngineContext, key: string, billboardMode: number, multiply: boolean): GPUShaderModule {
