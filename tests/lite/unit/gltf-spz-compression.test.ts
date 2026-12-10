@@ -434,6 +434,36 @@ describe("opt-in SPZ glTF feature", () => {
         await expect(Promise.all(scene._deferredBuilders.splice(0).map((build) => build()))).rejects.toThrow("SH chunk failed");
     });
 
+    it("fails scene registration when an ordinary glTF splat in a live mixed asset fails to attach", async () => {
+        vi.doMock("../../../packages/babylon-lite/src/loader-splat/load-splat", () => ({
+            attachParsedSplat: () => Promise.reject(new Error("ordinary splat failed")),
+        }));
+        const spzFeature = await enabledFeature();
+        const { default: ordinaryFeature } = await import("../../../packages/babylon-lite/src/loader-gltf/gltf-feature-gaussian-splatting");
+        const source = asset();
+        source.json.nodes = [{ mesh: 0 }];
+        source.json.scenes = [{ nodes: [0] }];
+        await spzFeature.preParse!(source.json, source.binary);
+        const parent = createTransformNode("parent");
+        const json = Object.assign(source.json, { accessors: [{ type: "VEC3", count: 1 }], __gsSplats: [{ name: "ordinary", attributes: { POSITION: 0 } }] });
+        const ctx = { _json: json, _binChunk: new DataView(new ArrayBuffer(0)), _nodeMap: [parent] } as unknown as GltfLoadCtx;
+        // Compose fragments in feature order, as loadGltf does.
+        const container: AssetContainer = { entities: [] };
+        for (const { _sceneSetup, ...rest } of [await spzFeature.applyAsset!([], parent, ctx), await ordinaryFeature.applyAsset!([], parent, ctx)]) {
+            Object.assign(container, rest);
+            const previous = container._sceneSetup;
+            container._sceneSetup = (scene, target) => {
+                previous?.(scene, target);
+                _sceneSetup?.(scene, target);
+            };
+        }
+        const scene = testScene();
+        container._sceneSetup!(scene, container);
+        await expect(Promise.all(scene._deferredBuilders.splice(0).map((build) => build()))).rejects.toThrow("ordinary splat failed");
+        expect(mocks.attach).toHaveBeenCalledOnce();
+        vi.doUnmock("../../../packages/babylon-lite/src/loader-splat/load-splat");
+    });
+
     it("cancels a pending splat attachment and detaches completed splats when the container is removed", async () => {
         const feature = await enabledFeature();
         const source = asset();

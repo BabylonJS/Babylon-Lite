@@ -258,24 +258,26 @@ const feature: GltfFeature = {
 
         const ready: Promise<GaussianSplattingMesh>[] = [];
         const sceneSetup = (scene: SceneContext): void => {
-            for (const item of prepared) {
+            const pending = prepared.map((item) =>
                 // Rotate 180° about Z so the glTF-authored splat matches the BJS reference orientation.
                 // buildSplatGeometry negates Y (the .ply/.splat convention) giving (x,-y,z); BJS' glTF
                 // loader instead keeps Y and applies its __root__ RH->LH flip (net negate-X). Rotating
                 // 180° about Z here (negate X and Y) turns (x,-y,z) into (-x,y,z) == BJS' net result.
                 // A right-handed BJS has no root flip (net (x,y,z)), so only Y is negated back there; the
                 // SH direction stays consistent because the shader re-derives it from this world matrix.
-                ready.push(
-                    attachParsedSplat(scene, item.name, { data: item.buffer }).then((mesh) => {
-                        if (_rightHanded) {
-                            mesh.scaling.y = -1;
-                        } else {
-                            mesh.rotation.z = Math.PI;
-                        }
-                        return mesh;
-                    })
-                );
-            }
+                attachParsedSplat(scene, item.name, { data: item.buffer }).then((mesh) => {
+                    if (_rightHanded) {
+                        mesh.scaling.y = -1;
+                    } else {
+                        mesh.rotation.z = Math.PI;
+                    }
+                    return mesh;
+                })
+            );
+            ready.push(...pending);
+            // Registration waits for this insertion's splats so attachment failures surface there. A direct
+            // push keeps the deferred-renderables helper out of every glTF scene's entry chunk.
+            scene._deferredBuilders.push(async () => void (await Promise.all(pending)));
         };
 
         return { _sceneSetup: sceneSetup, _gaussianSplats: ready };

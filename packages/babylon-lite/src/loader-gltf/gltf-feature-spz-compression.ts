@@ -172,7 +172,7 @@ export function enableGltfSpzCompression(options: GltfSpzCompressionOptions = {}
                         }
                     }
                     addDeferredSceneRenderables(scene, async () => {
-                        // Removal ends the wait; live attachment errors still fail registration.
+                        // Removal ends the wait; live SPZ attachment errors still fail registration.
                         await Promise.race([Promise.all(pending), removal]);
                         return { renderables: [] };
                     });

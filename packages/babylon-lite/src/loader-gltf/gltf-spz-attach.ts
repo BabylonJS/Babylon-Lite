@@ -9,7 +9,7 @@ import type { GaussianSplattingMesh, GsShaderFragment } from "../mesh/GaussianSp
 import { buildSplatGeometry } from "../loader-splat/splat-data.js";
 import { createGaussianSplattingMesh, disposeGaussianSplattingMesh } from "../mesh/GaussianSplatting/gaussian-splatting-mesh.js";
 import { attachGaussianSplattingMesh } from "../mesh/GaussianSplatting/gaussian-splatting-pipeline.js";
-import { flushGpuResourceRetirements, retireGpuResources } from "../engine/gpu-resource-retirement.js";
+import { retireGpuResourcesNow } from "../engine/gpu-resource-retirement.js";
 import SplatSortWorker from "../loader-splat/splat-sort-worker.ts?worker&inline";
 
 /** An attached SPZ splat and the idempotent function that removes it from its scene. */
@@ -80,9 +80,9 @@ export async function attachSpzSplat(
             scene._renderableVersion++;
         }
         if (removeItem(lists._disposables, dispose)) {
-            retireGpuResources(scene.surface.engine, dispose);
-            // Fence now rather than on the next submit: an idle engine may never render again.
-            flushGpuResourceRetirements(scene.surface.engine);
+            // Fence now rather than on the next submit (an idle engine may never render again), in a
+            // batch of its own so other teardown queued for the next submit keeps waiting.
+            retireGpuResourcesNow(scene.surface.engine, dispose);
         }
     };
     return { mesh, detach };

@@ -68,7 +68,12 @@ attachments still fail registration. Removal also cancels pending attachments
 (checked before any draw or pick source is published; a cancelled mesh is
 disposed immediately) and detaches completed splats from their parents, picking
 registration and GPU resources. Detached GPU resources are fenced and retired
-immediately, so an idle engine that never renders again still releases them. `attachSpzSplat` (in the feature-owned `gltf-spz-attach.ts`) wraps the
+immediately in a batch of their own (`retireGpuResourcesNow`), so an idle engine
+that never renders again still releases them while other teardown queued for the
+next submit keeps waiting; engine teardown and device-lost recovery can still
+claim that batch before its fence resolves. In mixed assets the ordinary
+`KHR_gaussian_splatting` feature registers its own per-insertion readiness
+wait, so its attachment failures also fail registration. `attachSpzSplat` (in the feature-owned `gltf-spz-attach.ts`) wraps the
 shared attachment, owns the exact renderable and disposer it registered, gates
 the draw on inherited node visibility and provides the idempotent detach, keeping
 SPZ-specific visibility and cleanup logic out of shared Gaussian-splat code. Existing asset fragment

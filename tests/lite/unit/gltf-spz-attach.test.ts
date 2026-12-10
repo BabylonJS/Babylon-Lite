@@ -59,7 +59,9 @@ describe("attachSpzSplat", () => {
 
     it("releases a detached splat on an idle engine and keeps scene disposal from releasing it twice", async () => {
         const { attachSpzSplat } = await import("../../../packages/babylon-lite/src/loader-gltf/gltf-spz-attach");
+        const { retireGpuResources } = await import("../../../packages/babylon-lite/src/engine/gpu-resource-retirement");
         const dispose = vi.fn();
+        const queued = vi.fn();
         const scene = idleScene();
         mocks.attach.mockImplementation((s: SceneLists) => {
             s._renderables.push({ bind: () => ({ draw: () => 1 }) } as unknown as Renderable);
@@ -68,12 +70,34 @@ describe("attachSpzSplat", () => {
 
         const { mesh, detach } = await attachSpzSplat(scene, "splat", { data: new ArrayBuffer(0) }, undefined, () => false);
         expect(mesh._gsPickingVariant).toBeUndefined();
+        // Ordinary teardown already deferred to the next frame submission.
+        retireGpuResources(scene.surface.engine, queued);
         detach();
         await settle();
         expect(dispose).toHaveBeenCalledOnce();
+        expect(queued).not.toHaveBeenCalled();
+        expect(scene.surface.engine._retirements).toEqual([queued]);
         for (const disposeScene of (scene as unknown as SceneLists)._disposables) {
             disposeScene();
         }
+        expect(dispose).toHaveBeenCalledOnce();
+    });
+
+    it("lets engine teardown claim a detached splat whose fence has not resolved", async () => {
+        const { attachSpzSplat } = await import("../../../packages/babylon-lite/src/loader-gltf/gltf-spz-attach");
+        const { disposeGpuResourceRetirements } = await import("../../../packages/babylon-lite/src/engine/gpu-resource-retirement");
+        const dispose = vi.fn();
+        const scene = idleScene();
+        mocks.attach.mockImplementation((s: SceneLists) => {
+            s._renderables.push({ bind: () => ({ draw: () => 1 }) } as unknown as Renderable);
+            s._disposables.push(dispose);
+        });
+
+        const { detach } = await attachSpzSplat(scene, "splat", { data: new ArrayBuffer(0) }, undefined, () => false);
+        detach();
+        disposeGpuResourceRetirements(scene.surface.engine);
+        expect(dispose).toHaveBeenCalledOnce();
+        await settle();
         expect(dispose).toHaveBeenCalledOnce();
     });
 
