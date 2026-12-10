@@ -164,7 +164,7 @@ export function ensureCsmShadowTaskState(
     const tasks: RenderTask[] = [];
     const cameras: Camera[] = [];
     for (let i = 0; i < n; i++) {
-        const layerView = sg._depthTexture.createView({ dimension: "2d", baseArrayLayer: i, arrayLayerCount: 1 });
+        const layerView = { dimension: "2d", baseArrayLayer: i, arrayLayerCount: 1 } as const;
         const rt: RenderTarget = {
             _engine: engine,
             _descriptor: {
@@ -177,7 +177,8 @@ export function ensureCsmShadowTaskState(
             _colorTexture: null,
             _colorView: null,
             _depthTexture: sg._depthTexture,
-            _depthView: layerView,
+            _depthView: sg._depthTexture.createView(layerView),
+            _sampledDepthViewDescriptor: { ...layerView, aspect: "depth-only" },
             _width: cfg._mapSize,
             _height: cfg._mapSize,
             _eager: true,

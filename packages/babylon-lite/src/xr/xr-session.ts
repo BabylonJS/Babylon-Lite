@@ -481,9 +481,9 @@ function enableXrDeviceLostRecovery(ctx: XrSessionContext): void {
             cleanup(ctx, false);
             void ctx.session.end().catch((error: unknown) => reportCleanupError("session end after device loss", error));
         },
-        async _recover(): Promise<void> {
+        _recover(): void {
             if (resumeAfterRecovery) {
-                await startEngine(ctx.engine);
+                void startEngine(ctx.engine);
             }
         },
     });

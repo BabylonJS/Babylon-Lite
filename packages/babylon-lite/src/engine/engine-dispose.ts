@@ -5,6 +5,7 @@ import { disposeGpuResourceRetirements } from "./gpu-resource-retirement.js";
  *  context). Rendering contexts own their own GPU resources (frame graphs, render
  *  targets) and dispose them separately. */
 export function disposeEngine(engine: EngineContext): void {
+    engine._disposed = true;
     // Claim retirement batches before stopEngine fences them: the device is destroyed below.
     disposeGpuResourceRetirements(engine);
     stopEngine(engine);

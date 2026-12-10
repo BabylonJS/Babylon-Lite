@@ -1,15 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
+import { _enableDeviceLostRecovery } from "../../../packages/babylon-lite/src/engine/device-lost-recovery";
+import { runDeviceLostRecovery } from "../../../packages/babylon-lite/src/engine/device-lost-recovery-run";
 import { disposeGpuResourceRetirements } from "../../../packages/babylon-lite/src/engine/gpu-resource-retirement";
 import { buildRenderTarget, createRenderTarget, disposeRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target";
 import { createMipMappedRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target-mipmaps";
 import { createResizableRenderTargetTexture, resizeRenderTarget } from "../../../packages/babylon-lite/src/engine/render-target-resize";
 import { createEffectRenderer, createEffectWrapper, registerEffectRenderer, setEffectTexture } from "../../../packages/babylon-lite/src/effect/effect-renderer";
+import { createDepthPyramid } from "../../../packages/babylon-lite/src/frame-graph/depth-pyramid";
 import { acquireTexture, clearSamplerCache, releaseTexture, _textureOwners } from "../../../packages/babylon-lite/src/resource/gpu-pool";
 import { getOrCreateSampler } from "../../../packages/babylon-lite/src/resource/sampler-pool";
 import { disposeRenderTargetTexture } from "../../../packages/babylon-lite/src/texture/rtt";
 import { createSurfaceRenderTargetTexture, onRenderTargetTextureResize } from "../../../packages/babylon-lite/src/texture/rtt-surface";
+import { _installAttachmentSamplerRecovery } from "../../../packages/babylon-lite/src/texture/rtt-sampler-recovery";
 import { withSampledDepthTexture } from "../../../packages/babylon-lite/src/texture/rtt-depth";
 import { cloneTexture2D, type Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d";
 import { updateTextureSampling } from "../../../packages/babylon-lite/src/texture/texture-sampling";
@@ -60,6 +64,7 @@ describe("createSurfaceRenderTargetTexture", () => {
         const previous = (depth.sampler = getOrCreateSampler(engine, descriptor));
         clearSamplerCache(engine);
         const replacement = makeEngine()._device;
+        _installAttachmentSamplerRecovery(engine);
         engine._device = replacement;
         buildRenderTarget(result.rt, engine);
         expect(depth.sampler).not.toBe(previous);
@@ -86,6 +91,7 @@ describe("createSurfaceRenderTargetTexture", () => {
         const descriptor = new InheritedSampler();
         depthTexture!.sampler = getOrCreateSampler(engine, descriptor);
         clearSamplerCache(engine);
+        _installAttachmentSamplerRecovery(engine);
         engine._device = makeEngine()._device;
         buildRenderTarget(rt, engine);
         expect(depthTexture!.sampler).toBe(getOrCreateSampler(engine, descriptor));
@@ -164,7 +170,7 @@ describe("createSurfaceRenderTargetTexture", () => {
         );
     });
 
-    it("publishes replacement-device samplers with facade-specific settings before notifying observers", () => {
+    it("publishes opt-in replacement-device samplers for pre-existing clones before notifying observers", async () => {
         const engine = makeEngine();
         const result = createResizableRenderTargetTexture(
             engine,
@@ -191,9 +197,48 @@ describe("createSurfaceRenderTargetTexture", () => {
         });
         onRenderTargetTextureResize(result, notify);
 
-        engine._device = replacement;
+        Object.assign(engine, { surfaces: [], device: {} });
+        Object.assign(engine._device, { features: new Set(), lost: new Promise<GPUDeviceLostInfo>(() => undefined) });
+        const recovery = _enableDeviceLostRecovery(engine, { _kind: "test", _recover: vi.fn() });
+        vi.stubGlobal("navigator", { gpu: { requestAdapter: async () => ({ features: new Set(), requestDevice: async () => replacement }) } });
+        try {
+            await runDeviceLostRecovery(engine, engine._deviceLostRecovery!, []);
+        } finally {
+            vi.unstubAllGlobals();
+            recovery.disable();
+        }
         buildRenderTarget(rt, engine);
         expect(notify).toHaveBeenCalledOnce();
+    });
+
+    it("rebinds the depth-pyramid source view after an 8 to 4 to 8 resize of the same facade", () => {
+        const engine = makeEngine();
+        const result = createResizableRenderTargetTexture(engine, { dFormat: "depth32float", samples: 1, size: { width: 8, height: 8 } }, withSampledDepthTexture);
+        const facade = result.depthTexture!;
+        const createBindGroup = vi.fn((descriptor: GPUBindGroupDescriptor) => descriptor);
+        Object.assign(engine._device, {
+            createBindGroupLayout: vi.fn(),
+            createPipelineLayout: vi.fn(),
+            createShaderModule: vi.fn(),
+            createRenderPipeline: vi.fn(),
+            createBindGroup,
+        });
+        const pyramid = createDepthPyramid(engine, { width: 8, height: 8 });
+        const pass = { setPipeline: vi.fn(), setBindGroup: vi.fn(), draw: vi.fn(), end: vi.fn() };
+        const encoder = { beginRenderPass: vi.fn(() => pass) } as unknown as GPUCommandEncoder;
+        const originalView = facade.view;
+        pyramid.build(facade, encoder);
+        resizeRenderTarget(result.rt, 4, 4);
+        resizeRenderTarget(result.rt, 8, 8);
+        expect(result.depthTexture).toBe(facade);
+        expect(facade.view).not.toBe(originalView);
+        createBindGroup.mockClear();
+
+        pyramid.build(facade, encoder);
+        pyramid.build(facade, encoder);
+        expect(createBindGroup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ entries: [{ binding: 0, resource: facade.view }] }));
+        pyramid.dispose();
+        disposeRenderTargetTexture(result);
     });
 
     it("keeps fixed sampled target facades and existing clones current, with a binding refresh before retirement", () => {

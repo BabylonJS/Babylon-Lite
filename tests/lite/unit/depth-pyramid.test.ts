@@ -137,6 +137,7 @@ describe("depth pyramid task", () => {
         const createView = vi.fn(() => ({}) as GPUTextureView);
         const depth = { createView } as unknown as GPUTexture;
         const target = Object.assign(createRenderTarget({ format: "rgba16float", dFormat: "depth32float", samples: 1, size: { width: 8, height: 4 } }), {
+            _engine: engine,
             _depthTexture: depth as GPUTexture | null,
             _width: 8,
             _height: 4,
@@ -188,5 +189,27 @@ describe("depth pyramid task", () => {
         });
         createDepthPyramidTask(engine, {} as SceneContext, { pyramid, source: () => target }).execute!();
         expect(build.mock.calls[0]![0]._engine).toBe(engine);
+    });
+
+    it("rejects a foreign depth target before resizing the pyramid or creating a view", () => {
+        const owner = { _device: {} } as EngineContext;
+        const engine = { _device: {} } as EngineContext;
+        const resize = vi.fn();
+        const build = vi.fn();
+        const createView = vi.fn();
+        const pyramid = { texture: { sampler: {} }, mipCount: 1, build, resize } as unknown as DepthPyramid;
+        const target = Object.assign(createRenderTarget({ dFormat: "depth32float", samples: 1, size: { width: 16, height: 8 } }), {
+            _engine: owner,
+            _depthTexture: { sampleCount: 1, createView },
+            _width: 16,
+            _height: 8,
+        });
+        const task = createDepthPyramidTask(engine, {} as SceneContext, { pyramid, source: () => target });
+
+        expect(() => task.execute!()).toThrow(/foreign owning engine/);
+        expect(resize).not.toHaveBeenCalled();
+        expect(createView).not.toHaveBeenCalled();
+        expect(build).not.toHaveBeenCalled();
+        expect(target._engine).toBe(owner);
     });
 });

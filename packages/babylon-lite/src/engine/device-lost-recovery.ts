@@ -1,6 +1,5 @@
-import type { EngineContext } from "./engine.js";
-import { startEngine } from "./engine.js";
-import { _captureRenderLoopRestart, _enableRenderLoopHooks, _replaceRenderLoopCallback } from "./engine-render-loop.js";
+import type { EngineContext, EngineLoop } from "./engine.js";
+import { _cancelEngineLoopFrame, _startEngineLoop } from "./engine.js";
 import type { DeviceLostRecoveryHandle } from "./device-lost-recovery-types.js";
 import type { Texture2D } from "../texture/texture-2d.js";
 
@@ -8,7 +7,7 @@ import type { Texture2D } from "../texture/texture-2d.js";
 export interface DeviceLostRecoveryRegistration {
     /** @internal */
     _kind: string;
-    /** @internal */
+    /** @internal Rebuild resources before rAF resumes. May request a restart, but must not await its first frame. */
     _recover: (engine: EngineContext) => void | Promise<void>;
     /** @internal Lower values rebuild shared renderer resources before dependent scene graphs. */
     _recoverOrder?: number;
@@ -119,72 +118,83 @@ export function markNextDeviceLossForRecovery(engine: EngineContext): boolean {
 
 /** @internal A suspended loop and its first-frame waiters belong to exactly one recovery run. */
 export interface DeviceLostRenderLoop {
-    /** @internal Whether the app stopped or disposed the engine during this run. */
-    _cancelled: boolean;
     /** @internal Re-enable rAF and wait for a frame unless there is no active loop. */
     _resume(): Promise<void>;
-    /** @internal Release waiters without rendering on cancellation or failure. */
-    _settle(): void;
+    /** @internal Uninstall the policy and release waiters if no frame can run. */
+    _finish(): void;
 }
 
 /** @internal Suspend before notifying listeners or yielding to a dynamic import. */
 export function _suspendForDeviceLoss(engine: EngineContext): DeviceLostRenderLoop {
-    _enableRenderLoopHooks();
-    const previous = engine._renderFn;
-    let resumed: EngineContext["_renderFn"] = null;
-    let settled = false;
-    const paused = (): void => {};
-    let resolveFirstFrame!: () => void;
-    const firstFrame = new Promise<void>((resolve) => (resolveFirstFrame = resolve));
-    if (previous) {
-        _replaceRenderLoopCallback(engine, paused);
-        engine._renderFn = paused;
-    }
-    if (engine._animFrameId) {
-        cancelAnimationFrame(engine._animFrameId);
-        engine._animFrameId = 0;
-    }
-    const startWhileSuspended = (): Promise<void> => {
-        engine._renderFn ??= paused;
-        return firstFrame;
-    };
-    const loop: DeviceLostRenderLoop = {
-        _cancelled: false,
-        async _resume(): Promise<void> {
-            if (!loop._cancelled && engine._renderFn) {
-                const restart = _captureRenderLoopRestart(engine);
-                engine._renderFn = null;
-                engine._startLoop = undefined;
-                const frame = restart ? restart() : startEngine(engine);
-                resumed = engine._renderFn;
-                engine._startLoop = startWhileSuspended;
-                if (frame) {
-                    // stopEngine can cancel even after a replacement rAF has been queued.
-                    await Promise.race([firstFrame, frame]);
-                }
+    let ready = false;
+    let deferred: FrameRequestCallback | undefined;
+    let failure: { error: unknown } | undefined;
+    const schedule = (render: FrameRequestCallback, loop: EngineLoop): number =>
+        requestAnimationFrame((now) => {
+            try {
+                render(now);
+            } catch (error) {
+                // Fulfill the shared startup wait even for fire-and-forget callers. The
+                // recovery runner reads the captured failure after that same wait.
+                failure = { error };
+                loop._resolve?.();
             }
-            loop._settle();
+        });
+    const lifecycle = (render?: FrameRequestCallback): number | undefined => {
+        const loop = engine._loop!;
+        if (!render) {
+            deferred = undefined;
+            loop._resolve?.();
+        } else if (ready && !failure && !engine._disposed) {
+            return schedule(render, loop);
+        } else {
+            deferred = render;
+        }
+    };
+    engine._loopLifecycle = lifecycle;
+
+    const previous = engine._loop;
+    if (previous) {
+        _cancelEngineLoopFrame(previous);
+        // A fresh owner invalidates the old rAF callback, but retains a pending startup wait.
+        const loop = _startEngineLoop(engine, previous._resolve ? { ...previous } : undefined);
+        loop._callbackOwned = previous._callbackOwned;
+    }
+
+    return {
+        async _resume(): Promise<void> {
+            ready = true;
+            let active = engine._loop;
+            if (active && deferred) {
+                active._frameId = schedule(deferred, active);
+                deferred = undefined;
+            }
+            while (active) {
+                await active._firstFrame;
+                if (failure) {
+                    throw failure.error;
+                }
+                // A stop followed by a new start (including within the first frame)
+                // changes the owner. That start is scheduled by the lifecycle policy.
+                if (active === engine._loop) {
+                    break;
+                }
+                active = engine._loop;
+            }
         },
-        _settle(): void {
-            if (settled) {
+        _finish(): void {
+            if (engine._loopLifecycle !== lifecycle) {
                 return;
             }
-            settled = true;
-            engine._startLoop = engine._stopLoop = undefined;
-            if (engine._renderFn === paused) {
-                engine._renderFn = null;
+            engine._loopLifecycle = undefined;
+            const active = engine._loop;
+            if (active && (failure || active._frameId === undefined || engine._disposed)) {
+                engine._loop = undefined;
+                _cancelEngineLoopFrame(active);
+                active._resolve?.();
             }
-            previous?.();
-            resumed?.();
-            resolveFirstFrame();
         },
     };
-    engine._startLoop = startWhileSuspended;
-    engine._stopLoop = () => {
-        loop._cancelled = true;
-        loop._settle();
-    };
-    return loop;
 }
 
 function arm(engine: EngineContext, state: DeviceLostRecoveryState): void {
@@ -194,7 +204,7 @@ function arm(engine: EngineContext, state: DeviceLostRecoveryState): void {
     }
     state._armedDevice = device;
     void device.lost.then((info) => {
-        if (state._registrations.length === 0 || state._armedDevice !== device || engine._surfaces?.length === 0) {
+        if (state._registrations.length === 0 || state._armedDevice !== device || engine._disposed) {
             return;
         }
         if (info.reason === "destroyed" && !state._forceNextLoss) {
@@ -215,22 +225,18 @@ function arm(engine: EngineContext, state: DeviceLostRecoveryState): void {
         void recover().then(
             () => {
                 state._recovering = false;
-                // Arm a live replacement even if the app stopped rendering after we installed it.
-                // Its lost promise may already have settled during this run; do not miss that loss.
-                if (engine._surfaces?.length !== 0) {
+                if (!engine._disposed) {
                     arm(engine, state);
-                }
-                if (!loop._cancelled) {
                     for (const registration of registrations) {
                         registration._onRecovered?.();
                     }
                 }
             },
             (error) => {
-                loop._settle();
+                loop._finish();
                 // A failed run isn't re-armed: that could repeatedly recover the same lost device.
                 state._recovering = false;
-                if (!loop._cancelled) {
+                if (!engine._disposed) {
                     for (const registration of registrations) {
                         registration._onRecoveryFailed?.(error);
                     }

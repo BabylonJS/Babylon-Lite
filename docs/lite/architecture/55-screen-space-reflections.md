@@ -209,7 +209,7 @@ With Standard or Node materials the engine graph ends at `ssr`: until the applic
 adds its own composite pass reading `ssr.outputTexture` (see "Composition with other
 materials"), the reflections are computed but never shown.
 
-`createDepthPyramidTask` accepts a render target as `source`: it reads its depth
+`createDepthPyramidTask` accepts an engine-owned render target as `source`: it reads its depth
 attachment through a cached `depth-only` view (rebuilt when the attachment texture
 changes) and resizes the pyramid to the target before building it, so the pyramid
 follows canvas resizes. A `Texture2D` source keeps the previous contract (the

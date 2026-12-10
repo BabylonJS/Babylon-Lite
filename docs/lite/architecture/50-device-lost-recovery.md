@@ -60,12 +60,14 @@ only if it was active or requested during recovery. A `runRenderLoop` or
 on the lost device. The first recovered frame settles both the original startup
 wait and any startup waits added during recovery.
 
-`stopEngine` and `disposeEngine` cancel the restart, and they fulfill pending
-startup waits without rendering a frame. They don't emit `onRecovered` or
-`onRecoveryFailed`. A replacement device acquired after cancellation is destroyed
-without being installed. `stopEngine` does not destroy a replacement already
-installed; `disposeEngine` does. A recovery error also fulfills startup waits
-without rendering and is reported separately through `onRecoveryFailed`. A
+`stopEngine` cancels only the loop restart and fulfills its pending wait without
+rendering a frame. Recovery still installs the replacement device and rebuilds
+resources. `startEngine` after a stop waits for any in-flight rebuild before
+rendering. If left stopped, `onRecovered` fires when the rebuild finishes.
+`disposeEngine` abandons the rebuild and suppresses recovery notifications; an
+in-flight replacement device is destroyed instead of installed. A recovery error
+(including a thrown first replacement frame) stops the loop, fulfills pending
+startup without a frame and is reported separately through `onRecoveryFailed`. A
 registered context of a kind with no handler fails the recovery: leaving it
 on the lost device would let the application
 resume and encode draws against freed native objects, which kills the browser's
@@ -73,10 +75,17 @@ renderer process rather than producing a catchable error. The check runs after
 the engine stops but before anything is disposed or a replacement device is
 requested, so `onRecoveryFailed` fires with the engine intact and the
 application can discard it deliberately. Callback order is `onLost` before
-replacement, `onRecovered` after rebuild and the first resumed frame, or
+replacement, `onRecovered` after rebuild and any requested first resumed frame, or
 `onRecoveryFailed` if any registered recovery step rejects.
 Standalone renderer handlers run before Scene rebuilding so a texture or glyph
 atlas shared with a scene is current before scene renderables recreate bindings.
+
+The temporary loop lifecycle seam defers rAF startup during rebuild and wraps
+only the first replacement callback to route frame errors through the same
+recovery failure path. Rebuilt surface-sized targets use a separate sampler
+preparation seam installed on device replacement: it recreates the live facade
+family's individual pooled descriptors, then publishes them with the new views
+before notifying resize listeners.
 
 Multiple calls for the same kind create independent handles and callbacks.
 Kind-level enable work runs on the first registration; kind-level disable work

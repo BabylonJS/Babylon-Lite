@@ -3,10 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import type { RenderTaskConfig } from "../../../packages/babylon-lite/src/frame-graph/render-task";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
+import { ensureCsmShadowCacheState } from "../../../packages/babylon-lite/src/shadow/csm-shadow-cache";
 import { ensureCsmShadowTaskState, type CsmConfig } from "../../../packages/babylon-lite/src/shadow/csm-shadow-task-hooks";
 import { ensureEsmShadowTaskState, setEsmShadowTaskResources, type EsmShadowTaskResources } from "../../../packages/babylon-lite/src/shadow/esm-directional-shadow-generator";
 import { ensurePcfShadowTaskState } from "../../../packages/babylon-lite/src/shadow/pcf-shadow-task-hooks";
 import type { ShadowGenerator } from "../../../packages/babylon-lite/src/shadow/shadow-generator";
+import { _createSampledDepthView } from "../../../packages/babylon-lite/src/texture/rtt-depth";
 
 const { taskConfigs } = vi.hoisted(() => ({ taskConfigs: [] as RenderTaskConfig[] }));
 
@@ -61,5 +63,20 @@ describe("shadow tasks with an empty caster set", () => {
 
         expect(taskConfigs).toHaveLength(3);
         expect(taskConfigs.every((config) => config.autoMirror === false)).toBe(true);
+    });
+
+    it.each(["standard", "cached"])("creates a sampleable 2d view of only the selected %s CSM layer", (mode) => {
+        const liveDepth = { createView: vi.fn(() => ({})) } as unknown as GPUTexture;
+        const cfg = { _numCascades: 3, _mapSize: 1024 } as CsmConfig;
+        const sg = { _depthTexture: liveDepth, _csmCache: { _refitAngle: 0.1, _refitMaxIntervalMs: 0 } } as unknown as ShadowGenerator;
+        if (mode === "cached") {
+            const cacheEngine = { _device: { createTexture: () => ({ createView: () => ({}) }) } } as unknown as EngineContext;
+            ensureCsmShadowCacheState(cacheEngine, scene, sg, cfg, [], null);
+        } else {
+            ensureCsmShadowTaskState(engine, scene, sg, cfg, [], null);
+        }
+        const target = taskConfigs.find((task) => task.name === "csm2")!.rt!;
+        _createSampledDepthView(target, liveDepth);
+        expect(liveDepth.createView).toHaveBeenLastCalledWith({ dimension: "2d", baseArrayLayer: 2, arrayLayerCount: 1, aspect: "depth-only" });
     });
 });

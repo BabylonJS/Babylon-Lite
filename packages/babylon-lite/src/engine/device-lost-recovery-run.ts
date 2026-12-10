@@ -8,6 +8,7 @@ import { _suspendForDeviceLoss } from "./device-lost-recovery.js";
 import type { DeviceLostRecoveryRegistration, DeviceLostRecoveryState, DeviceLostRenderLoop } from "./device-lost-recovery.js";
 import type { Texture2D } from "../texture/texture-2d.js";
 import type * as CpuStorageRecovery from "../resource/storage-buffer-recovery.js";
+import { _installAttachmentSamplerRecovery } from "../texture/rtt-sampler-recovery.js";
 
 function loadCpuStorageRecovery(): Promise<typeof CpuStorageRecovery> {
     return import("../resource/storage-buffer-recovery.js");
@@ -34,19 +35,17 @@ export async function runDeviceLostRecovery(
     loop: DeviceLostRenderLoop = _suspendForDeviceLoss(engine)
 ): Promise<void> {
     try {
-        await rebuildDevice(engine, state, registrations, loop);
+        await rebuildDevice(engine, state, registrations);
+        if (!engine._disposed) {
+            await runRecoveryStep("restarting rendering", loop._resume);
+        }
     } finally {
-        loop._settle();
+        loop._finish();
     }
 }
 
-async function rebuildDevice(
-    engine: EngineContext,
-    state: DeviceLostRecoveryState,
-    registrations: readonly DeviceLostRecoveryRegistration[],
-    loop: DeviceLostRenderLoop
-): Promise<void> {
-    if (loop._cancelled) {
+async function rebuildDevice(engine: EngineContext, state: DeviceLostRecoveryState, registrations: readonly DeviceLostRecoveryRegistration[]): Promise<void> {
+    if (engine._disposed) {
         return;
     }
     const handlers = new Map<string, DeviceLostRecoveryRegistration>();
@@ -69,7 +68,7 @@ async function rebuildDevice(
     // Reapply any installed adapter options (e.g. `xrCompatible` from `enableXrCompatibleAdapter`)
     // so a recovered adapter keeps the XR-compatibility the original engine was created with.
     const adapter = await runRecoveryStep("requesting a replacement adapter", () => navigator.gpu.requestAdapter({ powerPreference: "high-performance", ..._getAdapterOptions() }));
-    if (loop._cancelled) {
+    if (engine._disposed) {
         return;
     }
     if (!adapter) {
@@ -80,7 +79,7 @@ async function rebuildDevice(
         throw new Error(`WebGPU device recovery missing required features: ${missingFeatures.join(", ")}`);
     }
     const storageRecovery = engine._storageBuffers?.size ? await loadCpuStorageRecovery() : undefined;
-    if (loop._cancelled) {
+    if (engine._disposed) {
         return;
     }
     const device = await runRecoveryStep("requesting a replacement device", () =>
@@ -90,20 +89,20 @@ async function rebuildDevice(
             requiredLimits: { ...engine.device._options?.requiredLimits, ...storageRecovery?.getCpuStorageRecoveryLimits(engine) },
         })
     );
-    if (loop._cancelled) {
+    if (engine._disposed) {
         device.destroy();
         return;
     }
     engine._device = engine.device._device = device;
+    _installAttachmentSamplerRecovery(engine);
     engine._attachGpuEvents?.(engine);
-    const disposed = (): boolean => loop._cancelled && !engine.surfaces.length;
     await runRecoveryStep("rebuilding engine storage buffers", async () => {
         const recovery = storageRecovery ?? (engine._storageBuffers?.size ? await loadCpuStorageRecovery() : undefined);
-        if (!disposed()) {
+        if (!engine._disposed) {
             recovery?.rebuildCpuStorageBuffers(engine);
         }
     });
-    if (disposed()) {
+    if (engine._disposed) {
         return;
     }
 
@@ -121,18 +120,18 @@ async function rebuildDevice(
         }
     });
 
-    if (disposed()) {
+    if (engine._disposed) {
         return;
     }
     await runRecoveryStep("resizing rendering surfaces", () => resizeEngine(engine));
-    if (disposed()) {
+    if (engine._disposed) {
         return;
     }
     const settleTextureOwnership = await rebuildRecoverableTextures(engine, state);
     const orderedHandlers = Array.from(handlers.values()).sort((a, b) => (a._recoverOrder ?? 0) - (b._recoverOrder ?? 0));
     try {
         for (const handler of orderedHandlers) {
-            if (disposed()) {
+            if (engine._disposed) {
                 break;
             }
             await runRecoveryStep(`running "${handler._kind}" recovery`, () => handler._recover(engine));
@@ -146,10 +145,6 @@ async function rebuildDevice(
         // would drain it onto a different device's textures. A throw is not necessarily total
         // either — the new device is live and whichever handlers did run own real references.
         settleTextureOwnership?.();
-    }
-
-    if (!loop._cancelled) {
-        await runRecoveryStep("restarting rendering", loop._resume);
     }
 }
 

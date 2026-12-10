@@ -148,7 +148,9 @@ void [interpolation, closed];
     readTexturePixelsRGBA8, getTextureReadbackInfo,
     type Texture2D, type Texture2DArray, type Texture3D, type CubeTexture,
     type TextureReadbackInfo, type TextureReadbackOptions, type TextureReadbackResult,
+    type EngineContext,
 } from "./index.js";
+declare const engine: EngineContext;
 declare const texture: Texture2D;
 declare const array: Texture2DArray;
 declare const volume: Texture3D;
@@ -164,8 +166,7 @@ readTexturePixelsRGBA8(cube, { face: 5 });
 readTexturePixelsRGBA8(native);
 // @ts-expect-error Cubes remain opaque.
 cube._texture;
-// @ts-expect-error Engine device stays internal.
-engine._device;
+type NativeDevice = (typeof engine)["_device"];
 // @ts-expect-error Internal staging copy is not public.
 import { readTexturePixels } from "./index.js";
 // @ts-expect-error Results do not expose GPU textures.
@@ -178,7 +179,9 @@ void [pixels, info];
                 [TSC_JS, "--ignoreConfig", "--noEmit", "--strict", "--target", "es2022", "--module", "esnext", "--moduleResolution", "bundler", "--skipLibCheck", probePath],
                 { cwd: BUILD_DIR, encoding: "utf-8" }
             );
-            expect(result.status, `${result.stdout ?? ""}${result.stderr ?? ""}`).toBe(0);
+            const diagnostics = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
+            expect(result.status, diagnostics).not.toBe(0);
+            expect(diagnostics).toMatch(/^texture-readback\.probe\.ts\(\d+,\d+\): error TS2339: Property '_device' does not exist on type 'EngineContext'\.$/);
         } finally {
             rmSync(probePath, { force: true });
         }

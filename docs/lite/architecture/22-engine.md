@@ -294,11 +294,11 @@ Everything else (adapter/device acquisition, `getContext("webgpu")`, the rAF ren
 
 ### Render Loop
 
-`startEngine(engine)` returns a `Promise<void>` that resolves after the first frame has been rendered. Any scene registered before the call participates in the first frame; later registrations join on subsequent frames. The scheduled callback exposes its pending resolver until that frame completes, so opt-in recovery can carry the wait across a restart without changing how the core loop stops.
+`startEngine(engine)` returns the current loop's shared `Promise<void>`, normally fulfilled after the first frame. Any scene registered before the call participates in the first frame; later registrations join on subsequent frames. With opt-in device recovery, a pending wait follows the loop through a rebuild. Stopping during recovery or failing to recover also fulfills the pending wait, without promising a rendered frame; `onRecoveryFailed` reports recovery errors.
 
 `runRenderLoop(engine, cb)` registers a scene-independent callback and schedules the usual engine loop if stopped. It returns immediately; call `await startEngine(engine)` after it to await the first frame and take explicit ownership without scheduling another loop. Callbacks run in registration order before surface rendering, including on an engine with no contexts and on a manual `renderFrame`. Callback exceptions are reported without interrupting the other callbacks or frame. Scheduled frames resize first and pass the same millisecond delta used by the surfaces (zero on the first frame). Registering the same callback twice has no effect. Removing or adding callbacks during dispatch changes the next frame's list, not the current snapshot.
 
-`stopRenderLoop(engine, cb)` removes a single callback; omitting it removes all. When no callbacks remain, it stops only the scheduled loop it still owns, leaving an explicitly started loop alone. Restarting after device loss preserves that ownership. `stopEngine` always stops scheduling, without unregistering callbacks. The opt-in `engine-render-loop.ts` module installs the dispatch and ownership seams on first use; uninstalled seams fold out of bundles. Once installed, a stopped/replaced rAF callback cannot re-arm a newer loop when it returns.
+`stopRenderLoop(engine, cb)` removes a single callback; omitting it removes all. When no callbacks remain, it stops only a callback-owned loop, leaving an explicitly started loop alone. Restarting after device loss preserves that ownership. `stopEngine` always stops scheduling, without unregistering callbacks. The opt-in `engine-render-loop.ts` module installs only callback dispatch on first use. The current rAF callback alone may schedule the next frame, even when no optional feature is enabled.
 
 `waitForGpuIdle(engine)` delegates to the WebGPU queue fence and resolves after all commands submitted before the call have completed. It does not wait for deferred resource-release callbacks. It is intended for infrequent lifecycle synchronization, not steady-state frame loops.
 
@@ -328,21 +328,19 @@ registerScene(scene):
   adds scene as a RenderingContext
 
 startEngine(engine):
-  return new Promise(resolve => {
-    renderFn = (now) => {
-      resizeEngine(engine);
-      deltaMs = now - prev
-      renderFrame(engine, deltaMs);
-      resolve()                  // first frame only
-      prev = now
-      animFrameId = requestAnimationFrame(renderFn);
-    };
-    animFrameId = requestAnimationFrame(renderFn);
-  })
+  join or create the engine's loop and mark it explicitly owned
+  return the shared first-frame promise
+
+current rAF callback(now):
+  resizeEngine(engine)
+  renderFrame(engine, firstFrame ? 0 : lastTime > 0 ? now - lastTime : 16.667)
+  fulfill the pending first-frame promise, if any
+  if still the current callback, schedule the next frame
 
 stopEngine(engine):
-  cancelAnimationFrame(animFrameId);
-  animFrameId = 0; renderFn = null;
+  cancel the current loop's rAF
+  notify the optional lifecycle hook
+  detach the loop
 ```
 
 Scenes read `engine._currentDelta` during their `_update()` step. If `scene.fixedDeltaMs` is set, the scene uses that value instead — useful for deterministic animation playback.

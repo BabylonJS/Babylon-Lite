@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 import type { EngineContext } from "../../../../packages/babylon-lite/src/engine/engine";
+import { startEngine, stopEngine } from "../../../../packages/babylon-lite/src/engine/engine";
 import { createSceneContext } from "../../../../packages/babylon-lite/src/scene/scene";
 import type { RenderTarget } from "../../../../packages/babylon-lite/src/engine/render-target";
 import { clearStorageBuffer, readStorageBufferAfterFrame } from "../../../../packages/babylon-lite/src/resource/storage-buffer-operations";
@@ -99,8 +100,6 @@ function makeMockEngine(): EngineContext {
         _context: { configure: () => undefined } as unknown as GPUCanvasContext,
         format: "bgra8unorm",
         _alphaMode: "opaque",
-        _animFrameId: 0,
-        _renderFn: null,
         _renderingContexts: [],
         _currentEncoder: makeEncoder(),
         scRT: {
@@ -500,9 +499,8 @@ describe("xr-session lifecycle", () => {
     it("rolls back created features and ends the session when one fails to create", async () => {
         installXrGlobals();
         const engine = makeMockEngine();
-        const render = vi.fn();
-        engine._renderFn = render;
-        engine._animFrameId = 7;
+        const startup = startEngine(engine);
+        const loop = engine._loop;
         const scene = createSceneContext(engine);
         const disposeOk = vi.fn();
         const onEnd = vi.fn();
@@ -518,7 +516,9 @@ describe("xr-session lifecycle", () => {
         expect(currentSession.ended).toBe(true);
         expect(onEnd).not.toHaveBeenCalled();
         // Feature creation happens before XR stops the canvas loop.
-        expect(engine._renderFn).toBe(render);
+        expect(engine._loop).toBe(loop);
+        expect(startEngine(engine)).toBe(startup);
+        stopEngine(engine);
     });
 
     it("creates an input manager by default and disposes it on exit", async () => {
@@ -567,7 +567,7 @@ describe("xr-session lifecycle", () => {
         await exitXr(ctx);
 
         expect(ctx._ended).toBe(true);
-        expect(engine._renderFn).not.toBeNull();
+        expect(engine._loop).toBeDefined();
         expect(log).toHaveBeenCalledTimes(2);
         log.mockRestore();
     });
@@ -627,7 +627,7 @@ describe("xr-session lifecycle", () => {
         await exitXr(ctx);
     });
 
-    it("ends XR on device loss and resumes only after device recovery", async () => {
+    it("ends XR on device loss and requests a canvas restart without awaiting the frame", async () => {
         installXrGlobals();
         const engine = makeMockEngine();
         engine._deviceLostRecovery = {
@@ -650,9 +650,9 @@ describe("xr-session lifecycle", () => {
 
         expect(currentSession.ended).toBe(true);
         expect(ctx._ended).toBe(true);
-        expect(engine._renderFn).toBeNull();
+        expect(engine._loop).toBeUndefined();
 
-        void xrRecovery._recover(engine);
-        expect(engine._renderFn).not.toBeNull();
+        await xrRecovery._recover(engine);
+        expect(engine._loop).toBeDefined();
     });
 });

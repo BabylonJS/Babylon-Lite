@@ -368,7 +368,7 @@ describe("compat engine startup ordering", () => {
     it("holds nested scene mutations under one render-loop pause", async () => {
         const engine = makeEngine();
         engine._initialized = true;
-        engine._lite = { _animFrameId: 1 } as EngineContext;
+        engine._lite = { _loop: { _firstFrame: Promise.resolve() } } as EngineContext;
         startEngineMock.mockResolvedValue();
 
         engine._pauseForSceneMutation();
@@ -387,7 +387,7 @@ describe("compat engine startup ordering", () => {
     it("does not resume a scene mutation pause after an explicit stopRenderLoop", async () => {
         const engine = makeEngine();
         engine._initialized = true;
-        engine._lite = { _animFrameId: 1 } as EngineContext;
+        engine._lite = { _loop: { _firstFrame: Promise.resolve() } } as EngineContext;
 
         engine._pauseForSceneMutation();
         engine.stopRenderLoop();
@@ -400,7 +400,7 @@ describe("compat engine startup ordering", () => {
     it("does not resume a pending scene mutation after engine disposal, including rejected work", async () => {
         const engine = makeEngine();
         engine._initialized = true;
-        engine._lite = { _animFrameId: 1 } as EngineContext;
+        engine._lite = { _loop: { _firstFrame: Promise.resolve() } } as EngineContext;
         let rejectPreparation!: (error: Error) => void;
         const preparation = new Promise<void>((_resolve, reject) => {
             rejectPreparation = reject;

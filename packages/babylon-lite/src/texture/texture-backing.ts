@@ -1,7 +1,4 @@
 import { _setSharedTextureCloneHook, type Texture2D } from "./texture-2d.js";
-import type { EngineContext } from "../engine/engine.js";
-import { getOrCreateSampler } from "../resource/sampler-pool.js";
-import { _decodeTextureSamplerKey, _getPooledSamplerKey } from "../resource/texture-sampler-pool.js";
 
 type AttachmentGeneration = Pick<Texture2D, "texture" | "view" | "width" | "height">;
 
@@ -64,39 +61,11 @@ export function _shareTextureBacking(facade: Texture2D): void {
     }
 }
 
-/** @internal Prepare new-device samplers without publishing any changes until allocation succeeds. */
-export function _prepareTextureBackingSamplers(facade: Texture2D, engine: EngineContext, previousDevice: GPUDevice): () => void {
+/** @internal Enumerate weak members of a shared attachment family, including clones created before opt-in. */
+export function _getTextureBackingFacades(facade: Texture2D): ReadonlySet<WeakRef<Texture2D>> {
     const backing = backings!.get(facade)!;
     pruneFacades(backing);
-    const replacements: [Texture2D, GPUSampler][] = [];
-    for (const ref of backing.facades) {
-        const member = ref.deref();
-        if (member) {
-            const descriptor = recoverSamplerDescriptor(previousDevice, member.sampler) ?? (member._sampleType === "depth" ? {} : { minFilter: "linear", magFilter: "linear" });
-            replacements.push([member, getOrCreateSampler(engine, descriptor)]);
-        }
-    }
-    return () => {
-        for (const [member, sampler] of replacements) {
-            member.sampler = sampler;
-        }
-    };
-}
-
-function recoverSamplerDescriptor(device: GPUDevice, sampler: GPUSampler): GPUSamplerDescriptor | undefined {
-    const key = _getPooledSamplerKey(device, sampler);
-    if (!key) {
-        return;
-    }
-    const parts = key.split(":");
-    const descriptor: GPUSamplerDescriptor = _decodeTextureSamplerKey(parts);
-    if (parts.length === 3) {
-        const [compare, min, max] = parts;
-        descriptor.compare = (compare || undefined) as GPUCompareFunction | undefined;
-        descriptor.lodMinClamp = Number(min);
-        descriptor.lodMaxClamp = Number(max);
-    }
-    return descriptor;
+    return backing.facades;
 }
 
 /** @internal Publish one replacement allocation to all related wrappers. */

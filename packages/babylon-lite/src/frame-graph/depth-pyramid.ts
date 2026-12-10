@@ -32,7 +32,7 @@ import { acquireTexture } from "../resource/texture-acquire.js";
 import { releaseTexture } from "../resource/texture-release.js";
 import { getOrCreateSampler } from "../resource/texture-sampler-pool.js";
 import type { EngineContext } from "../engine/engine.js";
-import type { RenderTarget } from "../engine/render-target.js";
+import { _assertRenderTargetOwner, type RenderTarget } from "../engine/render-target.js";
 import type { SceneContext } from "../scene/scene-core.js";
 import type { Texture2D } from "../texture/texture-2d.js";
 import { _createSampledDepthView } from "../texture/rtt-depth.js";
@@ -201,12 +201,12 @@ export function createDepthPyramid(engine: EngineContext, opts: DepthPyramidOpti
     // Per-frame GPU objects cached across build() calls and rebuilt only on resize(): the mip-0 COPY target view and,
     // for each coarser level, a { dst view, REDUCE bind group } pair (the reduce bind group reads the previous level
     // of our own texture, so it only changes when the texture is reallocated). The COPY bind group reads the EXTERNAL
-    // source depth, so it is rebuilt lazily only when that source Texture2D changes identity (e.g. a canvas-resize
-    // reallocation). This keeps build() free of per-frame view/bind-group churn.
+    // source depth, so it is rebuilt lazily only when the sampled view changes, even when a resize keeps the
+    // facade's identity. This keeps build() free of per-frame view/bind-group churn.
     let copyDstView: GPUTextureView;
     let reduceLevels: { dst: GPUTextureView; bindGroup: GPUBindGroup }[] = [];
     let copyBindGroup: GPUBindGroup | null = null;
-    let copyBindGroupSource: Texture2D | null = null;
+    let copyBindGroupSource: GPUTextureView | null = null;
 
     function rebuildViews(): void {
         copyDstView = gpuTex.createView({ baseMipLevel: 0, mipLevelCount: 1 });
@@ -255,10 +255,10 @@ export function createDepthPyramid(engine: EngineContext, opts: DepthPyramidOpti
             followDevice();
             source = depthTexture;
             const enc = encoder ?? device.createCommandEncoder();
-            // COPY bind group reads the external source depth; rebuild only when that source changes identity.
-            if (copyBindGroup === null || copyBindGroupSource !== depthTexture) {
-                copyBindGroup = device.createBindGroup({ layout: copyBGL, entries: [{ binding: 0, resource: depthTexture.view }] });
-                copyBindGroupSource = depthTexture;
+            const sourceView = depthTexture.view;
+            if (copyBindGroup === null || copyBindGroupSource !== sourceView) {
+                copyBindGroup = device.createBindGroup({ layout: copyBGL, entries: [{ binding: 0, resource: sourceView }] });
+                copyBindGroupSource = sourceView;
             }
             // Level 0 ← source depth (copied, or reduced for `nearestFarthest`).
             const copyPass = enc.beginRenderPass({
@@ -357,6 +357,7 @@ export function createDepthPyramidTask(engine: EngineContext, scene: SceneContex
             }
             let depth: Texture2D;
             if ("_descriptor" in src) {
+                _assertRenderTargetOwner(src, engine);
                 const texture = src._depthTexture;
                 if (!texture) {
                     throw new Error(`"${name}": the source render target has no depth attachment.`);

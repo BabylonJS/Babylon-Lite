@@ -70,8 +70,6 @@ export function createNullEngine(_options?: NullEngineOptions): EngineContext {
         useFloatingOrigin: false,
         drawCallCount: 0,
         gpuFrameTimeMs: 0,
-        _animFrameId: 0,
-        _renderFn: null,
         _currentDelta: 0,
         _cbs: [],
         // A headless scene is still registered/unregistered as a rendering context of its

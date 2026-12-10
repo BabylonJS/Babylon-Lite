@@ -25,8 +25,6 @@ function harness() {
     const createCommandEncoder = vi.fn(() => ({ finish: () => ({}) }));
     const loss = deferred<GPUDeviceLostInfo>();
     const engine = {
-        _renderFn: null,
-        _animFrameId: 0,
         _renderingContexts: [] as RenderingContext[],
         canvas: { width: 64, height: 32 },
         _context: { configure: vi.fn(), unconfigure: vi.fn(), getCurrentTexture: () => ({ createView: () => ({}), width: 64, height: 32 }) },
@@ -52,7 +50,50 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
+it("keeps one rAF when a scene update stops and restarts a direct loop, with master frame deltas", async () => {
+    const { engine, tick, rafs } = harness();
+    const deltas: number[] = [];
+    let restart: Promise<void> | undefined;
+    engine._renderingContexts.push({
+        _kind: "test",
+        _drawCallsPre: 0,
+        clearColor: { r: 0, g: 0, b: 0, a: 1 },
+        _update: () => {
+            deltas.push(engine._currentDelta);
+            if (!restart) {
+                stopEngine(engine);
+                restart = startEngine(engine);
+            }
+        },
+        _record: () => 1,
+    });
+    const startup = startEngine(engine);
+    tick(10);
+    expect(rafs.size).toBe(1);
+    tick(0);
+    tick(20);
+    tick(28);
+    await Promise.all([startup, restart]);
+    expect(deltas).toEqual([0, 0, 16.667, 8]);
+    stopEngine(engine);
+});
+
 describe("engine render-loop callbacks", () => {
+    it("shares concurrent direct starts on another engine after callback dispatch has been enabled", async () => {
+        const a = harness();
+        runRenderLoop(a.engine, vi.fn());
+        stopRenderLoop(a.engine);
+        const b = harness();
+        const first = startEngine(b.engine);
+        const second = startEngine(b.engine);
+
+        expect(second).toBe(first);
+        expect(b.rafs.size).toBe(1);
+        b.tick(10);
+        await Promise.all([first, second]);
+        stopEngine(b.engine);
+    });
+
     it("runs unique callbacks in order before surface work with the same delta", () => {
         const { engine, tick, rafs } = harness();
         const order: string[] = [];
@@ -224,7 +265,7 @@ describe("engine render-loop callbacks", () => {
         stopEngine(engine);
     });
 
-    it.each(["adapter", "device", "frame"])("cancels recovery while waiting for the replacement %s", async (stage) => {
+    it.each(["adapter", "device", "frame"])("distinguishes stopping from disposal while waiting for the replacement %s", async (stage) => {
         const { engine, loseDevice, rafs } = harness();
         const original = engine._device;
         const destroy = vi.fn();
@@ -233,9 +274,10 @@ describe("engine render-loop callbacks", () => {
         const device = deferred<GPUDevice>();
         const requestAdapter = vi.fn(() => adapter.promise);
         const requestDevice = vi.fn(() => device.promise);
+        const rebuild = vi.fn();
         const recovered = vi.fn();
         vi.stubGlobal("navigator", { gpu: { requestAdapter } });
-        _enableDeviceLostRecovery(engine, { _kind: "test", _recover: vi.fn(), _onRecovered: recovered });
+        _enableDeviceLostRecovery(engine, { _kind: "test", _recover: rebuild, _onRecovered: recovered });
         const firstFrame = startEngine(engine);
         const settled = vi.fn();
         const wait = firstFrame.then(settled);
@@ -262,10 +304,82 @@ describe("engine render-loop callbacks", () => {
         device.resolve(replacement);
         await vi.waitFor(() => expect(engine._deviceLostRecovery!._recovering).toBe(false));
         expect(rafs.size).toBe(0);
-        expect(recovered).not.toHaveBeenCalled();
-        expect(engine._device).toBe(stage === "frame" ? replacement : original);
-        expect(requestDevice).toHaveBeenCalledTimes(stage === "adapter" ? 0 : 1);
-        expect(destroy).toHaveBeenCalledTimes(stage === "device" ? 1 : 0);
+        const disposed = stage === "device";
+        expect(rebuild).toHaveBeenCalledTimes(disposed ? 0 : 1);
+        expect(recovered).toHaveBeenCalledTimes(disposed ? 0 : 1);
+        expect(engine._device).toBe(disposed ? original : replacement);
+        expect(requestDevice).toHaveBeenCalledOnce();
+        expect(destroy).toHaveBeenCalledTimes(disposed ? 1 : 0);
+    });
+
+    it.each(["before", "after"])("restarts on the replacement device when requested %s recovery finishes", async (when) => {
+        const { engine, loseDevice, tick, rafs } = harness();
+        const original = engine._device;
+        const submit = vi.fn();
+        const replacement = { ...original, lost: new Promise<GPUDeviceLostInfo>(() => undefined), queue: { submit } } as unknown as GPUDevice;
+        const adapter = deferred<GPUAdapter>();
+        const rebuild = deferred<void>();
+        const rebuilt = vi.fn(() => rebuild.promise);
+        const recovered = deferred<void>();
+        const requestAdapter = vi.fn(() => adapter.promise);
+        _enableDeviceLostRecovery(engine, { _kind: "test", _recover: rebuilt, _onRecovered: recovered.resolve });
+        engine._renderingContexts.push({ _kind: "test", _drawCallsPre: 0, _update: vi.fn(), _record: () => 1 } as unknown as RenderingContext);
+        vi.stubGlobal("navigator", { gpu: { requestAdapter } });
+        const canceled = startEngine(engine);
+        loseDevice();
+        await vi.waitFor(() => expect(requestAdapter).toHaveBeenCalledOnce());
+        stopEngine(engine);
+        await canceled;
+
+        const restart = when === "before" ? startEngine(engine) : undefined;
+        expect(rafs.size).toBe(0);
+        adapter.resolve({ features: new Set(), requestDevice: async () => replacement } as unknown as GPUAdapter);
+        await vi.waitFor(() => expect(rebuilt).toHaveBeenCalledOnce());
+        expect(rafs.size).toBe(0);
+        rebuild.resolve();
+        if (!restart) {
+            await recovered.promise;
+            expect(rafs.size).toBe(0);
+        }
+        const firstFrame = restart ?? startEngine(engine);
+        await vi.waitFor(() => expect(rafs.size).toBe(1));
+        tick(20);
+        await Promise.all([firstFrame, recovered.promise]);
+        expect(submit).toHaveBeenCalledOnce();
+        expect(original.queue.submit).not.toHaveBeenCalled();
+        stopEngine(engine);
+    });
+
+    it("reports a throwing first replacement frame and fulfills startup without an unhandled rejection", async () => {
+        const { engine, loseDevice, tick, rafs } = harness();
+        const error = new Error("replacement update failed");
+        const failure = deferred<unknown>();
+        const onRecovered = vi.fn();
+        const replacement = { ...engine._device, lost: new Promise<GPUDeviceLostInfo>(() => undefined) };
+        engine._renderingContexts.push({
+            _kind: "test",
+            _drawCallsPre: 0,
+            clearColor: { r: 0, g: 0, b: 0, a: 1 },
+            _update: () => {
+                throw error;
+            },
+            _record: vi.fn(),
+        });
+        vi.stubGlobal("navigator", { gpu: { requestAdapter: async () => ({ features: new Set(), requestDevice: async () => replacement }) } });
+        _enableDeviceLostRecovery(engine, { _kind: "test", _recover: vi.fn(), _onRecoveryFailed: failure.resolve, _onRecovered: onRecovered });
+        const startup = startEngine(engine);
+        loseDevice();
+        await vi.waitFor(() => expect(engine._device).toBe(replacement));
+        void startEngine(engine);
+        await vi.waitFor(() => expect(rafs.size).toBe(1));
+        expect(() => tick(20)).not.toThrow();
+
+        await expect(startup).resolves.toBeUndefined();
+        await expect(failure.promise).resolves.toMatchObject({ message: expect.stringContaining("restarting rendering"), cause: error });
+        expect(onRecovered).not.toHaveBeenCalled();
+        expect(replacement.queue.submit).not.toHaveBeenCalled();
+        expect(rafs.size).toBe(0);
+        expect(engine._loop).toBeUndefined();
     });
 
     it("does not start recovery if disposal wins before loss notification", async () => {

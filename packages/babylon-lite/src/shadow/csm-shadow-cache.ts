@@ -692,6 +692,7 @@ function cascadesLeavingCoverage(state: CsmCachedTaskState, camera: Camera, aspe
 }
 
 function createLayerTarget(engine: EngineContext, texture: GPUTexture, cascade: number, mapSize: number): RenderTarget {
+    const layerView = { dimension: "2d", baseArrayLayer: cascade, arrayLayerCount: 1 } as const;
     return {
         _engine: engine,
         _descriptor: {
@@ -704,7 +705,8 @@ function createLayerTarget(engine: EngineContext, texture: GPUTexture, cascade: 
         _colorTexture: null,
         _colorView: null,
         _depthTexture: texture,
-        _depthView: texture.createView({ dimension: "2d", baseArrayLayer: cascade, arrayLayerCount: 1 }),
+        _depthView: texture.createView(layerView),
+        _sampledDepthViewDescriptor: { ...layerView, aspect: "depth-only" },
         _width: mapSize,
         _height: mapSize,
         _eager: true,

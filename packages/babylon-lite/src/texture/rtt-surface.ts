@@ -8,7 +8,7 @@ import { releaseGPUTexture } from "../resource/gpu-texture-release.js";
 import { _textureOwners } from "../resource/texture-owner-state.js";
 import { _createRenderTargetTexture, disposeRenderTargetTexture, type RenderTargetDepthSampler, type RenderTargetTextureResult } from "./rtt.js";
 import type { Texture2D } from "./texture-2d.js";
-import { _prepareTextureBackingSamplers, _replaceTextureBacking, _shareTextureBacking } from "./texture-backing.js";
+import { _replaceTextureBacking, _shareTextureBacking } from "./texture-backing.js";
 
 /** Eagerly allocate a surface-sized render target whose sampled facades follow resize replacements. */
 export function createSurfaceRenderTargetTexture(
@@ -134,8 +134,7 @@ export function _installRenderTargetResizeSync(engine: EngineContext, result: Re
         const oldDepth = rt._depthTexture;
         const replacement = createRenderTarget(rt._descriptor);
         let replacementDepthView: GPUTextureView | null = null;
-        let replaceColorSamplers: (() => void) | undefined;
-        let replaceDepthSamplers: (() => void) | undefined;
+        let replaceSamplers: (() => void) | undefined;
         try {
             buildRenderTarget(replacement, currentEngine);
             if (
@@ -147,12 +146,7 @@ export function _installRenderTargetResizeSync(engine: EngineContext, result: Re
                 throw new Error("RenderTargetTexture attachment configuration cannot change during resize.");
             }
             replacementDepthView = depthFacade ? replacement._depthTexture!.createView({ aspect: "depth-only" }) : null;
-            if (allocationDevice !== currentEngine._device) {
-                replaceColorSamplers = _prepareTextureBackingSamplers(texture, currentEngine, allocationDevice);
-                if (depthFacade && depthFacade !== texture) {
-                    replaceDepthSamplers = _prepareTextureBackingSamplers(depthFacade, currentEngine, allocationDevice);
-                }
-            }
+            replaceSamplers = currentEngine._prepareAttachmentSamplers?.(texture, depthFacade, allocationDevice);
         } catch (error) {
             runGpuResourceCallbacks([() => disposeRenderTarget(replacement)]);
             throw error;
@@ -176,8 +170,7 @@ export function _installRenderTargetResizeSync(engine: EngineContext, result: Re
             acquireGPUTexture(replacementDepth);
             retiredAttachments.push(() => releaseGPUTexture(oldDepth));
         }
-        replaceColorSamplers?.();
-        replaceDepthSamplers?.();
+        replaceSamplers?.();
         for (const observer of callbacks) {
             observer.pending = true;
         }

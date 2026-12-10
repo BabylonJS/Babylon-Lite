@@ -508,7 +508,7 @@ export abstract class AbstractEngine {
             return;
         }
         this._sceneMutationPauseRevision = this._renderLoopStopRevision;
-        this._shouldResumeAfterSceneMutation = this._initialized && !this._headless && this._lite._animFrameId !== 0;
+        this._shouldResumeAfterSceneMutation = this._initialized && !this._headless && this._lite._loop !== undefined;
         if (this._shouldResumeAfterSceneMutation) {
             stopEngine(this._lite);
         }

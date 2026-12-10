@@ -2,9 +2,10 @@
 export interface DeviceLostRecoveryCallbacks {
     /** Called immediately after loss is detected and before a replacement device is requested. */
     onLost?: (info: GPUDeviceLostInfo) => void;
-    /** Called after the replacement device, surfaces, and enabled rendering contexts are ready. */
+    /** Called after the replacement device, surfaces, and enabled rendering contexts are ready
+     *  and any resumed loop has rendered its first frame. Stopping the loop does not cancel recovery. */
     onRecovered?: () => void;
-    /** Called when replacement-device acquisition or rendering-context rebuilding fails. */
+    /** Called when device recovery fails, including an error from the first resumed frame. */
     onRecoveryFailed?: (error: unknown) => void;
 }
 
