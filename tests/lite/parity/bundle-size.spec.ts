@@ -356,10 +356,10 @@ for (const scene of SCENES) {
         // List excludes the sprite-using scenes (50-59, the 92-98 custom-shader scenes, and the
         // 117/118 sprite-picking scenes). 60-series are NME demos with no sprites; 1-40 are core 3D.
         // 262/263/264/276/277/280/281/283/284/302/305/359/372/377/378/379 are NPE billboard scenes; 300/301/303 use Sprite2D.
-        // 337/338 are the right-handed twins of the billboard scenes 54 and 94.
+        // 337/338/380 are the right-handed twins of the billboard scenes 54, 94, and 379.
         const SPRITE_USING_IDS = new Set([
             50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 92, 93, 94, 95, 96, 97, 98, 117, 118, 205, 206, 262, 263, 264, 276, 277, 280, 281, 283, 284, 300, 301, 302, 303, 305, 337, 338,
-            359, 372, 377, 378, 379,
+            359, 372, 377, 378, 379, 380,
         ]);
         if (!SPRITE_USING_IDS.has(scene.id)) {
             const offenders = runtimeModules.filter((id) => /\/sprite\/.*\.[jt]s$/.test(id));

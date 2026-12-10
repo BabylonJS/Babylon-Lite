@@ -126,7 +126,7 @@ describe("NPE particle blend modes", () => {
     });
 });
 
-function buildRenderSettingsSet(settings: { billBoardMode?: number; translationPivot?: number[]; textureMask?: number[] }): Promise<NodeParticleSet> {
+function buildRenderSettingsSet(settings: { billBoardMode?: number; isBillboardBased?: boolean; translationPivot?: number[]; textureMask?: number[] }): Promise<NodeParticleSet> {
     const graph = parseNodeParticleSource({
         blocks: [
             {
@@ -135,6 +135,7 @@ function buildRenderSettingsSet(settings: { billBoardMode?: number; translationP
                 name: "system",
                 capacity: 1,
                 billBoardMode: settings.billBoardMode ?? 7,
+                isBillboardBased: settings.isBillboardBased ?? true,
                 inputs: [
                     { name: "translationPivot", valueType: "BABYLON.Vector2", value: settings.translationPivot ?? [0, 0] },
                     { name: "textureMask", valueType: "BABYLON.Color4", value: settings.textureMask ?? [1, 1, 1, 1] },
@@ -157,6 +158,10 @@ describe("NPE particle render settings", () => {
 
         const set = (await buildRenderSettingsSet({ billBoardMode: 2, translationPivot: [0.35, -0.2], textureMask: [1, 0.5, 1, 1] })).systems[0]!;
         expect([set._billboardMode, set._translationPivot, set._textureMask]).toEqual([2, { x: 0.35, y: -0.2 }, { r: 1, g: 0.5, b: 1, a: 1 }]);
+
+        // A system that is not billboard-based keeps the camera-facing fallback whatever billboard mode it retains.
+        const notBillboard = (await buildRenderSettingsSet({ billBoardMode: 2, isBillboardBased: false })).systems[0]!;
+        expect(notBillboard._billboardMode).toBe(7);
     });
 
     it("draws every particle billboard with its system's settings, including through the exact Multiply pass", async () => {

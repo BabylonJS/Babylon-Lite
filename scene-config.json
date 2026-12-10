@@ -3482,5 +3482,16 @@
         "description": "Two deterministic NPE systems that set the SystemBlock render settings, seen from an elevated camera. The left one uses Babylon.js BILLBOARDMODE_Y with a translation pivot, so its asymmetric glyphs stand upright and turn only around world Y towards the eye; the right one faces the camera with another pivot and a texture mask that lifts green and makes the transparent texels partly opaque. Lite must reproduce Babylon.js's particle corner, pivot, Y-axis and mask math.",
         "tags": ["npe", "particles", "billboards", "blend-modes"],
         "skipPerf": true
+    },
+    {
+        "id": 380,
+        "slug": "scene380-rh-npe-render-settings",
+        "name": "Scene 380 — NPE Render Settings (right-handed)",
+        "maxMad": 0.02,
+        "maxRawKB": 41.7,
+        "description": "Right-handed twin of scene 379: the same two NPE systems (billboard mode Y with a translation pivot, and camera-facing quads with a pivot and a texture mask) built with the babylon-lite-rh resolve condition, against Babylon.js with useRightHandedSystem = true. Babylon.js mirrors texture U for right-handed sprites only, so the asymmetric particle glyphs must keep their orientation.",
+        "tags": ["npe", "particles", "billboards", "right-handed"],
+        "rightHanded": true,
+        "skipPerf": true
     }
 ]

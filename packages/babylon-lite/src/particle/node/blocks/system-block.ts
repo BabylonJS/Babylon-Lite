@@ -22,8 +22,9 @@ export const npeBlock: NpeBlockEvaluator = {
         }
 
         // Babylon.js reads the render settings once at build. Connected values are copied, as a getter may reuse its
-        // result object; a missing pivot or mask keeps the createParticleSystem default, which is Babylon.js's.
-        if (typeof serialized.billBoardMode === "number") {
+        // result object; a missing pivot or mask keeps the createParticleSystem default, which is Babylon.js's. A
+        // system that is not billboard-based ignores its billboard mode and keeps the camera-facing fallback.
+        if (typeof serialized.billBoardMode === "number" && serialized.isBillboardBased !== false) {
             system._billboardMode = serialized.billBoardMode;
         }
         const pivot = ctx.input(block, "translationPivot")(0) as Vec2 | null;
