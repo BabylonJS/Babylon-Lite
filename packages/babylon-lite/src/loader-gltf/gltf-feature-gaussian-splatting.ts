@@ -28,6 +28,7 @@ import type { AssetContainer } from "../asset-container.js";
 import type { SceneContext } from "../scene/scene-core.js";
 import type { GaussianSplattingMesh } from "../mesh/GaussianSplatting/gaussian-splatting-mesh.js";
 import { TYPE_SIZES } from "./gltf-parser.js";
+import { _registerAssetContainerSceneCleanup } from "./gltf-scene-cleanup.js";
 import { attachParsedSplat } from "../loader-splat/load-splat.js";
 import { _rightHanded } from "#coordinate-system";
 
@@ -257,7 +258,7 @@ const feature: GltfFeature = {
         const prepared = records.map((rec) => ({ name: rec.name, buffer: buildSplatBuffer(ctx._json, ctx._binChunk, rec) }));
 
         const ready: Promise<GaussianSplattingMesh>[] = [];
-        const sceneSetup = (scene: SceneContext): void => {
+        const sceneSetup = (scene: SceneContext, container: AssetContainer): void => {
             const pending: Promise<GaussianSplattingMesh>[] = [];
             for (const item of prepared) {
                 // Rotate 180° about Z so the glTF-authored splat matches the BJS reference orientation.
@@ -278,9 +279,14 @@ const feature: GltfFeature = {
                 );
             }
             ready.push(...pending);
-            // Registration waits for this insertion's splats so attachment failures surface there. A direct
-            // push keeps the deferred-renderables helper out of every glTF scene's entry chunk.
-            scene._deferredBuilders.push(async () => void (await Promise.all(pending)));
+            const attached = Promise.all(pending);
+            // Observe early rejections without changing the promise that registration awaits.
+            void attached.catch(() => undefined);
+            const removed = new Promise<void>((resolve) => {
+                _registerAssetContainerSceneCleanup(container, scene, resolve);
+            });
+            // Put removal first so it wins if both promises settled before registration.
+            scene._deferredBuilders.push(async () => void (await Promise.race([removed, attached])));
         };
 
         return { _sceneSetup: sceneSetup, _gaussianSplats: ready };

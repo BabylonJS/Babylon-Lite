@@ -71,13 +71,20 @@ registration and GPU resources. Detached GPU resources are fenced and retired
 immediately in a batch of their own (`retireGpuResourcesNow`), so an idle engine
 that never renders again still releases them while other teardown queued for the
 next submit keeps waiting; engine teardown and device-lost recovery can still
-claim that batch before its fence resolves. In mixed assets the ordinary
-`KHR_gaussian_splatting` feature registers its own per-insertion readiness
-wait, so its attachment failures also fail registration. `attachSpzSplat` (in the feature-owned `gltf-spz-attach.ts`) wraps the
+claim that batch before its fence resolves. `attachSpzSplat` (in the feature-owned `gltf-spz-attach.ts`) wraps the
 shared attachment, owns the exact renderable and disposer it registered, gates
 the draw on inherited node visibility and provides the idempotent detach, keeping
 SPZ-specific visibility and cleanup logic out of shared Gaussian-splat code. Existing asset fragment
 composition preserves other setup callbacks.
+
+The ordinary `KHR_gaussian_splatting` feature also registers a separate readiness
+wait for each insertion. This applies to mixed and ordinary-only glTF assets,
+even when the app never calls `enableGltfSpzCompression()`. When `registerScene`
+builds the scene, it propagates the original attachment failure for an insertion
+that is still live.
+Removing that container ends only its readiness wait, so a pending or already
+failed attachment from that insertion no longer blocks registration. This
+does not change the ordinary attachment's existing scene ownership.
 
 ## Decoder layouts and coordinate math
 
@@ -156,8 +163,8 @@ disposal for GPU textures and sort workers. No module-level allocations,
 registration, global mutation or GPU handles in the public API.
 
 Dependencies: feature hooks/protocol, existing SPZ decoder, splat attachment,
-and the optional WASM adapter. Core loader, automatic feature table and
-uncompressed GS module remain unchanged.
+and the optional WASM adapter. The core loader and automatic feature table
+remain unchanged, as does the uncompressed GS conversion path.
 
 ## Babylon.js equivalence map
 
@@ -177,7 +184,9 @@ attachment; use real gzip and parser bytes. Check compensated dispatch for
 V2/V3 and V4, preserving alpha/SH bytes while setting the flag. Cover V4
 preflight, optional codec retry and dispatch, and LUF cloud packing without a
 network dependency. Verify deferred attachment, hidden-parent visibility, and
-cleanup of both pending and completed splats.
+cleanup of both pending and completed SPZ splats. Exercise ordinary attachment
+errors in a mixed asset through `addToScene`, `removeFromScene`, and
+`registerScene`, including removal before and during registration.
 Build tests prove the enabler and codec disappear from unrelated root imports.
 
 Capture initial BJS goldens/thumbnails for scenes 375/376, then compare both dev

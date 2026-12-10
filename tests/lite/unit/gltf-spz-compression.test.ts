@@ -434,34 +434,58 @@ describe("opt-in SPZ glTF feature", () => {
         await expect(Promise.all(scene._deferredBuilders.splice(0).map((build) => build()))).rejects.toThrow("SH chunk failed");
     });
 
-    it("fails scene registration when an ordinary glTF splat in a live mixed asset fails to attach", async () => {
-        vi.doMock("../../../packages/babylon-lite/src/loader-splat/load-splat", () => ({
-            attachParsedSplat: () => Promise.reject(new Error("ordinary splat failed")),
-        }));
-        const spzFeature = await enabledFeature();
-        const { default: ordinaryFeature } = await import("../../../packages/babylon-lite/src/loader-gltf/gltf-feature-gaussian-splatting");
-        const source = asset();
-        source.json.nodes = [{ mesh: 0 }];
-        source.json.scenes = [{ nodes: [0] }];
-        await spzFeature.preParse!(source.json, source.binary);
-        const parent = createTransformNode("parent");
-        const json = Object.assign(source.json, { accessors: [{ type: "VEC3", count: 1 }], __gsSplats: [{ name: "ordinary", attributes: { POSITION: 0 } }] });
-        const ctx = { _json: json, _binChunk: new DataView(new ArrayBuffer(0)), _nodeMap: [parent] } as unknown as GltfLoadCtx;
-        // Compose fragments in feature order, as loadGltf does.
-        const container: AssetContainer = { entities: [] };
-        for (const { _sceneSetup, ...rest } of [await spzFeature.applyAsset!([], parent, ctx), await ordinaryFeature.applyAsset!([], parent, ctx)]) {
-            Object.assign(container, rest);
-            const previous = container._sceneSetup;
-            container._sceneSetup = (scene, target) => {
-                previous?.(scene, target);
-                _sceneSetup?.(scene, target);
-            };
+    it.each(["live", "removed before registration", "removed during registration"])("handles an ordinary attachment failure in a mixed asset: %s", async (state) => {
+        const error = new Error("ordinary splat failed");
+        let reject!: (error: Error) => void;
+        const promise = new Promise<never>((_resolve, fail) => {
+            reject = fail;
+        });
+        vi.doMock("../../../packages/babylon-lite/src/loader-splat/load-splat", () => ({ attachParsedSplat: () => promise }));
+        try {
+            const { createNullEngine } = await import("../../../packages/babylon-lite/src/engine/null-engine");
+            const { addToScene, createSceneContext, registerScene } = await import("../../../packages/babylon-lite/src/scene/scene-core");
+            const { removeFromScene } = await import("../../../packages/babylon-lite/src/scene/scene-remove");
+            const spzFeature = await enabledFeature();
+            const { default: ordinaryFeature } = await import("../../../packages/babylon-lite/src/loader-gltf/gltf-feature-gaussian-splatting");
+            const source = asset();
+            source.json.nodes = [{ mesh: 0 }];
+            source.json.scenes = [{ nodes: [0] }];
+            await spzFeature.preParse!(source.json, source.binary);
+            const parent = createTransformNode("parent");
+            const json = Object.assign(source.json, { accessors: [{ type: "VEC3", count: 1 }], __gsSplats: [{ name: "ordinary", attributes: { POSITION: 0 } }] });
+            const ctx = { _json: json, _binChunk: new DataView(new ArrayBuffer(0)), _nodeMap: [parent] } as unknown as GltfLoadCtx;
+            // Compose fragments in feature order, as loadGltf does.
+            const container: AssetContainer = { entities: [parent] };
+            for (const { _sceneSetup, ...rest } of [await spzFeature.applyAsset!([], parent, ctx), await ordinaryFeature.applyAsset!([], parent, ctx)]) {
+                Object.assign(container, rest);
+                const previous = container._sceneSetup;
+                container._sceneSetup = (scene, target) => {
+                    previous?.(scene, target);
+                    _sceneSetup?.(scene, target);
+                };
+            }
+            const scene = createSceneContext(createNullEngine(), { defaultRenderTask: false });
+            addToScene(scene, container);
+            if (state === "removed during registration") {
+                const registration = registerScene(scene);
+                removeFromScene(scene, container);
+                await registration;
+                reject(error);
+            } else {
+                reject(error);
+                // Let the attachment fail before registration starts.
+                await new Promise<void>((resolve) => setImmediate(resolve));
+                if (state === "live") {
+                    await expect(registerScene(scene)).rejects.toBe(error);
+                } else {
+                    removeFromScene(scene, container);
+                    await registerScene(scene);
+                }
+            }
+            expect(mocks.attach).toHaveBeenCalledOnce();
+        } finally {
+            vi.doUnmock("../../../packages/babylon-lite/src/loader-splat/load-splat");
         }
-        const scene = testScene();
-        container._sceneSetup!(scene, container);
-        await expect(Promise.all(scene._deferredBuilders.splice(0).map((build) => build()))).rejects.toThrow("ordinary splat failed");
-        expect(mocks.attach).toHaveBeenCalledOnce();
-        vi.doUnmock("../../../packages/babylon-lite/src/loader-splat/load-splat");
     });
 
     it("cancels a pending splat attachment and detaches completed splats when the container is removed", async () => {
