@@ -853,7 +853,8 @@ export function createPhysicsBody(world: PhysicsWorld, node: SceneNode, motionTy
     }
     const hkMotion =
         motionType === PhysicsMotionType.STATIC ? hknp.MotionType.STATIC : motionType === PhysicsMotionType.ANIMATED ? hknp.MotionType.KINEMATIC : hknp.MotionType.DYNAMIC;
-    if (motionType !== PhysicsMotionType.STATIC) {
+    // Only DYNAMIC bodies write their pose back to the node; ANIMATED/STATIC bodies just read it.
+    if (motionType === PhysicsMotionType.DYNAMIC) {
         world._parent?.validateWritable(node);
     }
     const hkBody = hknp.HP_Body_Create()[1];
@@ -1473,7 +1474,7 @@ export function setPhysicsBodyMotionType(world: PhysicsWorld, body: PhysicsBody,
     const hknp = world._hknp;
     const hkMotion =
         motionType === PhysicsMotionType.STATIC ? hknp.MotionType.STATIC : motionType === PhysicsMotionType.ANIMATED ? hknp.MotionType.KINEMATIC : hknp.MotionType.DYNAMIC;
-    if (motionType !== PhysicsMotionType.STATIC && world._thin?.count(body) === undefined) {
+    if (motionType === PhysicsMotionType.DYNAMIC && world._thin?.count(body) === undefined) {
         world._parent?.validateWritable(body.node);
     }
     hknp.HP_Body_SetMotionType(body._hkBody, hkMotion);
@@ -1592,8 +1593,16 @@ export function createPhysicsAggregate(world: PhysicsWorld, node: Mesh, type: Ph
         shape = { _hkShape: hkShape, _type: type, _parameters: shapeParams };
     }
 
-    // Create body
-    const body = createPhysicsBody(world, node, motionType, options.startAsleep);
+    // Create body; an implicit shape is released if the node cannot host the body.
+    let body: PhysicsBody;
+    try {
+        body = createPhysicsBody(world, node, motionType, options.startAsleep);
+    } catch (error) {
+        if (!options.shape) {
+            releasePhysicsShape(world, shape);
+        }
+        throw error;
+    }
     setPhysicsBodyShape(world, body, shape);
 
     // Set material (friction + restitution) after assigning the shape, matching
@@ -1614,24 +1623,27 @@ function _buildShapeParams(world: PhysicsWorld, node: Mesh, type: PhysicsShapeTy
     const params: PhysicsShapeParameters = {};
     let { x: scaleX, y: scaleY, z: scaleZ } = node.scaling;
     // A parented or matrix-backed node is rendered with its inherited world scale; size the rigid
-    // primitive from it (shear has no rigid-primitive equivalent and is dropped).
+    // primitive from it, already signed in the body's rigid frame (shear has no rigid-primitive
+    // equivalent and is dropped).
     const inherited: number[] = [];
-    if (world._parent?.worldScale(node, inherited)) {
+    const parented = world._parent?.worldScale(node, inherited);
+    if (parented) {
         [scaleX, scaleY, scaleZ] = inherited as [number, number, number];
     }
     if (!applyNodeScale) {
         scaleX = scaleY = scaleZ = 1;
     }
-    const scaleYMagnitude = Math.abs(scaleY);
-    scaleY = scaleX * scaleY * scaleZ < 0 ? -scaleYMagnitude : scaleYMagnitude;
-    scaleX = Math.abs(scaleX);
-    scaleZ = Math.abs(scaleZ);
+    if (!parented) {
+        scaleY = scaleX * scaleY * scaleZ < 0 ? -Math.abs(scaleY) : Math.abs(scaleY);
+        scaleX = Math.abs(scaleX);
+        scaleZ = Math.abs(scaleZ);
+    }
     const min = node.boundMin ?? [-0.5, -0.5, -0.5];
     const max = node.boundMax ?? [0.5, 0.5, 0.5];
     const extents = {
-        x: (max[0] - min[0]) * scaleX,
-        y: (max[1] - min[1]) * scaleYMagnitude,
-        z: (max[2] - min[2]) * scaleZ,
+        x: (max[0] - min[0]) * Math.abs(scaleX),
+        y: (max[1] - min[1]) * Math.abs(scaleY),
+        z: (max[2] - min[2]) * Math.abs(scaleZ),
     };
 
     params.center = options.center;

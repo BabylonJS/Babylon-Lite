@@ -32,15 +32,23 @@ Behavior once enabled:
 - `setPhysicsBodyTransform(world, body, position, rotation)` takes a **world** pose
   and writes the equivalent local pose to the node.
 - The physics viewer draws parented bodies at their world pose.
-- Collider shapes created from a node (`createPhysicsAggregate`, mesh-sized
-  shapes) use the node's **inherited world scale**: the column lengths of its
-  world matrix, with a mirror folded into a negative Y as in `decomposeMat4`.
-  Shear has no Havok shape equivalent and is dropped.
+- Primitive colliders that `createPhysicsAggregate` auto-sizes from the node's
+  bounds use the node's **inherited world scale**: the column lengths of its
+  world matrix, each signed by its alignment with the body's rigid rotation so
+  any combination of parent and child mirroring places the inferred center
+  correctly. Shear has no Havok shape equivalent and is dropped. Shapes built
+  separately (`createPhysicsShape` mesh/convex-hull shapes, or a prebuilt
+  `options.shape`) are used as given and do not inherit the node's world scale.
 - Node `scaling` is never written by physics.
-- A writable (non-STATIC) body on a locked raw-matrix node whose matrix
-  contains shear is rejected with an error by `createPhysicsBody`,
-  `setPhysicsBodyMotionType` and `setPhysicsBodyTransform`, before Havok is
-  touched. A sheared pose cannot be written back as TRS without loss.
+- A DYNAMIC body on a locked raw-matrix node whose matrix contains shear is
+  rejected with an error by `createPhysicsBody`, `setPhysicsBodyMotionType`
+  and `setPhysicsBodyTransform`, before Havok is touched; an aggregate releases
+  its implicit shape on that failure. A sheared pose cannot be written back as
+  TRS without loss. ANIMATED and STATIC bodies only read the node, so they may
+  follow a sheared matrix.
+- Under floating origin, an ACTION target that lies outside the body's current
+  region is skipped with a warning (use TELEPORT or `setPhysicsBodyTransform`
+  to cross regions); the rest of the frame continues.
 
 ## Internal Architecture
 
@@ -126,14 +134,15 @@ parented teleports depend on:
 - The floating-origin pre-step has the same TELEPORT/ACTION/DISABLED and
   `_preStep` semantics as the single-world step.
 - `setTransform(world, body, position, rotation)` backs `setPhysicsBodyTransform`:
-  - The destination region is chosen from the **requested** world position.
-    The current region is kept when the position is within `radius × 1.2`.
-  - Velocities are preserved across the move.
-  - The body stores `requested − destination.origin`, computed in float64.
+    - The destination region is chosen from the **requested** world position.
+      The current region is kept when the position is within `radius × 1.2`.
+    - Velocities are preserved across the move.
+    - The body stores `requested − destination.origin`, computed in float64.
 - ACTION targets cannot cross regions. Havok's target velocity is computed
   inside the body's current region, so an ACTION target farther than
-  `radius × 1.2` from that region's origin throws an error that points to
-  TELEPORT or `setPhysicsBodyTransform`.
+  `radius × 1.2` from that region's origin is skipped with a warning that
+  points to TELEPORT or `setPhysicsBodyTransform`; the frame continues and a
+  later in-region target is applied normally.
 - `removePhysicsBody` removes a body from the region that currently owns it,
   including after a cross-region teleport.
 - `onPhysicsCollision`, `onPhysicsTrigger` and `onPhysicsTriggerBodies` throw
@@ -144,11 +153,11 @@ parented teleports depend on:
 
 ## Babylon.js Equivalence Map
 
-| Babylon.js                                                                   | Lite                                                        |
-| ---------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| Babylon.js                                                                       | Lite                                                        |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------- |
 | `HavokPlugin` parent-aware `_getTransformInfos` / `setPhysicsBodyTransformation` | `HavokParentContext.read` / `write`                         |
-| `PhysicsBody.setTargetTransform` on a parented node                          | ACTION pre-step with `read`                                 |
-| Implicit, always on                                                          | Opt-in `enableHavokParentedPhysics` (bundle-size isolation) |
+| `PhysicsBody.setTargetTransform` on a parented node                              | ACTION pre-step with `read`                                 |
+| Implicit, always on                                                              | Opt-in `enableHavokParentedPhysics` (bundle-size isolation) |
 
 ## Dependencies
 
@@ -172,11 +181,15 @@ parented teleports depend on:
 - Floating origin with a float32-emulating Havok mock: teleporting from origin
   X=0 to X=5,000,000.125 with a region at X=5,000,000 stores local X=0.125,
   calls AddBody before SetQTransform, and preserves velocities.
-- Writable bodies on locked sheared matrices are rejected before Havok is
-  called; unlocked matrices are authoritative on read.
-- Aggregate colliders use the inherited (and mirrored) world scale.
+- DYNAMIC bodies on locked sheared matrices are rejected before Havok is
+  called (an aggregate releases its implicit shape); ANIMATED bodies follow a
+  moving parent without touching the locked matrix; unlocked matrices are
+  authoritative on read.
+- Aggregate colliders use the inherited (and mirrored) world scale, including
+  a Y-mirrored parent with an X-mirrored child.
 - `removePhysicsBody` after a cross-region teleport releases from the owning
-  region; out-of-region ACTION targets throw; collision/trigger subscriptions
+  region; out-of-region ACTION targets are skipped and recover once corrected;
+  collision/trigger subscriptions
   throw under floating origin.
 
 Parity scenes:
@@ -189,10 +202,10 @@ Parity scenes:
 
 ## File Manifest
 
-| File                                                     | Role                                                   |
-| -------------------------------------------------------- | ------------------------------------------------------ |
-| `packages/babylon-lite/src/physics/havok-parented-bodies.ts` | Lazy context (math, raw-matrix unlock, ordering)       |
-| `packages/babylon-lite/src/physics/havok.ts`             | `_parent` seam, `enableHavokParentedPhysics`, sync hooks |
-| `packages/babylon-lite/src/physics/havok-floating-origin.ts` | Region-aware use of the seam, `setTransform` hook      |
-| `packages/babylon-lite/src/physics/physics-viewer.ts`    | World-pose debug drawing                               |
-| `tests/lite/unit/physics-parented-bodies.test.ts`        | Numerical and floating-origin tests                    |
+| File                                                         | Role                                                     |
+| ------------------------------------------------------------ | -------------------------------------------------------- |
+| `packages/babylon-lite/src/physics/havok-parented-bodies.ts` | Lazy context (math, raw-matrix unlock, ordering)         |
+| `packages/babylon-lite/src/physics/havok.ts`                 | `_parent` seam, `enableHavokParentedPhysics`, sync hooks |
+| `packages/babylon-lite/src/physics/havok-floating-origin.ts` | Region-aware use of the seam, `setTransform` hook        |
+| `packages/babylon-lite/src/physics/physics-viewer.ts`        | World-pose debug drawing                                 |
+| `tests/lite/unit/physics-parented-bodies.test.ts`            | Numerical and floating-origin tests                      |

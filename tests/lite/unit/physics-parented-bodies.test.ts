@@ -320,6 +320,7 @@ function makeFloat32Hknp() {
         HP_Body_SetShape: () => {},
         HP_Shape_CreateBox: () => [0, {}],
         HP_Shape_SetMaterial: () => {},
+        HP_Shape_Release: vi.fn(),
         MaterialCombine: { MINIMUM: 0, MAXIMUM: 1, ARITHMETIC_MEAN: 2, GEOMETRIC_MEAN: 3, MULTIPLY: 4 },
         HP_World_GetCollisionEvents: vi.fn(() => [0, 0]),
         EventType: { COLLISION_STARTED: { value: 1 }, COLLISION_CONTINUED: { value: 2 }, COLLISION_FINISHED: { value: 4 } },
@@ -463,7 +464,6 @@ describe("parented bodies in a Havok world", () => {
 
         hknp.log.length = 0;
         expect(() => createPhysicsBody(world, matNode, PhysicsMotionType.DYNAMIC)).toThrow(/contains shear/);
-        expect(() => createPhysicsBody(world, matNode, PhysicsMotionType.ANIMATED)).toThrow(/contains shear/);
         expect(hknp.log).toEqual([]);
         expect(world._bodies).toEqual([]);
 
@@ -474,6 +474,28 @@ describe("parented bodies in a Havok world", () => {
         expect(body.motionType).toBe(PhysicsMotionType.STATIC);
         expect(() => setPhysicsBodyTransform(world, body, { x: 1, y: 2, z: 3 }, { x: 0, y: 0, z: 0, w: 1 })).toThrow(/contains shear/);
         expect(JSON.stringify(hk.t)).toBe(seeded);
+        expect(matNode._localMatrixLocked).toBe(true);
+        expect(Array.from(matNode._localMatrix as unknown as Mat4Storage)).toEqual(authored);
+    });
+
+    it("lets an ANIMATED body follow a sheared locked matrix under a moving parent", async () => {
+        const world = createHavokWorld(makeScene(), makeFloat32Hknp());
+        await enableHavokParentedPhysics(world);
+        const parent = node("parent", 10, 0, 0);
+        const matrix = createTranslationMat4(1, 0, 0);
+        (matrix as unknown as Mat4Storage)[4] = 0.5;
+        const matNode = createSceneNodeFromMatrix("sheared", matrix);
+        matNode.parent = parent;
+        parent.children.push(matNode);
+        const authored = Array.from(matrix as unknown as Mat4Storage);
+
+        const body = createPhysicsBody(world, matNode, PhysicsMotionType.ANIMATED);
+        setPhysicsBodyMotionType(world, body, PhysicsMotionType.ANIMATED);
+        parent.position.x = 20;
+        for (const beforeRender of [...world._scene._beforeRender]) {
+            beforeRender(1000 / 60);
+        }
+        expect((body._hkBody as { t: number[][] }).t[0]![0]).toBe(21);
         expect(matNode._localMatrixLocked).toBe(true);
         expect(Array.from(matNode._localMatrix as unknown as Mat4Storage)).toEqual(authored);
     });
@@ -508,16 +530,39 @@ describe("parented bodies in a Havok world", () => {
 
         const mirrored = node("mirrored", 0, 0, 0, yaw(0), -1, 1, 1);
         const offset = Object.assign(node("offset", 0, 0, 0, yaw(0), 1, 1, 1, mirrored), { boundMin: [0.5, 0.5, -0.5], boundMax: [1.5, 1.5, 0.5] }) as unknown as Mesh;
-        const aggregate = createPhysicsAggregate(world, offset, PhysicsShapeType.BOX, { mass: 0 });
-        const center = aggregate.shape._parameters!.center!;
-        const q = (aggregate.body._hkBody as { t: number[][] }).t[1]!;
-        // Rotate the body-local center by the body orientation: it must land where the mirrored mesh renders.
-        const [qx, qy, qz, qw] = q as [number, number, number, number];
-        const tx = 2 * (qy * center.z - qz * center.y);
-        const ty = 2 * (qz * center.x - qx * center.z);
-        const tz = 2 * (qx * center.y - qy * center.x);
-        const worldCenter = [center.x + qw * tx + (qy * tz - qz * ty), center.y + qw * ty + (qz * tx - qx * tz), center.z + qw * tz + (qx * ty - qy * tx)];
-        expect(worldCenter.map((v) => +v.toFixed(5) + 0)).toEqual([-1, 1, 0]);
+        const worldCenterOf = (aggregate: { shape: { _parameters?: { center?: { x: number; y: number; z: number } } }; body: { _hkBody: unknown } }): number[] => {
+            const center = aggregate.shape._parameters!.center!;
+            // Rotate the body-local center by the body orientation: it must land where the mirrored mesh renders.
+            const [qx, qy, qz, qw] = (aggregate.body._hkBody as { t: number[][] }).t[1]! as [number, number, number, number];
+            const tx = 2 * (qy * center.z - qz * center.y);
+            const ty = 2 * (qz * center.x - qx * center.z);
+            const tz = 2 * (qx * center.y - qy * center.x);
+            const world = [center.x + qw * tx + (qy * tz - qz * ty), center.y + qw * ty + (qz * tx - qx * tz), center.z + qw * tz + (qx * ty - qy * tx)];
+            return world.map((v) => +v.toFixed(5) + 0);
+        };
+        expect(worldCenterOf(createPhysicsAggregate(world, offset, PhysicsShapeType.BOX, { mass: 0 }))).toEqual([-1, 1, 0]);
+
+        // Y-mirrored parent with an X-mirrored child: the world determinant is positive, yet both axes flip.
+        const mirroredY = node("mirroredY", 0, 0, 0, yaw(0), 1, -1, 1);
+        const doubleMirror = Object.assign(node("doubleMirror", 0, 0, 0, yaw(0), -1, 1, 1, mirroredY), {
+            boundMin: [0.5, 0.5, -0.5],
+            boundMax: [1.5, 1.5, 0.5],
+        }) as unknown as Mesh;
+        expect(worldCenterOf(createPhysicsAggregate(world, doubleMirror, PhysicsShapeType.BOX, { mass: 0 }))).toEqual([-1, -1, 0]);
+    });
+
+    it("releases an implicit aggregate shape when the node cannot host the body", async () => {
+        const hknp = makeFloat32Hknp();
+        const world = createHavokWorld(makeScene(), hknp);
+        await enableHavokParentedPhysics(world);
+        const matrix = createTranslationMat4(0, 0, 0);
+        (matrix as unknown as Mat4Storage)[4] = 0.5;
+        const sheared = createSceneNodeFromMatrix("sheared", matrix) as unknown as Mesh;
+        const release = hknp.HP_Shape_Release;
+
+        expect(() => createPhysicsAggregate(world, sheared, PhysicsShapeType.BOX, { mass: 1 })).toThrow(/contains shear/);
+        expect(release).toHaveBeenCalledTimes(1);
+        expect(world._bodies).toEqual([]);
     });
 
     it("removes a body from its destination region after a cross-region teleport", async () => {
@@ -537,7 +582,7 @@ describe("parented bodies in a Havok world", () => {
         expect(destination.bodies).not.toContain(body._hkBody);
     });
 
-    it("rejects an ACTION target outside the body's floating-origin region", async () => {
+    it("skips an ACTION target outside the body's floating-origin region and recovers once corrected", async () => {
         const world = createHavokWorld(makeScene(), makeFloat32Hknp());
         await enableHavokFloatingOrigin(world, 1000);
         await enableHavokParentedPhysics(world);
@@ -556,7 +601,19 @@ describe("parented bodies in a Havok world", () => {
         step();
         expect((body._hkBody as { t: number[][] }).t[0]![0]).toBe(100);
         parent.position.x = 5_000_000;
-        expect(step).toThrow(/use PhysicsPrestepType\.TELEPORT/);
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            expect(step).not.toThrow();
+            expect(warn).toHaveBeenCalledWith(expect.stringMatching(/use PhysicsPrestepType\.TELEPORT/));
+        } finally {
+            warn.mockRestore();
+        }
+        expect((body._hkBody as { t: number[][] }).t[0]![0]).toBe(100);
+        // The dynamic body kept simulating and synced back; re-author an in-region target.
+        parent.position.x = 200;
+        child.position.x = 0;
+        step();
+        expect((body._hkBody as { t: number[][] }).t[0]![0]).toBe(200);
     });
 
     it("rejects collision and trigger subscriptions on floating-origin worlds and skips existing drains", async () => {

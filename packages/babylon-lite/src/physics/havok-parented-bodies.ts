@@ -36,8 +36,9 @@ export interface HavokParentContext {
     read(node: SceneNode): HavokQTransform | null;
     /** Throws before a body may write `node`: a locked sheared local matrix has no TRS equivalent. */
     validateWritable(node: SceneNode): void;
-    /** Inherited world scale (column lengths, mirroring folded into a negative Y like `decomposeMat4`)
-     *  written to `out`, or `false` when the node's own `scaling` already is its world scale. */
+    /** Inherited world scale expressed in the body's rigid frame (per-axis column lengths, signed by
+     *  alignment with the body rotation from `read`) written to `out`, or `false` when the node's own
+     *  `scaling` already is its world scale. */
     worldScale(node: SceneNode, out: number[]): boolean;
     /** Writes a world pose to local TRS, or reports an unparented or singular-parent node. */
     write(node: SceneNode, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number): "written" | "unparented" | "singular";
@@ -117,16 +118,32 @@ export function createHavokParentContext(): HavokParentContext {
         },
 
         worldScale(node, out) {
-            if (!node.parent && !node._localMatrix) {
+            const rigid = this.read(node);
+            if (!rigid) {
                 return false;
             }
+            // Per-axis scale expressed in the body's rigid frame: each world basis column's length,
+            // signed by its alignment with the matching column of the body rotation. Any mirroring
+            // combination (e.g. a Y-mirrored parent with an X-mirrored child) then maps local bounds
+            // to the body frame exactly.
+            const [x, y, z, w] = rigid[1];
             const m = node.worldMatrix as unknown as Mat4Storage;
-            out[0] = Math.hypot(m[0]!, m[1]!, m[2]!);
-            out[1] = Math.hypot(m[4]!, m[5]!, m[6]!);
-            out[2] = Math.hypot(m[8]!, m[9]!, m[10]!);
-            const det = m[0]! * (m[5]! * m[10]! - m[6]! * m[9]!) - m[4]! * (m[1]! * m[10]! - m[2]! * m[9]!) + m[8]! * (m[1]! * m[6]! - m[2]! * m[5]!);
-            if (det < 0) {
-                out[1] = -out[1]!;
+            const rotation = [
+                1 - 2 * (y! * y! + z! * z!),
+                2 * (x! * y! + w! * z!),
+                2 * (x! * z! - w! * y!),
+                2 * (x! * y! - w! * z!),
+                1 - 2 * (x! * x! + z! * z!),
+                2 * (y! * z! + w! * x!),
+                2 * (x! * z! + w! * y!),
+                2 * (y! * z! - w! * x!),
+                1 - 2 * (x! * x! + y! * y!),
+            ];
+            for (let i = 0; i < 3; i++) {
+                const c = i * 4;
+                const r = i * 3;
+                const length = Math.hypot(m[c]!, m[c + 1]!, m[c + 2]!);
+                out[i] = rotation[r]! * m[c]! + rotation[r + 1]! * m[c + 1]! + rotation[r + 2]! * m[c + 2]! < 0 ? -length : length;
             }
             return true;
         },

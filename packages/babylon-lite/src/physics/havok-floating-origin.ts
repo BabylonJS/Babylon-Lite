@@ -336,11 +336,13 @@ function _syncNodeToBody(hknp: any, body: PhysicsBody, target: boolean, regionPo
     const lp = localPose[0]!;
     const margin = body._world._fo!.radius * 1.2;
     // ACTION drives the body toward the target through its current region's world; a target in
-    // another region cannot be reached by velocity, so require an explicit teleport.
+    // another region cannot be reached by velocity, so skip it (keeping the frame alive) and point
+    // at an explicit teleport instead.
     if (lp[0]! * lp[0]! + lp[1]! * lp[1]! + lp[2]! * lp[2]! > margin * margin) {
-        throw new Error(
-            `ACTION target for "${body.node.name}" lies outside its floating-origin region; use PhysicsPrestepType.TELEPORT or setPhysicsBodyTransform to move it across regions.`
+        console.warn(
+            `ACTION target for "${body.node.name}" lies outside its floating-origin region and was ignored; use PhysicsPrestepType.TELEPORT or setPhysicsBodyTransform to move it across regions.`
         );
+        return;
     }
     hknp.HP_Body_SetTargetQTransform(body._hkBody, localPose);
 }

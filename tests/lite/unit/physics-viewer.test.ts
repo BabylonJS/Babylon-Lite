@@ -221,6 +221,19 @@ describe("physics constraint viewer", () => {
         expect(drawnOffset()).toBe(90);
         expect(createBuffer.mock.calls.length).toBe(buffers);
         expect(resources._lifetimeDisposers).toHaveLength(3);
+
+        // Replacing the camera every frame recycles the previous frame's slots instead of growing history.
+        for (let i = 0; i < 5; i++) {
+            viewA.update!({ _camera: camera(i) } as DrawUpdateContext);
+            viewA.draw(pass as unknown as GPURenderPassEncoder, engine);
+            expect(drawnOffset()).toBe(100 - i);
+        }
+        // Absolute (non-floating-origin) views are camera-independent and share one slot.
+        viewA.update!({ _camera: null } as DrawUpdateContext);
+        viewB.update!({ _camera: { worldMatrixVersion: 1 } } as unknown as DrawUpdateContext);
+        viewB.draw(pass as unknown as GPURenderPassEncoder, engine);
+        expect(drawnOffset()).toBe(100);
+        expect(createBuffer.mock.calls.length).toBe(buffers);
     });
 
     it("ignores mirroring scale on ordinary bodies, matching the position/rotation Havok simulates", () => {

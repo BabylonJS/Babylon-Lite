@@ -84,13 +84,13 @@ async function main(): Promise<void> {
 
     addToScene(scene, ground);
 
+    let simulatedFrames = 0;
+    let captureQueued = false;
+
     // Per-frame draw-call readout for the harness.
     onBeforeRender(scene, () => {
         canvas.dataset.drawCalls = String(engine.drawCallCount);
     });
-
-    let simulatedFrames = 0;
-    let captureQueued = false;
 
     // Havok physics — gravity (0, -9.8, 0)
     const hknp = await HavokPhysics({ locateFile: () => "/HavokPhysics.wasm" });
@@ -181,6 +181,16 @@ async function main(): Promise<void> {
     setPhysicsBodyPreStep(agg6.body, true);
     setPhysicsBodyPrestepType(agg6.body, PhysicsPrestepType.ACTION);
     bodies.push(agg6.body);
+    // Before-render callbacks run newest-first, so this one (registered after the world) runs ahead of
+    // the physics step: author cube6's next ACTION target before the solver step instead of after the
+    // body-to-node sync, so each frame renders its simulated pose. Drive it toward a world target:
+    // identity rotation, bobbing above parent6 (local = inverse(parent6) * target).
+    onBeforeRender(scene, () => {
+        if (!captureQueued && simulatedFrames > 0) {
+            cube6.position.set(0, 0.2 * Math.sin((simulatedFrames * Math.PI) / 180), 0);
+            cube6.rotationQuaternion.set(-rotQ6[0], -rotQ6[1], -rotQ6[2], rotQ6[3]);
+        }
+    });
 
     // physics debug viewer
     const physViewer = createPhysicsViewer(scene, world, { color: [1, 1, 1, 1] });
@@ -208,10 +218,6 @@ async function main(): Promise<void> {
             parent4b.rotationQuaternion.set(rotQ4[0], rotQ4[1], rotQ4[2], rotQ4[3]);
 
             parent5a.position.y = Math.sin((simulatedFrames * Math.PI) / 180);
-
-            // drive cube6 toward a world target: identity rotation, bobbing above parent6 (local = inverse(parent6) * target)
-            cube6.position.set(0, 0.2 * Math.sin((simulatedFrames * Math.PI) / 180), 0);
-            cube6.rotationQuaternion.set(-rotQ6[0], -rotQ6[1], -rotQ6[2], rotQ6[3]);
         }
     });
 
