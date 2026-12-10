@@ -574,7 +574,7 @@ describe("addFacingBillboardSystemWithParticleBlend", () => {
         addFacingBillboardSystemWithParticleBlend(scene, system, 3);
         await registerScene(scene);
 
-        expect(system._customShader?._key).toBe("particle-multiply");
+        expect(system._customShader?._key).toBe("particle:7:1");
         expect(system.shaderParams).toBeUndefined();
 
         const device = engine._device as unknown as {
@@ -622,7 +622,7 @@ describe("addFacingBillboardSystemWithParticleBlend", () => {
         expect((addDescriptor.fragment!.targets as GPUColorTargetState[])[0]!.blend).toEqual(createParticleBlend(2)._descriptor);
         const shaderCodes = device.createShaderModule.mock.calls.map((call) => (call[0] as GPUShaderModuleDescriptor).code);
         expect(shaderCodes).toContainEqual(expect.stringContaining("baseColor.rgb * sourceAlpha + vec3f(1.0) * (1.0 - sourceAlpha)"));
-        expect(shaderCodes).toContainEqual(expect.stringContaining("return s * in.tint * billboards.opacityMul"));
+        expect(shaderCodes).toContainEqual(expect.stringContaining("return masked * in.tint * billboards.opacityMul"));
 
         device.queue.writeBuffer.mockClear();
         binding.update?.({ targetWidth: 512, targetHeight: 256 });

@@ -4,6 +4,8 @@ import { addFacingBillboardSystemWithParticleBlend } from "../../../packages/bab
 import { createParticleBlend } from "../../../packages/babylon-lite/src/particle/particle-blend";
 import { createParticleSystem } from "../../../packages/babylon-lite/src/particle/particle-system";
 import { buildNodeParticleSetWithBlendModes, enableNodeParticleBlendModes } from "../../../packages/babylon-lite/src/particle/node/npe-blend-modes";
+import { buildNodeParticleSet } from "../../../packages/babylon-lite/src/particle/node/npe-build";
+import type { ParticleShader } from "../../../packages/babylon-lite/src/particle/particle-shader";
 import { parseNodeParticleSource } from "../../../packages/babylon-lite/src/particle/node/npe-parser";
 import { npeBlock as systemBlock } from "../../../packages/babylon-lite/src/particle/node/blocks/system-block";
 import type { NpeBuildContext } from "../../../packages/babylon-lite/src/particle/node/npe-build";
@@ -42,7 +44,7 @@ describe("NPE particle blend modes", () => {
         const ctx = {
             state: { system },
             input(_block: ParsedParticleBlock, _name: string, fallback?: () => unknown) {
-                return fallback!;
+                return fallback ?? (() => null);
             },
             isConnected() {
                 return false;
@@ -90,7 +92,7 @@ describe("NPE particle blend modes", () => {
         system._registerBillboard!(createRegistrationScene(), base);
 
         expect(base.blendMode._key).toBe("p4");
-        expect(base._customShader?._key).toBe("particle-multiply");
+        expect(base._customShader?._key).toBe("particle:7:1");
     });
 
     it("enables blend modes on a set produced by any specialized builder", () => {
@@ -121,5 +123,63 @@ describe("NPE particle blend modes", () => {
 
     it("defines MultiplyAdd as a Multiply shader pass followed by Add", () => {
         expect(createParticleBlend(4)._descriptor).toEqual(createParticleBlend(3)._descriptor);
+    });
+});
+
+function buildRenderSettingsSet(settings: { billBoardMode?: number; translationPivot?: number[]; textureMask?: number[] }): Promise<NodeParticleSet> {
+    const graph = parseNodeParticleSource({
+        blocks: [
+            {
+                customType: "BABYLON.SystemBlock",
+                id: 1,
+                name: "system",
+                capacity: 1,
+                billBoardMode: settings.billBoardMode ?? 7,
+                inputs: [
+                    { name: "translationPivot", valueType: "BABYLON.Vector2", value: settings.translationPivot ?? [0, 0] },
+                    { name: "textureMask", valueType: "BABYLON.Color4", value: settings.textureMask ?? [1, 1, 1, 1] },
+                ],
+                outputs: [],
+            },
+        ],
+    });
+    return buildNodeParticleSet({} as EngineContext, {} as SceneContext, graph);
+}
+
+describe("NPE particle render settings", () => {
+    it("copies the SystemBlock render settings onto the system, keeping Babylon.js's defaults for missing ones", async () => {
+        const defaults = (await buildRenderSettingsSet({})).systems[0]!;
+        expect([defaults._billboardMode, defaults._translationPivot, defaults._textureMask]).toEqual([7, { x: 0, y: 0 }, { r: 1, g: 1, b: 1, a: 1 }]);
+
+        const graph = parseNodeParticleSource({ blocks: [{ customType: "BABYLON.SystemBlock", id: 1, name: "system", capacity: 1, inputs: [], outputs: [] }] });
+        const missing = (await buildNodeParticleSet({} as EngineContext, {} as SceneContext, graph)).systems[0]!;
+        expect([missing._billboardMode, missing._translationPivot, missing._textureMask]).toEqual([7, { x: 0, y: 0 }, { r: 1, g: 1, b: 1, a: 1 }]);
+
+        const set = (await buildRenderSettingsSet({ billBoardMode: 2, translationPivot: [0.35, -0.2], textureMask: [1, 0.5, 1, 1] })).systems[0]!;
+        expect([set._billboardMode, set._translationPivot, set._textureMask]).toEqual([2, { x: 0.35, y: -0.2 }, { r: 1, g: 0.5, b: 1, a: 1 }]);
+    });
+
+    it("draws every particle billboard with its system's settings, including through the exact Multiply pass", async () => {
+        const set = await buildRenderSettingsSet({ billBoardMode: 2, translationPivot: [0.35, -0.2], textureMask: [1, 0.5, 1, 1] });
+        const system = set.systems[0]!;
+        system.texture = { texture: {} as GPUTexture, view: {} as GPUTextureView, sampler: {} as GPUSampler, width: 1, height: 1 } satisfies Texture2D;
+
+        const billboard = createParticleBillboard(system);
+        const shader = billboard._customShader as ParticleShader;
+        expect(shader._key).toBe("particle:2:0");
+        addFacingBillboardSystemWithParticleBlend(createRegistrationScene(), billboard, 3);
+        expect(billboard._customShader?._key).toBe("particle:2:1");
+        expect((billboard._customShader as ParticleShader)._variants).toBe(shader._variants);
+
+        // The pivot's Y flips into Lite's billboard convention, where billboard-local Y points down the screen.
+        let written: number[] = [];
+        const engine = {
+            _device: {
+                createBuffer: () => ({ destroy() {} }),
+                queue: { writeBuffer: (_buffer: unknown, _offset: number, data: Float32Array) => (written = Array.from(data)) },
+            },
+        } as unknown as EngineContext;
+        shader._createLayerFx(engine, "test");
+        expect(written).toEqual([1, 0.5, 1, 1, Math.fround(0.35), Math.fround(0.2), 0, 0]);
     });
 });
