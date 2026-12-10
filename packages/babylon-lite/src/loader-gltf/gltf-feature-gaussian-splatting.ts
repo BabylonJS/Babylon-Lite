@@ -30,6 +30,7 @@ import type { GaussianSplattingMesh } from "../mesh/GaussianSplatting/gaussian-s
 import { TYPE_SIZES } from "./gltf-parser.js";
 import { _registerAssetContainerSceneCleanup } from "./gltf-scene-cleanup.js";
 import { attachParsedSplat } from "../loader-splat/load-splat.js";
+import { _reportRuntimeBuildError } from "../scene/scene-material-swap.js";
 import { _rightHanded } from "#coordinate-system";
 
 const NAME = "KHR_gaussian_splatting";
@@ -280,6 +281,18 @@ const feature: GltfFeature = {
             }
             ready.push(...pending);
             const attached = Promise.all(pending);
+            if (scene._built) {
+                let removed = false;
+                _registerAssetContainerSceneCleanup(container, scene, () => {
+                    removed = true;
+                });
+                void attached.catch((error: unknown) => {
+                    if (!removed && !scene._z) {
+                        _reportRuntimeBuildError(scene, error);
+                    }
+                });
+                return;
+            }
             // Observe early rejections without changing the promise that registration awaits.
             void attached.catch(() => undefined);
             const removed = new Promise<void>((resolve) => {

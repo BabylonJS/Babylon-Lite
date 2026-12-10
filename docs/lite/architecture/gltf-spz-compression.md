@@ -77,14 +77,16 @@ the draw on inherited node visibility and provides the idempotent detach, keepin
 SPZ-specific visibility and cleanup logic out of shared Gaussian-splat code. Existing asset fragment
 composition preserves other setup callbacks.
 
-The ordinary `KHR_gaussian_splatting` feature also registers a separate readiness
-wait for each insertion. This applies to mixed and ordinary-only glTF assets,
-even when the app never calls `enableGltfSpzCompression()`. When `registerScene`
-builds the scene, it propagates the original attachment failure for an insertion
-that is still live.
-Removing that container ends only its readiness wait, so a pending or already
-failed attachment from that insertion no longer blocks registration. This
-does not change the ordinary attachment's existing scene ownership.
+The ordinary `KHR_gaussian_splatting` feature tracks readiness per insertion.
+This applies to mixed and ordinary-only glTF assets, even when the app never
+calls `enableGltfSpzCompression()`. When `registerScene` builds the scene, it
+propagates the original attachment failure for an insertion that is still live.
+Removing that container ends its readiness wait, so a pending or already failed
+attachment from that insertion no longer blocks registration. After the scene
+is built, an attachment failure is instead reported once through scene runtime
+build error reporting on the next frame, provided the insertion and scene were
+still live when the failure was observed. This does not change the ordinary
+attachment's existing scene ownership.
 
 ## Decoder layouts and coordinate math
 
@@ -187,6 +189,8 @@ network dependency. Verify deferred attachment, hidden-parent visibility, and
 cleanup of both pending and completed SPZ splats. Exercise ordinary attachment
 errors in a mixed asset through `addToScene`, `removeFromScene`, and
 `registerScene`, including removal before and during registration.
+For ordinary-only assets added after registration, check that live attachment
+failures reach the next frame and failures after removal do not.
 Build tests prove the enabler and codec disappear from unrelated root imports.
 
 Capture initial BJS goldens/thumbnails for scenes 375/376, then compare both dev

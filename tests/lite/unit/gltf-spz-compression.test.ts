@@ -488,6 +488,45 @@ describe("opt-in SPZ glTF feature", () => {
         }
     });
 
+    it.each([false, true])("reports ordinary splat failures after scene registration only for live insertions (removed: %s)", async (removed) => {
+        const error = new Error("ordinary runtime splat failed");
+        vi.doMock("../../../packages/babylon-lite/src/loader-splat/load-splat", () => ({
+            attachParsedSplat: () => Promise.reject(error),
+        }));
+        try {
+            const { createNullEngine, stepScene } = await import("../../../packages/babylon-lite/src/engine/null-engine");
+            const { addToScene, createSceneContext, registerScene } = await import("../../../packages/babylon-lite/src/scene/scene-core");
+            const { removeFromScene } = await import("../../../packages/babylon-lite/src/scene/scene-remove");
+            const { default: ordinaryFeature } = await import("../../../packages/babylon-lite/src/loader-gltf/gltf-feature-gaussian-splatting");
+            const parent = createTransformNode("parent");
+            const json = { accessors: [{ type: "VEC3", count: 1 }], __gsSplats: [{ name: "ordinary", attributes: { POSITION: 0 } }] };
+            const ctx = { _json: json, _binChunk: new DataView(new ArrayBuffer(0)) } as unknown as GltfLoadCtx;
+            const container: AssetContainer = { entities: [parent], ...(await ordinaryFeature.applyAsset!([], parent, ctx)) };
+            const engine = createNullEngine();
+            const scene = createSceneContext(engine, { defaultRenderTask: false });
+            await registerScene(scene);
+            addToScene(scene, container);
+            if (removed) {
+                removeFromScene(scene, container);
+            }
+            await new Promise<void>((resolve) => setImmediate(resolve));
+
+            const nextFrame = (): void => stepScene(engine, scene, 16);
+            if (!removed) {
+                let reported: unknown;
+                try {
+                    nextFrame();
+                } catch (failure) {
+                    reported = failure;
+                }
+                expect(reported).toBe(error);
+            }
+            expect(nextFrame).not.toThrow();
+        } finally {
+            vi.doUnmock("../../../packages/babylon-lite/src/loader-splat/load-splat");
+        }
+    });
+
     it("cancels a pending splat attachment and detaches completed splats when the container is removed", async () => {
         const feature = await enabledFeature();
         const source = asset();
