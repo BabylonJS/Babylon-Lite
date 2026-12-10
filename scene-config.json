@@ -2542,7 +2542,7 @@
         "slug": "scene276-npe-animations",
         "name": "Scene 276 — NPE Particles: Animations 2 (sprite sheet)",
         "maxMad": 0.01,
-        "maxRawKB": 45.7,
+        "maxRawKB": 45.9,
         "description": "Node Particle Editor graph (a classic sprite-sheet ParticleSystem — isAnimationSheetEnabled with spriteCellChangeSpeed 30 over cells 0..9 of a 64×64 grid, looped — converted to NPE via ConvertToNodeParticleSystemSetAsync, mirroring Babylon.js visual test 'Particles - Animations 2', playground #CBXIIX#0) rendered as camera-facing additive billboards through the pay-for-use particle runtime, with a deterministic seeded RNG and a frozen frame.",
         "tags": ["npe", "particles", "billboards", "sprite-sheet"],
         "skipPerf": true,
@@ -3287,7 +3287,7 @@
         "slug": "scene359-npe-values-math",
         "name": "Scene 359 — NPE Values & Math",
         "maxMad": 0.01,
-        "maxRawKB": 47.0,
+        "maxRawKB": 47.1,
         "description": "Deterministic NPE sprite-sheet fountain whose position, colour, size, and sprite cell are computed by the value/math blocks: Trigonometry, NLerp, SmoothStep, Clamp, Step, NumberMath, VectorMath, FloatToInt, Int-typed Math, the sprite-cell contextual sources, and UpdateSpriteCellIndex. Lite must preserve Babylon.js pixels.",
         "tags": ["npe", "particles", "billboards", "sprite-sheet", "math"],
         "skipPerf": true
@@ -3458,9 +3458,19 @@
         "slug": "scene377-npe-alpha-rotation",
         "name": "Scene 377 — NPE Standard Blend & Rotation",
         "maxMad": 0.02,
-        "maxRawKB": 37.7,
+        "maxRawKB": 37.8,
         "description": "Deterministic standard-alpha NPE system with overlapping, rotated particles that sample an asymmetric generated \"F\" glyph. Standard blending is order dependent, so Lite must draw particles in buffer order like Babylon.js (no depth sort), and must rotate them with Babylon.js's counter-clockwise sign.",
         "tags": ["npe", "particles", "billboards", "blend-modes"],
+        "skipPerf": true
+    },
+    {
+        "id": 378,
+        "slug": "scene378-npe-camera",
+        "name": "Scene 378 — NPE Camera Blocks",
+        "maxMad": 0.02,
+        "maxRawKB": 42.8,
+        "description": "Deterministic NPE system viewed from an off-axis ArcRotate camera. AlignAngleBlock rotates every sprite so its asymmetric arrow follows the particle direction projected into the camera view, and the CameraPosition system source drives a distance-based color fade, so both camera inputs must match Babylon.js's view basis and eye position.",
+        "tags": ["npe", "particles", "billboards"],
         "skipPerf": true
     }
 ]

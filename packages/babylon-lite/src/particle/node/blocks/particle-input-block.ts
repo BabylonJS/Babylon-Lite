@@ -12,6 +12,7 @@ const TYPE_COLOR4 = 0x0080;
 const SYS_TIME = 1;
 const SYS_DELTA = 2;
 const SYS_EMITTER = 3;
+const SYS_CAMERA_POSITION = 4;
 
 const CTX_SPRITE_CELL_INDEX = 0x0010;
 const CTX_SPRITE_CELL_END = 0x0012;
@@ -66,6 +67,9 @@ export const npeBlock: NpeBlockEvaluator = {
                     break;
                 case SYS_EMITTER:
                     getter = () => emitter;
+                    break;
+                case SYS_CAMERA_POSITION:
+                    getter = (await import("./particle-input-camera-position.js")).createCameraPositionGetter(system, ctx.state.scene);
                     break;
                 default:
                     throw new Error(`NodeParticle: unsupported system source ${systemSource}`);
