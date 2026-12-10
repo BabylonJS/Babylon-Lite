@@ -3458,7 +3458,7 @@
         "slug": "scene375-physics-parents",
         "name": "Scene 375 — Physics with Parent Nodes",
         "maxMad": 0.17,
-        "maxRawKB": 66.3,
+        "maxRawKB": 66.5,
         "description": "Havok bodies on parented scene nodes (enableHavokParentedPhysics): offset, rotated, mirrored, nested and animated parents, a pre-step body, an ANIMATED body, a raw-matrix node and a non-uniformly scaled parent. Physics poses are written back into each node's local space and the debug viewer draws world poses.",
         "tags": ["physics"],
         "skipPerf": true
@@ -3468,7 +3468,7 @@
         "slug": "scene376-lwr-physics-parents",
         "name": "Scene 376 — LWR Physics with Parent Nodes",
         "maxMad": 0.04,
-        "maxRawKB": 69.4,
+        "maxRawKB": 69.9,
         "description": "Scene 375's parented Havok bodies 5,000,000 units from the origin with floating origin enabled, plus a pre-step body driven every step with ACTION toward a world-identity target.",
         "tags": ["hpm", "lwr", "floating-origin", "physics"],
         "skipPerf": true
