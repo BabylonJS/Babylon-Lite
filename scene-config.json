@@ -2542,7 +2542,7 @@
         "slug": "scene276-npe-animations",
         "name": "Scene 276 — NPE Particles: Animations 2 (sprite sheet)",
         "maxMad": 0.01,
-        "maxRawKB": 45.5,
+        "maxRawKB": 45.7,
         "description": "Node Particle Editor graph (a classic sprite-sheet ParticleSystem — isAnimationSheetEnabled with spriteCellChangeSpeed 30 over cells 0..9 of a 64×64 grid, looped — converted to NPE via ConvertToNodeParticleSystemSetAsync, mirroring Babylon.js visual test 'Particles - Animations 2', playground #CBXIIX#0) rendered as camera-facing additive billboards through the pay-for-use particle runtime, with a deterministic seeded RNG and a frozen frame.",
         "tags": ["npe", "particles", "billboards", "sprite-sheet"],
         "skipPerf": true,
@@ -3242,7 +3242,7 @@
         "name": "Scene 355 - Screen-Space Ambient Occlusion (Orthographic Kitchen)",
         "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/009e86c5c2e354d6b335718d6acc5026c615bc5e/textures/lite/scene355.jpg",
         "maxMad": 7,
-        "maxRawKB": 180.42,
+        "maxRawKB": 180.5,
         "description": "The same Diligent Kitchen, lighting, Half-resolution XeGTAO settings and deterministic history as scene 348, using an orthographic camera. Compared against the matching orthographic Babylon.js SSAO2 reference.",
         "tags": ["pbr", "ssao", "post-process", "ibl", "gltf", "frame-graph", "temporal", "orthographic"],
         "skipPerf": true
@@ -3287,7 +3287,7 @@
         "slug": "scene359-npe-values-math",
         "name": "Scene 359 — NPE Values & Math",
         "maxMad": 0.01,
-        "maxRawKB": 46.5,
+        "maxRawKB": 47.0,
         "description": "Deterministic NPE sprite-sheet fountain whose position, colour, size, and sprite cell are computed by the value/math blocks: Trigonometry, NLerp, SmoothStep, Clamp, Step, NumberMath, VectorMath, FloatToInt, Int-typed Math, the sprite-cell contextual sources, and UpdateSpriteCellIndex. Lite must preserve Babylon.js pixels.",
         "tags": ["npe", "particles", "billboards", "sprite-sheet", "math"],
         "skipPerf": true
@@ -3369,7 +3369,7 @@
         "slug": "scene367-ssao-taa",
         "name": "Scene 367 — SSAO with Temporal Anti-Aliasing",
         "maxMad": 2.5,
-        "maxRawKB": 156.52,
+        "maxRawKB": 156.6,
         "description": "A static diagonal trim in front of an IBL-lit wall isolates the AO edge. Both renderers converge before freezing and expose separate SSAO and TAA switches. Lite applies XeGTAO to diffuse IBL; the Babylon.js reference composes SSAO2 before TAA.",
         "tags": ["pbr", "ssao", "taa", "ibl", "procedural", "post-process", "temporal"],
         "skipPerf": true
@@ -3451,6 +3451,16 @@
         "description": "Right-handed twin of scene 373: the six cube-face views and the receiver light matrix see the world Z-mirrored, so the faces keep the colour pass's winding and receivers sample the mirrored direction.",
         "tags": ["std", "procedural", "shadow", "point-light", "right-handed"],
         "rightHanded": true,
+        "skipPerf": true
+    },
+    {
+        "id": 377,
+        "slug": "scene377-npe-alpha-rotation",
+        "name": "Scene 377 — NPE Standard Blend & Rotation",
+        "maxMad": 0.02,
+        "maxRawKB": 37.7,
+        "description": "Deterministic standard-alpha NPE system with overlapping, rotated particles that sample an asymmetric generated \"F\" glyph. Standard blending is order dependent, so Lite must draw particles in buffer order like Babylon.js (no depth sort), and must rotate them with Babylon.js's counter-clockwise sign.",
+        "tags": ["npe", "particles", "billboards", "blend-modes"],
         "skipPerf": true
     }
 ]

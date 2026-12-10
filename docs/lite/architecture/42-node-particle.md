@@ -1762,6 +1762,8 @@ It creates a row-major grid atlas over the existing texture:
 
 It then creates a camera-facing billboard system with initial capacity `system.buffer.capacity` and the mapped blend descriptor. Billboard construction clamps its internal capacity to at least one and allocates `capacity * 16` Float32 instance values plus `capacity * 2` Float32 saved-size values.
 
+The billboard sets the internal `_unsorted` flag, so its transparent renderable uploads particles in buffer order instead of sorting them far-to-near. Babylon.js never depth-sorts particles and draws them in buffer order. Both runtimes recycle particles by swap-with-last, so their buffer orders match. Standard alpha blending (mode `1`) shows the difference wherever particles overlap; the other modes are order-independent apart from rounding. Picking does its own depth test and is unaffected.
+
 The plain builder retains the pre-existing billboard mapping: mode `0` uses the generic OneOne descriptor, mode `1` uses generic alpha blending, and every other number uses generic Add. This path imports no exact or advanced blend module; modes `3` and `4` therefore degrade safely to Add.
 
 `enableNodeParticleBlendModes` resolves private particle-owned descriptors from the current mutable mode at registration time, so alpha-channel state and advanced modes match Babylon.js without changing public billboard descriptors. Its exact mapping is:
@@ -1788,13 +1790,13 @@ return vec4f(baseColor.rgb * sourceAlpha + vec3f(1.0) * (1.0 - sourceAlpha), bas
 
 Interpolating toward white before destination-color blending makes a zero-alpha texel leave the framebuffer unchanged. The Add pass uses the stock billboard fragment (`sampled * tint * opacityMul`).
 
-The internal particle-blend registrar configures the freshly created facing-billboard representation in place. Modes without `_particlePasses` delegate to `addBillboardSystemToScene`. Advanced modes attach the private Multiply shader and join the same scene billboard collection (membership, picking, removal, discovery) with a particle-owned deferred renderable builder, all from the opt-in particle module.
+The internal particle-blend registrar configures the freshly created facing-billboard representation in place. Modes without `_particlePasses` delegate to `addBillboardSystemToScene`. Advanced modes attach the private Multiply shader and join the same scene billboard collection (membership, picking, removal, discovery) with a particle-owned renderable builder, all from the opt-in particle module.
 
 The generic `buildBillboardRenderable(engine, system)` API and its ordinary scene registrar remain unchanged. The optional particle path attaches its static shader before calling that base builder. A single lazily created descriptor and per-device/orientation shader-module cache are shared by every particle system, so identical systems share shader modules and pipeline-cache keys.
 
 The private descriptor emits no `SpriteFx` UBO declaration, layout entry, allocation, or per-frame write. Its hook intentionally mirrors the public billboard-custom-shader hook instead of importing that optional feature and its core into Multiply-only bundles. The mirror remains behaviorally compatible with the last-writer-wins global hook and uses one module-level empty parameter array rather than allocating per update.
 
-Mode `3` uses the resulting normal billboard renderable unchanged. Mode `4` wraps its draw binding with one stock Add pipeline, a second bind group, and a second system uniform buffer. The two pipelines require distinct bind groups because each pipeline owns its bind-group layout. The base renderable deliberately keeps its GPU buffer private, so the optional mode-4 module owns and dirty-updates its own 32-byte copy rather than exposing GPU internals through the generic billboard contract. It remains one transparent renderable with one logical billboard system, one sorted instance upload, one instance buffer, and one index buffer.
+Mode `3` uses the resulting normal billboard renderable unchanged. Mode `4` wraps its draw binding with one stock Add pipeline, a second bind group, and a second system uniform buffer. The two pipelines require distinct bind groups because each pipeline owns its bind-group layout. The base renderable deliberately keeps its GPU buffer private, so the optional mode-4 module owns and dirty-updates its own 32-byte copy rather than exposing GPU internals through the generic billboard contract. It remains one transparent renderable with one logical billboard system, one instance upload, one instance buffer, and one index buffer.
 
 Mode `4` draws the normal Multiply binding first. The primary draw leaves its instance and index buffers bound, so the wrapper then binds only the Add pipeline and Add bind group before issuing the second indexed draw over the same instances. It restores the primary Multiply pipeline so the render task's consecutive-pipeline cache remains correct. The draw reports two GPU draw calls when particles are visible and zero when the system is hidden or empty.
 
@@ -1809,10 +1811,12 @@ Mode `4` draws the normal Multiply binding first. The primary draw leaves its in
     position: [posX[i], posY[i], posZ[i]],
     sizeWorld: [size[i] * scaleX[i], size[i] * scaleY[i]],
     color: [colorR[i], colorG[i], colorB[i], colorA[i]],
-    rotation: angle[i],
+    rotation: -angle[i],
     frame: spriteSheet ? spriteSheet.cellIndex[i] : 0,
 }
 ```
+
+The angle is negated because the two runtimes rotate in opposite screen directions. Babylon.js rotates particle corners in Y-up view space, so a positive angle turns counter-clockwise on screen. The facing billboard basis is right and screen-down, so a positive billboard rotation turns clockwise. The texture mirror of the right-handed build changes only UVs, so the negation holds for both handedness builds.
 
 The property value and its position, size, and color tuples are transient allocations for each live particle. The billboard writes them into its packed Float32 instance arrays. Since the billboard starts at particle capacity and `alive <= capacity`, normal synchronization does not grow it.
 
@@ -1840,7 +1844,7 @@ else clearBillboardSprites(billboard);
 
 There is no synchronization during registration; the first registered callback performs the first live animation and upload. Internal callbacks append, so camera controls and feature preparation registered before the set run first, and callbacks for a multi-system set preserve system-registration order.
 
-The registration function returns `void`, exposes no billboard, and supplies no callback-unregister handle; only a disposed system releases its own registration. With auto-start false, the callback is still registered; until the system is started, animation is a no-op and the callback keeps the billboard empty. Register sets before `registerScene`: like every scene billboard ([01-scene.md](01-scene.md), scene renderable collections), a billboard added to a registered scene builds only at the scene's next registration, so a set registered into a running scene animates but is not drawn until then.
+The registration function returns `void`, exposes no billboard, and supplies no callback-unregister handle; only a disposed system releases its own registration. With auto-start false, the callback is still registered; until the system is started, animation is a no-op and the callback keeps the billboard empty. A set may be registered before or after `registerScene`: like every scene billboard ([01-scene.md](01-scene.md), scene renderable collections), a billboard added to an already-built scene attaches at once, so a set registered into a running scene animates immediately and draws from the frame after its billboard renderable builds (`whenSceneBuildsComplete` waits for that).
 
 ### 10.4 Sprite2D bridge creation and mapping
 
@@ -2095,7 +2099,7 @@ A future limited Loop LocalVariable oracle would be an explicit exception to thi
 
 ### 13.3 Visual scenes
 
-The twelve frozen billboard oracle Lite scenes seed after build, synchronize one billboard per system, and register a frozen scene. Scenes 262 through 281, Scene 305, Scene 359, and Scene 372 use a black clear color; scenes 283 and 284 use the warm destination color specified in section 13.5. Scenes 262, 263, 264, 276, 277, and 305 run 200 ratio-1 steps. Scene 280 runs 300, scene 281 runs 240, scene 283 runs 40, scene 284 runs 20, scene 359 runs 150 followed by one zero-step frame, and scene 372 runs 40 interleaved rounds followed by one zero-step frame. Scene 280's Babylon reference calls `scene.updateTransformMatrix(true)` before manual steps because Babylon's UpdateFlowMap reads the scene transform matrix before the first render. Scene 302 is the thirteenth billboard oracle and adds a default-live mode plus a deterministic frozen query mode.
+The thirteen frozen billboard oracle Lite scenes seed after build, synchronize one billboard per system, and register a frozen scene. Scenes 262 through 281, Scene 305, Scene 359, and Scene 372 use a black clear color; scenes 283 and 284 use the warm destination color specified in section 13.5; scene 377 uses a dark blue-grey. Scenes 262, 263, 264, 276, 277, and 305 run 200 ratio-1 steps. Scene 280 runs 300, scene 281 runs 240, scene 283 runs 40, scene 284 runs 20, scene 359 runs 150 followed by one zero-step frame, scene 372 runs 40 interleaved rounds followed by one zero-step frame, and scene 377 runs 150. Scene 280's Babylon reference calls `scene.updateTransformMatrix(true)` before manual steps because Babylon's UpdateFlowMap reads the scene transform matrix before the first render. Scene 302 is the fourteenth billboard oracle and adds a default-live mode plus a deterministic frozen query mode.
 
 | Scene                                 | Coverage                                                                      | Camera                                                       | MAD ceiling | Raw ceiling |
 | ------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------ | ----------- | ----------- |
@@ -2112,10 +2116,11 @@ The twelve frozen billboard oracle Lite scenes seed after build, synchronize one
 | 305 `scene305-npe-teleport`           | Teleport/Elbow/Debug routing plus Particle LocalVariable size snapshot        | alpha `-pi/2`, beta `1.2`, radius `4`, target `(0,0.3,0)`    | `0.01`      | `45.0 KB`   |
 | 359 `scene359-npe-values-math`        | Values/math family driving position, color, size, and sprite cell             | alpha `-pi/2`, beta `1.25`, radius `7`, target `(0,2,0)`     | `0.01`      | `46.5 KB`   |
 | 372 `scene372-npe-lifecycle`          | SystemBlock lifecycle settings and the four core update blocks                | alpha `-pi/2`, beta `1.3`, radius `5.5`, target `(0,1.2,0)`  | `0.02`      | `41.2 KB`   |
+| 377 `scene377-npe-alpha-rotation`     | Standard-blend draw order and rotation direction of an asymmetric glyph       | alpha `-pi/2`, beta `pi/2`, radius `7`, target origin        | `0.02`      | `37.7 KB`   |
 
-Each camera uses near plane `0.1` and far plane `100`. The twelve always-frozen scenes set both `canvas.dataset.animationFrozen` and `canvas.dataset.ready` to `"true"` after engine start. Scene 302 sets `ready` in both modes and sets `animationFrozen` only for a finite nonnegative `seekTime`.
+Each camera uses near plane `0.1` and far plane `100`. The thirteen always-frozen scenes set both `canvas.dataset.animationFrozen` and `canvas.dataset.ready` to `"true"` after engine start. Scene 302 sets `ready` in both modes and sets `animationFrozen` only for a finite nonnegative `seekTime`.
 
-Each parity specification waits for its deterministic ready/frozen flag, allows a short GPU settle, screenshots the canvas, and compares full-image MAD against `reference/lite/<scene-slug>/babylon-ref-golden.png`. Specifications 262, 263, 264, 277, 280, 281, 283, 284, and 305 invoke the shared golden-capture helper before opening the Lite page; specifications 276, 302, 359, and 372 open only the Lite page and compare against committed goldens directly. Scene 302's parity test must never navigate to its Babylon.js page at runtime. The pass criterion comes from `scene-config.json` and is `MAD <= 0.01` for twelve scenes and `MAD <= 0.02` for scene 372.
+Each parity specification waits for its deterministic ready/frozen flag, allows a short GPU settle, screenshots the canvas, and compares full-image MAD against `reference/lite/<scene-slug>/babylon-ref-golden.png`. Specifications 262, 263, 264, 277, 280, 281, 283, 284, and 305 invoke the shared golden-capture helper before opening the Lite page; specifications 276, 302, 359, 372, and 377 open only the Lite page and compare against committed goldens directly. Scene 302's parity test must never navigate to its Babylon.js page at runtime. The pass criterion comes from `scene-config.json` and is `MAD <= 0.01` for twelve scenes and `MAD <= 0.02` for scenes 372 and 377.
 
 Scene 305 follows the runtime-capture group, not Scene 302's manual committed-only convention. It is a frozen, non-interactive fixture: its Lite camera intentionally has no controls import or attachment because the Babylon.js oracle also leaves its camera unattached. This does not establish a camera policy for other NPE scenes. Its shared graph retains Teleport fan-out and adds Elbow, Debug, and a Particle LocalVariable on the creation-only random-size path. The wrapped value, random consumption, and 200-step state are unchanged; a focused nonvisual test compares that full state to Scene 262 exactly. No Loop block is used. The existing golden and thumbnail are not modified locally; CI owns visual parity.
 
@@ -2136,6 +2141,8 @@ Scene 372 (`scene372-npe-lifecycle`) is the lifecycle and core-updates oracle. B
 - **Delayed start:** `startDelay = 600000` ms, drawn magenta, so it never starts within the test.
 
 Both engines seed the generator, start every system, which pre-warms the fountain, then run 40 rounds that step each system once with ratio 1 in set order. Babylon.js resets `preWarmStepOffset` to `1` after `start()` because its `animate(true)` calls reuse that offset. Both then set `updateSpeed = 0`, and Lite mirrors Babylon.js's per-frame zero-step animation once, which the fountain's absolute age and scale updates need. The specification opens only the Lite page, compares against the committed golden, and never captures one at runtime. The local run measured `MAD = 0.000`; the CI renderer measured `0.014`, so the scene's threshold is `0.02`. The start-delay timer, restart deferral, and dispose-on-stop removal are timing paths that unit tests cover instead of pixels.
+
+Scene 377 (`scene377-npe-alpha-rotation`) is the draw-order and rotation oracle. Both engines parse the scene 262 graph from `scene377-npe-alpha-rotation.ts`, switched to standard alpha blending (mode `1`) with zero emit power, lifetimes from `1.5` to `2.5`, positive initial rotations from `0.35` to `1.2` radians, and fully opaque colors. The particles spread through a wide, deep box and overlap heavily, and some die before the fixture freezes, so the swap-remove buffer order differs from depth order. Both engines sample the same generated 32 by 32 white "F" glyph on transparent texels with linear filtering. The glyph has no mirror or rotational symmetry, so a flipped texture or a reversed rotation changes every particle. Babylon.js maps particle texture v = 0 to the bottom corner, so its `RawTexture` uses `invertY` to keep the top-down rows upright. The specification opens only the Lite page, compares against the committed golden, and never captures one at runtime. The local run measured `MAD = 0.000`. Reverting the rotation negation measured `14.8`, and sorting the particles far-to-near measured `0.32`; the `0.02` threshold matches scene 372.
 
 Scene 300 (`scene300-npe-sprite2d`) is a separate deterministic Lite-native integration fixture. It advances an authored NPE graph for 200 seeded ratio-1 steps, freezes simulation, registers the set through `registerNodeParticleSet2D`, and keeps the renderer hook sampling the stable packed layer. `scene-config.json` marks it `skipParity: true` because Babylon.js has no equivalent pure-2D SpriteRenderer path. Its Playwright specification verifies active binding state, live sampling, equal particle/layer counts, frozen particle age, one renderer layer, draw calls, and visible flare pixels; it does not use a Babylon golden or MAD comparison. The fixture uses a two-cell 128 by 64 atlas. Deterministic slot 0 is isolated as an unrotated 64 px marker sprite centered at canvas coordinates `(96,96)` on cell 1; an upper-versus-lower marker-band assertion detects vertical texture or UV inversion. `demo-npe-sprite2d` is the interactive counterpart and mutates the bridge origin from pointer/touch input while the renderer-managed simulation remains live.
 
@@ -2181,7 +2188,7 @@ Scene 305 fetches the thin helper, heavy runtime, and LocalVariable block module
 
 The Phase 3B run originally measured `43,936` raw bytes while the same 2,924-byte Scene 305 graph payload had a noncanonical filename and was counted. The comparison column subtracts that payload from the Phase 3B raw result as well (`43,936 - 2,924 = 41,012`) so the `+3,815` raw delta remains an honest engine/runtime comparison. Gzip subsets cannot be removed from a mixed chunk, so the measured gzip values remain unadjusted.
 
-Local `*-npe.ts` graph payload modules are excluded from engine runtime-byte accounting and appear in ignored bytes. The general bundle-size specification identifies scene ids 262, 263, 264, 276, 277, 280, 281, 283, 284, 300, 301, 302, 305, 359, and 372 as sprite users. Scenes 262 through 284, 302, 305, 359, and 372 in that list render through billboard sprite modules. Scene 300 requires `particle-sprite-2d.ts` and `sprite-renderer.ts` while rejecting the exact Sprite2D module, custom-shader path, particle billboard, particle scene-registration, depth-hosted Sprite2D, and billboard rendering paths. Scene 301 requires `particle-sprite-2d-blend-modes.ts`, `particle-blend.ts`, `sprite-custom-shader.ts`, and `sprite-renderer.ts` while rejecting `particle-billboard-renderable.ts`, `particle-billboard-scene.ts`, and the scene-rendered sprite path. Representative unrelated Sprite2D scene 50 also rejects every particle exact-blend and custom-shader module. CI-published baselines and generated bundle-info are comparison inputs, and no per-scene manifest is committed.
+Local `*-npe.ts` graph payload modules are excluded from engine runtime-byte accounting and appear in ignored bytes. The general bundle-size specification identifies scene ids 262, 263, 264, 276, 277, 280, 281, 283, 284, 300, 301, 302, 305, 359, 372, and 377 as sprite users. Scenes 262 through 284, 302, 305, 359, 372, and 377 in that list render through billboard sprite modules. Scene 300 requires `particle-sprite-2d.ts` and `sprite-renderer.ts` while rejecting the exact Sprite2D module, custom-shader path, particle billboard, particle scene-registration, depth-hosted Sprite2D, and billboard rendering paths. Scene 301 requires `particle-sprite-2d-blend-modes.ts`, `particle-blend.ts`, `sprite-custom-shader.ts`, and `sprite-renderer.ts` while rejecting `particle-billboard-renderable.ts`, `particle-billboard-scene.ts`, and the scene-rendered sprite path. Representative unrelated Sprite2D scene 50 also rejects every particle exact-blend and custom-shader module. CI-published baselines and generated bundle-info are comparison inputs, and no per-scene manifest is committed.
 
 Scene 302 is the positive moving-emitter bundle fixture. Its fetched module list must contain `npe-emitter-provider.ts`, `invert-mat4-to-ref-or-identity.ts`, `particle-scene.ts`, `particle-billboard.ts`, `billboard-scene.ts`, and `billboard-renderable.ts`. It must not contain the deleted `npe-live-emitter.ts`, ordinary allocating `invert-mat4.ts`, `npe-texture-content.ts`, the flow-map and noise update blocks, advanced particle blend modules, either graph-plumbing module, or either Sprite2D bridge/render path. The final filtered build measures `56,705` raw bytes (`55.4 KB`) and `22,761` gzip bytes (`22.2 KB`). The shared fixture and scene entry do not match the `*-npe.ts` payload exclusion and are intentionally counted, so this measurement is conservative and not directly comparable to sibling payload-excluded scenes.
 
@@ -2203,9 +2210,9 @@ Scenes 1 and 12 are non-particle glTF controls. When their manifests exist, each
 
 When `lab/public/bundle/bundle-info/sceneN.json` exists, the same test also applies the table to every `particle/` and `math/` module inside the scene's fetched runtime chunks, so a feature folded into a shared chunk is still rejected. It requires scenes 283 and 284 to fetch `particle-blend`, `npe-blend-modes`, `particle-billboard-scene`, and `particle-billboard-renderable`, whether Rollup emits named chunks or folds them into the scene entry. When bundle-info is absent, this module-level branch is skipped while the runtime-chunk assertions still run.
 
-`npe-emitter-provider.ts` is optional content. A separate provider-isolation check requires a nonempty runtime chunk list for scene 12 and every configured particle scene. When bundle-info exists, scene 302 must fetch the provider module. Scene 12 and every other configured particle scene (262, 263, 264, 276, 277, 280, 281, 283, 284, 300, 301, 359, and 372) reject both provider and live-emitter module/chunk names. Filtered bundle builds and the authoritative Bundle Size job measure actual output; generated runtime chunk manifests, fetched-module checks, and provider isolation are the regression guards, without a unit assertion that compares a manifest byte value to a duplicated constant.
+`npe-emitter-provider.ts` is optional content. A separate provider-isolation check requires a nonempty runtime chunk list for scene 12 and every configured particle scene. When bundle-info exists, scene 302 must fetch the provider module. Scene 12 and every other configured particle scene (262, 263, 264, 276, 277, 280, 281, 283, 284, 300, 301, 359, 372, and 377) reject both provider and live-emitter module/chunk names. Filtered bundle builds and the authoritative Bundle Size job measure actual output; generated runtime chunk manifests, fetched-module checks, and provider isolation are the regression guards, without a unit assertion that compares a manifest byte value to a duplicated constant.
 
-Phase 3 bundle guards filter generated bundle-info through each scene's `runtimeChunks`, because Vite may build a lazy runtime chunk without fetching it. Existing canonical direct scenes, Scene 302, Scene 359, and Scene 372 reject both `npe-graph-plumbing.ts` and `npe-graph-plumbing-runtime.ts`, plus `particle-local-variable-block.ts`; Scene 305 requires all three while rejecting `arc-rotate-controls`, the provider, `npe-texture-content`, the flow-map and noise update blocks, exact-blend, and Sprite2D modules. A source guard also rejects any Scene 305 `attachControl` import or call. The detached malformed unit fixture proves marked shared block/root storage and build success but deliberately makes no false no-import assertion after an explicit helper hit. No existing lab scene uses `parseNodeParticleSetFromSnippet`, so no representative snippet scene is added to the filtered bundle list; inline/network unit coverage and the helper's dynamic-import source guard cover that boundary. No bundle may contain a Teleport, Elbow, or Debug evaluator module because those files do not exist.
+Phase 3 bundle guards filter generated bundle-info through each scene's `runtimeChunks`, because Vite may build a lazy runtime chunk without fetching it. Existing canonical direct scenes, Scene 302, Scene 359, Scene 372, and Scene 377 reject both `npe-graph-plumbing.ts` and `npe-graph-plumbing-runtime.ts`, plus `particle-local-variable-block.ts`; Scene 305 requires all three while rejecting `arc-rotate-controls`, the provider, `npe-texture-content`, the flow-map and noise update blocks, exact-blend, and Sprite2D modules. A source guard also rejects any Scene 305 `attachControl` import or call. The detached malformed unit fixture proves marked shared block/root storage and build success but deliberately makes no false no-import assertion after an explicit helper hit. No existing lab scene uses `parseNodeParticleSetFromSnippet`, so no representative snippet scene is added to the filtered bundle list; inline/network unit coverage and the helper's dynamic-import source guard cover that boundary. No bundle may contain a Teleport, Elbow, or Debug evaluator module because those files do not exist.
 
 The parser, builder, and block manifest contain no graph-plumbing source. The thin helper is retained only by an explicit helper/snippet import; the heavy runtime is reached only by its dynamic import after a candidate hit. Against the exact Phase 3B raw totals, all nine canonical direct graph scenes moved by `0 B` and fetched neither graph-plumbing module nor the local evaluator. Scene 305 fetches the thin helper, heavy runtime, and LocalVariable block module, fetches no camera controls, and remains below its approved `45.0 KB` ceiling after excluding checked-in `*-npe.ts` graph payloads.
 
@@ -2222,6 +2229,8 @@ It fetches no emitter provider, no graph-plumbing module, no LocalVariable evalu
 Its non-payload runtime is about the same size as Scene 276's: the value/math chunks replace the random, lerp, converter, box-shape, and basic sprite-update chunks. The raw totals still differ because bundle accounting subtracts each `*-npe.ts` payload's unminified esbuild size. That subtraction is larger than the payload's real minified size. Scene 359's graph is therefore a data-only serialized literal, like the other NPE payloads. A helper-function encoding of the same graph is smaller unminified, so it would get a smaller discount and measure about `52.8 KB` raw for identical shipped code.
 
 Scene 372 is not a canonical scene either. It is the only scene that fetches the four core-update block chunks: UpdateAge, UpdateScale, BasicPositionUpdate, and BasicColorUpdate. The table rejects them in the canonical scenes. Scene 372 fetches no emitter provider, no graph-plumbing module, and no LocalVariable evaluator. A focused filtered build measures `41,000` raw bytes, below its `41.2 KB` ceiling.
+
+Scene 377 fetches the same particle and block modules as scene 262. It adds the generated-texture module and drops the URL texture's mipmap and sampler modules and the camera controls. It fetches no emitter provider, graph-plumbing module, LocalVariable evaluator, or exact-blend module: standard blending needs no exact-blend path, so it builds through `buildNodeParticleSet`. A focused filtered build measures `38,539` raw bytes (`37.6 KB`), below its `37.7 KB` (`38,605` byte) ceiling.
 
 The lifecycle settings are part of the shared particle runtime, so every billboard NPE scene pays for the field defaults, the start, pre-warm, manual-emission, and end paths, and the SystemBlock copy, about 0.5 KB raw. Scenes that register through `registerNodeParticleSet` also pay about 0.5 KB for the dispose-on-stop release path, including billboard and scene-renderable removal; Sprite2D scenes 300 and 301 already fetch that removal code. Scenes that fetch the extension class table pay about 0.3 KB more for the four core-update entries. Scene 276 needed its ceiling raised from `45.0 KB` to `45.5 KB`; the ceilings of the other scenes absorb the cost.
 
@@ -2413,10 +2422,12 @@ lab/lite/src/lite/scene302.ts
 lab/lite/src/lite/scene305.ts
 lab/lite/src/lite/scene359.ts
 lab/lite/src/lite/scene372.ts
+lab/lite/src/lite/scene377.ts
 lab/lite/src/bjs/scene302.ts
 lab/lite/src/bjs/scene305.ts
 lab/lite/src/bjs/scene359.ts
 lab/lite/src/bjs/scene372.ts
+lab/lite/src/bjs/scene377.ts
 lab/lite/src/shared/scene262-npe.ts
 lab/lite/src/shared/scene263-npe.ts
 lab/lite/src/shared/scene264-npe.ts
@@ -2430,12 +2441,14 @@ lab/lite/src/shared/scene302-npe-moving-emitter.ts
 lab/lite/src/shared/scene305-teleport-npe.ts
 lab/lite/src/shared/scene359-values-math-npe.ts
 lab/lite/src/shared/scene372-lifecycle-npe.ts
+lab/lite/src/shared/scene377-npe-alpha-rotation.ts
 lab/lite/src/shared/npe-sprite2d-fixture.ts
 lab/public/thumbnails/scene301.jpg
 lab/public/thumbnails/scene302.jpg
 lab/public/thumbnails/scene305.jpg
 lab/public/thumbnails/scene359.jpg
 lab/public/thumbnails/scene372.jpg
+lab/public/thumbnails/scene377.jpg
 lab/lite/bundle-scene301.html
 lab/lite/scene301.html
 lab/lite/babylon-ref-scene302.html
@@ -2450,10 +2463,14 @@ lab/lite/scene359.html
 lab/lite/babylon-ref-scene372.html
 lab/lite/bundle-scene372.html
 lab/lite/scene372.html
+lab/lite/babylon-ref-scene377.html
+lab/lite/bundle-scene377.html
+lab/lite/scene377.html
 reference/lite/scene302-npe-moving-emitter/babylon-ref-golden.png
 reference/lite/scene305-npe-teleport/babylon-ref-golden.png
 reference/lite/scene359-npe-values-math/babylon-ref-golden.png
 reference/lite/scene372-npe-lifecycle/babylon-ref-golden.png
+reference/lite/scene377-npe-alpha-rotation/babylon-ref-golden.png
 tests/lite/parity/scenes/scene262-npe-size.spec.ts
 tests/lite/parity/scenes/scene263-npe-sphere.spec.ts
 tests/lite/parity/scenes/scene264-npe-change-size.spec.ts
@@ -2469,6 +2486,7 @@ tests/lite/parity/scenes/scene302-npe-moving-emitter.spec.ts
 tests/lite/parity/scenes/scene305-npe-teleport.spec.ts
 tests/lite/parity/scenes/scene359-npe-values-math.spec.ts
 tests/lite/parity/scenes/scene372-npe-lifecycle.spec.ts
+tests/lite/parity/scenes/scene377-npe-alpha-rotation.spec.ts
 tests/lite/parity/bundle-size.spec.ts
 tests/lite/unit/npe-particle-flow-map.test.ts
 tests/lite/unit/npe-particle-noise-texture.test.ts

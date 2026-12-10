@@ -213,7 +213,11 @@ describe("NPE UpdateFlowMapBlock", () => {
         }
 
         expect(cameraWasUpdatedAtSimulation).toBe(true);
-        expect(scene._deferredBuilders).toHaveLength(1);
+        // The scene is already built, so the billboard attaches at once instead of queuing a deferred builder.
+        expect(scene._deferredBuilders).toHaveLength(0);
+        expect(scene._renderableAttach).toBeInstanceOf(Promise);
+        // This mock scene has no engine to attach to; disposing it releases the attach instead of reporting it.
+        disposeFlowScene(scene);
     });
 
     it("hooks frame preparation into the system only once the flow map decodes", async () => {
