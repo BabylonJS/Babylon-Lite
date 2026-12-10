@@ -193,7 +193,7 @@ function uploadSystem(renderable: BillboardRenderableInternal, context: DrawUpda
         foY = wm[13]!;
         foZ = wm[14]!;
     }
-    if (renderable._system._depthMode === "transparent" && camera) {
+    if (renderable._system._depthMode === "transparent" && !renderable._system._unsorted && camera) {
         const cameraViewMatrix = getViewMatrix(camera);
         if (
             !renderable._uploadedSorted ||
@@ -218,6 +218,11 @@ function uploadSystem(renderable: BillboardRenderableInternal, context: DrawUpda
         }
     } else {
         let uploadedVersion = renderable._uploadedSorted ? -1 : renderable._uploadedVersion;
+        // The dirty range lives on the shared system, so the first attachment to upload consumes it. A particle
+        // sync rewrites the whole live range anyway, so every stale attachment uploads all of it.
+        if (renderable._system._unsorted && uploadedVersion !== renderable._system._version) {
+            uploadedVersion = -1;
+        }
         // Under floating origin the eye-relative anchors depend on the live camera
         // offset, so force a full re-upload whenever the camera (offset) has moved.
         if (useFloatingOrigin && (renderable._uploadedCamera !== camera || renderable._uploadedCameraViewVersion !== camera!.worldMatrixVersion)) {
