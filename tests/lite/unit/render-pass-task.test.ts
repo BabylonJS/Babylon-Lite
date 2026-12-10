@@ -8,7 +8,7 @@ import type { Mat4 } from "../../../packages/babylon-lite/src/math/types";
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh";
 import type { DrawBinding, DrawUpdateBatch, DrawUpdateContext, Renderable } from "../../../packages/babylon-lite/src/render/renderable";
 import { getUniformCopyBatch } from "../../../packages/babylon-lite/src/render/uniform-copy-batch";
-import { createSceneContext, registerScene, processMaterialSwaps } from "../../../packages/babylon-lite/src/scene/scene";
+import { createSceneContext, disposeScene, registerScene, processMaterialSwaps } from "../../../packages/babylon-lite/src/scene/scene";
 import { registerMeshScene } from "../../../packages/babylon-lite/src/scene/mesh-scene-registry";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import { createRenderTarget, type RenderTarget } from "../../../packages/babylon-lite/src/engine/render-target";
@@ -34,6 +34,12 @@ import { buildPbrRenderables } from "../../../packages/babylon-lite/src/material
 import { setMeshOpacity } from "../../../packages/babylon-lite/src/mesh/opacity/mesh-opacity";
 import { createGeometryRendererTask } from "../../../packages/babylon-lite/src/frame-graph/geometry-renderer-task";
 import { GeometryTextureType } from "../../../packages/babylon-lite/src/frame-graph/geometry-types";
+import { addTask } from "../../../packages/babylon-lite/src/frame-graph/frame-graph-actions";
+import { _addSceneRenderable, _removeSceneRenderable } from "../../../packages/babylon-lite/src/scene/scene-renderable-collection";
+import { whenSceneBuildsComplete } from "../../../packages/babylon-lite/src/scene/scene-builds-complete";
+import { createGlyphStorage } from "../../../packages/babylon-lite/src/text/glyph-storage";
+import { createTextData } from "../../../packages/babylon-lite/src/text/text-data";
+import { addTextRenderableToScene, createTextRenderable, removeTextRenderableFromScene } from "../../../packages/babylon-lite/src/text/text-renderable";
 
 function makeIdentityMatrix(z = 0): Mat4 {
     const matrix = new Float32Array(16);
@@ -108,7 +114,8 @@ function makeMockEngine(options?: {
             options?.bindGroupLayouts?.push(descriptor);
             return descriptor as unknown as GPUBindGroupLayout;
         },
-        createBuffer: (descriptor: GPUBufferDescriptor) => ({ descriptor, destroy: () => undefined }) as unknown as GPUBuffer,
+        createBuffer: (descriptor: GPUBufferDescriptor) =>
+            ({ descriptor, getMappedRange: () => new ArrayBuffer(descriptor.size), unmap: () => undefined, destroy: () => undefined }) as unknown as GPUBuffer,
         createBindGroup: (descriptor: GPUBindGroupDescriptor) => descriptor as unknown as GPUBindGroup,
         createSampler: (descriptor: GPUSamplerDescriptor) => {
             options?.samplers?.push(descriptor);
@@ -1834,5 +1841,133 @@ describe("RenderTask MSAA resolveTarget", () => {
         // allocation) nor wired as the attachment's resolveTarget.
         expect(resolveTarget._colorView).toBeNull();
         expect(task._colorAttachment.resolveTarget).toBeUndefined();
+    });
+});
+
+describe("custom renderables attached to a running scene", () => {
+    it("throws a renderable a render task cannot bind once, from the next frame, instead of drawing it", async () => {
+        const engine = makeMockEngine();
+        const scene = createSceneContext(engine, { defaultRenderTask: false }) as SceneContext;
+        scene.camera = makeCamera();
+        const colorOnly = createRenderTarget({ lbl: "color-only", format: "rgba8unorm", samples: 1, size: { width: 16, height: 16 } });
+        addTask(scene, createRenderTask({ name: "color-only", rt: colorOnly }, engine, scene));
+        await registerScene(scene);
+        const failure = new Error("requires a depth-stencil render target");
+        const renderable: Renderable = {
+            order: 100,
+            isTransparent: false,
+            bind(_engine, signature): DrawBinding {
+                if (!signature._depthStencilFormat) {
+                    throw failure;
+                }
+                return { renderable, pipeline: {} as GPURenderPipeline, update: () => undefined, draw: () => 1 };
+            },
+        };
+        const release = vi.fn();
+
+        _addSceneRenderable(scene, "test", {}, () => ({ _renderable: renderable, _detach: () => release }));
+        await whenSceneBuildsComplete(scene);
+        const frame = (): void => {
+            scene._update();
+            scene._record();
+        };
+
+        expect(frame).toThrow(failure);
+        expect(frame).not.toThrow();
+        expect(scene._renderables).not.toContain(renderable);
+        expect(release).toHaveBeenCalledOnce();
+    });
+
+    async function createRunningScene(engine: EngineContext): Promise<{ scene: SceneContext; task: RenderTask }> {
+        const scene = createSceneContext(engine, { defaultRenderTask: false }) as SceneContext;
+        scene.camera = makeCamera();
+        const rt = createRenderTarget({ lbl: "scene", format: "rgba8unorm", samples: 1, size: { width: 16, height: 16 } });
+        const task = createRenderTask({ name: "scene", rt }, engine, scene);
+        addTask(scene, task);
+        await registerScene(scene);
+        return { scene, task };
+    }
+
+    it("releases instead of drawing a renderable whose own bind removes it from its scene or disposes the scene", async () => {
+        const leaves: Record<string, (scene: SceneContext, entity: object) => void> = {
+            removed: (scene, entity) => _removeSceneRenderable(scene, "test", entity),
+            disposed: (scene) => disposeScene(scene),
+        };
+        for (const [left, leave] of Object.entries(leaves)) {
+            const { scene, task } = await createRunningScene(makeMockEngine());
+            expect(task.execute!()).toBe(0);
+            const entity = {};
+            // Binding runs the renderable's own code synchronously, e.g. a wrapper that removes it from the scene.
+            const renderable: Renderable = {
+                order: 100,
+                isTransparent: false,
+                bind(): DrawBinding {
+                    leave(scene, entity);
+                    return { renderable, pipeline: {} as GPURenderPipeline, draw: () => 1 };
+                },
+            };
+            const release = vi.fn();
+
+            _addSceneRenderable(scene, "test", entity, () => ({ _renderable: renderable, _detach: () => release }));
+            await whenSceneBuildsComplete(scene);
+
+            expect(release, left).toHaveBeenCalledOnce();
+            expect(scene._renderables, left).not.toContain(renderable);
+            if (!scene._z) {
+                expect(task.execute!()).toBe(0);
+                disposeScene(scene);
+            }
+        }
+    });
+
+    it("keeps drawing a text moved to another scene while its first scene still loads the staging module", async () => {
+        const stagingPath = "../../../packages/babylon-lite/src/scene/scene-renderable-staging";
+        let stagingLoading = false;
+        let finishStagingLoad!: () => void;
+        const stagingLoaded = new Promise<void>((resolve) => (finishStagingLoad = resolve));
+        vi.doMock(stagingPath, async (importOriginal) => {
+            stagingLoading = true;
+            await stagingLoaded;
+            return importOriginal();
+        });
+        vi.resetModules();
+        try {
+            const engine = makeMockEngine();
+            const source = await createRunningScene(engine);
+            // Not yet registered, so adding the text queues its attachment without loading the staging module.
+            const destination = createSceneContext(engine, { defaultRenderTask: false }) as SceneContext;
+            destination.camera = makeCamera();
+            const destinationTask = createRenderTask(
+                { name: "destination", rt: createRenderTarget({ lbl: "destination", format: "rgba8unorm", samples: 1, size: { width: 16, height: 16 } }) },
+                engine,
+                destination
+            );
+            addTask(destination, destinationTask);
+            const glyph = { glyphId: 1, curves: [{ p0x: 0, p0y: 0, p1x: 50, p1y: 100, p2x: 100, p2y: 0 }], bounds: { xMin: 0, yMin: 0, xMax: 100, yMax: 100 } };
+            const storage = createGlyphStorage(new Map([["f", new Map([[1, glyph]])]]));
+            const text = createTextRenderable(createTextData(storage, [{ curveSet: "f", glyphs: [{ glyphId: 1, x: 0, y: 0 }], pixelsPerFontUnit: 1 }]));
+
+            addTextRenderableToScene(source.scene, text);
+            await vi.waitFor(() => expect(stagingLoading).toBe(true));
+            removeTextRenderableFromScene(source.scene, text);
+            addTextRenderableToScene(destination, text);
+            await registerScene(destination);
+            expect(destinationTask.execute!()).toBe(1);
+            const gpu = text._gpu!;
+            const destroy = vi.spyOn(gpu._textU, "destroy");
+
+            finishStagingLoad();
+            await whenSceneBuildsComplete(source.scene);
+
+            expect(destroy).not.toHaveBeenCalled();
+            expect(text._gpu).toBe(gpu);
+            expect(source.scene._renderables).toEqual([]);
+            expect(destinationTask.execute!()).toBe(1);
+            disposeScene(source.scene);
+            disposeScene(destination);
+        } finally {
+            vi.doUnmock(stagingPath);
+            vi.resetModules();
+        }
     });
 });

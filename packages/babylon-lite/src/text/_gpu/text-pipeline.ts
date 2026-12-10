@@ -6,6 +6,7 @@
  *  and put its id in the cache key". */
 
 import type { EngineContext } from "../../engine/engine.js";
+import type { SurfaceContext } from "../../engine/surface.js";
 import { composeSlugShader } from "../shaders/slug-shader.js";
 import { TEXT_INSTANCE_BYTES } from "../text-data.js";
 import { _getAlphaToCoverageResolver } from "../../render/alpha-to-coverage-hook.js";
@@ -47,6 +48,8 @@ export interface TextPipelineDeviceCache {
     _quadVertexBuffer: GPUBuffer;
     /** @internal */
     _pipelines: Map<string, GPURenderPipeline>;
+    /** @internal In-flight `prepareTextPipeline` compiles by pipeline key; created on first use. */
+    _pending?: Map<string, Promise<GPURenderPipeline>>;
 }
 
 /** @internal Base + variant pipeline for one target signature. `_variantPipeline` aliases
@@ -155,7 +158,7 @@ export function _textPipelineKey(
     );
 }
 
-function buildPipeline(
+function pipelineDescriptor(
     device: GPUDevice,
     cache: TextPipelineDeviceCache,
     format: GPUTextureFormat,
@@ -165,12 +168,7 @@ function buildPipeline(
     alphaToCoverage: boolean,
     variant: TextPipelineVariant | null,
     depthCompare: GPUCompareFunction
-): GPURenderPipeline {
-    const key = _textPipelineKey(format, sampleCount, depthStencilFormat, depthWrite, alphaToCoverage, variant ? variant._id : "-", depthCompare);
-    let pipeline = cache._pipelines.get(key);
-    if (pipeline) {
-        return pipeline;
-    }
+): GPURenderPipelineDescriptor {
     const descriptor: GPURenderPipelineDescriptor = {
         label: "text-pipeline",
         layout: device.createPipelineLayout({ bindGroupLayouts: [cache._bindGroupLayout] }),
@@ -226,9 +224,95 @@ function buildPipeline(
             depthWriteEnabled: depthWrite,
         };
     }
-    pipeline = device.createRenderPipeline(descriptor);
+    return descriptor;
+}
+
+function buildPipeline(
+    device: GPUDevice,
+    cache: TextPipelineDeviceCache,
+    format: GPUTextureFormat,
+    sampleCount: number,
+    depthStencilFormat: GPUTextureFormat | null,
+    depthWrite: boolean,
+    alphaToCoverage: boolean,
+    variant: TextPipelineVariant | null,
+    depthCompare: GPUCompareFunction
+): GPURenderPipeline {
+    const key = _textPipelineKey(format, sampleCount, depthStencilFormat, depthWrite, alphaToCoverage, variant ? variant._id : "-", depthCompare);
+    let pipeline = cache._pipelines.get(key);
+    if (pipeline) {
+        return pipeline;
+    }
+    pipeline = device.createRenderPipeline(pipelineDescriptor(device, cache, format, sampleCount, depthStencilFormat, depthWrite, alphaToCoverage, variant, depthCompare));
     cache._pipelines.set(key, pipeline);
     return pipeline;
+}
+
+/** Compile one pipeline into `cache` unless it is cached or already compiling; resolves to its key. */
+async function compilePipeline(device: GPUDevice, cache: TextPipelineDeviceCache, format: GPUTextureFormat, variant: TextPipelineVariant | null): Promise<string> {
+    const key = _textPipelineKey(format, 1, null, false, false, variant ? variant._id : "-");
+    if (!cache._pipelines.has(key)) {
+        const pending = (cache._pending ??= new Map());
+        let promise = pending.get(key);
+        if (!promise) {
+            promise = device.createRenderPipelineAsync(pipelineDescriptor(device, cache, format, 1, null, false, false, variant, "greater-equal"));
+            pending.set(key, promise);
+            // Registered before any caller awaits, so the pipeline is cached before they resume.
+            void promise.then(
+                (pipeline: GPURenderPipeline) => {
+                    pending.delete(key);
+                    // A draw that needed the pipeline first compiled it synchronously; keep that one.
+                    // A cleared cache is never repopulated.
+                    if (!cache._pipelines.has(key) && _cache?.get(device) === cache) {
+                        cache._pipelines.set(key, pipeline);
+                    }
+                },
+                () => {
+                    pending.delete(key);
+                }
+            );
+        }
+        await promise;
+    }
+    return key;
+}
+
+/**
+ * Compile the text pipeline a `TextRenderer` drawing to `surface` uses, ahead of its first
+ * draw and without blocking.
+ *
+ * The first text draw otherwise creates its pipeline synchronously, and with a cold driver
+ * shader cache that compile can delay the frame by tens to hundreds of milliseconds. Calling
+ * this during startup lets the compile overlap other work; the result lands in the same cache
+ * the renderer reads, so the first draw reuses it. A draw that needs the pipeline before the
+ * compile finishes still compiles synchronously; that pipeline is kept and the asynchronous
+ * result is dropped. Concurrent calls for the same pipeline share one compile.
+ *
+ * Pass the surface the text renderer draws to (the engine itself for the primary canvas).
+ * When a text styling feature is already enabled, its pipeline is compiled as well. Scene
+ * text renderables use depth- and MSAA-specific pipelines that this does not prepare.
+ *
+ * @param surface - Surface the text renderer draws to; its engine and render format select the pipeline.
+ * @returns Resolves once the pipelines are cached for the engine's current device. Rejects if
+ *   compilation fails, or if the pipeline cache is cleared or the device is replaced before
+ *   the pipelines are ready.
+ */
+export async function prepareTextPipeline(surface: SurfaceContext): Promise<void> {
+    const engine = surface.engine;
+    const device = engine._device;
+    const cache = getTextPipelineCache(engine);
+    const compiles = [compilePipeline(device, cache, surface.format, null)];
+    if (_textVariantResolver) {
+        compiles.push(compilePipeline(device, cache, surface.format, _textVariantResolver(device)));
+    }
+    const keys = await Promise.all(compiles);
+    // Ready means every requested key holds a pipeline on the engine's current device. Checked
+    // only after all compiles settle, so recovery that rebuilds the keys meanwhile still counts.
+    // A cache cleared or a device replaced during the compile leaves them cold otherwise.
+    const current = _cache?.get(engine._device);
+    if (!keys.every((key) => current?._pipelines.has(key))) {
+        throw new Error("prepareTextPipeline: the text pipeline cache or device changed during compilation");
+    }
 }
 
 export function getOrCreateTextPipeline(

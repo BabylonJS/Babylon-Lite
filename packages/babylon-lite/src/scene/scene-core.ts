@@ -7,6 +7,7 @@ import type { Mesh } from "../mesh/mesh.js";
 import { disposeMeshGpu } from "../mesh/mesh-dispose.js";
 import { registerMeshScene, unregisterMeshScene, enqueueMaterialSwap } from "./mesh-scene-registry.js";
 import { processMaterialSwaps } from "./scene-material-swap.js";
+import { getMaterialGroup } from "./scene-material-group.js";
 import type { AnimationGroup } from "../animation/animation-group.js";
 import { tickAnimation } from "../animation/animation-tick.js";
 import type { ShadowGenerator } from "../shadow/shadow-generator.js";
@@ -265,6 +266,9 @@ export interface SceneContext extends RenderingContext {
     /** @internal Latest material-swap drain that started asynchronous work (runtime mesh or thin-instance builds).
      *  Covers the dynamic import before `_runtimeBuilds` tracks the builds. Read by `whenSceneBuildsComplete`. */
     _swapDrain?: Promise<void>;
+    /** @internal Settles once every custom-renderable attachment started after the scene's first build has settled
+     *  (each such add chains onto the previous value; it never rejects). Read by `whenSceneBuildsComplete`. */
+    _renderableAttach?: Promise<void>;
     /** @internal True after scene disposal; used to abort asynchronous recovery/rebuild work. */
     _z?: boolean;
     /** @internal Temporary PBR transmission transaction sink used while rebuilding scene material groups. */
@@ -295,7 +299,8 @@ export interface SceneContext extends RenderingContext {
     _materialEpoch: number;
     /** True once the initial deferred build (buildScene) has run. Meshes added after
      *  this point use either the per-frame rebuild drain or an isolated async build
-     *  when they widen the group's captured capabilities. */
+     *  when they widen the group's captured capabilities; custom renderables (text,
+     *  sprites, billboards) attach at once instead of joining the deferred builders. */
     /** @internal */
     _built: boolean;
     // ─── Stashed internal state (typed to avoid `as any` casts) ────
@@ -594,28 +599,7 @@ function joinMaterialGroup(ctx: SceneContext, mesh: Mesh): void {
     if (!build) {
         return;
     }
-    let group = ctx._groups.get(build);
-    if (!group) {
-        group = [] as SceneMeshGroup;
-        ctx._groups.set(build, group);
-        if (!ctx._built) {
-            ctx._deferredBuilders.push(async () => {
-                // Every mesh left this group before boot (re-materialed into another family or removed). Builders
-                // require at least one mesh, so drop the group unbuilt; a later join creates a fresh one.
-                if (!group![0]) {
-                    ctx._groups.delete(build);
-                    return;
-                }
-                const result = await build(ctx, group!);
-                ctx._renderables.push(...result.renderables);
-                group!.o = result.renderables;
-                if (result.updater) {
-                    ctx._uniformUpdaters.push(result.updater);
-                }
-                group!.r = result.rebuildSingle;
-            });
-        }
-    }
+    const group = getMaterialGroup(ctx, build);
     group.push(mesh);
     // Materialize this mesh's renderable through the per-frame material-swap drain when the boot-only
     // deferred builder won't cover it: either after the initial build (`_built`), or when joining a group
@@ -705,15 +689,19 @@ export async function buildScene(scene: SceneContext): Promise<void> {
         ctx._groups.forEach((group) => (group.length = 0));
         ctx.meshes.forEach((mesh) => joinMaterialGroup(ctx, mesh));
     }
-    while (ctx._deferredBuilders.length) {
-        const builders = ctx._deferredBuilders.splice(0);
-        // Promise.all treats synchronous void results as already resolved.
-        // eslint-disable-next-line @typescript-eslint/await-thenable
-        await Promise.all(builders.map((b) => b()));
-    }
-    // Build the renderables for any meshes that joined an already-built group mid-drain (queued above) before
-    // the first frame, instead of leaving them casting shadows but invisible in the color pass.
-    await processMaterialSwaps(ctx);
+    do {
+        while (ctx._deferredBuilders.length) {
+            const builders = ctx._deferredBuilders.splice(0);
+            // Promise.all treats synchronous void results as already resolved.
+            // eslint-disable-next-line @typescript-eslint/await-thenable
+            await Promise.all(builders.map((b) => b()));
+        }
+        // Build the renderables for any meshes that joined an already-built group mid-drain (queued above) before
+        // the first frame, instead of leaving them casting shadows but invisible in the color pass.
+        await processMaterialSwaps(ctx);
+        // Work queued during that await (a new material group, a custom renderable) still sees `_built` false, so
+        // nothing else would ever run it: drain again until no await is left before `_built` is set.
+    } while (ctx._deferredBuilders.length);
     _lateCleanup?.get(ctx)?.() || (ctx._runtimeBuilds?._e(), ctx._renderableVersion++, (ctx._built = true));
     // Light/shadow topology changed since the last build (hook installed by `removeFromScene`): re-run the
     // group builders so the baked light indices, light-count permutation and shadow bind groups match.

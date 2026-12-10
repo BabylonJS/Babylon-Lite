@@ -20,7 +20,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { GlyphCurves } from "../../../packages/babylon-lite/src/text/glyph-storage";
 import { createGlyphStorage } from "../../../packages/babylon-lite/src/text/glyph-storage";
 import type { GlyphRun } from "../../../packages/babylon-lite/src/text/text-data";
-import { createTextData, updateTextData } from "../../../packages/babylon-lite/src/text/text-data";
+import { createTextData, TEXT_INSTANCE_BYTES, updateTextData } from "../../../packages/babylon-lite/src/text/text-data";
 import type { TextLayer, TextRenderer } from "../../../packages/babylon-lite/src/text/text-renderer";
 import { createTextLayer, createTextRenderer } from "../../../packages/babylon-lite/src/text/text-renderer";
 import type { SurfaceContext } from "../../../packages/babylon-lite/src/engine/surface";
@@ -79,7 +79,7 @@ function createMockSurface() {
         canvas: { width: 800, height: 600 },
         format: "bgra8unorm",
     } as unknown as SurfaceContext;
-    return { surface, counters };
+    return { surface, counters, device };
 }
 
 // ── Text fixtures ─────────────────────────────────────────────────
@@ -210,5 +210,42 @@ describe("text renderer bind-group cache", () => {
 
         expect(data._groups.map((g) => g._curveSetId)).toEqual(["g"]);
         expectBindGroupsMatchGroups(rr, layer);
+    });
+});
+
+describe("text renderer instance uploads", () => {
+    function instanceWrites(device: { queue: { writeBuffer: ReturnType<typeof vi.fn> } }) {
+        return device.queue.writeBuffer.mock.calls.filter((c) => (c[0] as { label: string }).label === "text-layer-instances");
+    }
+
+    it("does not rewrite the instance buffer when the tail draw group is removed", () => {
+        const { surface, device } = createMockSurface();
+        const data = createTextData(makeStorage(), [run("f", 0, [1, 2, 3]), run("g", 10, [1])]);
+        const rr = createTextRenderer(surface, { layers: [createTextLayer(data)] });
+        rr._update();
+        device.queue.writeBuffer.mockClear();
+
+        updateTextData(data, { update: "removeRun", run: 1 });
+        rr._update();
+
+        expect(data._instanceCount).toBe(3);
+        expect(instanceWrites(device)).toEqual([]);
+    });
+
+    it("uploads only the moved instances when an earlier draw group is removed", () => {
+        const { surface, device } = createMockSurface();
+        const data = createTextData(makeStorage(), [run("f", 0, [1, 2, 3]), run("g", 10, [1])]);
+        const rr = createTextRenderer(surface, { layers: [createTextLayer(data)] });
+        rr._update();
+        device.queue.writeBuffer.mockClear();
+
+        updateTextData(data, { update: "removeRun", run: 0 });
+        rr._update();
+
+        const writes = instanceWrites(device);
+        expect(data._instanceCount).toBe(1);
+        expect(writes.length).toBe(1);
+        expect(writes[0]![1]).toBe(0);
+        expect(writes[0]![4]).toBe(TEXT_INSTANCE_BYTES);
     });
 });
