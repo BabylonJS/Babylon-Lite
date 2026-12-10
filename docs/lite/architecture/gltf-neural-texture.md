@@ -42,8 +42,9 @@ The backend returns partial PBR properties. The adapter restores RGB factors,
 normal scale, metallic/roughness factors and occlusion strength from the original
 material declarations. The adapter validates authored specular RGB, glossiness
 and occlusion strength in the unit interval before stripping their slots.
-Variant materials pass through the same hook and lease all textures owned by
-enabled plugins, even before those materials have built a renderable.
+Variant materials pass through the same hook. The lazy variants feature leases
+textures from enabled plugins before a variant builds a renderable, without
+requiring the ordinary PBR plugin bridge to handle unprepared materials.
 
 The setter lives in `gltf-neural-texture-options.ts`, which has no runtime
 imports. It installs an engine-local document initializer that closes over a
@@ -135,8 +136,9 @@ spec-gloss scenes never fetch the mixed-workflow helper.
 Factor-only spec-gloss materials that use an occlusion image as ORM import
 `uploadSpecGlossOcclusion(ctx, image, texInfo)` on demand. It copies the decoded
 bitmap into a temporary linear RGBA8 texture without premultiplying, reads the
-packed pixel bytes, and destroys the temporary texture. It preserves red even
-at zero alpha, sets green to 255, blue to 0 and alpha to 255, then uses the
+packed pixels in row batches bounded by `maxBufferSize`, and destroys the
+temporary texture. It preserves red even at zero alpha, sets green to 255,
+blue to 0 and alpha to 255, then uses the
 regular mipmapped upload with the occlusion texture's authored sampler and UV
 transform. The upload retains the generated bitmap for device-loss recovery
 when enabled; otherwise the helper closes it. When a spec-gloss texture supplies
@@ -157,9 +159,9 @@ Lite scene/render-target/effect/readback APIs. No additional npm dependency.
 - KTX2 spec-gloss factors reach the shader before F0 and roughness calculation;
   overlapping requests share an upload without sharing slot UV metadata.
 - Factor-only spec-gloss roughness remains unchanged by the green channel of an
-  occlusion-only texture. Repacked AO retains red for transparent PNG texels,
-  a nonzero authored UV offset, and a non-default sampler, including on variant
-  materials.
+  occlusion-only texture. Repacked AO retains red for transparent PNG texels
+  across staging-buffer batches. It also retains authored UV offsets and
+  non-default samplers, including on variant materials.
 - Textured spec-gloss preserves the same AO sampling without repacking.
 - Variant switches preserve live decoder textures. Both decode modes restore
   the rendered material after device loss and reject unsupported GPU limits.

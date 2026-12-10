@@ -67,17 +67,11 @@ export const pbrPluginExt: PbrExt = {
         return plugins?.length ? bindPluginTextures(plugins, entries, b) : b;
     },
     textures(mat, out) {
-        const material = mat as PbrMaterialProps;
-        if (material._preparedPlugins) {
-            collectPluginTextures(material._preparedPlugins, out);
-        } else {
-            // Variant materials take a texture lease before they are first rendered.
-            for (const plugin of material.plugins ?? []) {
-                if (plugin.isEnabled !== false) {
-                    plugin.getActiveTextures?.(out);
-                }
-            }
+        const plugins = (mat as PbrMaterialProps)._preparedPlugins;
+        if (!plugins?.length) {
+            return;
         }
+        collectPluginTextures(plugins, out);
     },
 };
 

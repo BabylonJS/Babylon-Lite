@@ -185,7 +185,7 @@ test("reads exact subresource bytes on WebGPU without modifying source textures 
     expect(result.errors).toEqual([]);
 });
 
-test("factor-only spec-gloss preserves AO red from transparent PNG texels", async ({ page }) => {
+test("factor-only spec-gloss preserves transparent AO across staging-buffer batches", async ({ page }) => {
     const url = `http://localhost:${process.env.LAB_TEST_PORT ?? "5179"}/__spec_gloss_occlusion_test__`;
     await page.route(url, (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Spec-gloss occlusion readback</title>" }));
     await page.goto(url);
@@ -199,14 +199,27 @@ test("factor-only spec-gloss preserves AO red from transparent PNG texels", asyn
             import(`${moduleBase}/loader-gltf/gltf-spec-gloss-occlusion.ts`),
             import(`${moduleBase}/texture/generate-mipmaps.ts`),
         ]);
-        // Two texels with RGBA (128, 64, 200, 0) and (123, 100, 150, 128).
-        const response = await fetch("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGNocDjBUJ0yrQEADz0DfoqfUZAAAAAASUVORK5CYII=");
+        // A 2x3 PNG with distinct red values and both opaque and transparent texels in each batch.
+        const response = await fetch(
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAC56t6BAAAAJElEQVR4nGNocDjBUJ0yrYFByybq/3/uOwwMjP//C/v6+f8HAI/bCx4OUn4RAAAAAElFTkSuQmCC"
+        );
         const adapter = (await navigator.gpu.requestAdapter()) ?? (await navigator.gpu.requestAdapter({ forceFallbackAdapter: true }));
         if (!adapter) {
             throw new Error("Spec-gloss occlusion readback requires a WebGPU adapter");
         }
         const image = await createImageBitmap(await response.blob(), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
         const device = await adapter.requestDevice();
+        // Browsers cannot negotiate below the default 256 MiB limit. Emulate a 512 B limit
+        // so the 520 B padded image exceeds it without allocating hundreds of MiB in CI.
+        const maxBufferSize = 512;
+        const createBuffer = device.createBuffer.bind(device);
+        Object.defineProperty(device.limits, "maxBufferSize", { value: maxBufferSize });
+        device.createBuffer = (descriptor) => {
+            if (Number(descriptor.size) > maxBufferSize) {
+                throw new Error(`Staging allocation exceeds the test device's ${maxBufferSize}-byte limit`);
+            }
+            return createBuffer(descriptor);
+        };
         const engine = { _device: device } as EngineContext;
         let texture: Texture2D | undefined;
         try {
@@ -224,5 +237,5 @@ test("factor-only spec-gloss preserves AO red from transparent PNG texels", asyn
             device.destroy();
         }
     }, moduleBase);
-    expect(pixels).toEqual([128, 255, 0, 255, 123, 255, 0, 255]);
+    expect(pixels).toEqual([128, 123, 42, 255, 1, 77].flatMap((red) => [red, 255, 0, 255]));
 });

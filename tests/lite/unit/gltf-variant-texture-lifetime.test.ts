@@ -10,7 +10,7 @@ import { removeFromScene } from "../../../packages/babylon-lite/src/scene/scene-
 import type { MaterialVariantData } from "../../../packages/babylon-lite/src/loader-gltf/material-variants";
 import { resetVariant, selectVariant } from "../../../packages/babylon-lite/src/loader-gltf/material-variants";
 import { collectPbrBoundTextures } from "../../../packages/babylon-lite/src/material/pbr/collect-pbr-bound-textures";
-import { _registerPbrExt } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags";
+import { _computePbrMaterialFeatures, _registerPbrExt } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags";
 import { registerPbrPlugins } from "../../../packages/babylon-lite/src/material/plugin/pbr-plugin-bridge";
 
 const loadVariantMaterials = vi.hoisted(() => vi.fn());
@@ -97,7 +97,6 @@ describe("KHR_materials_variants texture lifetime", () => {
     });
 
     it("leases enabled plugin textures before the variant first builds a renderable", async () => {
-        registerPbrPlugins(_registerPbrExt);
         const latent = fakeTexture();
         const disabled = fakeTexture();
         const mesh = { material: {} as PbrMaterialProps };
@@ -124,9 +123,11 @@ describe("KHR_materials_variants texture lifetime", () => {
         const container = { entities: [], ...fragment } as AssetContainer;
         const scene = fakeScene();
         addToScene(scene, container);
+        registerPbrPlugins(_registerPbrExt);
         for (let i = 0; i < 2; i++) {
             selectVariant(container, "neural");
             expect(mesh.material).toBe(neural);
+            _computePbrMaterialFeatures(neural);
             const bound = collectPbrBoundTextures(mesh.material);
             expect(bound).toEqual([latent]);
             bound.forEach(acquireTexture);
