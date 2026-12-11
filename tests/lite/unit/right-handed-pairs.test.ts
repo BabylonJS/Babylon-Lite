@@ -929,7 +929,7 @@ describe("right-handed feature pairs: glTF Gaussian splats", () => {
             const { default: feature } = await import(`${SRC}loader-gltf/gltf-feature-gaussian-splatting`);
             const json = { accessors: [{ type: "VEC3", count: 1 }], __gsSplats: [{ name: "splat", attributes: { POSITION: 0 } }] };
             const result = await feature.applyAsset!([], null as never, { _json: json, _binChunk: new DataView(new ArrayBuffer(0)) } as never);
-            result._sceneSetup!({ _deferredBuilders: [], _disposables: [] } as never, { entities: [] });
+            result._sceneSetup!({ surface: { _renderingContexts: [] }, _deferredBuilders: [], _disposables: [] } as never, { entities: [] });
             const [mesh] = await Promise.all(result._gaussianSplats!);
             const { rotation, scaling } = mesh as unknown as { rotation: Vec; scaling: Vec };
             // The splat's placement as a diagonal: a Z rotation of 0 or π times the scaling.
