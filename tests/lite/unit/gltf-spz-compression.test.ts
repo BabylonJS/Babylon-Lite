@@ -511,13 +511,11 @@ describe("opt-in SPZ glTF feature", () => {
 
     it.each([false, true])("reports ordinary splat failures after scene registration only for live insertions (removed: %s)", async (removed) => {
         const error = new Error("ordinary runtime splat failed");
-        const reports: (() => void)[] = [];
-        vi.stubGlobal("setTimeout", (callback: () => void) => reports.push(callback));
         vi.doMock("../../../packages/babylon-lite/src/loader-splat/load-splat", () => ({
             attachParsedSplat: () => Promise.reject(error),
         }));
         try {
-            const { createNullEngine } = await import("../../../packages/babylon-lite/src/engine/null-engine");
+            const { createNullEngine, stepScene } = await import("../../../packages/babylon-lite/src/engine/null-engine");
             const { addToScene, createSceneContext, registerScene } = await import("../../../packages/babylon-lite/src/scene/scene-core");
             const { removeFromScene } = await import("../../../packages/babylon-lite/src/scene/scene-remove");
             const container = await ordinaryContainer();
@@ -529,21 +527,21 @@ describe("opt-in SPZ glTF feature", () => {
                 removeFromScene(scene, container);
             }
             await new Promise<void>((resolve) => setImmediate(resolve));
-            expect(reports).toHaveLength(removed ? 0 : 1);
-            if (reports[0]) {
-                expectReported(reports[0], error);
+            if (removed) {
+                expect(() => stepScene(engine, scene, 16)).not.toThrow();
+            } else {
+                expectReported(() => stepScene(engine, scene, 16), error);
+                expect(() => stepScene(engine, scene, 16)).not.toThrow();
             }
         } finally {
             vi.doUnmock("../../../packages/babylon-lite/src/loader-splat/load-splat");
-            vi.unstubAllGlobals();
         }
     });
 
     it("keeps automatic rendering scheduled after a runtime attachment failure", async () => {
         const error = new Error("splat failed");
-        const reports: (() => void)[] = [];
         const frames: FrameRequestCallback[] = [];
-        vi.stubGlobal("setTimeout", (callback: () => void) => reports.push(callback));
+        const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
         vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
         vi.doMock("../../../packages/babylon-lite/src/loader-splat/load-splat", () => ({ attachParsedSplat: () => Promise.reject(error) }));
         try {
@@ -566,23 +564,23 @@ describe("opt-in SPZ glTF feature", () => {
             await started;
             addToScene(scene, await ordinaryContainer());
             await new Promise<void>((resolve) => setImmediate(resolve));
-            expect(reports).toHaveLength(1);
             expect(() => frames.shift()!(17)).not.toThrow();
             expect(frames).toHaveLength(1);
-            expectReported(reports[0]!, error);
+            expect(log).toHaveBeenCalledOnce();
+            expect(log).toHaveBeenCalledWith("glTF splat attachment failed:", error);
             expect(() => frames.shift()!(33)).not.toThrow();
             expect(frames).toHaveLength(1);
+            expect(log).toHaveBeenCalledOnce();
         } finally {
             vi.doUnmock("../../../packages/babylon-lite/src/loader-splat/load-splat");
             vi.unstubAllGlobals();
+            log.mockRestore();
         }
     });
 
     it("reports each attachment failure without overwriting an existing runtime-build failure", async () => {
         const errors = [new Error("first splat"), new Error("second splat")];
         const other = new Error("material build");
-        const reports: (() => void)[] = [];
-        vi.stubGlobal("setTimeout", (callback: () => void) => reports.push(callback));
         const attach = vi.fn().mockRejectedValueOnce(errors[0]).mockRejectedValueOnce(errors[1]);
         vi.doMock("../../../packages/babylon-lite/src/loader-splat/load-splat", () => ({ attachParsedSplat: attach }));
         try {
@@ -595,14 +593,52 @@ describe("opt-in SPZ glTF feature", () => {
             installRuntimeBuilds(scene)._x(other);
             addToScene(scene, await ordinaryContainer(2));
             await new Promise<void>((resolve) => setImmediate(resolve));
-            expect(reports).toHaveLength(2);
             expectReported(() => stepScene(engine, scene, 16), other);
-            expectReported(reports[0]!, errors[0]!);
-            expectReported(reports[1]!, errors[1]!);
+            expectReported(() => stepScene(engine, scene, 16), errors[0]!);
+            expectReported(() => stepScene(engine, scene, 16), errors[1]!);
             expect(() => stepScene(engine, scene, 16)).not.toThrow();
         } finally {
             vi.doUnmock("../../../packages/babylon-lite/src/loader-splat/load-splat");
-            vi.unstubAllGlobals();
+        }
+    });
+
+    it.each(["during preload", "after registration"])("reports a failed preload-window attachment %s at the frame boundary", async (failureTime) => {
+        const error = new Error("preload window splat failed");
+        let release!: () => void;
+        let reject!: (error: Error) => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const attachment = new Promise<never>((_resolve, fail) => {
+            reject = fail;
+        });
+        const entered = vi.fn();
+        vi.doMock("../../../packages/babylon-lite/src/loader-splat/load-splat", () => ({ attachParsedSplat: () => attachment }));
+        try {
+            const { createNullEngine, stepScene } = await import("../../../packages/babylon-lite/src/engine/null-engine");
+            const { addToScene, createSceneContext, registerScene } = await import("../../../packages/babylon-lite/src/scene/scene-core");
+            const engine = createNullEngine();
+            const scene = createSceneContext(engine, { defaultRenderTask: false });
+            scene._frameGraph._tasks.push({ _preload: () => (entered(), gate) } as never);
+            vi.spyOn(scene._frameGraph, "build").mockImplementation(() => undefined);
+            const registration = registerScene(scene);
+            await vi.waitFor(() => expect(entered).toHaveBeenCalledOnce());
+            addToScene(scene, await ordinaryContainer());
+            if (failureTime === "during preload") {
+                reject(error);
+            }
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            release();
+            await registration;
+            if (failureTime === "after registration") {
+                reject(error);
+                await new Promise<void>((resolve) => setImmediate(resolve));
+            }
+            expectReported(() => stepScene(engine, scene, 16), error);
+            expect(() => stepScene(engine, scene, 16)).not.toThrow();
+            expect(scene._deferredBuilders).toHaveLength(0);
+        } finally {
+            vi.doUnmock("../../../packages/babylon-lite/src/loader-splat/load-splat");
         }
     });
 

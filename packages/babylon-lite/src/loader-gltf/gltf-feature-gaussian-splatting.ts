@@ -279,30 +279,61 @@ const feature: GltfFeature = {
                 );
             }
             ready.push(...pending);
-            if (scene.surface._renderingContexts.includes(scene)) {
-                let removed = false;
-                _registerAssetContainerSceneCleanup(container, scene, () => {
-                    removed = true;
-                });
-                for (const attachment of pending) {
-                    void attachment.catch((error: unknown) => {
-                        if (!removed && !scene._z) {
-                            setTimeout(() => {
-                                throw error;
-                            }, 0);
-                        }
-                    });
-                }
-                return;
-            }
+            let removed = false;
+            let consumed = false;
             const attached = Promise.all(pending);
-            // Observe early rejections without changing the promise that registration awaits.
             void attached.catch(() => undefined);
-            const removed = new Promise<void>((resolve) => {
-                _registerAssetContainerSceneCleanup(container, scene, resolve);
+            let cancel!: () => void;
+            const cancelled = new Promise<void>((resolve) => {
+                cancel = resolve;
             });
-            // Put removal first so it wins if both promises settled before registration.
-            scene._deferredBuilders.push(async () => void (await Promise.race([removed, attached])));
+            _registerAssetContainerSceneCleanup(container, scene, () => {
+                removed = true;
+                cancel();
+            });
+            const builder = async (): Promise<void> => {
+                consumed = true;
+                // Put removal first so it wins if both promises settled before registration.
+                await Promise.race([cancelled, attached]);
+            };
+            if (!scene.surface._renderingContexts.includes(scene)) {
+                scene._deferredBuilders.push(builder);
+            }
+            for (const attachment of pending) {
+                void attachment.catch((error: unknown) => {
+                    if (removed || consumed || scene._z) {
+                        return;
+                    }
+                    let done = false;
+                    const callbacks = scene._beforeRender;
+                    const forget = (): void => {
+                        const index = callbacks.indexOf(report);
+                        if (index !== -1) {
+                            callbacks.splice(index, 1);
+                        }
+                    };
+                    const report = (): void => {
+                        if (done) {
+                            return;
+                        }
+                        done = true;
+                        const index = scene._deferredBuilders.indexOf(builder);
+                        if (index !== -1 && !consumed) {
+                            scene._deferredBuilders.splice(index, 1);
+                        }
+                        if (consumed || removed || scene._z) {
+                            queueMicrotask(forget);
+                        } else if (scene.surface.engine._renderFn) {
+                            queueMicrotask(forget);
+                            console.error("glTF splat attachment failed:", error);
+                        } else {
+                            forget();
+                            throw error;
+                        }
+                    };
+                    callbacks.push(report);
+                });
+            }
         };
 
         return { _sceneSetup: sceneSetup, _gaussianSplats: ready };

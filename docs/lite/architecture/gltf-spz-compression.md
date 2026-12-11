@@ -82,11 +82,12 @@ This applies to mixed and ordinary-only glTF assets, even when the app never
 calls `enableGltfSpzCompression()`. When `registerScene` builds the scene, it
 propagates the original attachment failure for an insertion that is still live.
 Removing that container ends its readiness wait, so a pending or already failed
-attachment from that insertion no longer blocks registration. While the scene
-is registered, each attachment failure is reported independently by throwing
-the original error in a separate task, provided the insertion and scene were
-still live when the failure was observed. The report neither interrupts the
-render loop nor overwrites runtime-build diagnostics. A previously built but
+attachment from that insertion no longer blocks registration. If registration
+has already drained its builders, any subsequently failed attachment is
+reported independently on a scene frame, including an insertion during later
+preloads. Manually driven frames throw the original error for the caller to
+catch; the automatic render loop logs it without interrupting rendering. An
+insertion removed before delivery is ignored. A previously built but
 unregistered scene uses the cancellable registration wait again. This does not
 change the ordinary attachment's existing scene ownership.
 
@@ -194,7 +195,8 @@ errors in a mixed asset through `addToScene`, `removeFromScene`, and
 For ordinary-only assets added after registration, check that live attachment
 failures report independently without stopping automatic rendering or replacing
 other runtime-build errors, and failures after removal do not report. Verify
-that re-registration awaits attachments added while the scene was detached.
+that re-registration awaits attachments added while the scene was detached,
+and failures added during a gated registration preload reach the next frame.
 Build tests prove the enabler and codec disappear from unrelated root imports.
 
 Capture initial BJS goldens/thumbnails for scenes 375/376, then compare both dev
