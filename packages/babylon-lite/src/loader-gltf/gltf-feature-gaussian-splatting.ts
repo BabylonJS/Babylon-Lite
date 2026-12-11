@@ -316,6 +316,9 @@ const feature: GltfFeature = {
                         if (done) {
                             return;
                         }
+                        if (!removed && !consumed && !scene._z && !scene.surface._renderingContexts.includes(scene)) {
+                            return;
+                        }
                         done = true;
                         const index = scene._deferredBuilders.indexOf(builder);
                         if (index !== -1 && !consumed) {

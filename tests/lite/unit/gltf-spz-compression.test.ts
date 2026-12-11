@@ -650,6 +650,30 @@ describe("opt-in SPZ glTF feature", () => {
         });
         vi.doMock("../../../packages/babylon-lite/src/loader-splat/load-splat", () => ({ attachParsedSplat: () => attachment }));
         try {
+            const { createNullEngine, stepScene } = await import("../../../packages/babylon-lite/src/engine/null-engine");
+            const { addToScene, createSceneContext, registerScene, unregisterScene } = await import("../../../packages/babylon-lite/src/scene/scene-core");
+            const engine = createNullEngine();
+            const scene = createSceneContext(engine, { defaultRenderTask: false });
+            await registerScene(scene);
+            unregisterScene(scene);
+            addToScene(scene, await ordinaryContainer());
+            reject(error);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(() => stepScene(engine, scene, 16)).not.toThrow();
+            await expect(registerScene(scene)).rejects.toBe(error);
+        } finally {
+            vi.doUnmock("../../../packages/babylon-lite/src/loader-splat/load-splat");
+        }
+    });
+
+    it("waits for a pending ordinary attachment on re-registration", async () => {
+        const error = new Error("detached pending splat failed");
+        let reject!: (error: Error) => void;
+        const attachment = new Promise<never>((_resolve, fail) => {
+            reject = fail;
+        });
+        vi.doMock("../../../packages/babylon-lite/src/loader-splat/load-splat", () => ({ attachParsedSplat: () => attachment }));
+        try {
             const { createNullEngine } = await import("../../../packages/babylon-lite/src/engine/null-engine");
             const { addToScene, createSceneContext, registerScene, unregisterScene } = await import("../../../packages/babylon-lite/src/scene/scene-core");
             const scene = createSceneContext(createNullEngine(), { defaultRenderTask: false });

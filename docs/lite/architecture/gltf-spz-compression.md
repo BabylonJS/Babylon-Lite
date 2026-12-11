@@ -89,7 +89,8 @@ preloads. Manually driven frames throw the original error for the caller to
 catch; the automatic render loop logs it without interrupting rendering. An
 insertion removed before delivery is ignored. A previously built but
 unregistered scene uses the cancellable registration wait again. This does not
-change the ordinary attachment's existing scene ownership.
+change the ordinary attachment's existing scene ownership. Manually stepping a
+detached scene does not consume an error owed to its next registration.
 
 ## Decoder layouts and coordinate math
 
@@ -196,7 +197,8 @@ For ordinary-only assets added after registration, check that live attachment
 failures report independently without stopping automatic rendering or replacing
 other runtime-build errors, and failures after removal do not report. Verify
 that re-registration awaits attachments added while the scene was detached,
-and failures added during a gated registration preload reach the next frame.
+including after a detached manual step, and failures added during a gated
+registration preload reach the next registered frame.
 Build tests prove the enabler and codec disappear from unrelated root imports.
 
 Capture initial BJS goldens/thumbnails for scenes 375/376, then compare both dev
