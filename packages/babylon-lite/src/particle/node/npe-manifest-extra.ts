@@ -16,6 +16,7 @@ export const NPE_EXTRA_BLOCKS: NpeBlockTable = {
     UpdateSizeBlock: () => import("./blocks/update-size-block.js"),
     UpdateDirectionBlock: () => import("./blocks/update-direction-block.js"),
     UpdateAngleBlock: () => import("./blocks/update-angle-block.js"),
+    AlignAngleBlock: () => import("./blocks/align-angle-block.js"),
     UpdateAttractorBlock: () => import("./blocks/update-attractor-block.js"),
     UpdateFlowMapBlock: () => import("./blocks/update-flow-map-block.js"),
     UpdateNoiseBlock: () => import("./blocks/update-noise-block.js"),

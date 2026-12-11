@@ -2,39 +2,11 @@ import { getEffectiveAspectRatio, getViewProjectionMatrix } from "../../../camer
 import { allocateMat4 } from "../../../math/_matrix-allocator.js";
 import { transformCoordinatesToRef } from "../../../math/mat4-transform.js";
 import type { Mat4, Mat4Storage, Vec3 } from "../../../math/types.js";
-import type { SceneContext } from "../../../scene/scene.js";
 import type { ParticleBuffer } from "../../particle-buffer.js";
 import type { NpeBlockEvaluator } from "../npe-build.js";
+import { getNpeSceneSource } from "../npe-scene-source.js";
 import { loadNpeTextureContent } from "../npe-texture-content.js";
 import type { NpeTextureContent } from "../npe-value.js";
-
-/** The scene a flow-map projection reads, until scene disposal detaches it. */
-interface FlowMapProjectionSource {
-    scene: SceneContext | null;
-}
-
-let projectionSources: WeakMap<SceneContext, FlowMapProjectionSource> | null = null;
-
-/** One detachable source per scene, shared by every flow-map system built against it, so builds add no scene work. */
-function getProjectionSource(scene: SceneContext): FlowMapProjectionSource {
-    const sources = (projectionSources ??= new WeakMap());
-    let source = sources.get(scene);
-    if (!source) {
-        const created: FlowMapProjectionSource = { scene: null };
-        sources.set(scene, (source = created));
-        // A scene disposed while the build awaited block loads has already run its disposers, so its source starts detached.
-        if (!scene._z) {
-            created.scene = scene;
-            // Disposal runs the early-dispose chain before any disposer, so a throwing disposer cannot keep the scene attached.
-            const previous = scene._earlyDispose;
-            scene._earlyDispose = () => {
-                previous?.();
-                created.scene = null;
-            };
-        }
-    }
-    return source;
-}
 
 /** Apply one screen-space flow-map sample to a particle direction. */
 function applyFlowMapToParticle(map: NpeTextureContent, matrix: Mat4, scaledStrength: number, buffer: ParticleBuffer, i: number, screen: Vec3): void {
@@ -69,7 +41,7 @@ export const npeBlock: NpeBlockEvaluator = {
         // discarded or rejected, leaves no frame work behind. The projection reads the scene through its detachable
         // source, so after scene disposal a manually stepped system keeps its last projection and holds no scene.
         if (sourceValue?.url) {
-            const projection = getProjectionSource(ctx.state.scene);
+            const projection = getNpeSceneSource(ctx.state.scene);
             const prepareMatrix = (): void => {
                 const scene = projection.scene;
                 if (!scene) {
