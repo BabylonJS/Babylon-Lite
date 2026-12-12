@@ -21,17 +21,26 @@ import { createEulerProxy } from "../../scene/scene-node.js";
 import { eulerXYZToQuatTuple } from "../../math/quat-euler.js";
 import { buildSplatGeometry, type SplatGeometry, type ParsedSplat } from "../../loader-splat/splat-data.js";
 
-/** Names of the four WGSL slots a `GsShaderFragment` may inject into the
- *  Gaussian-splat fragment shader. Markers in the WGSL source look like
+/** Names of the WGSL slots a `GsShaderFragment` may inject into the
+ *  Gaussian-splat shaders. Markers in the WGSL source look like
  *  `\/*GS_FRAGMENT_MAIN_END*\/` — valid comments when no plugin is present. */
 export type GsFragmentSlot = "GS_FRAGMENT_DEFINITIONS" | "GS_FRAGMENT_MAIN_BEGIN" | "GS_FRAGMENT_BEFORE_FRAGCOLOR" | "GS_FRAGMENT_MAIN_END";
 
 /** Data-only descriptor of a GS shader plugin. Lite equivalent of a BJS
- *  `MaterialPluginBase`: snippets get spliced into the four GS fragment slots. */
+ *  `MaterialPluginBase`: snippets get spliced into named GS shader slots. */
 export interface GsShaderFragment {
     readonly id: string;
     readonly fragmentSlots?: Partial<Record<GsFragmentSlot, string>>;
+    /** @internal */
+    readonly _vertexSlots?: Partial<Record<"GS_VERTEX_KERNEL", string>>;
     readonly helperFunctions?: string;
+}
+
+/** @internal Shader modifiers plus precomputed picking-pipeline cache keys. */
+export interface GsPickingVariant {
+    readonly fragments: readonly GsShaderFragment[];
+    readonly basicKey: string;
+    readonly detailedKey: string;
 }
 
 /** Per-mesh GPU resources owned by a GaussianSplattingMesh. */
@@ -112,6 +121,8 @@ export interface GaussianSplattingMesh extends SceneNode {
     _firstSortResolve: (() => void) | null;
     /** @internal GPU resources, populated by `createGaussianSplattingMesh`. */
     _gs: GaussianSplattingGpu;
+    /** @internal GPU-picking shader variant matching the mesh's render-time shader modifiers. */
+    _gsPickingVariant?: GsPickingVariant;
     /** Raw 32-byte/splat row buffer. Mirrors BJS `splatsData` (with
      *  `keepInRam:true`) — exposed for inspection + `updateData` round-trips. */
     readonly splatsData: ArrayBuffer;

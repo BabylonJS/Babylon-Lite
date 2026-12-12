@@ -3454,6 +3454,27 @@
         "skipPerf": true
     },
     {
+        "id": 375,
+        "slug": "scene375-gltf-spz-compression",
+        "name": "Scene 375 — glTF SPZ-compressed Gaussian Splats",
+        "maxMad": 0.6,
+        "maxRawKB": 75,
+        "description": "The horned-lizard GLB from Babylon.js PR 19106: 786,233 Gaussian splats with degree-three spherical harmonics, stored in the nested KHR_gaussian_splatting_compression_spz_2 extension. Explicitly enabled with enableGltfSpzCompression; no dispatch or decoder bytes in unrelated scenes.",
+        "tags": ["gltf", "gaussian-splatting", "spz"],
+        "skipPerf": true
+    },
+    {
+        "id": 376,
+        "slug": "scene376-rh-gltf-spz-compression",
+        "name": "Scene 376 — glTF SPZ-compressed Gaussian Splats (right-handed)",
+        "maxMad": 0.6,
+        "maxRawKB": 75,
+        "description": "Right-handed twin of scene 375, loading the same compressed GLB with the same SH coefficients and preserving the glTF node hierarchy.",
+        "tags": ["gltf", "gaussian-splatting", "spz", "right-handed"],
+        "rightHanded": true,
+        "skipPerf": true
+    },
+    {
         "id": 377,
         "slug": "scene377-npe-alpha-rotation",
         "name": "Scene 377 — NPE Standard Blend & Rotation",
