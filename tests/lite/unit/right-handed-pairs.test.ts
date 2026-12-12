@@ -257,6 +257,17 @@ describe("right-handed feature pairs: shader text", () => {
             expect(squash(rh[i]!)).toBe(squash(code).replace("mix(in.a,in.b,q)", "mix(in.a,in.b,vec2f(1.0-q.x,q.y))"));
         });
     });
+
+    it("particle billboards keep their texture unmirrored, as Babylon.js particles have no right-handed branch", async () => {
+        const [lh, rh] = await bothBuilds(async () => {
+            const { makeParticleWgsl } = await import(`${SRC}particle/particle-shader`);
+            return [makeParticleWgsl(7, false), makeParticleWgsl(2, false), makeParticleWgsl(7, true), makeParticleWgsl(2, true)] as string[];
+        });
+        for (const code of lh) {
+            expect(code).toMatch(/mix\(in\.a,\s*in\.b,\s*q\)/);
+        }
+        expect(rh).toEqual(lh);
+    });
 });
 
 describe("right-handed feature pairs: glTF skeletons", () => {

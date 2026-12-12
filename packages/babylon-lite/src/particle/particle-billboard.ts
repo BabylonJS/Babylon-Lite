@@ -2,6 +2,7 @@ import { createGridSpriteAtlas } from "../sprite/shared/sprite-atlas.js";
 import { createFacingBillboardSystem, addBillboardSpriteIndex, clearBillboardSprites } from "../sprite/billboard-sprite.js";
 import { billboardBlendAdditive, billboardBlendAlpha, billboardBlendOneOne } from "../sprite/billboard-blend.js";
 import type { BillboardBlendMode, FacingBillboardSpriteSystem } from "../sprite/billboard-sprite.js";
+import { attachParticleShader } from "./particle-shader.js";
 import type { ParticleSystem } from "./particle-system.js";
 
 const BLENDMODE_ONEONE = 0;
@@ -18,8 +19,9 @@ function blendForMode(mode: number): BillboardBlendMode {
 }
 
 /**
- * Convert a particle system into its generic camera-facing billboard rendering representation.
- * A graph without an animation sheet uses the texture as a single-frame atlas.
+ * Convert a particle system into its camera-facing billboard rendering representation, drawn with the system's
+ * Babylon.js render settings (billboard mode, translation pivot, texture mask). A graph without an animation sheet uses
+ * the texture as a single-frame atlas.
  */
 export function createParticleBillboard(system: ParticleSystem): FacingBillboardSpriteSystem {
     const texture = system.texture;
@@ -35,6 +37,7 @@ export function createParticleBillboard(system: ParticleSystem): FacingBillboard
     const billboard = createFacingBillboardSystem(atlas, { capacity: system.buffer.capacity, blendMode: blendForMode(system.blendMode) });
     // Babylon.js never depth-sorts particles; alpha blending shows the difference wherever particles overlap.
     billboard._unsorted = true;
+    attachParticleShader(billboard, system);
     return billboard;
 }
 

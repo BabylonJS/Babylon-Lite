@@ -10,7 +10,7 @@
 import { createParticleBuffer, killParticle, spawnParticle, type ParticleBuffer } from "./particle-buffer.js";
 import type { ParticleStep } from "./node/npe-value.js";
 import type { Texture2D } from "../texture/texture-2d.js";
-import type { Color4, Mat4 } from "../math/types.js";
+import type { Color4, Mat4, Vec2 } from "../math/types.js";
 import type { SceneContext } from "../scene/scene-core.js";
 import type { FacingBillboardSpriteSystem } from "../sprite/billboard-sprite.js";
 
@@ -111,6 +111,12 @@ export interface ParticleSystem {
     _disposeOnStop: boolean;
     /** @internal Babylon.js SystemBlock `doNoStart`: starts are ignored, as for a sub-emitter template. */
     _doNoStart: boolean;
+    /** @internal Babylon.js `billboardMode`, read when a billboard is created: `2` (Y) or `7` (all axes). */
+    _billboardMode: number;
+    /** @internal Babylon.js `translationPivot`, read when a billboard is created: the quads' rotation and scaling origin. */
+    _translationPivot: Vec2;
+    /** @internal Babylon.js `textureMask`, read when a billboard is created: texture channels kept (1) or whitened (0). */
+    _textureMask: Color4;
     /**
      * @internal Set when a dispose-on-stop system ends, or by an owner disposing the system. A scene registration then
      * stops animating the system and removes it.
@@ -149,6 +155,9 @@ export function createParticleSystem(capacity: number): ParticleSystem {
         _startDelay: 0,
         _disposeOnStop: false,
         _doNoStart: false,
+        _billboardMode: 7,
+        _translationPivot: { x: 0, y: 0 },
+        _textureMask: { r: 1, g: 1, b: 1, a: 1 },
     };
 }
 

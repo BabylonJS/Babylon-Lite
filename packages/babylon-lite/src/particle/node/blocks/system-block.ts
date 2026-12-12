@@ -1,11 +1,13 @@
+import type { Color4, Vec2 } from "../../../math/types.js";
 import type { NpeBlockEvaluator } from "../npe-build.js";
 
 /**
  * `SystemBlock` — the graph root. Applies update speed, blend mode, emit rate, target stop duration, and the
  * particle texture onto the {@link ParticleSystem} built by the upstream `particle` chain. A connected emit-rate
  * graph installs a per-step getter. The lifecycle settings (manual emit count, pre-warm, start delay, doNoStart,
- * dispose-on-stop) are copied onto the system. A connected texture source loads as a build promise, so the set is
- * only ready once it settles.
+ * dispose-on-stop) are copied onto the system, and so are the render settings (billboard mode, translation pivot,
+ * texture mask) that the particle billboard shader draws. A connected texture source loads as a build promise, so the
+ * set is only ready once it settles.
  */
 export const npeBlock: NpeBlockEvaluator = {
     build(block, ctx) {
@@ -17,6 +19,21 @@ export const npeBlock: NpeBlockEvaluator = {
         }
         if (typeof serialized.blendMode === "number") {
             system.blendMode = serialized.blendMode;
+        }
+
+        // Babylon.js reads the render settings once at build. Connected values are copied, as a getter may reuse its
+        // result object; a missing pivot or mask keeps the createParticleSystem default, which is Babylon.js's. A
+        // system that is not billboard-based ignores its billboard mode and keeps the camera-facing fallback.
+        if (typeof serialized.billBoardMode === "number" && serialized.isBillboardBased !== false) {
+            system._billboardMode = serialized.billBoardMode;
+        }
+        const pivot = ctx.input(block, "translationPivot")(0) as Vec2 | null;
+        if (pivot) {
+            system._translationPivot = { x: pivot.x, y: pivot.y };
+        }
+        const mask = ctx.input(block, "textureMask")(0) as Color4 | null;
+        if (mask) {
+            system._textureMask = { r: mask.r, g: mask.g, b: mask.b, a: mask.a };
         }
 
         if (ctx.isConnected(block, "emitRate")) {
