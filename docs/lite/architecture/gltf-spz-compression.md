@@ -90,7 +90,9 @@ catch; the automatic render loop logs it without interrupting rendering. An
 insertion removed before delivery is ignored. A previously built but
 unregistered scene uses the cancellable registration wait again. This does not
 change the ordinary attachment's existing scene ownership. Manually stepping a
-detached scene does not consume an error owed to its next registration.
+detached scene does not consume an error owed to its next registration. If the
+insertion has no queued registration builder, a manual step reports the error
+even after the scene has been unregistered.
 
 ## Decoder layouts and coordinate math
 
