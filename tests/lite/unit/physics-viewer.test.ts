@@ -189,7 +189,8 @@ describe("physics constraint viewer", () => {
             queue: { writeBuffer: vi.fn((buffer: object, _offset: number, data: Float32Array) => contents.set(buffer, data.slice())) },
         };
         const engine = { _device: device } as unknown as EngineContext;
-        const scene = { surface: { engine }, _disposables: [] } as unknown as SceneContext;
+        const scene = { surface: { engine }, _disposables: [], _beforeRender: [] } as unknown as SceneContext;
+        const nextFrame = (): void => scene._beforeRender.forEach((cb) => cb(16));
         const mesh = createTransformNode("line", 100, 0, 0) as unknown as Mesh;
         (mesh as { _gpu: unknown })._gpu = { positionBuffer: {}, indexBuffer: {}, indexFormat: "uint32", indexCount: 2, _baseVertex: 0 };
         mesh.material = createPhysicsDebugLineMaterial([1, 0, 0, 1]);
@@ -215,6 +216,7 @@ describe("physics constraint viewer", () => {
         expect(drawnOffset()).toBe(60);
 
         const buffers = createBuffer.mock.calls.length;
+        nextFrame();
         const rebound = renderable.bind(engine, signature);
         rebound.update!({ _camera: cameraA } as DrawUpdateContext);
         rebound.draw(pass as unknown as GPURenderPassEncoder, engine);
@@ -224,16 +226,35 @@ describe("physics constraint viewer", () => {
 
         // Replacing the camera every frame recycles the previous frame's slots instead of growing history.
         for (let i = 0; i < 5; i++) {
+            nextFrame();
             viewA.update!({ _camera: camera(i) } as DrawUpdateContext);
             viewA.draw(pass as unknown as GPURenderPassEncoder, engine);
             expect(drawnOffset()).toBe(100 - i);
         }
         // Absolute (non-floating-origin) views are camera-independent and share one slot.
+        nextFrame();
         viewA.update!({ _camera: null } as DrawUpdateContext);
         viewB.update!({ _camera: { worldMatrixVersion: 1 } } as unknown as DrawUpdateContext);
         viewB.draw(pass as unknown as GPURenderPassEncoder, engine);
         expect(drawnOffset()).toBe(100);
         expect(createBuffer.mock.calls.length).toBe(buffers);
+
+        // Only A ran last frame; this frame runs B, A, C. A repeating must not end the frame early, so C
+        // cannot take B's buffer before the shared submit.
+        nextFrame();
+        viewA.update!({ _camera: cameraA } as DrawUpdateContext);
+        nextFrame();
+        const viewC = renderable.bind(engine, signature);
+        const cameraC = camera(70);
+        viewB.update!({ _camera: cameraB } as DrawUpdateContext);
+        viewA.update!({ _camera: cameraA } as DrawUpdateContext);
+        viewC.update!({ _camera: cameraC } as DrawUpdateContext);
+        const submitted = [viewB, viewA, viewC].map((view) => {
+            view.draw(pass as unknown as GPURenderPassEncoder, engine);
+            return pass.setBindGroup.mock.lastCall![1] as { meshBuffer: object };
+        });
+        expect(new Set(submitted.map((group) => group.meshBuffer)).size).toBe(3);
+        expect(submitted.map((group) => contents.get(group.meshBuffer)![12])).toEqual([60, 90, 30]);
     });
 
     it("ignores mirroring scale on ordinary bodies, matching the position/rotation Havok simulates", () => {

@@ -1648,6 +1648,8 @@ function _buildShapeParams(world: PhysicsWorld, node: Mesh, type: PhysicsShapeTy
 
     params.center = options.center;
     params.rotation = options.rotation;
+    // Inherited mirroring can flip the signed Y scale; endpoints grow from the reflected lower bound.
+    const lowY = parented ? Math.min(min[1] * scaleY, max[1] * scaleY) : min[1] * scaleY;
 
     switch (type) {
         case PhysicsShapeType.SPHERE: {
@@ -1671,14 +1673,14 @@ function _buildShapeParams(world: PhysicsWorld, node: Mesh, type: PhysicsShapeTy
         case PhysicsShapeType.CAPSULE: {
             const radius = extents.x * 0.5;
             params.radius = options.radius ?? radius;
-            params.pointA = options.pointA ?? { x: 0, y: min[1] * scaleY + radius, z: 0 };
-            params.pointB = options.pointB ?? { x: 0, y: min[1] * scaleY + extents.y - radius, z: 0 };
+            params.pointA = options.pointA ?? { x: 0, y: lowY + radius, z: 0 };
+            params.pointB = options.pointB ?? { x: 0, y: lowY + extents.y - radius, z: 0 };
             break;
         }
         case PhysicsShapeType.CYLINDER: {
             params.radius = options.radius ?? extents.x * 0.5;
-            params.pointA = options.pointA ?? { x: 0, y: min[1] * scaleY, z: 0 };
-            params.pointB = options.pointB ?? { x: 0, y: min[1] * scaleY + extents.y, z: 0 };
+            params.pointA = options.pointA ?? { x: 0, y: lowY, z: 0 };
+            params.pointB = options.pointB ?? { x: 0, y: lowY + extents.y, z: 0 };
             break;
         }
     }

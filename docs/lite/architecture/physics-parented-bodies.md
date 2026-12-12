@@ -40,15 +40,21 @@ Behavior once enabled:
   separately (`createPhysicsShape` mesh/convex-hull shapes, or a prebuilt
   `options.shape`) are used as given and do not inherit the node's world scale.
 - Node `scaling` is never written by physics.
-- A DYNAMIC body on a locked raw-matrix node whose matrix contains shear is
-  rejected with an error by `createPhysicsBody`, `setPhysicsBodyMotionType`
-  and `setPhysicsBodyTransform`, before Havok is touched; an aggregate releases
-  its implicit shape on that failure. A sheared pose cannot be written back as
-  TRS without loss. ANIMATED and STATIC bodies only read the node, so they may
-  follow a sheared matrix.
+- Two separate guards protect locked raw-matrix nodes whose matrix contains shear,
+  since a sheared pose cannot be written back as TRS without loss. Both throw
+  before Havok is touched:
+    - **Motion type:** `createPhysicsBody` and `setPhysicsBodyMotionType` reject
+      a DYNAMIC body (creation or transition) on such a node; an aggregate
+      releases its implicit shape on that failure. ANIMATED and STATIC bodies
+      only read the node, so they may follow a sheared matrix.
+    - **Explicit transform:** `setPhysicsBodyTransform` writes the node, so it
+      rejects such a node for any ordinary body, whatever its motion type. To
+      move an ANIMATED body on a locked sheared node, move the authored node (or
+      its parent) and use the TELEPORT pre-step instead of the explicit setter.
 - Under floating origin, an ACTION target that lies outside the body's current
-  region is skipped with a warning (use TELEPORT or `setPhysicsBodyTransform`
-  to cross regions); the rest of the frame continues.
+  region is skipped (use TELEPORT or `setPhysicsBodyTransform` to cross
+  regions); the rest of the frame continues. It warns once per continuous
+  rejection episode for that body, and a later valid target rearms the warning.
 
 ## Internal Architecture
 

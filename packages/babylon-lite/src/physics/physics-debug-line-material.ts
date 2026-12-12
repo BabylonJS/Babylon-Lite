@@ -46,6 +46,22 @@ return mat.color;
 let _cachedDevice: GPUDevice | null = null;
 let _meshBGL: GPUBindGroupLayout | null = null;
 let _pipelineCache: Map<string, GPURenderPipeline> | null = null;
+let _frameClocks: WeakMap<SceneContext, { frame: number }> | null = null;
+
+/** Per-scene frame counter advanced by a before-render hook, i.e. at the actual frame boundary. */
+function getFrameClock(scene: SceneContext): { frame: number } {
+    const clocks = (_frameClocks ??= new WeakMap());
+    let clock = clocks.get(scene);
+    if (!clock) {
+        const tick = { frame: 0 };
+        clocks.set(scene, tick);
+        scene._beforeRender.push(() => {
+            tick.frame++;
+        });
+        clock = tick;
+    }
+    return clock;
+}
 
 function ensureDevice(engine: EngineContext): void {
     if (_cachedDevice !== engine._device) {
@@ -137,10 +153,11 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
 
     // Absolute world data is camera-independent, so every non-floating-origin view shares one slot.
     // Floating-origin views need camera-relative data, so each one recorded in the same frame claims
-    // its own slot until submit. Claims reset when a binding updates twice (the next frame), so the
+    // its own slot until submit. Claims reset at the scene's frame boundary (before-render), so the
     // pool is bounded by the views recorded per frame rather than by the history of camera objects.
     // The first slot is allocated with the renderable, so single-view scenes never allocate during a
     // frame and build failures roll back with the task allocation.
+    const clock = getFrameClock(scene);
     const createSlot = (camera: DrawUpdateContext["_camera"]): CameraSlot => {
         const data = new F32(16);
         const ubo = createUniformBuffer(engine, data);
@@ -155,8 +172,8 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
         return { camera, data, ubo, bindGroup, worldVersion: -1, cameraVersion: -1, frame: -1 };
     };
     const slots: CameraSlot[] = [createSlot(null)];
-    let frame = 0;
     const getSlot = (camera: DrawUpdateContext["_camera"]): CameraSlot => {
+        const frame = clock.frame;
         const key = camera?._useFloatingOrigin ? camera : null;
         let free: CameraSlot | undefined;
         for (const slot of slots) {
@@ -185,15 +202,10 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
         mesh,
         bind(eng, sig) {
             let slot: CameraSlot | null = null;
-            let updatedFrame = -1;
             return {
                 renderable,
                 pipeline: getOrCreateLinePipeline(eng as EngineContext, sig),
                 update(context) {
-                    if (updatedFrame === frame) {
-                        frame++;
-                    }
-                    updatedFrame = frame;
                     const camera = context._camera;
                     const s = (slot = getSlot(camera));
                     const cameraVersion = camera?._useFloatingOrigin ? camera.worldMatrixVersion : -1;

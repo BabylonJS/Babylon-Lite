@@ -339,13 +339,21 @@ function _syncNodeToBody(hknp: any, body: PhysicsBody, target: boolean, regionPo
     // another region cannot be reached by velocity, so skip it (keeping the frame alive) and point
     // at an explicit teleport instead.
     if (lp[0]! * lp[0]! + lp[1]! * lp[1]! + lp[2]! * lp[2]! > margin * margin) {
-        console.warn(
-            `ACTION target for "${body.node.name}" lies outside its floating-origin region and was ignored; use PhysicsPrestepType.TELEPORT or setPhysicsBodyTransform to move it across regions.`
-        );
+        // Warn once per continuous rejection episode; a later valid target rearms the warning.
+        const warned = (_rejectedActionBodies ??= new WeakSet());
+        if (!warned.has(body)) {
+            warned.add(body);
+            console.warn(
+                `ACTION target for "${body.node.name}" lies outside its floating-origin region and was ignored; use PhysicsPrestepType.TELEPORT or setPhysicsBodyTransform to move it across regions.`
+            );
+        }
         return;
     }
+    _rejectedActionBodies?.delete(body);
     hknp.HP_Body_SetTargetQTransform(body._hkBody, localPose);
 }
+
+let _rejectedActionBodies: WeakSet<PhysicsBody> | null = null;
 
 /** Node world pose; the node's local TRS unless parented physics is enabled. */
 function _nodeWorldQTransform(world: PhysicsWorld, node: PhysicsBody["node"]): number[][] {

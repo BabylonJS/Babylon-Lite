@@ -319,6 +319,8 @@ function makeFloat32Hknp() {
         HP_Body_Release: () => {},
         HP_Body_SetShape: () => {},
         HP_Shape_CreateBox: () => [0, {}],
+        HP_Shape_CreateCapsule: () => [0, {}],
+        HP_Shape_CreateCylinder: () => [0, {}],
         HP_Shape_SetMaterial: () => {},
         HP_Shape_Release: vi.fn(),
         MaterialCombine: { MINIMUM: 0, MAXIMUM: 1, ARITHMETIC_MEAN: 2, GEOMETRIC_MEAN: 3, MULTIPLY: 4 },
@@ -551,6 +553,35 @@ describe("parented bodies in a Havok world", () => {
         expect(worldCenterOf(createPhysicsAggregate(world, doubleMirror, PhysicsShapeType.BOX, { mass: 0 }))).toEqual([-1, -1, 0]);
     });
 
+    it("orders reflected Y bounds for capsule and cylinder endpoints under a double mirror", async () => {
+        const world = createHavokWorld(makeScene(), makeFloat32Hknp());
+        await enableHavokParentedPhysics(world);
+        type Point = { x: number; y: number; z: number };
+        const toWorldY = (aggregate: { body: { _hkBody: unknown } }, p: Point): number => {
+            const [qx, qy, qz, qw] = (aggregate.body._hkBody as { t: number[][] }).t[1]! as [number, number, number, number];
+            const tx = 2 * (qy * p.z - qz * p.y);
+            const tz = 2 * (qx * p.y - qy * p.x);
+            return +(p.y + qw * 2 * (qz * p.x - qx * p.z) + (qz * tx - qx * tz)).toFixed(5) + 0;
+        };
+        const doubleMirror = (name: string): Mesh =>
+            Object.assign(node(name, 0, 0, 0, yaw(0), -1, 1, 1, node(`${name}Parent`, 0, 0, 0, yaw(0), 1, -1, 1)), {
+                boundMin: [0.5, 0.5, -0.5],
+                boundMax: [1.5, 2.5, 0.5],
+            }) as unknown as Mesh;
+        const endpointsY = (type: PhysicsShapeType): number[] => {
+            const aggregate = createPhysicsAggregate(world, doubleMirror(`m${type}`), type, { mass: 0 });
+            const params = aggregate.shape._parameters as { pointA: Point; pointB: Point };
+            return [toWorldY(aggregate, params.pointA), toWorldY(aggregate, params.pointB)].sort((a, b) => a - b);
+        };
+        // The mesh renders over world Y [-2.5, -0.5] (the parent mirrors Y).
+        expect(endpointsY(PhysicsShapeType.CYLINDER)).toEqual([-2.5, -0.5]);
+        expect(endpointsY(PhysicsShapeType.CAPSULE)).toEqual([-2, -1]);
+
+        const pointA = { x: 0, y: 7, z: 0 };
+        const explicit = createPhysicsAggregate(world, doubleMirror("explicit"), PhysicsShapeType.CAPSULE, { mass: 0, pointA });
+        expect((explicit.shape._parameters as { pointA: Point }).pointA).toBe(pointA);
+    });
+
     it("releases an implicit aggregate shape when the node cannot host the body", async () => {
         const hknp = makeFloat32Hknp();
         const world = createHavokWorld(makeScene(), hknp);
@@ -603,17 +634,30 @@ describe("parented bodies in a Havok world", () => {
         parent.position.x = 5_000_000;
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         try {
-            expect(step).not.toThrow();
+            // Consecutive rejected steps form one episode: skipped every step, warned once. The body's
+            // write-back moves the child, so re-author the out-of-region target before each step.
+            const rejectedStep = (): void => {
+                child.position.x = 0;
+                step();
+            };
+            expect(rejectedStep).not.toThrow();
+            expect(rejectedStep).not.toThrow();
+            expect(rejectedStep).not.toThrow();
+            expect(warn).toHaveBeenCalledTimes(1);
             expect(warn).toHaveBeenCalledWith(expect.stringMatching(/use PhysicsPrestepType\.TELEPORT/));
+            expect((body._hkBody as { t: number[][] }).t[0]![0]).toBe(100);
+            // The dynamic body kept simulating and synced back; re-author an in-region target.
+            parent.position.x = 200;
+            child.position.x = 0;
+            step();
+            expect((body._hkBody as { t: number[][] }).t[0]![0]).toBe(200);
+            // A later, distinct rejection warns again.
+            parent.position.x = 5_000_000;
+            rejectedStep();
+            expect(warn).toHaveBeenCalledTimes(2);
         } finally {
             warn.mockRestore();
         }
-        expect((body._hkBody as { t: number[][] }).t[0]![0]).toBe(100);
-        // The dynamic body kept simulating and synced back; re-author an in-region target.
-        parent.position.x = 200;
-        child.position.x = 0;
-        step();
-        expect((body._hkBody as { t: number[][] }).t[0]![0]).toBe(200);
     });
 
     it("rejects collision and trigger subscriptions on floating-origin worlds and skips existing drains", async () => {
