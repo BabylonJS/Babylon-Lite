@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Babylon Lite - Neural texture comparison</title>
+        <link rel="icon" href="data:," />
+        <style>
+            html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #1f1f1f; }
+            canvas { width: 100%; height: 100%; display: block; touch-action: none; }
+            #ntOverlay { position: absolute; top: 8px; left: 8px; z-index: 50; width: 330px; max-width: calc(100vw - 36px); padding: 8px 10px;
+                background: rgba(20,20,24,.82); color: #eee; font: 12px/1.35 "Segoe UI",Arial,sans-serif; border-radius: 6px; user-select: none; }
+            table { width: 100%; border-collapse: collapse; } select { width: 100%; } .runtime td:first-child { padding-left: 10px; }
+            #ntCompareView { width: auto; margin-left: 6px; } #ntStatus { margin-top: 4px; color: #9cf; }
+            #ntPerf { margin-top: 2px; font: 11px Consolas,monospace; color: #fc6; }
+            #ntStats { margin-top: 2px; white-space: pre-wrap; font: 11px Consolas,monospace; }
+        </style>
+    </head>
+    <body>
+        <canvas id="renderCanvas"></canvas>
+        <section id="ntOverlay" aria-label="Neural texture comparison">
+            <div style="font-weight:600;margin-bottom:4px">Neural texture comparison</div>
+            <table>
+                <tr><td><label for="ntAsset">Asset</label></td><td><select id="ntAsset"></select></td></tr>
+                <tr><td><label for="ntView">Viewpoint</label></td><td><select id="ntView"></select></td></tr>
+                <tr><td><label for="ntMode">Sampling</label></td><td><select id="ntMode"></select></td></tr>
+                <tr class="runtime"><td><label for="ntFilter">Filter</label></td><td><select id="ntFilter"><option>bilinear</option><option>nearest</option><option>trilinear</option><option>stochastic</option></select></td></tr>
+                <tr class="runtime"><td><label for="ntWeights">Weights</label></td><td><select id="ntWeights"><option>texture</option><option>uniform</option></select></td></tr>
+                <tr class="runtime"><td><label for="ntPrecision">Precision</label></td><td><select id="ntPrecision"><option>f32</option><option>f16</option></select></td></tr>
+                <tr><td colspan="2"><label><input type="checkbox" id="ntCompare" /> Compare with original (diff)</label>
+                    <select id="ntCompareView" aria-label="Comparison view"><option value="diff">diff</option><option value="split">split ref | test</option></select></td></tr>
+            </table>
+            <div id="ntStatus" role="status" aria-live="polite">Starting WebGPU...</div>
+            <div id="ntPerf"></div>
+            <div id="ntStats"></div>
+        </section>
+        <script type="module" src="/lite/bundle/demos/neural-texture.js"></script>
+    </body>
+</html>

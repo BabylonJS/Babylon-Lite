@@ -258,6 +258,8 @@ export interface ComposedShader {
     readonly _meshBGLDescriptor: GPUBindGroupLayoutDescriptor;
     /** @internal Shadow bind group layout descriptor (group 2), or null */
     readonly _shadowBGLDescriptor: GPUBindGroupLayoutDescriptor | null;
+    /** @internal Optional feature validation before allocating a pipeline layout. */
+    readonly _validateLimits?: (limits: GPUSupportedLimits) => void;
     /** @internal Vertex buffer layouts for pipeline descriptor */
     readonly _vertexBufferLayouts: GPUVertexBufferLayout[];
     /** @internal Mesh UBO spec */

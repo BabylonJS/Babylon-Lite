@@ -1,7 +1,11 @@
+import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 import { build } from "esbuild";
 import type * as ReadbackApi from "../../../packages/babylon-lite/src/texture/texture-pixel-readback.js";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine.js";
+import type * as GltfPbrBuilder from "../../../packages/babylon-lite/src/loader-gltf/gltf-pbr-builder.js";
+import type * as GltfSpecGlossOcclusion from "../../../packages/babylon-lite/src/loader-gltf/gltf-spec-gloss-occlusion.js";
+import type * as Mipmaps from "../../../packages/babylon-lite/src/texture/generate-mipmaps.js";
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
 import type { CubeTexture } from "../../../packages/babylon-lite/src/texture/cube-texture.js";
 
@@ -179,4 +183,59 @@ test("reads exact subresource bytes on WebGPU without modifying source textures 
     expect(result.destroyedRejected).toBe(true);
     expect(result.preserved).toEqual(result.input);
     expect(result.errors).toEqual([]);
+});
+
+test("factor-only spec-gloss preserves transparent AO across staging-buffer batches", async ({ page }) => {
+    const url = `http://localhost:${process.env.LAB_TEST_PORT ?? "5179"}/__spec_gloss_occlusion_test__`;
+    await page.route(url, (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Spec-gloss occlusion readback</title>" }));
+    await page.goto(url);
+    await page.addScriptTag({ content: script });
+
+    const moduleBase = `/@fs/${resolve("packages", "babylon-lite", "src").replaceAll("\\", "/")}`;
+    const pixels = await page.evaluate(async (moduleBase) => {
+        const { readTexturePixelsRGBA8 } = (globalThis as typeof globalThis & { textureReadbackApi: typeof ReadbackApi }).textureReadbackApi;
+        const [{ uploadTex }, { uploadSpecGlossOcclusion }, { generateMipmaps }]: [typeof GltfPbrBuilder, typeof GltfSpecGlossOcclusion, typeof Mipmaps] = await Promise.all([
+            import(`${moduleBase}/loader-gltf/gltf-pbr-builder.ts`),
+            import(`${moduleBase}/loader-gltf/gltf-spec-gloss-occlusion.ts`),
+            import(`${moduleBase}/texture/generate-mipmaps.ts`),
+        ]);
+        // A 2x3 PNG with distinct red values and both opaque and transparent texels in each batch.
+        const response = await fetch(
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAC56t6BAAAAJElEQVR4nGNocDjBUJ0yrYFByybq/3/uOwwMjP//C/v6+f8HAI/bCx4OUn4RAAAAAElFTkSuQmCC"
+        );
+        const adapter = (await navigator.gpu.requestAdapter()) ?? (await navigator.gpu.requestAdapter({ forceFallbackAdapter: true }));
+        if (!adapter) {
+            throw new Error("Spec-gloss occlusion readback requires a WebGPU adapter");
+        }
+        const image = await createImageBitmap(await response.blob(), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+        const device = await adapter.requestDevice();
+        // Browsers cannot negotiate below the default 256 MiB limit. Emulate a 512 B limit
+        // so the 520 B padded image exceeds it without allocating hundreds of MiB in CI.
+        const maxBufferSize = 512;
+        const createBuffer = device.createBuffer.bind(device);
+        Object.defineProperty(device.limits, "maxBufferSize", { value: maxBufferSize });
+        device.createBuffer = (descriptor) => {
+            if (Number(descriptor.size) > maxBufferSize) {
+                throw new Error(`Staging allocation exceeds the test device's ${maxBufferSize}-byte limit`);
+            }
+            return createBuffer(descriptor);
+        };
+        const engine = { _device: device } as EngineContext;
+        let texture: Texture2D | undefined;
+        try {
+            const sampler = device.createSampler();
+            const ctx = {
+                _engine: engine,
+                _texture: async () => undefined,
+                _uploadImage: (bitmap: ImageBitmap, srgb: boolean) => uploadTex(engine, bitmap, srgb, sampler, generateMipmaps),
+            };
+            texture = await uploadSpecGlossOcclusion(ctx, image, { index: 0 });
+            return [...(await readTexturePixelsRGBA8(engine, texture)).pixels];
+        } finally {
+            image.close();
+            texture?.texture.destroy();
+            device.destroy();
+        }
+    }, moduleBase);
+    expect(pixels).toEqual([128, 123, 42, 255, 1, 77].flatMap((red) => [red, 255, 0, 255]));
 });

@@ -155,7 +155,9 @@ function buildTightGltfMesh(engine: EngineContext, meshData: GltfMeshData, mater
  * @param source - A URL string, or the raw `ArrayBuffer`/`Blob` of a self-contained glTF/GLB asset.
  */
 export async function loadGltf(engine: EngineContext, source: string | ArrayBuffer | Blob): Promise<AssetContainer> {
+    const prepareDocument = engine._prepareGltfDocument;
     const { json, binChunk, baseUrl } = await fetchGltfAsset(source);
+    prepareDocument?.(json);
 
     // Build parent map + world-matrix cache once for O(n) hierarchy traversal
     const parentMap = buildParentMap(json);
@@ -564,37 +566,32 @@ async function uploadMeshes(meshDatas: GltfMeshData[], features: GltfFeature[], 
     await ensureMipmapModule();
     const meshFeatures = features.filter((f) => f.applyMesh);
 
-    // Texture cache: shared textures uploaded once, keyed by (bitmap, srgb).
-    const texCache = new Map<ImageBitmap, Texture2D[]>();
+    // Cache linear and sRGB uploads separately; no per-bitmap slot array is needed.
+    const linearTextures = new WeakMap<ImageBitmap, Texture2D>();
+    const srgbTextures = new WeakMap<ImageBitmap, Texture2D>();
 
     const getCachedTexture = (bitmap: ImageBitmap, srgb: boolean): Texture2D => {
-        let textures = texCache.get(bitmap);
-        if (!textures) {
-            texCache.set(bitmap, (textures = []));
-        }
-        const key = +srgb;
-        let tex = textures[key];
+        const cache = srgb ? srgbTextures : linearTextures;
+        let tex = cache.get(bitmap);
         if (!tex) {
             tex = uploadTex(engine, bitmap, srgb, sampler, _generateMipmaps!);
-            textures[key] = tex;
+            cache.set(bitmap, tex);
         }
         return tex;
     };
 
-    // Per-load image fetcher for ext modules (uses same image cache as core).
-    const extImageCache: GltfImageCache | null = matExts.length ? [] : null;
-    const extFetchImg = extImageCache ? makeImageFetcher(json, binChunk, baseUrl, extImageCache) : null;
+    let extFetchImg: ReturnType<typeof makeImageFetcher> | undefined;
     const extCtx: GltfMatExtCtx = {
         _engine: engine,
         async _texture(texInfo, sRGB) {
-            if (!texInfo || !extFetchImg) {
+            if (!texInfo) {
                 return undefined;
             }
-            const img = await extFetchImg(texInfo);
+            const img = await (extFetchImg ??= makeImageFetcher(json, binChunk, baseUrl, []))(texInfo);
             return img ? wrapTex(getCachedTexture(img, sRGB), texInfo) : undefined;
         },
-        _uploadImage(bitmap, sRGB) {
-            return uploadTex(engine, bitmap, sRGB, sampler, _generateMipmaps!);
+        _uploadImage(bitmap, sRGB, texInfo) {
+            return wrapTex(uploadTex(engine, bitmap, sRGB, samplerFor?.(texInfo) ?? sampler, _generateMipmaps!), texInfo);
         },
     };
 

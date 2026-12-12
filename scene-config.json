@@ -1462,7 +1462,7 @@
         "slug": "scene152-gltf-manager",
         "name": "Scene 152 — Unified AnimationManager",
         "maxMad": 0.02,
-        "maxRawKB": 92.4,
+        "maxRawKB": 93.08,
         "description": "One explicit AnimationManager drives a glTF shark skeleton group and a manual camera orbit property group.",
         "tags": ["pbr", "gltf", "anim"],
         "skipPerf": true,

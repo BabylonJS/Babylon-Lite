@@ -148,6 +148,8 @@ export interface EngineContext extends SurfaceContext {
     _attachGpuEvents?: (engine: EngineContext) => void;
     /** @internal */
     _dlr?: DeviceLostRecoveryCapture;
+    /** @internal Optional initializer captured before each glTF load starts. */
+    _prepareGltfDocument?: (document: object) => void;
     /** @internal Installed only by recovery opt-in; keeps already-captured dynamic sources current across disable/re-enable. */
     _updateCapturedDynamicTexture?: (tex: Texture2D, source: GPUCopyExternalImageSource, flipY: boolean, premultipliedAlpha: boolean) => void;
     /** @internal */

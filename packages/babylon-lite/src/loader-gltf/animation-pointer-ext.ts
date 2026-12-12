@@ -265,14 +265,13 @@ function seedExtMaterials(json: any, map: (PointerMaterial | undefined)[], anima
             continue;
         }
         const def = json.materials?.[matIdx];
-        // An animated occlusionTexture.strength is applied through the reflectance ext
-        // (mix(1, orm.r, strength)). Register that ext with no factor overrides so it
-        // activates even though the load-time strength may still be its default 1.0
-        // (the ext's default-factor F0 path is identical to the base template).
         if (animated.occlusionStrength.has(matIdx)) {
-            pm.occlusionStrength = def?.occlusionTexture?.strength ?? 1;
-            setReflectance?.(asPbrProps(pm), {});
-            (pm as { _occlStrengthAnimated?: boolean })._occlStrengthAnimated = true;
+            pm.occlusionStrength = def?.occlusionTexture?.strength ?? def?.__occlusionStrength ?? 1;
+            // Replaced slots already read this property through their own shader contribution.
+            if (def?.__occlusionStrength === undefined) {
+                setReflectance?.(asPbrProps(pm), {});
+                (pm as { _occlStrengthAnimated?: boolean })._occlStrengthAnimated = true;
+            }
         }
         if (animated.transmission.has(matIdx)) {
             pm._transmissive = true;

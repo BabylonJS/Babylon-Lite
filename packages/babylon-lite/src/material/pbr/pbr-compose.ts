@@ -32,7 +32,7 @@ import {
     PBR2_ESM_SHADOW_OUTPUT,
     PBR2_NO_COLOR_OUTPUT,
 } from "./pbr-flag-bits.js";
-import { _getPbrExts, type _PbrFragCtx, type PbrExt } from "./pbr-flags.js";
+import { _getPbrExts, _registerPbrExt, type _PbrFragCtx, type PbrExt } from "./pbr-flags.js";
 import type { AnisoTemplateHooks } from "./fragments/anisotropy-fragment.js";
 import type { GammaTemplateHooks } from "./fragments/gamma-fragment.js";
 import type { SkyboxTemplateHooks } from "./fragments/skybox-fragment.js";
@@ -163,6 +163,10 @@ export function createPbrComposer(deps: PbrComposerDeps): PbrComposeFn {
         _shadowLights,
         _createThinInstanceFragment,
     } = deps;
+
+    if (_specGloss) {
+        _registerPbrExt(_specGloss.pbrExt);
+    }
 
     function composePbr(
         features: number,

@@ -31,9 +31,18 @@ const TYPE_SIZES: Record<string, number> = {
     MAT3: 9,
     MAT4: 16,
 };
-const BASISU_MATERIAL_DATA = "__basisuMaterialData";
+const BASISU_MATERIAL_DATA = "__basisuMaterialData" satisfies keyof BasisuMaterialHost;
 
-interface BasisuMaterialData {
+/** @internal Raw glTF material carrying the KTX2 texture slots stripped by this extension. Other
+ *  material features read it by type (not by importing this chunk) and reach the upload helper
+ *  through a dynamic import that resolves to this already-loaded module. */
+export interface BasisuMaterialHost {
+    /** @internal */
+    readonly __basisuMaterialData?: BasisuMaterialData;
+}
+
+/** @internal */
+export interface BasisuMaterialData {
     json: any;
     binChunk: DataView;
     baseUrl: string;
@@ -44,8 +53,10 @@ interface BasisuMaterialData {
     emissiveTexture?: any;
     specularTexture?: any;
     specularColorTexture?: any;
+    diffuseTexture?: any;
+    specularGlossinessTexture?: any;
     bitmaps?: Map<number, Promise<ImageBitmap>>;
-    textures?: Map<string, Texture2D>;
+    textures?: Map<string, Promise<Texture2D>>;
 }
 
 function basisSourceIndex(tex: unknown): number | null {
@@ -85,6 +96,17 @@ function prepareBasisuMaterials(json: any, binChunk: DataView, baseUrl: string):
         if (spec) {
             hasBasisu = stripBasisuTexture(json, spec, "specularTexture", data) || hasBasisu;
             hasBasisu = stripBasisuTexture(json, spec, "specularColorTexture", data) || hasBasisu;
+        }
+        const specGloss = mat.extensions?.KHR_materials_pbrSpecularGlossiness;
+        if (specGloss) {
+            for (const slot of ["diffuseTexture", "specularGlossinessTexture"] as const) {
+                if (textureUsesBasisu(json, specGloss[slot])) {
+                    // Only the spec-gloss feature loads these slots. Keep the authored infos
+                    // visible to the loader's UV1/transform detection.
+                    data[slot] = specGloss[slot];
+                    hasBasisu = true;
+                }
+            }
         }
         if (hasBasisu) {
             Object.defineProperty(mat, BASISU_MATERIAL_DATA, { value: data });
@@ -136,7 +158,8 @@ async function loadBasisuBitmap(data: BasisuMaterialData, texInfo: unknown): Pro
     return bitmap;
 }
 
-async function uploadBasisuTexture(data: BasisuMaterialData, ctx: GltfMatExtCtx, texInfo: unknown, sRGB: boolean): Promise<Texture2D | undefined> {
+/** @internal Upload one stripped KTX2 slot, cached per material by texture index and colour space. */
+export async function uploadBasisuTexture(data: BasisuMaterialData, ctx: GltfMatExtCtx, texInfo: unknown, sRGB: boolean): Promise<Texture2D | undefined> {
     const index = textureIndex(texInfo);
     if (index === null) {
         return undefined;
@@ -149,7 +172,7 @@ async function uploadBasisuTexture(data: BasisuMaterialData, ctx: GltfMatExtCtx,
         if (source === null) {
             return undefined;
         }
-        tex = await uploadKtx2Texture2D(ctx._engine, await resolveImageBuffer(data, source), sRGB);
+        tex = resolveImageBuffer(data, source).then((buffer) => uploadKtx2Texture2D(ctx._engine, buffer, sRGB));
         data.textures.set(key, tex);
     }
     return tex;
@@ -188,11 +211,12 @@ async function uploadOrmTexture(data: BasisuMaterialData, ctx: GltfMatExtCtx): P
     const key = `orm:${mrIndex}:${occIndex}`;
     let tex = data.textures.get(key);
     if (!tex) {
-        const [mr, occ] = await Promise.all([loadBasisuBitmap(data, mrInfo), loadBasisuBitmap(data, occInfo)]);
-        if (!mr || !occ) {
-            return undefined;
-        }
-        tex = ctx._uploadImage(await compositeOrm(mr, occ), false);
+        tex = Promise.all([loadBasisuBitmap(data, mrInfo), loadBasisuBitmap(data, occInfo)]).then(async ([mr, occ]) => {
+            if (!mr || !occ) {
+                throw new Error(`${NAME}: missing source for metallic-roughness and occlusion composite`);
+            }
+            return ctx._uploadImage(await compositeOrm(mr, occ), false);
+        });
         data.textures.set(key, tex);
     }
     return tex;

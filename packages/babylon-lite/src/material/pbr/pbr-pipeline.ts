@@ -136,6 +136,7 @@ export function getOrCreatePbrBindings(
     }
 
     const device = engine._device;
+    composed._validateLimits?.(device.limits);
     const meshBGL = device.createBindGroupLayout(composed._meshBGLDescriptor);
     let shadowBGL: GPUBindGroupLayout | null = null;
     if (composed._shadowBGLDescriptor) {

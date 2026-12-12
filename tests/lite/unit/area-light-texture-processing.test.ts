@@ -84,7 +84,7 @@ describe("area emission exact preprocessing mathematics", () => {
         bytes.set([9, 10, 11, 12, 13, 14, 15, 16], 256);
         const staging = { mapAsync: vi.fn(async () => {}), getMappedRange: vi.fn(() => bytes.buffer), unmap: vi.fn(), destroy: vi.fn() };
         const encoder = { copyTextureToBuffer: vi.fn(), finish: vi.fn() };
-        const device = { createBuffer: vi.fn(() => staging), createCommandEncoder: vi.fn(() => encoder), queue: { submit: vi.fn() } };
+        const device = { limits: { maxBufferSize: 512 }, createBuffer: vi.fn(() => staging), createCommandEncoder: vi.fn(() => encoder), queue: { submit: vi.fn() } };
         const texture = { width: 2, height: 2 };
         expect(await readTexturePixels(device as unknown as GPUDevice, texture as GPUTexture)).toEqual(Uint8Array.from({ length: 16 }, (_, i) => i + 1));
         expect(encoder.copyTextureToBuffer.mock.calls[0]![1]).toMatchObject({ bytesPerRow: 256, rowsPerImage: 2 });

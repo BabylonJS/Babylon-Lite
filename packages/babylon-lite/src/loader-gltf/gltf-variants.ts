@@ -42,6 +42,7 @@ export async function loadVariantMaterials(
         addressModeV: "repeat",
         maxAnisotropy: 4,
     });
+    const samplerFor = json.samplers?.length ? (await import("./gltf-sampler-desc.js")).makeSamplerFor(engine, json, sampler) : undefined;
 
     const matCache: Promise<GltfMaterialData>[] = [];
     const imageCache: GltfImageCache = [];
@@ -56,8 +57,8 @@ export async function loadVariantMaterials(
             const img = await fetchImg(texInfo);
             return img ? wrapTex(uploadTex(engine, img, sRGB, sampler, generateMipmaps), texInfo) : undefined;
         },
-        _uploadImage(bitmap, sRGB) {
-            return uploadTex(engine, bitmap, sRGB, sampler, generateMipmaps);
+        _uploadImage(bitmap, sRGB, texInfo) {
+            return wrapTex(uploadTex(engine, bitmap, sRGB, samplerFor?.(texInfo) ?? sampler, generateMipmaps), texInfo);
         },
     };
     const getMat = (matIdx: number): Promise<GltfMaterialData> => {
@@ -72,7 +73,7 @@ export async function loadVariantMaterials(
                 // Material features first: a factor fallback for a slot they supply would be
                 // displaced in assembly and leak, so the builder skips it.
                 const layers = await runMatExts(gltfMat, exts, extCtx);
-                const tex = buildDefaultPbrTexturesExt(engine, gltfMat, sampler, generateMipmaps, getCachedTex, wrapTex, layers);
+                const tex = buildDefaultPbrTexturesExt(engine, gltfMat, sampler, generateMipmaps, getCachedTex, wrapTex, layers, samplerFor);
                 const props = assemblePbrPropsExt(gltfMat, tex, layers);
                 // UV-transform and emissive are opt-in — see the matching gates in load-gltf.ts.
                 // Order matters: uv-transform registers its ext first, as it did when both lived

@@ -153,14 +153,15 @@ export function buildDefaultPbrTexturesExt(
  *
  *  `_hasTx` is stamped on wrapped textures by gltf-ext-uv-transform, so this is only ever
  *  true when that extension actually ran. */
-function needsGltfUvTransform(tex: PbrTexturesExt): boolean {
+function needsGltfUvTransform(tex: Partial<PbrTexturesExt> & Pick<PbrMaterialProps, "specGlossTexture">): boolean {
     // Checked here rather than in the renderer so it doesn't scan 5 textures per mesh.
     return (
         !!(tex.baseColorTexture as { _hasTx?: true } | undefined)?._hasTx ||
         !!(tex.normalTexture as { _hasTx?: true } | undefined)?._hasTx ||
         !!(tex.ormTexture as { _hasTx?: true } | undefined)?._hasTx ||
         !!(tex.emissiveTexture as { _hasTx?: true } | undefined)?._hasTx ||
-        !!(tex.occlusionTexture as { _hasTx?: true } | undefined)?._hasTx
+        !!(tex.occlusionTexture as { _hasTx?: true } | undefined)?._hasTx ||
+        !!(tex.specGlossTexture as { _hasTx?: true } | undefined)?._hasTx
     );
 }
 
@@ -178,7 +179,7 @@ function needsGltfUvTransform(tex: PbrTexturesExt): boolean {
  *
  *  Must be applied before emissive to keep ext registration order unchanged. */
 export async function applyGltfUvTransform(props: PbrMaterialProps, tex: PbrTexturesExt): Promise<void> {
-    if (!needsGltfUvTransform(tex)) {
+    if (!needsGltfUvTransform(props) && !needsGltfUvTransform(tex)) {
         return;
     }
     const { enableMaterialUvTransform } = await import("../material/pbr/enable-material-uv-transform.js");
@@ -198,11 +199,11 @@ export function assemblePbrPropsExt(mat: GltfMaterialData, tex: PbrTexturesExt, 
     // every path, including KHR_texture_basisu, since occlusion-on-UV1 always routes through here).
     const tc1 = (t: unknown): boolean => (t as { _texCoord?: number } | undefined)?._texCoord === 1;
     const uv2Mask =
-        (tc1(tex.baseColorTexture) ? 1 : 0) |
-        (tc1(tex.ormTexture) ? 2 : 0) |
-        (tc1(tex.normalTexture) ? 4 : 0) |
-        (tc1(tex.emissiveTexture) ? 8 : 0) |
-        (tc1((extLayers as { specGlossTexture?: unknown } | undefined)?.specGlossTexture) ? 16 : 0) |
+        (tc1(extLayers?.baseColorTexture) || tc1(tex.baseColorTexture) ? 1 : 0) |
+        (tc1(extLayers?.ormTexture) || tc1(tex.ormTexture) ? 2 : 0) |
+        (tc1(extLayers?.normalTexture) || tc1(tex.normalTexture) ? 4 : 0) |
+        (tc1(extLayers?.emissiveTexture) || tc1(tex.emissiveTexture) ? 8 : 0) |
+        (tc1(extLayers?.specGlossTexture) ? 16 : 0) |
         (mat._occlusionTexCoord === 1 ? 32 : 0);
     const props = {
         baseColorTexture: tex.baseColorTexture,

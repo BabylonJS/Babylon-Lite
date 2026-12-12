@@ -95,11 +95,17 @@ quantization and (when applicable) sRGB encoding.
 ## State Machine / Lifecycle
 
 Each call owns its output attachment, pipeline, view, bind group and staging buffer independently.
-Push validation and out-of-memory scopes, synchronously record/submit the conversion, start
-the staging copy/map and pop both scopes before any await. This prevents concurrent reads
-from capturing one another's error scopes. Await both scoped errors and CPU pixels.
-Reject any scoped error. The staging helper unmaps/destroys its buffer in `finally`;
-the public function destroys the output attachment in its own `finally`, including failures.
+Push validation and out-of-memory scopes, synchronously record/submit the conversion, allocate
+the staging buffer and start the first copy/map, then pop both scopes before any await.
+This prevents concurrent reads from capturing one another's error scopes. Await both scoped
+errors and CPU pixels. Reject any scoped error.
+
+The staging helper aligns row pitch to 256 bytes and fits as many rows into the reusable
+buffer as `device.limits.maxBufferSize` allows, without reserving padding after the last row.
+It rejects if even one packed row cannot fit. For each batch it copies from the next source
+row, maps the buffer, copies only packed RGBA8 bytes into the result, and unmaps before reuse.
+It destroys the buffer in `finally`; the public function destroys the output attachment in its
+own `finally`, including failures.
 No retain/release or destruction of source textures occurs. A submitted application pass
 precedes the readback; unsubmitted application commands are not flushed by this API.
 Call after the application's frame submission when that frame's contents are required.
