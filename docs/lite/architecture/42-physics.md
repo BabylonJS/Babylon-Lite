@@ -134,7 +134,14 @@ make no native calls and remain safe after constraint/body/world release.
 
 Inspector refreshes world, body and constraint lists, checks both bodies,
 re-reads shapes, reconciles viewer visuals and polls with reusable ToRef storage.
-Only showing a body needs a live native body; viewer updates use JS transforms.
+Each viewer update reads live simulated poses via `HP_Body_GetQTransform`, adding
+the owning region's origin in JS for floating-origin bodies. The update caches
+each read (including a missing pose) by body, so its body mesh and constraint
+markers can share one query. The cache is cleared in `finally` and is inactive
+outside the update. Removed bodies and disposed worlds do not trigger native
+reads: body meshes keep their last pose and ordinary constraint markers fall back
+to the JS node pose. Constraint show/hide does not read native poses; thin-body
+constraint markers use the rigid pose of rendered instance 0.
 There is no scene-level physics-enabled switch (world presence only), native
 constraint pivot readback, material combine-mode API, sleep-state or
 applied-impulse getter, motor/limit editing, shape/aggregate/controller discovery,
@@ -201,7 +208,9 @@ existing matrix slab after every step, then dirty the matrix range once through
 each effective rendered matrix, including a negative determinant. Write-back
 recomposes native translation/rotation with that retained scale in world space,
 then multiplies by the inverse of the carrier's current world matrix to restore
-the carrier-local instance matrix. Consequently
+the carrier-local instance matrix. With `enableHavokParentedPhysics`, write-back
+uses the carrier's hierarchy depth so its dynamic ancestors are synchronized
+first. Consequently
 `mesh.worldMatrix × thinInstanceMatrix` keeps its authored scale, determinant,
 and transformed vertices while native Havok receives only a rigid pose. With
 TELEPORT pre-step enabled, every current effective matrix is decomposed and
@@ -541,8 +550,9 @@ last axis is unlocked.
   nodes receive the equivalent local pose
   (see [physics-parented-bodies.md](physics-parented-bodies.md)).
 - **Debug viewer** (`physics-viewer.ts`): wireframe overlay of collider shapes. Under
-  floating origin the line material uploads camera-relative world matrices, matching the
-  camera-relative view-projection.
+  floating origin, constraint line vertices are relative to their first endpoint.
+  The line material subtracts the camera from the mesh's absolute anchor in high
+  precision before uploading the camera-relative world matrix.
 
 ---
 

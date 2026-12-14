@@ -30,13 +30,27 @@ Behavior once enabled:
 - Body creation, TELEPORT and ACTION pre-steps send the node's **world** pose to Havok.
 - The post-step writes the Havok world pose back as the equivalent **local** pose.
 - `setPhysicsBodyTransform(world, body, position, rotation)` takes a **world** pose
-  and writes the equivalent local pose to the node.
-- The physics viewer draws parented bodies at their world pose.
+  and writes the equivalent local pose to the node. It snapshots all pose
+  components before unlocking a matrix-backed node, so callers may pass its TRS objects.
+- With thin-instance physics also enabled, TELEPORT uses each instance's
+  effective world transform. ACTION sends the carrier's world pose as a shared
+  target for every instance. Dynamic instance write-back uses the carrier's
+  inverse world matrix after its dynamic ancestors have been synchronized.
+  Thin-instance bodies still cannot use floating-origin worlds.
+- The physics viewer draws parented bodies at the simulated world pose. Constraint
+  lines store float32 vertices relative to the first endpoint, held in the line
+  mesh's absolute transform. This lets the material subtract the camera before
+  rounding to float32. The scene's mesh disposers (or render-task disposers for
+  task-owned renderables) release the material uniform and all camera-slot uniforms.
 - Primitive colliders that `createPhysicsAggregate` auto-sizes from the node's
   bounds use the node's **inherited world scale**: the column lengths of its
   world matrix, each signed by its alignment with the body's rigid rotation so
   any combination of parent and child mirroring places the inferred center
-  correctly. Shear has no Havok shape equivalent and is dropped. Shapes built
+  correctly. For capsules and cylinders, inferred endpoints use the signed,
+  scaled bounds midpoint on X and Z and the ordered, scaled Y bounds; capsule
+  endpoints are inset by the inferred radius. Explicit endpoints are unchanged.
+  Ordinary root TRS nodes retain Babylon.js's inference with X and Z fixed at zero.
+  Shear has no Havok shape equivalent and is dropped. Shapes built
   separately (`createPhysicsShape` mesh/convex-hull shapes, or a prebuilt
   `options.shape`) are used as given and do not inherit the node's world scale.
 - Node `scaling` is never written by physics.
@@ -65,7 +79,7 @@ concurrent enable calls share one context:
 interface HavokParentContext {
     read(node): [[x, y, z], [x, y, z, w]] | null; // world pose (ctx scratch) or null for a root TRS node
     validateWritable(node): void; // throws for a locked, sheared raw-matrix node
-    worldScale(node, out): boolean; // inherited collider scale, or false when node.scaling already is world scale
+    shapeBounds(node, applyNodeScale, min, max): [sx, sy, sz, lowY, axisX, axisZ] | undefined; // rigid-frame sizing, or fallback for root TRS
     write(node, px, py, pz, qx, qy, qz, qw): "written" | "unparented" | "singular";
     order(bodies): PhysicsBody[]; // ancestors-first order (ctx scratch)
 }
@@ -181,9 +195,11 @@ parented teleports depend on:
   quaternion (up to sign).
 - Mirrored parent (`scaling.x = −1`) and a nested, animated two-level parent
   round-trip.
-- Root nodes return `null` / `false` (fast path untouched).
+- Root TRS nodes use the ordinary pose and shape sizing paths.
 - Raw-matrix nodes are unlocked into TRS once.
 - `order` returns ancestors first and the input array when no body is parented.
+  A thin instance retains its simulated world pose after its dynamic ancestor
+  moves, and all instances receive the carrier's world-space ACTION target.
 - Floating origin with a float32-emulating Havok mock: teleporting from origin
   X=0 to X=5,000,000.125 with a region at X=5,000,000 stores local X=0.125,
   calls AddBody before SetQTransform, and preserves velocities.
@@ -192,7 +208,7 @@ parented teleports depend on:
   moving parent without touching the locked matrix; unlocked matrices are
   authoritative on read.
 - Aggregate colliders use the inherited (and mirrored) world scale, including
-  a Y-mirrored parent with an X-mirrored child.
+  a Y-mirrored parent with an X-mirrored child and offset capsule/cylinder bounds.
 - `removePhysicsBody` after a cross-region teleport releases from the owning
   region; out-of-region ACTION targets are skipped and recover once corrected;
   collision/trigger subscriptions
@@ -202,9 +218,11 @@ Parity scenes:
 
 - `scene381-physics-parents`: root, offset, mirrored, nested-animated (TELEPORT
   pre-step), animated ACTION, raw-matrix and non-uniformly scaled parents.
-- `scene382-lwr-physics-parents`: the same cases under floating origin with
-  far-from-origin coordinates, plus a pre-step body whose ACTION target is the
-  world identity (the Babylon.js reference uses `setTargetTransform`).
+- `scene382-lwr-physics-parents`: root, offset, mirrored and nested-animated
+  parent cases at far-from-origin coordinates, including an animated ACTION body
+  and a dynamic ACTION body that bobs at world-identity orientation (the Babylon.js
+  reference uses `setTargetTransform`). It does not include the raw-matrix body
+  or the non-uniformly scaled parent.
 
 ## File Manifest
 
