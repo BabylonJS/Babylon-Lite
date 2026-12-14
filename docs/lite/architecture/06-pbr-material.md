@@ -710,6 +710,7 @@ The exact layout is computed by `computeUboLayout()` from the merged UBO field l
 - **Base UBO fields** for the mesh light-selection data and **base bindings** for the always-present textures; direct lighting uses the fixed group-0 lights UBO
 
 Supports both metallic-roughness and specular-glossiness workflows via the lazy `_specGloss` WGSL helpers. When present, `_specGloss` supplies roughness and F0 regardless of whether the reflectance fragment supplies occlusion.
+In specular-glossiness, non-albedo-scaling sheen uses one minus the largest decoded specular RGB channel for its intensity attenuation, the same scalar used for diffuse energy conservation. Albedo-scaling sheen does not apply F0 attenuation.
 
 ### Composed Shader Caching
 
