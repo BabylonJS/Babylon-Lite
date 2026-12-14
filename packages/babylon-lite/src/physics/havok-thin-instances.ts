@@ -7,7 +7,7 @@ import { flushThinInstances } from "../mesh/thin-instance.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import type { HavokThinInstanceContext, PhysicsBody, PhysicsWorld } from "./havok.js";
-import { extractThinRigidRotation } from "./thin-rigid-pose.js";
+import { writeRigidRotation } from "./rigid-pose.js";
 
 type NativeTransform = [number[], number[]];
 type ThinBodyState = [
@@ -117,7 +117,7 @@ function writeThinPose(
     scaleOffset?: number,
     storageUnitRoundoff?: number
 ): NativeTransform {
-    extractThinRigidRotation(source, offset, rotation, scales, scaleOffset, storageUnitRoundoff);
+    writeRigidRotation(source, offset, rotation, scales, scaleOffset, storageUnitRoundoff);
     const positionOut = transform[0];
     const rotationOut = transform[1];
     positionOut[0] = source[offset + 12]!;

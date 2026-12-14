@@ -23,11 +23,10 @@ import type { IWorldMatrixProvider } from "../scene/parentable.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import type { PhysicsAggregateOptions, PhysicsBody, PhysicsShapeParameters, PhysicsWorld } from "./havok.js";
 import { inferPrimitiveShapeParams, type PhysicsShapeType } from "./havok-primitive-shape-params.js";
-import { _quatFromRotationBasis } from "../math/create-quat-from-rotation-mat4.js";
 import { decomposeMat4 } from "../math/decompose-mat4.js";
 import { tryInvertMat4ToRef } from "../math/invert-mat4-to-ref.js";
-import { mat4Determinant3 } from "../math/mat4-determinant3.js";
 import { PhysicsMotionType } from "./physics-motion-types.js";
+import { writeRigidRotation } from "./rigid-pose.js";
 
 /** Havok `[[x, y, z], [x, y, z, w]]` pose. */
 export type HavokQTransform = [number[], number[]];
@@ -91,11 +90,11 @@ export function createHavokParentContext(): HavokParentContext {
                 p[0] = parentMatrix[0]! * lx + parentMatrix[4]! * ly + parentMatrix[8]! * lz + parentMatrix[12]!;
                 p[1] = parentMatrix[1]! * lx + parentMatrix[5]! * ly + parentMatrix[9]! * lz + parentMatrix[13]!;
                 p[2] = parentMatrix[2]! * lx + parentMatrix[6]! * ly + parentMatrix[10]! * lz + parentMatrix[14]!;
-                const mirroredParent = writeBasisRotation(parentMatrix, parentRotation);
+                const mirroredParent = writeRigidRotation(parentMatrix, 0, parentRotation);
                 let qx: number, qy: number, qz: number, qw: number;
                 if (localMatrix) {
                     // A local reflection stays in the decomposed scale, exactly like the equivalent TRS node.
-                    writeBasisRotation(localMatrix, rawRotation);
+                    writeRigidRotation(localMatrix, 0, rawRotation);
                     qx = rawRotation.x;
                     qy = rawRotation.y;
                     qz = rawRotation.z;
@@ -113,7 +112,7 @@ export function createHavokParentContext(): HavokParentContext {
                 p[0] = localMatrix![12]!;
                 p[1] = localMatrix![13]!;
                 p[2] = localMatrix![14]!;
-                writeBasisRotation(localMatrix!, parentRotation);
+                writeRigidRotation(localMatrix!, 0, parentRotation);
                 pose[1][0] = parentRotation.x;
                 pose[1][1] = parentRotation.y;
                 pose[1][2] = parentRotation.z;
@@ -180,9 +179,9 @@ export function createHavokParentContext(): HavokParentContext {
             unlockMatrixNode(node);
             const m = inverseParent;
             node.position.set(m[0]! * px + m[4]! * py + m[8]! * pz + m[12]!, m[1]! * px + m[5]! * py + m[9]! * pz + m[13]!, m[2]! * px + m[6]! * py + m[10]! * pz + m[14]!);
-            const mirrored = writeBasisRotation(parent.worldMatrix, parentRotation);
+            const mirrored = writeRigidRotation(parent.worldMatrix, 0, parentRotation);
             const r = parentRotation;
-            // Conjugate in place: the scratch is rewritten by the next writeParentRotation call.
+            // Conjugate in place: the next rotation extraction rewrites the scratch.
             r.x = -r.x;
             r.y = -r.y;
             r.z = -r.z;
@@ -313,44 +312,8 @@ function hasShear(m: Mat4): boolean {
     return (x > 1e-8 && y > 1e-8 && Math.abs(xy) > x * y * 1e-4) || (x > 1e-8 && z > 1e-8 && Math.abs(xz) > x * z * 1e-4) || (y > 1e-8 && z > 1e-8 && Math.abs(yz) > y * z * 1e-4);
 }
 
-/** Writes the parent's orthonormal world orientation and returns whether the parent is mirrored.
- *  Gram–Schmidt on the X and Y basis columns removes scale and shear. */
 function getParent(parent: IWorldMatrixProvider): IWorldMatrixProvider | null {
     return (parent as IWorldMatrixProvider & { parent?: IWorldMatrixProvider | null }).parent ?? null;
-}
-
-function writeBasisRotation(m: Mat4, out: Quat): boolean {
-    let x0 = m[0]!,
-        x1 = m[1]!,
-        x2 = m[2]!;
-    let y0 = m[4]!,
-        y1 = m[5]!,
-        y2 = m[6]!;
-    const mirrored = mat4Determinant3(m) < 0;
-    const xl = Math.hypot(x0, x1, x2);
-    x0 /= xl;
-    x1 /= xl;
-    x2 /= xl;
-    const d = x0 * y0 + x1 * y1 + x2 * y2;
-    y0 -= d * x0;
-    y1 -= d * x1;
-    y2 -= d * x2;
-    const yl = (mirrored ? -1 : 1) / Math.hypot(y0, y1, y2);
-    y0 *= yl;
-    y1 *= yl;
-    y2 *= yl;
-    if (!Number.isFinite(x0 + y0 + x1 + y1 + x2 + y2)) {
-        out.x = out.y = out.z = 0;
-        out.w = 1;
-        return false;
-    }
-    _quatFromRotationBasis(x0, y0, x1 * y2 - x2 * y1, x1, y1, x2 * y0 - x0 * y2, x2, y2, x0 * y1 - x1 * y0, out);
-    const inv = 1 / Math.hypot(out.x, out.y, out.z, out.w);
-    out.x *= inv;
-    out.y *= inv;
-    out.z *= inv;
-    out.w *= inv;
-    return mirrored;
 }
 
 function multiplyQuat(a: Quat, bx: number, by: number, bz: number, bw: number, out: number[]): void {

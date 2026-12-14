@@ -14,6 +14,7 @@ import { composeMat4 } from "../../../packages/babylon-lite/src/math/compose-mat
 import { createTranslationMat4 } from "../../../packages/babylon-lite/src/math/create-translation-mat4";
 import { multiplyMat4 } from "../../../packages/babylon-lite/src/math/multiply-mat4";
 import { createHavokParentContext } from "../../../packages/babylon-lite/src/physics/havok-parented-bodies";
+import { writeRigidRotation } from "../../../packages/babylon-lite/src/physics/rigid-pose";
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh";
 import type { PhysicsBody } from "../../../packages/babylon-lite/src/physics/havok";
 import {
@@ -58,12 +59,34 @@ function expectQuat(actual: ArrayLike<number> | Quat, expected: ArrayLike<number
     }
 }
 
+function rotationDistance(a: number[], b: number[]): number {
+    const dot = a.reduce((sum, component, index) => sum + component * b[index]!, 0);
+    return (2 * Math.acos(Math.min(1, Math.abs(dot) / (Math.hypot(...a) * Math.hypot(...b))))) / DEG;
+}
+
 function worldPosition(n: SceneNode): number[] {
     const m = n.worldMatrix;
     return [m[12]!, m[13]!, m[14]!];
 }
 
 describe("parented body pose conversion", () => {
+    it.each([
+        [1, 1, 1],
+        [2.5, 2.5, 2.5],
+        [0.4, -2.5, 5],
+        [0.4, 2.5, 0],
+    ])("keeps the authored rotation and signed scales of an orthogonal (%s, %s, %s) basis", (sx, sy, sz) => {
+        const expected = [1 / 15, 2 / 15, 5 / 15, Math.sqrt(195) / 15] as const;
+        const matrix = composeMat4(0, 0, 0, ...expected, sx, sy, sz);
+        const rotation = { x: 0, y: 0, z: 0, w: 1 };
+        const scales = new Float64Array(3);
+        expect(writeRigidRotation(matrix, 0, rotation, scales)).toBe(sy < 0);
+        expectQuat(rotation, expected);
+        for (const [index, scale] of [sx, sy, sz].entries()) {
+            expect(scales[index]).toBeCloseTo(scale, 6);
+        }
+    });
+
     it("uses an orthonormal parent orientation under non-uniform parent scale and round-trips", () => {
         const ctx = createHavokParentContext();
         const parent = node("parent", 8, 3, 0, yaw(55), 3, 0.5, 0.5);
@@ -423,9 +446,7 @@ describe("parented bodies in a Havok world", () => {
             expect(otherPosition).toEqual(position);
             expectQuat(otherRotation, rotation);
             if (previousRotation) {
-                const dot = rotation.reduce((sum, component, index) => sum + component * previousRotation![index]!, 0);
-                const lengthProduct = Math.hypot(...rotation) * Math.hypot(...previousRotation);
-                steps.push((2 * Math.acos(Math.min(1, Math.abs(dot) / lengthProduct))) / DEG);
+                steps.push(rotationDistance(rotation, previousRotation));
             } else {
                 expect(position).toEqual(seeded[0]);
                 expectQuat(rotation, seeded[1]);
@@ -436,9 +457,52 @@ describe("parented bodies in a Havok world", () => {
         const angleBeforePeak = 110 + steps.indexOf(peakStep);
         expect(peakStep, `native ACTION rotation changed ${peakStep.toFixed(2)}° from ${angleBeforePeak}° to ${angleBeforePeak + 1}°`).toBeLessThan(3);
         expect(Math.min(...steps)).toBeGreaterThan(0.5);
-        // The rigid X axis follows the transformed X column even when the reflection is carried on Y.
-        const halfAngle = Math.atan2(Math.sin(120 * DEG), scaleX * Math.cos(120 * DEG)) / 2;
+        // The polar factor of a positive diagonal scale times a rotation recovers that rotation.
+        // A negative X scale adds the X reflection on the left and the canonical Y reflection on the right.
+        const halfAngle = ((scaleX < 0 ? 180 - 120 : 120) * DEG) / 2;
         expectQuat(previousRotation!, [0, 0, Math.sin(halfAngle), Math.cos(halfAngle)]);
+    });
+
+    it.each([
+        ["thin", 1, 0.01, 1, 45],
+        ["thin", 1, -0.01, 1, 45],
+        ["ordinary", 1, 0.01, 1, 45],
+        ["ordinary", 1, -0.01, 1, 45],
+        ["thin", 3.7, 0.0004, 0.23, 32],
+        ["thin", 0.64, -0.00002, 2.3, 118],
+    ] as const)("keeps consecutive %s ACTION targets stable at parent scale (%s, %s, %s), carrier Z %s°", async (kind, sx, sy, sz, zAngle) => {
+        const scene = makeScene();
+        const hknp = makeFloat32Hknp();
+        const targets = vi.spyOn(hknp, "HP_Body_SetTargetQTransform");
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokParentedPhysics(world);
+        const parent = node("scaled parent", 0, 0, 0, yaw(0), sx, sy, sz);
+        const carrier = kind === "thin" ? thinCarrier(parent, 0, 0) : node("carrier", 0, 0, 0, yaw(0), 1, 1, 1, parent);
+        if (kind === "thin") {
+            await enableHavokThinInstancePhysics(world);
+        }
+        const bodyNode = kind === "thin" ? carrier : node("child", 0, 0, 0, yaw(0), 1, 1, 1, carrier);
+        const cz = Math.cos((zAngle * DEG) / 2);
+        const szRot = Math.sin((zAngle * DEG) / 2);
+        carrier.rotationQuaternion.set(0, 0, szRot, cz);
+        const body = createPhysicsBody(world, bodyNode, PhysicsMotionType.ANIMATED);
+        const seeded = hknp.HP_Body_GetQTransform(body._hkBody)[1][1];
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+        const rotations: number[][] = [];
+        for (let step = 0; step <= 20; step++) {
+            const cx = Math.cos((step * 0.1 * DEG) / 2);
+            const sxRot = Math.sin((step * 0.1 * DEG) / 2);
+            // Rz(zAngle) * Rx(step * 0.1°) below the non-uniformly scaled ancestor.
+            carrier.rotationQuaternion.set(cz * sxRot, szRot * sxRot, szRot * cx, cz * cx);
+            scene._beforeRender[0]!(1000 / 60);
+            rotations.push(hknp.stepSnapshots.at(-1)!.transforms[0]![1]!);
+        }
+        expect(targets).toHaveBeenCalledTimes(21);
+        expectQuat(rotations[0]!, seeded);
+        const peakStep = Math.max(...rotations.slice(1).map((rotation, i) => rotationDistance(rotation, rotations[i]!)));
+        const drift = rotationDistance(rotations[0]!, rotations[8]!);
+        expect(peakStep, `peak step ${peakStep.toFixed(2)}°, 0° to 0.8° drift ${drift.toFixed(2)}°`).toBeLessThan(2);
+        expect(drift).toBeCloseTo(0.8, 4);
     });
 
     it("keeps the thin ACTION orientation unchanged across the old Z scale cutoff", async () => {

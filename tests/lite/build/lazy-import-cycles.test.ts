@@ -98,11 +98,11 @@ describe("@babylonjs/lite lazy-import cycles", () => {
         expect(orphans, `Rolldown emitted ${orphans.length} of ${chunkCount} chunks that nothing imports:\n${orphans.join("\n")}`).toEqual([]);
     }, 180_000);
 
-    it("keeps the parented pose context independent of its Havok loader and thin-instance math", async () => {
+    it("keeps the parented pose context independent of its Havok loader and thin-instance context", async () => {
         const parented = join(BUILD_LIB_DIR, "physics", "havok-parented-bodies.js");
         const output = await bundle(`import { createHavokParentContext } from ${JSON.stringify(parented)};\nconsole.log(createHavokParentContext());\n`);
         const modules = output.flatMap((o) => (o.type === "chunk" ? Object.keys(o.modules) : []));
         expect(modules.some((id) => /[\\/]havok\.js$/.test(id))).toBe(false);
-        expect(modules.some((id) => /[\\/]thin-rigid-pose\.js$/.test(id))).toBe(false);
+        expect(modules.some((id) => /[\\/]havok-thin-instances\.js$/.test(id))).toBe(false);
     }, 180_000);
 });

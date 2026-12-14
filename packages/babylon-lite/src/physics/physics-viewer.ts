@@ -10,7 +10,7 @@ import type { PhysicsBody, PhysicsWorld, PhysicsConstraint } from "./havok.js";
 import { getPhysicsBodyDebugGeometry } from "./havok.js";
 import { createPhysicsDebugLineMaterial } from "./physics-debug-line-material.js";
 import type { HavokQTransform } from "./havok-parented-bodies.js";
-import { extractThinRigidRotation } from "./thin-rigid-pose.js";
+import { writeRigidRotation } from "./rigid-pose.js";
 
 /** Options used when creating a physics debug viewer. */
 export interface PhysicsViewerOptions {
@@ -500,7 +500,8 @@ function rigidMatrix(body: PhysicsBody): Float64Array {
         return m;
     }
     multiplyMat4IntoBuffer(m, 0, node.worldMatrix as unknown as Mat4Storage, 0, thin.matrices, 0);
-    const q = extractThinRigidRotation(m, 0, (rigidQuat ??= { x: 0, y: 0, z: 0, w: 1 }));
+    const q = (rigidQuat ??= { x: 0, y: 0, z: 0, w: 1 });
+    writeRigidRotation(m, 0, q);
     composeMat4IntoBuffer(m, 0, m[12]!, m[13]!, m[14]!, q.x, q.y, q.z, q.w, 1, 1, 1);
     return m;
 }

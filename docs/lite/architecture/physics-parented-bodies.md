@@ -116,21 +116,34 @@ parent or a retained local matrix. If so, it passes the carrier's world matrix
 to the thin context's pose writer, using the parent context's scratch and
 omitting instance scale output. Otherwise, or when no parent context is
 installed, the thin context uses the carrier's local TRS. The callback
-keeps parent-only consumers from bundling the thin decomposer.
+keeps parent-only consumers from bundling the thin-instance context.
 
-The thin decomposer keeps the effective matrix's column lengths for scale,
-assigning a negative determinant to Y. The pure `thin-rigid-pose.ts` helper
-keeps the unit X axis, takes unit Z from the cross product of X and the
-sign-corrected Y column, then rebuilds Y from Z × X. Independent X and Y
-directions define this frame regardless of the authored Z magnitude; a
-degenerate X/Y basis falls back to normalized columns. This removes shear
-before quaternion extraction without changing the signed-Y convention.
+The pure `rigid-pose.ts` leaf is shared by the optional parent, thin-instance
+and constraint-viewer code. For a basis with a negative determinant, it
+first negates the Y column. The rigid frame is the proper polar factor of
+the resulting raw 3×3 basis: the rotation closest in Frobenius norm. This
+weights all three columns without choosing an axis pair or switching bases
+when two columns become nearly parallel. For orthogonal columns, the result
+is the rotation given by normalizing the signed columns.
+
+The implementation divides the basis by its largest column length and runs
+six balanced polar iterations. With `C = cofactor(Q)` (the cross products
+Y × Z, Z × X, X × Y), each update is `Q = Q / ‖Q‖F + C / ‖C‖F`. For
+positive determinant this is the scaled Newton polar iteration up to a
+common positive factor, without division by a potentially tiny determinant.
+It extends to a rank-two basis using its cofactor to supply the missing
+direction; if there is no finite cofactor direction, the helper returns the
+identity rotation. The final basis is rescaled to unit columns and converted
+to a unit quaternion.
+
+Thin instances also keep the effective matrix's original column lengths for
+scale (negative on Y for a reflection); this is independent of the rotation fit.
 Seeding and TELEPORT use the effective instance matrix; the shared ACTION
 target uses the carrier matrix, equivalent to the effective matrix of an
-identity instance. The constraint viewer uses the same helper on the first
+identity instance. The constraint viewer uses the helper on the first
 instance's effective matrix without importing either optional Havok context.
 Showing a constraint installs its per-frame updater; viewers that only show
-body wireframes do not retain the constraint update code or its pose helper.
+body wireframes do not retain that code or pull in the pose helper through the viewer.
 
 ### Math
 
@@ -139,14 +152,13 @@ For a node `N` with parent world matrix `P` (column-major):
 - **World position** = translation column of `N.worldMatrix`.
 - **Local position** = `inverse(P) · worldPosition` (exact affine inverse,
   `tryInvertMat4ToRef`). A singular parent makes `write` return `"singular"`.
-- **Parent orientation** `Rp` is an orthonormal, scale-free basis built by
-  Gram–Schmidt from `P`'s X and Y columns: `x̂ = c0/|c0|`,
-  `ŷ = normalize(c1 − (c1·x̂) x̂)`, `ẑ = x̂ × ŷ`. Using the raw scaled basis would
-  shear the rotation under non-uniform parent scale (for a 55° parent with scale
-  `(3, 0.5, 0.5)` and a 15° child, the naive decomposition yields ≈28.4° instead
-  of 70°).
+- **Parent orientation** `Rp` is the rigid factor of `P` computed above.
+  Ordinary bodies extract the parent's orientation separately and compose it
+  with the authored local rotation, rather than fitting the child's world
+  matrix. A 55° parent with scale `(3, 0.5, 0.5)` and a 15° child therefore
+  give 70° of world rotation.
 - **Mirrored parent** (`det(P) < 0`): the reflection is folded into a negative Y
-  axis, matching `decomposeMat4`, so `Rp = [x̂, −ŷ, −(x̂ × ŷ)]` and the local
+  axis, matching `decomposeMat4`. The polar fit uses `P · F` and the local
   rotation is conjugated by `F = diag(1, −1, 1)`; for a quaternion that negates
   X and Z.
 - **World rotation** `qW = qRp ⊗ Fq(qL)`; **local rotation**
@@ -222,9 +234,8 @@ parented teleports depend on:
 
 ## Dependencies
 
-- `math/create-quat-from-rotation-mat4.ts` (`_quatFromRotationBasis`)
+- `physics/rigid-pose.ts` (shared signed-Y polar decomposition and quaternion extraction)
 - `math/invert-mat4-to-ref.ts` (`tryInvertMat4ToRef`)
-- `math/mat4-determinant3.ts` (reflection detection)
 - `math/decompose-mat4.ts` (raw-matrix unlock and canonical scale)
 - `physics/havok-primitive-shape-params.ts` (shared primitive inference)
 - Type-only: `physics/havok.ts`, `mesh/mesh.ts`, `scene/scene-node.ts`, `scene/parentable.ts`
@@ -249,6 +260,10 @@ parented teleports depend on:
   pose as the ACTION target. Under non-uniform parent X scale `4` or `−4`,
   rotating the carrier through 110–120° around Z starts at its seeded
   identity-instance pose and produces continuous shared ACTION targets.
+- For a thin carrier or an ordinary body's parent with nearly parallel X/Y
+  columns, consecutive ACTION targets track a `0–2°` local X tilt without
+  amplifying it, with positive and mirrored parent scales. The first target
+  agrees with the seed pose.
 - Floating origin with a float32-emulating Havok mock: teleporting from origin
   X=0 to X=5,000,000.125 with a region at X=5,000,000 stores local X=0.125,
   calls AddBody before SetQTransform, and preserves velocities.
@@ -289,6 +304,7 @@ Parity scenes:
 | File                                                                | Role                                                     |
 | ------------------------------------------------------------------- | -------------------------------------------------------- |
 | `packages/babylon-lite/src/physics/havok-parented-bodies.ts`        | Lazy context (math, raw-matrix unlock, ordering)         |
+| `packages/babylon-lite/src/physics/rigid-pose.ts`                   | Shared, side-effect-free rigid basis extraction          |
 | `packages/babylon-lite/src/physics/havok.ts`                        | `_parent` seam, `enableHavokParentedPhysics`, sync hooks |
 | `packages/babylon-lite/src/physics/havok-primitive-shape-params.ts` | Shared primitive parameter inference                     |
 | `packages/babylon-lite/src/physics/havok-floating-origin.ts`        | Region-aware use of the seam, `setTransform` hook        |
