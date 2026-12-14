@@ -22,10 +22,10 @@ import { BU, SS } from "../engine/gpu-flags.js";
 import { F32 } from "../engine/typed-arrays.js";
 import { createEmptyUniformBuffer } from "../resource/empty-uniform-buffer.js";
 import { wgsl } from "../shader/wgsl.js";
-import { makeBillboardBasisWgsl } from "../sprite/billboard-pipeline.js";
+import { BILLBOARD_BINDINGS_WGSL, makeBillboardBasisWgsl, makeBillboardVertexWgsl } from "../sprite/billboard-pipeline.js";
 import type { BillboardCustomShader } from "../sprite/billboard-custom-shader.js";
-import type { BillboardSpriteSystemOptions, FacingBillboardSpriteSystem } from "../sprite/billboard-sprite.js";
-import type { BillboardFxHook } from "../sprite/sprite-fx-hook.js";
+import type { FacingBillboardSpriteSystem } from "../sprite/billboard-sprite.js";
+import { BILLBOARD_CUSTOM_SHADER_HOOK } from "../sprite/billboard-custom-shader-hook.js";
 import { _registerBillboardFxHook } from "../sprite/sprite-fx-hook.js";
 import { transformNormalToRef } from "../math/mat4-transform.js";
 import type { Vec3 } from "../math/types.js";
@@ -43,46 +43,12 @@ const BILLBOARD_MODE_STRETCHED_LOCAL = 9;
 /** Lite's shader mode for `isBillboardBased: false`: quads lie across their direction. */
 const NOT_BILLBOARD = 0;
 const UNIFORM_BYTES = 32;
-const EMPTY_SHADER_PARAMS: readonly number[] = [0, 0, 0, 0];
 
 /** @internal A particle shader, paired with its counterpart for the other blend output. */
 export interface ParticleShader extends BillboardCustomShader {
     /** @internal `[ordinary output, Multiply output]` for the same system and settings. */
     readonly _variants: readonly [ParticleShader, ParticleShader];
 }
-
-// Deliberately mirrors BILLBOARD_FX_HOOK without importing billboard-custom-shader/custom-shader-core into particle
-// bundles. The global hook is last-writer-wins, so this copy remains behaviorally compatible with public billboard
-// custom shaders.
-const PARTICLE_SHADER_HOOK: BillboardFxHook = {
-    initSystem(system, opts: BillboardSpriteSystemOptions) {
-        if (opts.customShader) {
-            (system as { _customShader?: BillboardCustomShader })._customShader = opts.customShader;
-            system.shaderParams = [0, 0, 0, 0];
-        }
-    },
-    pipelineKeyPart(system) {
-        return system._customShader?._key ?? "";
-    },
-    shaderModule(engine, system) {
-        return system._customShader?._getShaderModule(engine, system.orientation, system._depthMode) ?? null;
-    },
-    layoutEntries(system, startBinding) {
-        return system._customShader?._layoutEntries(startBinding) ?? null;
-    },
-    createLayerFx(engine, label, system) {
-        return system._customShader?._createLayerFx(engine, label) ?? null;
-    },
-    updateFx(fx, system, deltaMs) {
-        fx.update(system.shaderParams ?? EMPTY_SHADER_PARAMS, deltaMs);
-    },
-    bindEntries(fx, startBinding) {
-        return fx.bindEntries(startBinding);
-    },
-    disposeFx(fx) {
-        fx.destroy();
-    },
-};
 
 let _modules: WeakMap<GPUDevice, Map<string, GPUShaderModule>> | null = null;
 
@@ -168,13 +134,7 @@ view: mat4x4<f32>,
 vEyePosition: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> scene: SceneUniforms;
-struct S {
-opacityMul: vec4f,
-axisAndCutoff: vec4f,
-};
-@group(1) @binding(0) var<uniform> billboards: S;
-@group(1) @binding(1) var atlasTex: texture_2d<f32>;
-@group(1) @binding(2) var atlasSamp: sampler;
+${BILLBOARD_BINDINGS_WGSL}
 struct R {
 mask: vec4f,
 pivot: vec2f,
@@ -182,37 +142,7 @@ pivot: vec2f,
 @group(1) @binding(3) var<uniform> particle: R;
 ${direction ? "@group(1) @binding(4) var<storage, read> dirs: array<vec4f>;" : ""}
 ${makeBasisWgsl(mode)}
-struct I {
-@builtin(vertex_index) vid: u32,
-${direction ? "@builtin(instance_index) iid: u32," : ""}
-@location(0) p: vec3f,
-@location(1) s: vec2f,
-@location(2) a: vec2f,
-@location(3) b: vec2f,
-@location(4) r: f32,
-@location(5) o: vec2f,
-@location(6) c: vec4f,
-};
-struct O {
-@builtin(position) p: vec4f,
-@location(0) uv: vec2f,
-@location(1) tint: vec4f,
-};
-@vertex
-fn vs(in: I) -> O {
-let q = vec2f(select(0.0, 1.0, in.vid == 1u || in.vid == 2u), select(0.0, 1.0, in.vid >= 2u));
-let l = (q - in.o - particle.pivot) * in.s;
-let cr = cos(in.r);
-let sr = sin(in.r);
-let r = vec2f(l.x * cr - l.y * sr, l.x * sr + l.y * cr) + particle.pivot;
-let b = basis(in.p${direction ? ", dirs[in.iid].xyz" : ""});
-let wp = in.p + b.r * r.x + b.u * r.y;
-var out: O;
-out.p = scene.viewProjection * vec4f(wp, 1);
-out.uv = mix(in.a, in.b, q);
-out.tint = in.c;
-return out;
-}
+${makeBillboardVertexWgsl(direction ? "\n@builtin(instance_index) iid: u32," : "", "q - in.o - particle.pivot", " + particle.pivot", direction ? "in.p, dirs[in.iid].xyz" : "in.p")}
 @fragment
 fn fs(in: O) -> @location(0) vec4f {
 let sampled = textureSample(atlasTex, atlasSamp, in.uv);
@@ -334,7 +264,7 @@ function createVariant(mode: number, uniforms: Float32Array, multiply: boolean, 
  * mask are copied; the directions are read from the system each frame.
  */
 export function attachParticleShader(billboard: FacingBillboardSpriteSystem, system?: ParticleSystem): void {
-    _registerBillboardFxHook(PARTICLE_SHADER_HOOK);
+    _registerBillboardFxHook(BILLBOARD_CUSTOM_SHADER_HOOK);
     const billboardMode = system?._billboardMode;
     const mode =
         system?._isBillboardBased === false
