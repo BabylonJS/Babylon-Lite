@@ -1,7 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const lite = vi.hoisted(() => {
-    const task = (name: string) => ({ name, _passes: [], record: vi.fn(), dispose: vi.fn(), engine: {}, enabled: true, executionEnabled: true, _preload: vi.fn() });
+    const task = (name: string) => ({
+        name,
+        _passes: [],
+        record: vi.fn(),
+        execute: vi.fn(() => 0),
+        dispose: vi.fn(),
+        engine: {},
+        enabled: true,
+        executionEnabled: true,
+        _preload: vi.fn(),
+    });
     const original = task("original");
     const color = {};
     const target = { rt: color };
@@ -172,6 +182,14 @@ function fakeScene(started = false): {
 }
 
 describe("SSRRenderingPipeline", () => {
+    const submitFrame = (): void => {
+        for (const task of lite.tasks) {
+            if (task.executionEnabled !== false) {
+                task.execute?.();
+            }
+        }
+    };
+
     beforeEach(() => {
         vi.clearAllMocks();
         lite.tasks.splice(0, lite.tasks.length, lite.original);
@@ -361,11 +379,14 @@ describe("SSRRenderingPipeline", () => {
                     release = () => resolve({});
                 })
         );
+        lite.startEngine.mockImplementationOnce(async () => submitFrame());
 
         const starting = (engine as unknown as { _start(): Promise<void> })._start();
         await vi.waitFor(() => expect(lite.startEngine).toHaveBeenCalledWith(nativeEngine));
 
         expect(lite.original.executionEnabled).toBe(true);
+        expect(lite.original.execute).toHaveBeenCalledOnce();
+        expect(lite.geometry.execute).not.toHaveBeenCalled();
         await vi.waitFor(() => expect(release).toBeTypeOf("function"));
         release();
         await starting;
@@ -417,17 +438,15 @@ describe("SSRRenderingPipeline", () => {
         Object.assign(scene._lite, { defaultRenderTask: lite.original });
         lite.tasks.splice(0, lite.tasks.length, lite.original);
         new SSRRenderingPipeline("ssr", scene);
-        lite.startEngine.mockImplementationOnce(async () => {
-            expect(lite.original.executionEnabled).toBe(false);
-            expect(lite.geometry.executionEnabled).toBe(true);
-            lite.geometry.execute?.();
-        });
+        lite.startEngine.mockImplementationOnce(async () => submitFrame());
 
         await (engine as unknown as { _start(): Promise<void> })._start();
 
         expect(lite.registerScene).toHaveBeenCalledWith(scene._lite);
         expect(lite.startEngine).toHaveBeenCalledWith(nativeEngine);
+        expect(lite.original.execute).not.toHaveBeenCalled();
         expect(lite.geometry.execute).toHaveBeenCalledOnce();
+        expect(lite.image.execute).toHaveBeenCalledOnce();
     });
 
     it("records every task when constructed after engine startup", async () => {
@@ -578,10 +597,14 @@ describe("SSRRenderingPipeline", () => {
 
     it("reserves scene output for an explicit Glow target or resolve", () => {
         const { scene } = fakeScene();
-        const glow = new GlowLayer("glow", scene, { afterTask: lite.original as never, targetTexture: {} as never, resolveTexture: lite.surface as never });
+        const direct = new GlowLayer("direct", scene, { afterTask: lite.original as never, targetTexture: lite.surface as never });
 
         expect(() => new SSRRenderingPipeline("ssr", scene)).toThrow(/share a scene output/);
-        glow.dispose();
+        direct.dispose();
+
+        const resolved = new GlowLayer("resolved", scene, { afterTask: lite.original as never, targetTexture: {} as never, resolveTexture: lite.surface as never });
+        expect(() => new SSRRenderingPipeline("ssr-resolved", scene)).toThrow(/share a scene output/);
+        resolved.dispose();
     });
 
     it("installs SSR after a failed Glow initialization releases output ownership", async () => {

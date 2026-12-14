@@ -155,33 +155,49 @@ test("the compat SSR pipeline preserves nonblack clear and alpha-blended PBR cov
             setPbrUnlit(opaqueMaterial._lite);
             opaque.material = opaqueMaterial;
             const ssr = new compat.SSRRenderingPipeline("ssr", scene, [camera]);
-            ssr.isEnabled = false;
             let frames = 0;
+            let ssrFrames = 0;
+            let imageTaskWrapped = false;
             scene.onAfterRenderObservable.add(() => frames++);
-            engine.runRenderLoop(() => scene.render());
-            while (!ssr.isReady() || frames < 2) {
+            engine.runRenderLoop(() => {
+                if (!imageTaskWrapped) {
+                    const imageTask = scene._lite._frameGraph._tasks.find((task) => task.name === "ssr-image-processing");
+                    if (imageTask?.execute) {
+                        const execute = imageTask.execute;
+                        imageTask.execute = () => {
+                            ssrFrames++;
+                            return execute();
+                        };
+                        imageTaskWrapped = true;
+                    }
+                }
+                scene.render();
+            });
+            while (!ssr.isReady() || frames < 2 || ssrFrames === 0) {
                 await new Promise((resolve) => requestAnimationFrame(resolve));
             }
-            canvas.dataset.ready = "direct";
-            (window as unknown as { enableSsr: () => Promise<void> }).enableSsr = async () => {
+            canvas.dataset.ready = "ssr";
+            (window as unknown as { disableSsr: () => Promise<number> }).disableSsr = async () => {
                 const target = frames + 2;
-                ssr.isEnabled = true;
+                const enabledFrames = ssrFrames;
+                ssr.isEnabled = false;
                 while (frames < target) {
                     await new Promise((resolve) => requestAnimationFrame(resolve));
                 }
                 await engine._lite._device.queue.onSubmittedWorkDone();
-                canvas.dataset.ready = "ssr";
+                canvas.dataset.ready = "direct";
+                return ssrFrames - enabledFrames;
             };
         },
         { compatEntry: COMPAT_ENTRY, liteEntry: LITE_ENTRY }
     );
 
     const canvas = page.locator("#compat");
-    await expect(canvas).toHaveAttribute("data-ready", "direct", { timeout: 30_000 });
-    const directPng = PNG.sync.read(await canvas.screenshot());
-    await page.evaluate(() => (window as unknown as { enableSsr: () => Promise<void> }).enableSsr());
-    await expect(canvas).toHaveAttribute("data-ready", "ssr");
+    await expect(canvas).toHaveAttribute("data-ready", "ssr", { timeout: 30_000 });
     const ssrPng = PNG.sync.read(await canvas.screenshot());
+    const disabledSsrFrames = await page.evaluate(() => (window as unknown as { disableSsr: () => Promise<number> }).disableSsr());
+    await expect(canvas).toHaveAttribute("data-ready", "direct");
+    const directPng = PNG.sync.read(await canvas.screenshot());
     const samples = (png: PNG): number[][] => {
         return [
             [6, 6],
@@ -198,4 +214,7 @@ test("the compat SSR pipeline preserves nonblack clear and alpha-blended PBR cov
         expect(Math.max(...ssr[i]!.map((value, channel) => Math.abs(value - direct[i]![channel]!))), JSON.stringify({ direct, ssr, sample: i })).toBeLessThanOrEqual(20);
     }
     expect(direct[0]).toEqual([0, 230, 255, 255]);
+    expect(direct[1]).not.toEqual(direct[0]);
+    expect(ssr[1]).not.toEqual(ssr[0]);
+    expect(disabledSsrFrames).toBe(0);
 });
