@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { allocateF64Mat4 } from "../../../packages/babylon-lite/src/math/_mat4-storage-f64";
+import { _resetMatrixAllocatorForTests, _setHpmAllocator } from "../../../packages/babylon-lite/src/math/_matrix-allocator";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import type { PhysicsBody, PhysicsConstraint } from "../../../packages/babylon-lite/src/physics/havok";
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh";
@@ -82,8 +84,8 @@ function setup() {
 describe("physics constraint viewer", () => {
     function anchorA(viewer: ReturnType<typeof setup>["viewer"]): [number, number, number] {
         // First line is constraintAxisAX; its first endpoint is the pivotA anchor.
-        const p = viewer._constraintLines[0]!.positions;
-        return [p[0]!, p[1]!, p[2]!];
+        const { mesh, positions: p } = viewer._constraintLines[0]!;
+        return [mesh.worldMatrix[12]! + p[0]!, mesh.worldMatrix[13]! + p[1]!, mesh.worldMatrix[14]! + p[2]!];
     }
 
     it("places anchors in the unscaled rigid frame of a scaled body without native calls", () => {
@@ -176,7 +178,39 @@ describe("physics constraint viewer", () => {
         expect(anchorA(viewer)).toEqual([3, 3, 4]);
     });
 
-    it("keeps each camera's debug-line offset until its draw executes and reuses it across rebinds", async () => {
+    it("preserves sub-metre constraint axes at floating-origin coordinates on show and update", () => {
+        // Floating-origin engines require high-precision world matrices.
+        _setHpmAllocator(allocateF64Mat4);
+        try {
+            const { viewer, world, hknp, constraint } = setup();
+            const originX = 5_000_000;
+            const body = {
+                node: createTransformNode("far body", originX, 0, 0),
+                _world: world,
+                _region: { origin: { x: originX, y: 0, z: 0 } },
+            } as unknown as PhysicsBody;
+            showPhysicsConstraint(viewer, getPhysicsConstraintDebug(constraint(body, { pivotA: { x: 0.3, y: 0, z: 0 } })));
+            const { mesh, positions } = viewer._constraintLines[0]!;
+            const cameraRelativeX = (endpoint: number) => mesh.worldMatrix[12]! - originX + positions[3 * endpoint]!;
+            expect(cameraRelativeX(0)).toBeCloseTo(0.3, 6);
+            expect(cameraRelativeX(1)).toBeCloseTo(0.7, 6);
+
+            hknp.HP_Body_GetQTransform.mockReturnValue([
+                0,
+                [
+                    [0.125, 0, 0],
+                    [0, 0, 0, 1],
+                ],
+            ]);
+            viewer._update();
+            expect(cameraRelativeX(0)).toBeCloseTo(0.425, 6);
+            expect(cameraRelativeX(1)).toBeCloseTo(0.825, 6);
+        } finally {
+            _resetMatrixAllocatorForTests();
+        }
+    });
+
+    it.each(["task", "scene"])("keeps each camera's debug-line offset and disposes every %s-owned buffer", async (owner) => {
         const createBuffer = vi.fn(({ size }: { size: number }) => ({ getMappedRange: () => new ArrayBuffer(size), unmap: vi.fn(), destroy: vi.fn() }));
         const contents = new Map<object, Float32Array>();
         const device = {
@@ -189,14 +223,14 @@ describe("physics constraint viewer", () => {
             queue: { writeBuffer: vi.fn((buffer: object, _offset: number, data: Float32Array) => contents.set(buffer, data.slice())) },
         };
         const engine = { _device: device } as unknown as EngineContext;
-        const scene = { surface: { engine }, _disposables: [], _beforeRender: [] } as unknown as SceneContext;
+        const scene = { surface: { engine }, _disposables: [], _beforeRender: [], _meshDisposables: new Map() } as unknown as SceneContext;
         const nextFrame = (): void => scene._beforeRender.forEach((cb) => cb(16));
         const mesh = createTransformNode("line", 100, 0, 0) as unknown as Mesh;
         (mesh as { _gpu: unknown })._gpu = { positionBuffer: {}, indexBuffer: {}, indexFormat: "uint32", indexCount: 2, _baseVertex: 0 };
         mesh.material = createPhysicsDebugLineMaterial([1, 0, 0, 1]);
         const resources = { _lifetimeDisposers: [] as (() => void)[] };
-        const { rebuildSingle } = await physicsDebugLineGroupBuilder(scene, []);
-        const renderable = rebuildSingle!(scene, mesh, undefined, resources as never) as Renderable;
+        const { rebuildSingle, renderables } = await physicsDebugLineGroupBuilder(scene, owner === "scene" ? [mesh] : []);
+        const renderable = owner === "task" ? (rebuildSingle!(scene, mesh, undefined, resources as never) as Renderable) : renderables[0]!;
         const signature = { _colorFormat: "bgra8unorm", _sampleCount: 1 } as RenderTargetSignature;
         const camera = (x: number) =>
             ({ _useFloatingOrigin: true, worldMatrixVersion: 1, worldMatrix: createTransformNode("camera", x, 0, 0).worldMatrix }) as unknown as DrawUpdateContext["_camera"];
@@ -222,7 +256,6 @@ describe("physics constraint viewer", () => {
         rebound.draw(pass as unknown as GPURenderPassEncoder, engine);
         expect(drawnOffset()).toBe(90);
         expect(createBuffer.mock.calls.length).toBe(buffers);
-        expect(resources._lifetimeDisposers).toHaveLength(3);
 
         // Replacing the camera every frame recycles the previous frame's slots instead of growing history.
         for (let i = 0; i < 5; i++) {
@@ -255,6 +288,15 @@ describe("physics constraint viewer", () => {
         });
         expect(new Set(submitted.map((group) => group.meshBuffer)).size).toBe(3);
         expect(submitted.map((group) => contents.get(group.meshBuffer)![12])).toEqual([60, 90, 30]);
+
+        const disposers = owner === "task" ? resources._lifetimeDisposers : scene._meshDisposables.get(mesh);
+        expect(disposers).toHaveLength(4); // material + initial slot + two slots allocated during drawing
+        for (const dispose of disposers!) {
+            dispose();
+        }
+        for (const { value: buffer } of createBuffer.mock.results) {
+            expect(buffer.destroy).toHaveBeenCalledTimes(1);
+        }
     });
 
     it("ignores mirroring scale on ordinary bodies, matching the position/rotation Havok simulates", () => {

@@ -7,10 +7,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import type { SceneNode } from "../../../packages/babylon-lite/src/scene/scene-node";
-import type { Quat } from "../../../packages/babylon-lite/src/math/types";
+import type { Mat4Storage, Quat, Vec3 } from "../../../packages/babylon-lite/src/math/types";
 import { createSceneNode, createSceneNodeFromMatrix } from "../../../packages/babylon-lite/src/scene/scene-node";
+import { composeMat4 } from "../../../packages/babylon-lite/src/math/compose-mat4";
 import { createTranslationMat4 } from "../../../packages/babylon-lite/src/math/create-translation-mat4";
-import type { Mat4Storage } from "../../../packages/babylon-lite/src/math/types";
+import { multiplyMat4 } from "../../../packages/babylon-lite/src/math/multiply-mat4";
 import { createHavokParentContext } from "../../../packages/babylon-lite/src/physics/havok-parented-bodies";
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh";
 import type { PhysicsBody } from "../../../packages/babylon-lite/src/physics/havok";
@@ -20,6 +21,7 @@ import {
     createPhysicsBody,
     enableHavokFloatingOrigin,
     enableHavokParentedPhysics,
+    enableHavokThinInstancePhysics,
     PhysicsShapeType,
     removePhysicsBody,
     setPhysicsBodyMotionType,
@@ -229,19 +231,6 @@ describe("parented body pose conversion", () => {
         expect(ordered).toEqual([]);
     });
 
-    it("keeps dynamic thin-instance bodies, ordered like roots", () => {
-        const ctx = createHavokParentContext();
-        const a = node("a");
-        const b = node("b", 0, 0, 0, yaw(0), 1, 1, 1, a);
-        const carrier = node("carrier", 0, 0, 0, yaw(0), 1, 1, 1, a);
-        const body = (n: SceneNode, world: object = {}, motionType: number = PhysicsMotionType.DYNAMIC) => ({ node: n, motionType, _world: world }) as PhysicsBody;
-        const thinWorld = { _thin: { count: () => 3 } };
-        const bodies = [body(b), body(carrier, thinWorld), body(node("static"), {}, PhysicsMotionType.STATIC), body(a)];
-
-        expect(ctx.order(bodies).map((x) => x.node.name)).toEqual(["carrier", "a", "b"]);
-        ctx.releaseOrder();
-    });
-
     it("stops ordering at a cyclic custom parent chain", () => {
         const ctx = createHavokParentContext();
         const child = node("child");
@@ -334,7 +323,62 @@ function makeScene(): SceneContext {
     return { _beforeRender: [], _disposables: [], fixedDeltaMs: 1000 / 60, surface: { engine: { _currentDelta: 0 } } } as unknown as SceneContext;
 }
 
+function thinCarrier(parent: SceneNode, localX: number, ...instanceXs: number[]): Mesh {
+    const matrices = new Float32Array(instanceXs.length * 16);
+    for (const [i, x] of instanceXs.entries()) {
+        matrices.set(createTranslationMat4(x, 0, 0) as unknown as Mat4Storage, i * 16);
+    }
+    return Object.assign(node("carrier", localX, 0, 0, yaw(0), 1, 1, 1, parent), {
+        thinInstances: { matrices, count: instanceXs.length, _version: 0 },
+    }) as unknown as Mesh;
+}
+
 describe("parented bodies in a Havok world", () => {
+    it("keeps the effective thin-instance world matrix at its simulated pose when a dynamic ancestor moves", async () => {
+        const scene = makeScene();
+        const hknp = makeFloat32Hknp();
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokParentedPhysics(world);
+        await enableHavokThinInstancePhysics(world);
+        const parent = node("parent");
+        const carrier = thinCarrier(parent, 0, 1);
+        const thin = createPhysicsBody(world, carrier, PhysicsMotionType.DYNAMIC);
+        // Register the dynamic parent last so simulation order alone would sync the carrier first.
+        const parentBody = createPhysicsBody(world, parent, PhysicsMotionType.DYNAMIC);
+        hknp.HP_Body_SetQTransform(parentBody._hkBody, [[10, 0, 0], yaw(0)]);
+
+        scene._beforeRender[0]!(1000 / 60);
+        expect(parent.position.x).toBe(10);
+        const instance = multiplyMat4(carrier.worldMatrix, carrier.thinInstances!.matrices as unknown as Mesh["worldMatrix"]);
+        expect(Array.from(instance as unknown as Mat4Storage)).toEqual(Array.from(createTranslationMat4(1, 0, 0) as unknown as Mat4Storage));
+        expect(hknp.HP_Body_GetQTransform(thin._hkBody)[1][0]).toEqual([1, 0, 0]);
+    });
+
+    it("sends the same parented carrier world pose to every thin instance during ACTION", async () => {
+        const scene = makeScene();
+        const hknp = makeFloat32Hknp();
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokParentedPhysics(world);
+        await enableHavokThinInstancePhysics(world);
+        const parent = node("parent", 12);
+        const carrier = thinCarrier(parent, 1, 3, 5);
+        const body = createPhysicsBody(world, carrier, PhysicsMotionType.ANIMATED);
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+
+        scene._beforeRender[0]!(1000 / 60);
+        expect(hknp.stepSnapshots[0]!.transforms.map((pose) => pose[0])).toEqual([
+            [13, 0, 0],
+            [13, 0, 0],
+        ]);
+        parent.rotationQuaternion.set(...yaw(90));
+        scene._beforeRender[0]!(1000 / 60);
+        for (const [p, q] of hknp.stepSnapshots[1]!.transforms) {
+            expect(p![0]).toBeCloseTo(12);
+            expect(p![2]).toBeCloseTo(-1);
+            expectQuat(q!, yaw(90));
+        }
+    });
+
     it("seeds Havok with the world pose and writes back the local pose", async () => {
         const hknp = makeFloat32Hknp();
         const scene = makeScene();
@@ -497,7 +541,10 @@ describe("parented bodies in a Havok world", () => {
         for (const beforeRender of [...world._scene._beforeRender]) {
             beforeRender(1000 / 60);
         }
-        expect((body._hkBody as { t: number[][] }).t[0]![0]).toBe(21);
+        const simulated = (body._hkBody as { t: number[][] }).t.map((row) => row.slice());
+        expect(simulated[0]![0]).toBe(21);
+        expect(() => setPhysicsBodyTransform(world, body, { x: 1, y: 2, z: 3 }, { x: 0, y: 0, z: 0, w: 1 })).toThrow(/contains shear/);
+        expect((body._hkBody as { t: number[][] }).t).toEqual(simulated);
         expect(matNode._localMatrixLocked).toBe(true);
         expect(Array.from(matNode._localMatrix as unknown as Mat4Storage)).toEqual(authored);
     });
@@ -553,33 +600,72 @@ describe("parented bodies in a Havok world", () => {
         expect(worldCenterOf(createPhysicsAggregate(world, doubleMirror, PhysicsShapeType.BOX, { mass: 0 }))).toEqual([-1, -1, 0]);
     });
 
-    it("orders reflected Y bounds for capsule and cylinder endpoints under a double mirror", async () => {
+    it("snapshots an explicit pose that aliases a locked matrix node's TRS", async () => {
+        const hknp = makeFloat32Hknp();
+        const world = createHavokWorld(makeScene(), hknp);
+        await enableHavokParentedPhysics(world);
+        const matNode = createSceneNodeFromMatrix("matrix", composeMat4(6, 0, 0, ...yaw(90), 1, 1, 1));
+        const body = createPhysicsBody(world, matNode, PhysicsMotionType.DYNAMIC);
+
+        setPhysicsBodyTransform(world, body, matNode.position, matNode.rotationQuaternion);
+
+        expect(hknp.HP_Body_GetQTransform(body._hkBody)[1]).toEqual([[0, 0, 0], yaw(0)]);
+        expect(worldPosition(matNode)).toEqual([0, 0, 0]);
+        expectQuat(matNode.rotationQuaternion, yaw(0));
+    });
+
+    it("centers inferred capsule and cylinder endpoints on offset bounds under a double mirror", async () => {
         const world = createHavokWorld(makeScene(), makeFloat32Hknp());
         await enableHavokParentedPhysics(world);
-        type Point = { x: number; y: number; z: number };
-        const toWorldY = (aggregate: { body: { _hkBody: unknown } }, p: Point): number => {
-            const [qx, qy, qz, qw] = (aggregate.body._hkBody as { t: number[][] }).t[1]! as [number, number, number, number];
-            const tx = 2 * (qy * p.z - qz * p.y);
-            const tz = 2 * (qx * p.y - qy * p.x);
-            return +(p.y + qw * 2 * (qz * p.x - qx * p.z) + (qz * tx - qx * tz)).toFixed(5) + 0;
-        };
         const doubleMirror = (name: string): Mesh =>
             Object.assign(node(name, 0, 0, 0, yaw(0), -1, 1, 1, node(`${name}Parent`, 0, 0, 0, yaw(0), 1, -1, 1)), {
-                boundMin: [0.5, 0.5, -0.5],
-                boundMax: [1.5, 2.5, 0.5],
+                boundMin: [0.5, 0.5, 1.5],
+                boundMax: [1.5, 2.5, 2.5],
             }) as unknown as Mesh;
-        const endpointsY = (type: PhysicsShapeType): number[] => {
+        const endpoints = (type: PhysicsShapeType): number[][] => {
             const aggregate = createPhysicsAggregate(world, doubleMirror(`m${type}`), type, { mass: 0 });
-            const params = aggregate.shape._parameters as { pointA: Point; pointB: Point };
-            return [toWorldY(aggregate, params.pointA), toWorldY(aggregate, params.pointB)].sort((a, b) => a - b);
+            const { pointA, pointB } = aggregate.shape._parameters as { pointA: Vec3; pointB: Vec3 };
+            const [p, q] = (aggregate.body._hkBody as { t: [[number, number, number], [number, number, number, number]] }).t;
+            const rigid = composeMat4(...p, ...q, 1, 1, 1);
+            return [pointA, pointB]
+                .map((point) => {
+                    const matrix = multiplyMat4(rigid, createTranslationMat4(point.x, point.y, point.z));
+                    return Array.from(matrix as unknown as Mat4Storage, (value) => +value.toFixed(5)).slice(12, 15);
+                })
+                .sort((a, b) => a[1]! - b[1]!);
         };
-        // The mesh renders over world Y [-2.5, -0.5] (the parent mirrors Y).
-        expect(endpointsY(PhysicsShapeType.CYLINDER)).toEqual([-2.5, -0.5]);
-        expect(endpointsY(PhysicsShapeType.CAPSULE)).toEqual([-2, -1]);
+        expect(endpoints(PhysicsShapeType.CYLINDER)).toEqual([
+            [-1, -2.5, 2],
+            [-1, -0.5, 2],
+        ]);
+        expect(endpoints(PhysicsShapeType.CAPSULE)).toEqual([
+            [-1, -2, 2],
+            [-1, -1, 2],
+        ]);
 
-        const pointA = { x: 0, y: 7, z: 0 };
-        const explicit = createPhysicsAggregate(world, doubleMirror("explicit"), PhysicsShapeType.CAPSULE, { mass: 0, pointA });
-        expect((explicit.shape._parameters as { pointA: Point }).pointA).toBe(pointA);
+        const pointA = { x: 1, y: 7, z: 2 };
+        const pointB = { x: 3, y: 9, z: 4 };
+        const explicit = createPhysicsAggregate(world, doubleMirror("explicit"), PhysicsShapeType.CAPSULE, { mass: 0, pointA, pointB });
+        expect(explicit.shape._parameters?.pointA).toBe(pointA);
+        expect(explicit.shape._parameters?.pointB).toBe(pointB);
+    });
+
+    it("keeps Babylon.js's zero X/Z inferred endpoints on root TRS meshes even when parenting is enabled", async () => {
+        const world = createHavokWorld(makeScene(), makeFloat32Hknp());
+        const check = () => {
+            for (const [type, yA, yB] of [
+                [PhysicsShapeType.CAPSULE, 4, 8],
+                [PhysicsShapeType.CYLINDER, 3, 9],
+            ] as const) {
+                const mesh = Object.assign(node("root", 0, 0, 0, yaw(0), 2, 3, 4), { boundMin: [1, 1, 2], boundMax: [2, 3, 3] }) as unknown as Mesh;
+                const { shape } = createPhysicsAggregate(world, mesh, type, { mass: 0 });
+                expect(shape._parameters?.pointA).toEqual({ x: 0, y: yA, z: 0 });
+                expect(shape._parameters?.pointB).toEqual({ x: 0, y: yB, z: 0 });
+            }
+        };
+        check();
+        await enableHavokParentedPhysics(world);
+        check();
     });
 
     it("releases an implicit aggregate shape when the node cannot host the body", async () => {
@@ -613,48 +699,53 @@ describe("parented bodies in a Havok world", () => {
         expect(destination.bodies).not.toContain(body._hkBody);
     });
 
-    it("skips an ACTION target outside the body's floating-origin region and recovers once corrected", async () => {
-        const world = createHavokWorld(makeScene(), makeFloat32Hknp());
+    it("warns once per body's out-of-region ACTION episode while other bodies still step", async () => {
+        const hknp = makeFloat32Hknp();
+        const scene = makeScene();
+        const world = createHavokWorld(scene, hknp);
         await enableHavokFloatingOrigin(world, 1000);
         await enableHavokParentedPhysics(world);
-        const parent = node("parent");
-        const child = node("child", 0, 0, 0, yaw(0), 1, 1, 1, parent);
-        const body = createPhysicsBody(world, child, PhysicsMotionType.DYNAMIC);
-        setPhysicsBodyPreStep(body, true);
-        setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
-        const step = () => {
-            for (const beforeRender of [...world._scene._beforeRender]) {
-                beforeRender(1000 / 60);
+        const actionBody = (name: string, initialX: number) => {
+            const parent = node(`${name}Parent`, initialX);
+            const child = node(name, 0, 0, 0, yaw(0), 1, 1, 1, parent);
+            const body = createPhysicsBody(world, child, PhysicsMotionType.DYNAMIC);
+            setPhysicsBodyPreStep(body, true);
+            setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+            return { parent, child };
+        };
+        const bodies = [actionBody("first", 1), actionBody("second", 2), actionBody("valid", 3)];
+        const step = (targets: number[], expected: number[]) => {
+            for (const [i, { parent, child }] of bodies.entries()) {
+                parent.position.x = targets[i]!;
+                // Post-step write-back may have changed the local pose since the last frame.
+                child.position.x = 0;
             }
+            const steps = hknp.stepSnapshots.length;
+            scene._beforeRender[0]!(1000 / 60);
+            expect(hknp.stepSnapshots).toHaveLength(steps + 1);
+            expect(hknp.stepSnapshots[steps]!.transforms.map(([p]) => p![0])).toEqual(expected);
+            expect(bodies.map(({ child }) => worldPosition(child)[0])).toEqual(expected);
         };
 
-        parent.position.x = 100;
-        step();
-        expect((body._hkBody as { t: number[][] }).t[0]![0]).toBe(100);
-        parent.position.x = 5_000_000;
+        const far = 5_000_000;
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         try {
-            // Consecutive rejected steps form one episode: skipped every step, warned once. The body's
-            // write-back moves the child, so re-author the out-of-region target before each step.
-            const rejectedStep = (): void => {
-                child.position.x = 0;
-                step();
-            };
-            expect(rejectedStep).not.toThrow();
-            expect(rejectedStep).not.toThrow();
-            expect(rejectedStep).not.toThrow();
+            step([far, 20, 30], [1, 20, 30]);
             expect(warn).toHaveBeenCalledTimes(1);
-            expect(warn).toHaveBeenCalledWith(expect.stringMatching(/use PhysicsPrestepType\.TELEPORT/));
-            expect((body._hkBody as { t: number[][] }).t[0]![0]).toBe(100);
-            // The dynamic body kept simulating and synced back; re-author an in-region target.
-            parent.position.x = 200;
-            child.position.x = 0;
-            step();
-            expect((body._hkBody as { t: number[][] }).t[0]![0]).toBe(200);
-            // A later, distinct rejection warns again.
-            parent.position.x = 5_000_000;
-            rejectedStep();
+            expect(warn).toHaveBeenNthCalledWith(1, expect.stringMatching(/"first".*use PhysicsPrestepType\.TELEPORT/));
+            step([far, far, 40], [1, 20, 40]);
             expect(warn).toHaveBeenCalledTimes(2);
+            expect(warn).toHaveBeenNthCalledWith(2, expect.stringContaining('"second"'));
+            step([10, far, 50], [10, 20, 50]);
+            expect(warn).toHaveBeenCalledTimes(2);
+            step([far, far, 60], [10, 20, 60]);
+            expect(warn).toHaveBeenCalledTimes(3);
+            expect(warn).toHaveBeenNthCalledWith(3, expect.stringContaining('"first"'));
+            step([far, 21, 70], [10, 21, 70]);
+            expect(warn).toHaveBeenCalledTimes(3);
+            step([far, far, 80], [10, 21, 80]);
+            expect(warn).toHaveBeenCalledTimes(4);
+            expect(warn).toHaveBeenNthCalledWith(4, expect.stringContaining('"second"'));
         } finally {
             warn.mockRestore();
         }
