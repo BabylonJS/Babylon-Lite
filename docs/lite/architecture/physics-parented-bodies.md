@@ -43,16 +43,20 @@ Behavior once enabled:
   rounding to float32. The scene's mesh disposers (or render-task disposers for
   task-owned renderables) release the material uniform and all camera-slot uniforms.
 - Primitive colliders that `createPhysicsAggregate` auto-sizes from the node's
-  bounds use the node's **inherited world scale**: the column lengths of its
-  world matrix, each signed by its alignment with the body's rigid rotation so
-  any combination of parent and child mirroring places the inferred center
-  correctly. For capsules and cylinders, inferred endpoints use the signed,
-  scaled bounds midpoint on X and Z and the ordered, scaled Y bounds; capsule
-  endpoints are inset by the inferred radius. Explicit endpoints are unchanged.
-  Ordinary root TRS nodes retain Babylon.js's inference with X and Z fixed at zero.
-  Shear has no Havok shape equivalent and is dropped. Shapes built
-  separately (`createPhysicsShape` mesh/convex-hull shapes, or a prebuilt
-  `options.shape`) are used as given and do not inherit the node's world scale.
+  bounds use the column lengths of its world matrix for **inherited world
+  scale**. For ordinary bodies, each length is signed by its alignment with
+  the body's rigid rotation. For thin instances with basic physics, the shared
+  shape uses the carrier's canonical scale, with a reflection on Y only,
+  matching thin-instance pose decomposition. Advanced thin-instance physics
+  instead applies the scale of each effective matrix to the shared shape.
+  Parented capsules and cylinders place inferred endpoints at the signed,
+  scaled X/Z midpoint and along the ordered, scaled Y bounds; capsule endpoints
+  are inset by the inferred radius. Explicit endpoints are unchanged. Root
+  meshes retain Babylon.js's endpoint inference with X and Z fixed at zero,
+  even when a retained local matrix supplies their scale after detachment.
+  Shear has no Havok shape equivalent and is dropped. Shapes built separately
+  (`createPhysicsShape` mesh/convex-hull shapes, or a prebuilt `options.shape`)
+  are used as given and do not inherit the node's world scale.
 - Node `scaling` is never written by physics.
 - Two separate guards protect locked raw-matrix nodes whose matrix contains shear,
   since a sheared pose cannot be written back as TRS without loss. Both throw
@@ -79,7 +83,7 @@ concurrent enable calls share one context:
 interface HavokParentContext {
     read(node): [[x, y, z], [x, y, z, w]] | null; // world pose (ctx scratch) or null for a root TRS node
     validateWritable(node): void; // throws for a locked, sheared raw-matrix node
-    shapeBounds(node, applyNodeScale, min, max): [sx, sy, sz, lowY, axisX, axisZ] | undefined; // rigid-frame sizing, or fallback for root TRS
+    shapeParams(world, node, type, options, applyNodeScale, min, max): PhysicsShapeParameters | undefined; // completed sizing, or fallback for root TRS
     write(node, px, py, pz, qx, qy, qz, qw): "written" | "unparented" | "singular";
     order(bodies): PhysicsBody[]; // ancestors-first order (ctx scratch)
 }
@@ -90,6 +94,9 @@ The core keeps its existing code for root nodes: `read` returning `null` and
 path. All storage (pose arrays, parent quaternion, inverse matrix, sort arrays)
 is owned by the context and reused, so steady-state stepping allocates nothing
 beyond the Havok binding's own return values.
+Aggregate creation uses the completed `shapeParams` result when available and
+otherwise falls back to ordinary inference. The seam owns all preparation of
+reflected bounds and centering of parented capsules and cylinders.
 
 ### Math
 
@@ -183,8 +190,10 @@ parented teleports depend on:
 
 - `math/create-quat-from-rotation-mat4.ts` (`_quatFromRotationBasis`)
 - `math/invert-mat4-to-ref.ts` (`tryInvertMat4ToRef`)
-- `math/decompose-mat4.ts` (raw-matrix unlock)
-- Type-only: `scene/scene-node.ts`, `scene/parentable.ts`, `physics/havok.ts`
+- `math/mat4-determinant3.ts` (reflection detection)
+- `math/decompose-mat4.ts` (raw-matrix unlock and canonical scale)
+- `physics/havok.ts` (shared primitive inference)
+- Type-only: `mesh/mesh.ts`, `scene/scene-node.ts`, `scene/parentable.ts`
 
 ## Test Specification
 
@@ -195,7 +204,9 @@ parented teleports depend on:
   quaternion (up to sign).
 - Mirrored parent (`scaling.x = −1`) and a nested, animated two-level parent
   round-trip.
-- Root TRS nodes use the ordinary pose and shape sizing paths.
+- Root TRS nodes use the ordinary pose and shape sizing paths. Detaching a
+  scaled mesh or providing the same transform as a raw matrix leaves its
+  inferred capsule/cylinder endpoints unchanged.
 - Raw-matrix nodes are unlocked into TRS once.
 - `order` returns ancestors first and the input array when no body is parented.
   A thin instance retains its simulated world pose after its dynamic ancestor
@@ -208,7 +219,8 @@ parented teleports depend on:
   moving parent without touching the locked matrix; unlocked matrices are
   authoritative on read.
 - Aggregate colliders use the inherited (and mirrored) world scale, including
-  a Y-mirrored parent with an X-mirrored child and offset capsule/cylinder bounds.
+  offset capsule/cylinder bounds under a Y-mirrored parent with an X-mirrored
+  child, both as an ordinary mesh and with one identity thin instance.
 - `removePhysicsBody` after a cross-region teleport releases from the owning
   region; out-of-region ACTION targets are skipped and recover once corrected;
   collision/trigger subscriptions

@@ -18,18 +18,19 @@
  */
 
 import type { Mat4, Mat4Storage, Quat } from "../math/types.js";
+import type { Mesh } from "../mesh/mesh.js";
 import type { IWorldMatrixProvider } from "../scene/parentable.js";
 import type { SceneNode } from "../scene/scene-node.js";
-import type { PhysicsBody } from "./havok.js";
+import type { PhysicsAggregateOptions, PhysicsBody, PhysicsShapeParameters, PhysicsShapeType, PhysicsWorld } from "./havok.js";
+import { _primitiveShapeParams } from "./havok.js";
 import { _quatFromRotationBasis } from "../math/create-quat-from-rotation-mat4.js";
 import { decomposeMat4 } from "../math/decompose-mat4.js";
 import { tryInvertMat4ToRef } from "../math/invert-mat4-to-ref.js";
+import { mat4Determinant3 } from "../math/mat4-determinant3.js";
 import { PhysicsMotionType } from "./physics-motion-types.js";
 
 /** Havok `[[x, y, z], [x, y, z, w]]` pose. */
 export type HavokQTransform = [number[], number[]];
-
-type PrimitiveBounds = [scaleX: number, scaleY: number, scaleZ: number, lowY: number, axisX: number, axisZ: number];
 
 /** @internal Parent-aware node ⇄ body pose conversion installed on `PhysicsWorld._parent`. */
 export interface HavokParentContext {
@@ -38,16 +39,22 @@ export interface HavokParentContext {
     read(node: SceneNode): HavokQTransform | null;
     /** Throws before a body may write `node`: a locked sheared local matrix has no TRS equivalent. */
     validateWritable(node: SceneNode): void;
-    /** Primitive sizing in the inherited rigid frame, or undefined for a root TRS node. */
-    shapeBounds(node: SceneNode, applyNodeScale: boolean, min: readonly [number, number, number], max: readonly [number, number, number]): PrimitiveBounds | undefined;
+    /** Completed primitive parameters in the inherited rigid frame, or undefined for a root TRS node. */
+    shapeParams(
+        world: PhysicsWorld,
+        node: Mesh,
+        type: PhysicsShapeType,
+        options: PhysicsAggregateOptions,
+        applyNodeScale: boolean,
+        min: readonly [number, number, number],
+        max: readonly [number, number, number]
+    ): PhysicsShapeParameters | undefined;
     /** Writes a world pose to local TRS, or reports an unparented or singular-parent node. */
     write(node: SceneNode, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number): "written" | "unparented" | "singular";
     /** Bodies ordered ancestors-first, so a node's parent pose is final before the node is written. */
     order(bodies: PhysicsBody[]): PhysicsBody[];
     /** Releases body references retained in the ordering scratch after synchronization. */
     releaseOrder(): void;
-    /** Clears retained conversion scratch when the physics world is disposed. */
-    dispose(): void;
 }
 
 /** Creates the parent-aware conversion context. All per-step storage is owned by the context. */
@@ -117,26 +124,49 @@ export function createHavokParentContext(): HavokParentContext {
             }
         },
 
-        shapeBounds(node, applyNodeScale, min, max) {
-            const rigid = this.read(node);
-            if (!rigid) {
+        shapeParams(world, node, type, options, applyNodeScale, min, max) {
+            const parent = node.parent;
+            if (!parent && !node._localMatrix) {
                 return undefined;
             }
-            // Sign each world basis column's length by its alignment with the rigid rotation.
-            // This preserves per-axis reflections (even when two mirrors cancel the determinant)
-            // while dropping shear, which a Havok primitive cannot represent.
             let sx = 1,
                 sy = 1,
                 sz = 1;
             if (applyNodeScale) {
-                const [x, y, z, w] = rigid[1] as [number, number, number, number];
                 const m = node.worldMatrix;
-                sx = signedScale(m, 0, 1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y));
-                sy = signedScale(m, 4, 2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x));
-                sz = signedScale(m, 8, 2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y));
+                if (!parent || (world._thin && node.thinInstances)) {
+                    // Thin-instance poses use a canonical signed-Y scale, not the ordinary carrier pose.
+                    const { scale } = decomposeMat4(m);
+                    sx = scale.x;
+                    sy = scale.y;
+                    sz = scale.z;
+                } else {
+                    // Sign each basis length in the ordinary body's rigid frame, even when two mirrors cancel the determinant.
+                    const [x, y, z, w] = this.read(node)![1] as [number, number, number, number];
+                    sx = signedScale(m, 0, 1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y));
+                    sy = signedScale(m, 4, 2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x));
+                    sz = signedScale(m, 8, 2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y));
+                }
             }
-            const lowY = Math.min(min[1] * sy, max[1] * sy);
-            return [sx, sy, sz, lowY, (min[0] + max[0]) * 0.5 * sx, (min[2] + max[2]) * 0.5 * sz];
+            // Reflect and reorder the carrier's bounds before inference. Roots keep ordinary endpoint rules.
+            if (parent && sy < 0) {
+                const minY = min[1];
+                min = [min[0], -max[1], min[2]];
+                max = [max[0], -minY, max[2]];
+                sy = -sy;
+            }
+            const params = _primitiveShapeParams(type, options, min, max, sx, sy, sz);
+            if (parent) {
+                const x = (min[0] + max[0]) * 0.5 * sx;
+                const z = (min[2] + max[2]) * 0.5 * sz;
+                for (const point of [params.pointA, params.pointB]) {
+                    if (point && point !== options.pointA && point !== options.pointB) {
+                        point.x = x;
+                        point.z = z;
+                    }
+                }
+            }
+            return params;
         },
 
         write(node, px, py, pz, qx, qy, qz, qw) {
@@ -228,11 +258,6 @@ export function createHavokParentContext(): HavokParentContext {
             depths.length = 0;
             offsets.length = 0;
         },
-        dispose() {
-            sorted.length = 0;
-            depths.length = 0;
-            offsets.length = 0;
-        },
     };
 }
 
@@ -287,7 +312,7 @@ function writeBasisRotation(m: Mat4, out: Quat): boolean {
     let y0 = m[4]!,
         y1 = m[5]!,
         y2 = m[6]!;
-    const mirrored = (x1 * y2 - x2 * y1) * m[8]! + (x2 * y0 - x0 * y2) * m[9]! + (x0 * y1 - x1 * y0) * m[10]! < 0;
+    const mirrored = mat4Determinant3(m) < 0;
     const xl = Math.hypot(x0, x1, x2);
     x0 /= xl;
     x1 /= xl;

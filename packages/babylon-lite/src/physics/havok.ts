@@ -1620,27 +1620,30 @@ export function createPhysicsAggregate(world: PhysicsWorld, node: Mesh, type: Ph
 function _buildShapeParams(world: PhysicsWorld, node: Mesh, type: PhysicsShapeType, options: PhysicsAggregateOptions, applyNodeScale: boolean): PhysicsShapeParameters {
     const min = node.boundMin ?? [-0.5, -0.5, -0.5];
     const max = node.boundMax ?? [0.5, 0.5, 0.5];
-    const prepared = world._parent?.shapeBounds(node, applyNodeScale, min, max);
-    if (prepared) {
-        return _primitiveShapeParams(type, options, min, max, ...prepared);
-    }
-    const { x, y, z } = node.scaling;
+    return world._parent?.shapeParams(world, node, type, options, applyNodeScale, min, max) ?? _rootShapeParams(node.scaling, type, options, applyNodeScale, min, max);
+}
+
+function _rootShapeParams(
+    { x, y, z }: Vec3,
+    type: PhysicsShapeType,
+    options: PhysicsAggregateOptions,
+    applyNodeScale: boolean,
+    min: readonly [number, number, number],
+    max: readonly [number, number, number]
+): PhysicsShapeParameters {
     const scaleY = x * y * z < 0 ? -Math.abs(y) : Math.abs(y);
     return _primitiveShapeParams(type, options, min, max, applyNodeScale ? Math.abs(x) : 1, applyNodeScale ? scaleY : 1, applyNodeScale ? Math.abs(z) : 1);
 }
 
-/** Infer missing primitive dimensions from scaled bounds and an optional axis origin. */
-function _primitiveShapeParams(
+/** @internal Infer missing primitive dimensions from scaled bounds. */
+export function _primitiveShapeParams(
     type: PhysicsShapeType,
     options: PhysicsAggregateOptions,
     min: readonly [number, number, number],
     max: readonly [number, number, number],
     scaleX: number,
     scaleY: number,
-    scaleZ: number,
-    lowY = min[1] * scaleY,
-    axisX = 0,
-    axisZ = 0
+    scaleZ: number
 ): PhysicsShapeParameters {
     const extents = {
         x: (max[0] - min[0]) * Math.abs(scaleX),
@@ -1663,9 +1666,10 @@ function _primitiveShapeParams(
     } else if (type === PhysicsShapeType.CAPSULE || type === PhysicsShapeType.CYLINDER) {
         const radius = extents.x * 0.5;
         const inset = type === PhysicsShapeType.CAPSULE ? radius : 0;
+        const lowY = min[1] * scaleY;
         params.radius = options.radius ?? radius;
-        params.pointA = options.pointA ?? { x: axisX, y: lowY + inset, z: axisZ };
-        params.pointB = options.pointB ?? { x: axisX, y: lowY + extents.y - inset, z: axisZ };
+        params.pointA = options.pointA ?? { x: 0, y: lowY + inset, z: 0 };
+        params.pointB = options.pointB ?? { x: 0, y: lowY + extents.y - inset, z: 0 };
     }
     return params;
 }
@@ -1722,7 +1726,7 @@ export function disposePhysics(world: PhysicsWorld): void {
     // so they must not survive it — clear them alongside the step callback.
     world._afterStep = undefined;
     world._collision = undefined;
-    world._parent?.dispose();
+    world._parent?.releaseOrder();
     world._parent = undefined;
 
     if (world._constraints) {

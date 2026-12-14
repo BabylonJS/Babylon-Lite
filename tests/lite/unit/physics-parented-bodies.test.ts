@@ -9,6 +9,7 @@ import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scen
 import type { SceneNode } from "../../../packages/babylon-lite/src/scene/scene-node";
 import type { Mat4Storage, Quat, Vec3 } from "../../../packages/babylon-lite/src/math/types";
 import { createSceneNode, createSceneNodeFromMatrix } from "../../../packages/babylon-lite/src/scene/scene-node";
+import { setParent } from "../../../packages/babylon-lite/src/scene/set-parent";
 import { composeMat4 } from "../../../packages/babylon-lite/src/math/compose-mat4";
 import { createTranslationMat4 } from "../../../packages/babylon-lite/src/math/create-translation-mat4";
 import { multiplyMat4 } from "../../../packages/babylon-lite/src/math/multiply-mat4";
@@ -614,14 +615,18 @@ describe("parented bodies in a Havok world", () => {
         expectQuat(matNode.rotationQuaternion, yaw(0));
     });
 
-    it("centers inferred capsule and cylinder endpoints on offset bounds under a double mirror", async () => {
+    it.each([false, true])("centers inferred capsule and cylinder endpoints under a double mirror (thin instance: %s)", async (thin) => {
         const world = createHavokWorld(makeScene(), makeFloat32Hknp());
         await enableHavokParentedPhysics(world);
-        const doubleMirror = (name: string): Mesh =>
-            Object.assign(node(name, 0, 0, 0, yaw(0), -1, 1, 1, node(`${name}Parent`, 0, 0, 0, yaw(0), 1, -1, 1)), {
-                boundMin: [0.5, 0.5, 1.5],
-                boundMax: [1.5, 2.5, 2.5],
-            }) as unknown as Mesh;
+        if (thin) {
+            await enableHavokThinInstancePhysics(world);
+        }
+        const doubleMirror = (name: string): Mesh => {
+            const parent = node(`${name}Parent`, 0, 0, 0, yaw(0), 1, -1, 1);
+            const child = thin ? thinCarrier(parent, 0, 0) : node(name, 0, 0, 0, yaw(0), 1, 1, 1, parent);
+            child.scaling.x = -1;
+            return Object.assign(child, { boundMin: [0.5, 0.5, 1.5], boundMax: [1.5, 2.5, 2.5] }) as unknown as Mesh;
+        };
         const endpoints = (type: PhysicsShapeType): number[][] => {
             const aggregate = createPhysicsAggregate(world, doubleMirror(`m${type}`), type, { mass: 0 });
             const { pointA, pointB } = aggregate.shape._parameters as { pointA: Vec3; pointB: Vec3 };
@@ -666,6 +671,41 @@ describe("parented bodies in a Havok world", () => {
         check();
         await enableHavokParentedPhysics(world);
         check();
+    });
+
+    it.each([
+        [PhysicsShapeType.CAPSULE, 4, 8],
+        [PhysicsShapeType.CYLINDER, 3, 9],
+    ] as const)("keeps inferred endpoints for shape %s unchanged after detaching a scaled mesh", async (type, yA, yB) => {
+        const world = createHavokWorld(makeScene(), makeFloat32Hknp());
+        await enableHavokParentedPhysics(world);
+        const bounds = { boundMin: [1, 1, 2], boundMax: [2, 3, 3] };
+        const mesh = Object.assign(node("detached", 0, 0, 0, yaw(0), 2, 3, 4), bounds) as unknown as Mesh;
+        const initialMatrix = Array.from(mesh.worldMatrix as unknown as Mat4Storage);
+        setParent(mesh, node("identityParent"));
+        setParent(mesh, null);
+        expect(Array.from(mesh.worldMatrix as unknown as Mat4Storage)).toEqual(initialMatrix);
+
+        const rawMesh = Object.assign(createSceneNodeFromMatrix("raw", mesh.worldMatrix), bounds) as unknown as Mesh;
+        for (const root of [mesh, rawMesh]) {
+            const { shape } = createPhysicsAggregate(world, root, type, { mass: 0 });
+            expect(shape._parameters?.pointA).toEqual({ x: 0, y: yA, z: 0 });
+            expect(shape._parameters?.pointB).toEqual({ x: 0, y: yB, z: 0 });
+        }
+    });
+
+    it("uses completed shape parameters from the parenting seam without re-inferring them", async () => {
+        const hknp = makeFloat32Hknp();
+        const cylinder = vi.spyOn(hknp, "HP_Shape_CreateCylinder");
+        const world = createHavokWorld(makeScene(), hknp);
+        await enableHavokParentedPhysics(world);
+        const params = { radius: 2, pointA: { x: 3, y: 4, z: 5 }, pointB: { x: 3, y: 8, z: 5 } };
+        vi.spyOn(world._parent!, "shapeParams").mockReturnValue(params);
+
+        const { shape } = createPhysicsAggregate(world, node("child", 0, 0, 0, yaw(0), 1, 1, 1, node("parent")) as Mesh, PhysicsShapeType.CYLINDER, { mass: 0 });
+
+        expect(shape._parameters).toBe(params);
+        expect(cylinder).toHaveBeenCalledWith([3, 4, 5], [3, 8, 5], 2);
     });
 
     it("releases an implicit aggregate shape when the node cannot host the body", async () => {
