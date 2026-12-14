@@ -71,6 +71,25 @@ export function flushGpuResourceRetirements(engine: EngineContext): void {
     });
 }
 
+/** @internal Fence one retirement in its own batch now, leaving the engine's next-submit batch
+ *  untouched (ordinary teardown deferred there must still wait for replacements to bind first).
+ *  Parked in `_retiring` like a flushed batch, so teardown and device-lost recovery can claim it. */
+export function retireGpuResourcesNow(engine: EngineContext, retirement: GpuResourceRetirement): void {
+    const batch = [retirement];
+    const inFlight = (engine._retiring ??= new Set());
+    inFlight.add(batch);
+    // Microtask: a removal inside `onBeforeRender` still fences behind that frame's submit.
+    queueMicrotask(() => {
+        void engine._device.queue
+            .onSubmittedWorkDone()
+            .then(() => {
+                inFlight.delete(batch);
+                runBatch(batch);
+            })
+            .catch(() => undefined);
+    });
+}
+
 /** Wait for submitted GPU work and all outstanding resource-retirement callbacks.
  *  Stop resource producers and dispose their scene/task consumers before awaiting this teardown
  *  boundary. Unlike `waitForGpuIdle`, it also drains CPU-side releases, including releases queued by

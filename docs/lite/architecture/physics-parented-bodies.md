@@ -200,9 +200,9 @@ parented teleports depend on:
 
 Parity scenes:
 
-- `scene375-physics-parents`: root, offset, mirrored, nested-animated (TELEPORT
+- `scene381-physics-parents`: root, offset, mirrored, nested-animated (TELEPORT
   pre-step), animated ACTION, raw-matrix and non-uniformly scaled parents.
-- `scene376-lwr-physics-parents`: the same cases under floating origin with
+- `scene382-lwr-physics-parents`: the same cases under floating origin with
   far-from-origin coordinates, plus a pre-step body whose ACTION target is the
   world identity (the Babylon.js reference uses `setTargetTransform`).
 

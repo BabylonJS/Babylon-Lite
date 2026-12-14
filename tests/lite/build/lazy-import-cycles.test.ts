@@ -38,6 +38,8 @@ describe("@babylonjs/lite lazy-import cycles", () => {
                 "static-target.js": 'import { shared } from "./static-loader.js";\nexport const value = shared;\n',
                 "acyclic-loader.js": 'export const load = () => import("./acyclic-target.js");\n',
                 "acyclic-target.js": "export const value = 1;\n",
+                "external-url.js": "export const load = (url) => import(/* webpackIgnore: true */ url);\n",
+                "unchecked-url.js": "export const load = (url) => import(url);\n",
             };
             for (const [name, source] of Object.entries(files)) {
                 writeFileSync(join(dir, name), source);
@@ -46,6 +48,7 @@ describe("@babylonjs/lite lazy-import cycles", () => {
                 "lazy-a.js -import()-> lazy-b.js",
                 "lazy-b.js -import()-> lazy-a.js",
                 "static-loader.js -import()-> static-target.js",
+                "unchecked-url.js has an unchecked import(url) (use a string-literal target)",
             ]);
         } finally {
             rmSync(dir, { recursive: true, force: true });

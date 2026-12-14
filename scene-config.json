@@ -3455,22 +3455,23 @@
     },
     {
         "id": 375,
-        "slug": "scene375-physics-parents",
-        "name": "Scene 375 — Physics with Parent Nodes",
-        "maxMad": 0.17,
-        "maxRawKB": 66.5,
-        "description": "Havok bodies on parented scene nodes (enableHavokParentedPhysics): offset, rotated, mirrored, nested and animated parents, a pre-step body, an ANIMATED body, a raw-matrix node and a non-uniformly scaled parent. Physics poses are written back into each node's local space and the debug viewer draws world poses.",
-        "tags": ["physics"],
+        "slug": "scene375-gltf-spz-compression",
+        "name": "Scene 375 — glTF SPZ-compressed Gaussian Splats",
+        "maxMad": 0.6,
+        "maxRawKB": 75,
+        "description": "The horned-lizard GLB from Babylon.js PR 19106: 786,233 Gaussian splats with degree-three spherical harmonics, stored in the nested KHR_gaussian_splatting_compression_spz_2 extension. Explicitly enabled with enableGltfSpzCompression; no dispatch or decoder bytes in unrelated scenes.",
+        "tags": ["gltf", "gaussian-splatting", "spz"],
         "skipPerf": true
     },
     {
         "id": 376,
-        "slug": "scene376-lwr-physics-parents",
-        "name": "Scene 376 — LWR Physics with Parent Nodes",
-        "maxMad": 0.04,
-        "maxRawKB": 69.9,
-        "description": "Scene 375's parented Havok bodies 5,000,000 units from the origin with floating origin enabled, plus a pre-step body driven every step with ACTION toward a world-identity target.",
-        "tags": ["hpm", "lwr", "floating-origin", "physics"],
+        "slug": "scene376-rh-gltf-spz-compression",
+        "name": "Scene 376 — glTF SPZ-compressed Gaussian Splats (right-handed)",
+        "maxMad": 0.6,
+        "maxRawKB": 75,
+        "description": "Right-handed twin of scene 375, loading the same compressed GLB with the same SH coefficients and preserving the glTF node hierarchy.",
+        "tags": ["gltf", "gaussian-splatting", "spz", "right-handed"],
+        "rightHanded": true,
         "skipPerf": true
     },
     {
@@ -3491,6 +3492,26 @@
         "maxRawKB": 42.8,
         "description": "Deterministic NPE system viewed from an off-axis ArcRotate camera. AlignAngleBlock rotates every sprite so its asymmetric arrow follows the particle direction projected into the camera view, and the CameraPosition system source drives a distance-based color fade, so both camera inputs must match Babylon.js's view basis and eye position.",
         "tags": ["npe", "particles", "billboards"],
+        "skipPerf": true
+    },
+    {
+        "id": 381,
+        "slug": "scene381-physics-parents",
+        "name": "Scene 381 — Physics with Parent Nodes",
+        "maxMad": 0.17,
+        "maxRawKB": 66.5,
+        "description": "Havok bodies on parented scene nodes (enableHavokParentedPhysics): offset, rotated, mirrored, nested and animated parents, a pre-step body, an ANIMATED body, a raw-matrix node and a non-uniformly scaled parent. Physics poses are written back into each node's local space and the debug viewer draws world poses.",
+        "tags": ["physics"],
+        "skipPerf": true
+    },
+    {
+        "id": 382,
+        "slug": "scene382-lwr-physics-parents",
+        "name": "Scene 382 — LWR Physics with Parent Nodes",
+        "maxMad": 0.04,
+        "maxRawKB": 69.9,
+        "description": "Scene 381's parented Havok bodies 5,000,000 units from the origin with floating origin enabled, plus a pre-step body driven every step with ACTION toward a world-identity target.",
+        "tags": ["hpm", "lwr", "floating-origin", "physics"],
         "skipPerf": true
     }
 ]
