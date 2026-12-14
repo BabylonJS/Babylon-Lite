@@ -143,6 +143,16 @@ export { x as a, y as b, calculate as c, calculate as alias, reservedExport as i
         }
     });
 
+    it("keeps optional physics diagnostics from renumbering existing errors", () => {
+        const root = join(tmpdir(), "lite-error-order");
+        const text = join(root, "text/font.ts");
+        const havok = join(root, "physics/havok.ts");
+        const reflection = join(root, "post-process/screen-space-reflection.ts");
+        const events = join(root, "physics/havok-events.ts");
+        const parented = join(root, "physics/havok-parented-bodies.ts");
+        expect([parented, text, events, reflection, havok].sort((a, b) => compareLiteErrorFiles(root, a, b))).toEqual([havok, text, reflection, events, parented]);
+    });
+
     it("keeps a loaded chunk byte-identical when an unrelated chunk is minified first", async () => {
         const root = mkdtempSync(join(tmpdir(), "lite-mangle-identifiers-"));
         tempDirs.push(root);

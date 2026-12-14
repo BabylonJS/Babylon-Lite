@@ -88,11 +88,13 @@ concurrent enable calls share one context:
 ```ts
 interface HavokParentContext {
     read(node): [[x, y, z], [x, y, z, w]] | null; // world pose (ctx scratch) or null for a root TRS node
-    thinActionTarget(mesh, transform, rotation, decomposeThinPose): HavokQTransform | undefined; // supplied scratch or fallback for a root TRS carrier
+    thinActionTarget(mesh, writeThinPose): HavokQTransform | undefined; // world pose (ctx scratch) or fallback for a root TRS carrier
     validateWritable(node): void; // throws for a locked, sheared raw-matrix node
     shapeParams(world, node, type, options, applyNodeScale, min, max): PhysicsShapeParameters | undefined; // completed sizing, or fallback for root TRS
     write(node, px, py, pz, qx, qy, qz, qw): "written" | "unparented" | "singular";
+    syncDynamicBodies(bodies, sync, hk): true; // handles post-step sync in ancestors-first order
     order(bodies): PhysicsBody[]; // ancestors-first order (ctx scratch)
+    releaseOrder(): void;
 }
 ```
 
@@ -101,6 +103,8 @@ The core keeps its existing code for root nodes: `read` returning `null` and
 path. All storage (pose arrays, parent quaternion, inverse matrix, sort arrays)
 is owned by the context and reused, so steady-state stepping allocates nothing
 beyond the Havok binding's own return values.
+The parent context owns ordering and scratch cleanup for the post-step loop;
+without it, both stepping paths iterate dynamic bodies in their original order.
 Aggregate creation uses the completed `shapeParams` result when available and
 otherwise falls back to ordinary inference. The seam prepares reflected bounds
 and supplies the X/Z midpoint for any missing endpoint to the shared primitive
@@ -109,10 +113,10 @@ leaf module; the optional parented module has no runtime dependency on its loade
 
 For thin-instance ACTION, the parent context checks whether the carrier has a
 parent or a retained local matrix. If so, it passes the carrier's world matrix
-and instance matrix storage to the thin context's pose decomposer, using the
-body's existing scratch. Otherwise, or when no parent context is installed,
-the thin context uses the carrier's local TRS. Passing the decomposer through
-the seam keeps the two optional modules independent at load time.
+to the thin context's pose writer, using the parent context's scratch and
+omitting instance scale output. Otherwise, or when no parent context is
+installed, the thin context uses the carrier's local TRS. The callback
+keeps parent-only consumers from bundling the thin decomposer.
 
 The thin decomposer keeps the effective matrix's column lengths for scale,
 assigning a negative determinant to Y. The pure `thin-rigid-pose.ts` helper

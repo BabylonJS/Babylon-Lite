@@ -27,6 +27,10 @@ The verbose message text lives in a table that is **not loaded by default**. A s
 error pays nothing for the message strings — that is the whole point, and it is where the bundle savings
 come from.
 
+The build assigns codes to core errors first, then appends opt-in integration errors in compatibility
+tiers. New parented-body and floating-origin event diagnostics occupy a trailing physics tier so that
+adding these errors does not renumber existing call sites in applications that never use them.
+
 ```text
 // What you see by default when a Lite error is thrown:
 Error: #12

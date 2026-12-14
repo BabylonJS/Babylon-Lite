@@ -37,13 +37,8 @@ export interface HavokParentContext {
     /** Node world pose, or `null` when the node's local TRS already is its world pose.
      *  The returned arrays are context-owned scratch, valid until the next call. */
     read(node: SceneNode): HavokQTransform | null;
-    /** Shared thin ACTION target in the supplied scratch, or undefined for a root TRS carrier. */
-    thinActionTarget(
-        mesh: Mesh,
-        transform: HavokQTransform,
-        rotation: Quat,
-        decompose: (carrier: Mat4, matrices: Mat4Storage, transform: HavokQTransform, rotation: Quat) => HavokQTransform
-    ): HavokQTransform | undefined;
+    /** Shared thin ACTION world pose in context scratch, or undefined for a root TRS carrier. */
+    thinActionTarget(mesh: Mesh, writeThinPose: (source: Mat4, offset: number, rotation: Quat, transform: HavokQTransform) => HavokQTransform): HavokQTransform | undefined;
     /** Throws before a body may write `node`: a locked sheared local matrix has no TRS equivalent. */
     validateWritable(node: SceneNode): void;
     /** Completed primitive parameters in the inherited rigid frame, or undefined for a root TRS node. */
@@ -58,6 +53,8 @@ export interface HavokParentContext {
     ): PhysicsShapeParameters | undefined;
     /** Writes a world pose to local TRS, or reports an unparented or singular-parent node. */
     write(node: SceneNode, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number): "written" | "unparented" | "singular";
+    /** Handles post-step sync of dynamic bodies in ancestors-first order. */
+    syncDynamicBodies<T>(bodies: PhysicsBody[], sync: (context: T, body: PhysicsBody) => void, context: T): true;
     /** Bodies ordered ancestors-first, so a node's parent pose is final before the node is written. */
     order(bodies: PhysicsBody[]): PhysicsBody[];
     /** Releases body references retained in the ordering scratch after synchronization. */
@@ -125,8 +122,8 @@ export function createHavokParentContext(): HavokParentContext {
             return pose;
         },
 
-        thinActionTarget(mesh, transform, rotation, decompose) {
-            return mesh.parent || mesh._localMatrix ? decompose(mesh.worldMatrix, mesh.thinInstances!.matrices, transform, rotation) : undefined;
+        thinActionTarget(mesh, writeThinPose) {
+            return mesh.parent || mesh._localMatrix ? writeThinPose(mesh.worldMatrix, 0, rawRotation, pose) : undefined;
         },
 
         validateWritable(node) {
@@ -195,6 +192,21 @@ export function createHavokParentContext(): HavokParentContext {
             const inv = 1 / Math.hypot(local[0]!, local[1]!, local[2]!, local[3]!);
             node.rotationQuaternion.set(s * local[0]! * inv, local[1]! * inv, s * local[2]! * inv, local[3]! * inv);
             return "written";
+        },
+
+        syncDynamicBodies(bodies, sync, context) {
+            try {
+                const ordered = this.order(bodies);
+                for (let i = 0; i < ordered.length; i++) {
+                    const body = ordered[i]!;
+                    if (ordered !== bodies || body.motionType === PhysicsMotionType.DYNAMIC) {
+                        sync(context, body);
+                    }
+                }
+            } finally {
+                this.releaseOrder();
+            }
+            return true;
         },
 
         order(bodies) {

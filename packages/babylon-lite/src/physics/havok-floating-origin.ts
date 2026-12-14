@@ -174,18 +174,14 @@ function _step(world: PhysicsWorld, dt: number, regionPose: number[][]): void {
         hknp.HP_World_Step(regions[i]!._world, dt);
     }
 
-    // Post-step: sync DYNAMIC bodies from Havok → node, ancestors first when parenting is enabled.
-    const parent = world._parent;
-    const ordered = parent?.order(bodies) ?? bodies;
-    try {
-        for (let i = 0; i < ordered.length; i++) {
-            const b = ordered[i]!;
-            if (ordered !== bodies || b.motionType === (PhysicsMotionType.DYNAMIC as number)) {
+    // Post-step: sync DYNAMIC bodies from Havok → node.
+    if (!world._parent?.syncDynamicBodies(bodies, _syncBodyToNode, hknp)) {
+        for (let i = 0; i < bodies.length; i++) {
+            const b = bodies[i]!;
+            if (b.motionType === (PhysicsMotionType.DYNAMIC as number)) {
                 _syncBodyToNode(hknp, b);
             }
         }
-    } finally {
-        parent?.releaseOrder();
     }
 
     // Reclaim regions emptied by migration.
