@@ -34,13 +34,18 @@ Behavior once enabled:
   components before unlocking a matrix-backed node, so callers may pass its TRS objects.
 - With thin-instance physics also enabled, TELEPORT uses each instance's
   effective world transform. ACTION sends the carrier's world pose as a shared
-  target for every instance. Dynamic instance write-back uses the carrier's
-  inverse world matrix after its dynamic ancestors have been synchronized.
+  target for every instance. For a parented or raw-matrix carrier, that target
+  uses the same signed-Y scale convention as an identity instance at seeding time,
+  not the ordinary parented body reader. Dynamic instance write-back uses the
+  carrier's inverse world matrix after its dynamic ancestors have been synchronized.
   Thin-instance bodies still cannot use floating-origin worlds.
 - The physics viewer draws parented bodies at the simulated world pose. Constraint
   lines store float32 vertices relative to the first endpoint, held in the line
   mesh's absolute transform. This lets the material subtract the camera before
-  rounding to float32. The scene's mesh disposers (or render-task disposers for
+  rounding to float32. Camera-relative uniform slots are reserved for the
+  current command encoder and reused at the next renderer recording boundary,
+  even when a standalone graph borrows the mesh from an unregistered scene.
+  The scene's mesh disposers (or render-task disposers for
   task-owned renderables) release the material uniform and all camera-slot uniforms.
 - Primitive colliders that `createPhysicsAggregate` auto-sizes from the node's
   bounds use the column lengths of its world matrix for **inherited world
@@ -98,7 +103,8 @@ beyond the Havok binding's own return values.
 Aggregate creation uses the completed `shapeParams` result when available and
 otherwise falls back to ordinary inference. The seam prepares reflected bounds
 and supplies the X/Z midpoint for any missing endpoint to the shared primitive
-inference.
+inference in `havok-primitive-shape-params.ts`. Both paths import this pure
+leaf module; the optional parented module has no runtime dependency on its loader.
 
 ### Math
 
@@ -194,8 +200,8 @@ parented teleports depend on:
 - `math/invert-mat4-to-ref.ts` (`tryInvertMat4ToRef`)
 - `math/mat4-determinant3.ts` (reflection detection)
 - `math/decompose-mat4.ts` (raw-matrix unlock and canonical scale)
-- `physics/havok.ts` (shared primitive inference)
-- Type-only: `mesh/mesh.ts`, `scene/scene-node.ts`, `scene/parentable.ts`
+- `physics/havok-primitive-shape-params.ts` (shared primitive inference)
+- Type-only: `physics/havok.ts`, `mesh/mesh.ts`, `scene/scene-node.ts`, `scene/parentable.ts`
 
 ## Test Specification
 
@@ -213,6 +219,8 @@ parented teleports depend on:
 - `order` returns ancestors first and the input array when no body is parented.
   A thin instance retains its simulated world pose after its dynamic ancestor
   moves, and all instances receive the carrier's world-space ACTION target.
+  A stationary mirrored carrier with an identity instance receives its seeded
+  pose as the ACTION target.
 - Floating origin with a float32-emulating Havok mock: teleporting from origin
   X=0 to X=5,000,000.125 with a region at X=5,000,000 stores local X=0.125,
   calls AddBody before SetQTransform, and preserves velocities.
@@ -230,6 +238,14 @@ parented teleports depend on:
   collision/trigger subscriptions
   throw under floating origin.
 
+`tests/lite/unit/physics-viewer.test.ts` checks that views recorded in one
+submission keep their own offsets and that a standalone graph reuses slots as
+it replaces cameras after unregistering the source scene.
+
+`tests/lite/build/lazy-import-cycles.test.ts` checks the shipped module graph
+for dependencies that lead from a lazy module back to its loader and bundles
+the parented context directly to verify it does not retain the Havok loader.
+
 Parity scenes:
 
 - `scene381-physics-parents`: root, offset, mirrored, nested-animated (TELEPORT
@@ -242,10 +258,11 @@ Parity scenes:
 
 ## File Manifest
 
-| File                                                         | Role                                                     |
-| ------------------------------------------------------------ | -------------------------------------------------------- |
-| `packages/babylon-lite/src/physics/havok-parented-bodies.ts` | Lazy context (math, raw-matrix unlock, ordering)         |
-| `packages/babylon-lite/src/physics/havok.ts`                 | `_parent` seam, `enableHavokParentedPhysics`, sync hooks |
-| `packages/babylon-lite/src/physics/havok-floating-origin.ts` | Region-aware use of the seam, `setTransform` hook        |
-| `packages/babylon-lite/src/physics/physics-viewer.ts`        | World-pose debug drawing                                 |
-| `tests/lite/unit/physics-parented-bodies.test.ts`            | Numerical and floating-origin tests                      |
+| File                                                                | Role                                                     |
+| ------------------------------------------------------------------- | -------------------------------------------------------- |
+| `packages/babylon-lite/src/physics/havok-parented-bodies.ts`        | Lazy context (math, raw-matrix unlock, ordering)         |
+| `packages/babylon-lite/src/physics/havok.ts`                        | `_parent` seam, `enableHavokParentedPhysics`, sync hooks |
+| `packages/babylon-lite/src/physics/havok-primitive-shape-params.ts` | Shared primitive parameter inference                     |
+| `packages/babylon-lite/src/physics/havok-floating-origin.ts`        | Region-aware use of the seam, `setTransform` hook        |
+| `packages/babylon-lite/src/physics/physics-viewer.ts`               | World-pose debug drawing                                 |
+| `tests/lite/unit/physics-parented-bodies.test.ts`                   | Numerical and floating-origin tests                      |

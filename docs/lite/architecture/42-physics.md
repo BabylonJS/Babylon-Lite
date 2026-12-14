@@ -270,8 +270,10 @@ is likewise canonicalized only within one ULP of the matrix storage format;
 this removes norm error from quantized rotation bases without turning
 representable non-unit scale into unit scale.
 TELEPORT is the default. ACTION retains Babylon.js behavior and sends the
-carrier node's single target transform to every instance. Public body transform
-sets fan out through the facade and rewrite/flush every thin matrix. The core
+carrier node's single target transform to every instance. With parented physics
+enabled, parented and raw-matrix carriers use the same signed-Y convention used to
+seed an identity instance. Public body transform sets fan out through the facade
+and rewrite/flush every thin matrix. The core
 step retains only three optional synchronization hooks (TELEPORT, ACTION, and
 dynamic body-to-matrix sync), while their algorithms stay in the lazy module.
 
