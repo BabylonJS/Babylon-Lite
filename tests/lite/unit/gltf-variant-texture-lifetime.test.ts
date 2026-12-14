@@ -96,7 +96,7 @@ describe("KHR_materials_variants texture lifetime", () => {
         }
     });
 
-    it("leases enabled plugin textures before the variant first builds a renderable", async () => {
+    it("leases enabled neural plugin textures before the variant first builds a renderable", async () => {
         const latent = fakeTexture();
         const disabled = fakeTexture();
         const mesh = { material: {} as PbrMaterialProps };
@@ -104,8 +104,8 @@ describe("KHR_materials_variants texture lifetime", () => {
             _buildGroup: mesh.material._buildGroup,
             _uboVersion: 0,
             plugins: [
-                { name: "runtime", getActiveTextures: (out: Texture2D[]) => void out.push(latent) },
-                { name: "disabled", isEnabled: false, getActiveTextures: (out: Texture2D[]) => void out.push(disabled) },
+                { name: "runtime", _pbrShader: { _bindings: [] }, getActiveTextures: (out: Texture2D[]) => void out.push(latent) },
+                { name: "disabled", _pbrShader: { _bindings: [] }, isEnabled: false, getActiveTextures: (out: Texture2D[]) => void out.push(disabled) },
             ],
         };
         loadVariantMaterials.mockResolvedValue({
@@ -114,6 +114,8 @@ describe("KHR_materials_variants texture lifetime", () => {
             variants: { neural: [{ mesh, material: neural }] },
         });
         registerPbrPlugins(_registerPbrExt);
+        const { registerNeuralPbrFragment } = await import("../../../packages/babylon-lite/src/material/pbr/fragments/neural-texture-fragment.js");
+        registerNeuralPbrFragment(_registerPbrExt);
         const fragment = await feature.applyAsset!(
             [],
             null as never,

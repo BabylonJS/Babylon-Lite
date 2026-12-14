@@ -78,7 +78,7 @@ export async function loadVariantMaterials(
                 // UV-transform and emissive are opt-in — see the matching gates in load-gltf.ts.
                 // Order matters: uv-transform registers its ext first, as it did when both lived
                 // inside assemblePbrPropsExt.
-                await applyGltfUvTransform(props, tex);
+                await applyGltfUvTransform(props);
                 // Opt-in PBR features decided from the glTF material data — shared with
                 // load-gltf.ts so a variant material can't silently lose one.
                 await applyGltfOptInPbrFeatures(props, gltfMat);

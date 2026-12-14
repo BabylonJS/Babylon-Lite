@@ -266,11 +266,11 @@ function seedExtMaterials(json: any, map: (PointerMaterial | undefined)[], anima
         }
         const def = json.materials?.[matIdx];
         if (animated.occlusionStrength.has(matIdx)) {
-            pm.occlusionStrength = def?.occlusionTexture?.strength ?? def?.__occlusionStrength ?? 1;
+            pm.occlusionStrength = def?.occlusionTexture?.strength ?? def?.__occlusionStrength ?? pm.occlusionStrength ?? 1;
             // Replaced slots already read this property through their own shader contribution.
             if (def?.__occlusionStrength === undefined) {
                 setReflectance?.(asPbrProps(pm), {});
-                (pm as { _occlStrengthAnimated?: boolean })._occlStrengthAnimated = true;
+                asPbrProps(pm)._occlStrengthMix = true;
             }
         }
         if (animated.transmission.has(matIdx)) {

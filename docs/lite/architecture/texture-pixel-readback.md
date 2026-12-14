@@ -66,6 +66,8 @@ Metadata alone does not establish that an allocation is live/readable.
 The public implementation imports wrapper and engine types only, plus GPU flag aliases and the
 existing internal RGBA8 staging-copy helper (`read-texture-pixels.ts`). No factory changes,
 registries, cached pipelines, or module-level allocations are needed.
+The staging helper's row-limit diagnostic is assigned in a deferred error-code
+tier, so it does not change codes for pre-existing errors.
 
 Resolve the native texture from `Texture2D.texture` or `CubeTexture._texture`. Determine kind
 from the cube wrapper, native `dimension`, and the array wrapper's `layers` property (also

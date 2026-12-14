@@ -82,7 +82,7 @@ function runtimePatch(
         if (!start.test(code)) {
             throw new Error("Neural PBR fragment: missing base material sample site");
         }
-        const uv = shader._parallax?._surfaceUV("input.uv") ?? "input.uv";
+        const uv = shader._parallaxOffset ? displacedNeuralUV(shader._parallaxOffset) : "input.uv";
         code = code.replace(start, (site) => `let nt=ntSample(${uv},input.clipPos.xy);${site}`);
         if (base) {
             code = sampleCode(code, "baseColorTexture", base);
@@ -102,7 +102,25 @@ function runtimePatch(
         if (occlusion) {
             code = occlusionSample(code, occlusion);
         }
-        return { ...shader, _neuralSurfaceUV: true, _fragmentWGSL: wgsl`${precision === "f16" ? "enable f16;" : ""}${code}` };
+        return {
+            ...shader,
+            _afterParallax: addParallaxPatch(shader, (source, offset) => source.replace(/\bntSample\(input\.uv,/, `ntSample(${displacedNeuralUV(offset)},`)),
+            _fragmentWGSL: wgsl`${precision === "f16" ? "enable f16;" : ""}${code}`,
+        };
+    };
+}
+
+function displacedNeuralUV(offset: string): string {
+    return `input.uv+dpdx(input.uv)*${offset}.x+dpdy(input.uv)*${offset}.y`;
+}
+
+function addParallaxPatch(shader: ComposedShader, patch: (source: string, offset: string) => string): ComposedShader["_afterParallax"] {
+    if (shader._parallaxOffset) {
+        return shader._afterParallax;
+    }
+    return (composed, offset) => {
+        const prior = shader._afterParallax?.(composed, offset) ?? composed;
+        return { ...prior, _fragmentWGSL: wgsl`${patch(prior._fragmentWGSL, offset)}` };
     };
 }
 
@@ -147,6 +165,17 @@ export function registerNeuralPbrFragment(register: (extension: PbrExt) => void)
                 binding = plugin._pbrShader?._bind?.(entries, binding) ?? binding;
             }
             return binding;
+        },
+        textures(material, out) {
+            const pbr = material as PbrMaterialProps;
+            // A glTF variant leases its decoder inputs even before its first renderable.
+            if (!pbr._preparedPlugins) {
+                for (const plugin of pbr.plugins ?? []) {
+                    if (plugin._pbrShader && plugin.isEnabled !== false) {
+                        plugin.getActiveTextures?.(out);
+                    }
+                }
+            }
         },
     });
     registered = true;
@@ -245,16 +274,24 @@ export function neuralBakedColorFragment(definition: NeuralTextureDefinition): M
     };
 }
 
+const BAKED_ORM_SAMPLE = "textureSample(ntBakedOrm,ntBakedOrmSampler,input.uv)";
+
+function parallaxBakedOrmSample(offset: string): string {
+    return `parallaxSample(ntBakedOrm,ntBakedOrmSampler,input.uv,${offset})`;
+}
+
 function bakedOrmPatch(occlusion: boolean, limits?: SampleLimits): NonNullable<ShaderFragment["_pc"]> {
     return (shader) => {
         if (limits) {
             validateLayout(shader, limits);
         }
-        const sample = shader._parallax
-            ? `parallaxSample(ntBakedOrm,ntBakedOrmSampler,input.uv,${shader._parallax._offset})`
-            : "textureSample(ntBakedOrm,ntBakedOrmSampler,input.uv)";
+        const sample = shader._parallaxOffset ? parallaxBakedOrmSample(shader._parallaxOffset) : BAKED_ORM_SAMPLE;
         const code = occlusion ? occlusionSample(shader._fragmentWGSL, `${sample}.r`) : ormSample(shader._fragmentWGSL, (original) => `vec3f(${original}.r,${sample}.gb)`);
-        return { ...shader, _fragmentWGSL: wgsl`${code}` };
+        return {
+            ...shader,
+            _afterParallax: addParallaxPatch(shader, (source, offset) => source.replaceAll(BAKED_ORM_SAMPLE, parallaxBakedOrmSample(offset))),
+            _fragmentWGSL: wgsl`${code}`,
+        };
     };
 }
 

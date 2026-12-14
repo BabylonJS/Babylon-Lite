@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AssetContainer } from "../../../packages/babylon-lite/src/asset-container.js";
 import { goToFrame } from "../../../packages/babylon-lite/src/animation/animation-group.js";
+import type { DeviceLostRecoveryState } from "../../../packages/babylon-lite/src/engine/device-lost-recovery.js";
+import { _releaseDeviceLostRecoveryCapture, _retainDeviceLostRecoveryCapture } from "../../../packages/babylon-lite/src/engine/device-lost-recovery-capture.js";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine.js";
 import { collectBaseColorDefs, prepareMaterial, resolveBaseColorPointer } from "../../../packages/babylon-lite/src/loader-gltf/animation-pointer-basecolor.js";
 import { assembleMaterial } from "../../../packages/babylon-lite/src/loader-gltf/gltf-material.js";
@@ -12,14 +14,17 @@ import { collectPbrBoundTextures } from "../../../packages/babylon-lite/src/mate
 import * as specGlossWgsl from "../../../packages/babylon-lite/src/material/pbr/fragments/pbr-spec-gloss-wgsl.js";
 import { writeUnlitUBO } from "../../../packages/babylon-lite/src/material/pbr/fragments/unlit-fragment.js";
 import { createPbrComposer } from "../../../packages/babylon-lite/src/material/pbr/pbr-compose.js";
+import { MSH_HAS_UV2 } from "../../../packages/babylon-lite/src/material/mesh-features.js";
 import { PBR2_HAS_UV_TRANSFORM } from "../../../packages/babylon-lite/src/material/pbr/pbr-flag-bits.js";
 import type { PbrMaterialProps } from "../../../packages/babylon-lite/src/material/pbr/pbr-material.js";
 import { _computePbrMaterialFeatures } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
 import { PBR2_HAS_BASE_COLOR_FACTOR } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
 import { _writeMaterialData } from "../../../packages/babylon-lite/src/material/pbr/pbr-renderable.js";
+import { createPbrTemplateExt } from "../../../packages/babylon-lite/src/material/pbr/pbr-template-ext.js";
 import { computeUboLayout } from "../../../packages/babylon-lite/src/shader/ubo-layout.js";
 import { readTexturePixels } from "../../../packages/babylon-lite/src/texture/read-texture-pixels.js";
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
+import { rebuildTexture2D } from "../../../packages/babylon-lite/src/texture/texture-recovery.js";
 import { decodeKtx2ImageBitmapFromBuffer, uploadKtx2Texture2D } from "../../../packages/babylon-lite/src/texture/ktx2-loader.js";
 
 // KTX2 transcoding is out of scope: the extension's upload returns a ready 4×4 texture that the
@@ -110,6 +115,7 @@ interface Scenario {
     images: ("ktx2" | "png")[];
     samplers?: { wrapS: number; wrapT: number }[];
     baseColorAnimation?: readonly [readonly number[], readonly number[], ...(readonly number[][])];
+    occlusionAnimation?: readonly [number, number];
     subjectOnlyInVariants?: boolean;
 }
 
@@ -119,8 +125,9 @@ function makeGlb(scenario: Scenario, path: Path): ArrayBuffer {
     const uvs = new Float32Array([0, 0, 1, 0, 0, 1]);
     const indices = new Uint16Array([0, 1, 2]);
     const imageBytes = new Uint8Array([0xab, 0x4b, 0x54, 0x58]);
-    const animationTimes = new Float32Array(Array.from({ length: scenario.baseColorAnimation?.length ?? 0 }, (_, i) => i));
-    const animationColors = new Float32Array(scenario.baseColorAnimation?.flat() ?? []);
+    const animation = scenario.baseColorAnimation?.flat() ?? scenario.occlusionAnimation;
+    const animationTimes = new Float32Array(Array.from({ length: scenario.baseColorAnimation?.length ?? scenario.occlusionAnimation?.length ?? 0 }, (_, i) => i));
+    const animationColors = new Float32Array(animation ?? []);
 
     const normalOffset = positions.byteLength;
     const uvOffset = normalOffset + normals.byteLength;
@@ -146,7 +153,7 @@ function makeGlb(scenario: Scenario, path: Path): ArrayBuffer {
             ...scenario.extensionsUsed,
             ...(path === "uv-transform" && !scenario.extensionsUsed.includes("KHR_texture_transform") ? ["KHR_texture_transform"] : []),
             ...(path === "variants" ? ["KHR_materials_variants"] : []),
-            ...(scenario.baseColorAnimation ? ["KHR_animation_pointer"] : []),
+            ...(animation ? ["KHR_animation_pointer"] : []),
         ],
         ...(path === "variants" ? { extensions: { KHR_materials_variants: { variants: [{ name: "subject" }] } } } : {}),
         scene: 0,
@@ -180,7 +187,7 @@ function makeGlb(scenario: Scenario, path: Path): ArrayBuffer {
             { buffer: 0, byteOffset: uvOffset, byteLength: uvs.byteLength },
             { buffer: 0, byteOffset: indexOffset, byteLength: indices.byteLength },
             { buffer: 0, byteOffset: imageOffset, byteLength: imageBytes.byteLength },
-            ...(scenario.baseColorAnimation
+            ...(animation
                 ? [
                       { buffer: 0, byteOffset: timeOffset, byteLength: animationTimes.byteLength },
                       { buffer: 0, byteOffset: colorOffset, byteLength: animationColors.byteLength },
@@ -192,21 +199,31 @@ function makeGlb(scenario: Scenario, path: Path): ArrayBuffer {
             { bufferView: 1, componentType: FLOAT, count: 3, type: "VEC3" },
             { bufferView: 2, componentType: FLOAT, count: 3, type: "VEC2" },
             { bufferView: 3, componentType: UNSIGNED_SHORT, count: 3, type: "SCALAR" },
-            ...(scenario.baseColorAnimation
+            ...(animation
                 ? [
                       { bufferView: 5, componentType: FLOAT, count: animationTimes.length, type: "SCALAR", min: [0], max: [animationTimes.length - 1] },
-                      { bufferView: 6, componentType: FLOAT, count: animationTimes.length, type: "VEC4" },
+                      { bufferView: 6, componentType: FLOAT, count: animationTimes.length, type: scenario.occlusionAnimation ? "SCALAR" : "VEC4" },
                   ]
                 : []),
         ],
-        ...(scenario.baseColorAnimation
+        ...(animation
             ? {
                   animations: [
                       {
                           name: "baseColor",
                           samplers: [{ input: 4, output: 5, interpolation: "LINEAR" }],
                           channels: [
-                              { sampler: 0, target: { path: "pointer", extensions: { KHR_animation_pointer: { pointer: "/materials/0/pbrMetallicRoughness/baseColorFactor" } } } },
+                              {
+                                  sampler: 0,
+                                  target: {
+                                      path: "pointer",
+                                      extensions: {
+                                          KHR_animation_pointer: {
+                                              pointer: scenario.occlusionAnimation ? "/materials/0/occlusionTexture/strength" : "/materials/0/pbrMetallicRoughness/baseColorFactor",
+                                          },
+                                      },
+                                  },
+                              },
                           ],
                       },
                   ],
@@ -283,6 +300,30 @@ function collectMaterials(container: AssetContainer): PbrMaterialProps[] {
         [variants.originals, ...Object.values(variants.variants)].flat().forEach(({ material }) => materials.add(material as PbrMaterialProps));
     }
     return [...materials];
+}
+
+function expectOcclusionShader(material: PbrMaterialProps, expectedStrength: number): void {
+    const compose = createPbrComposer({
+        _singleLightWGSL: "",
+        _getSingleLightBlock: null,
+        _multiLightWGSL: "",
+        _multiLightLoop: "",
+        _fogHelper: "",
+        _fogBlock: "",
+        _createPbrTemplateExt: createPbrTemplateExt,
+        _flatNormalWgsl: "",
+        _specGloss: specGlossWgsl,
+        _createPbrShadowFragment: null,
+        _shadowLights: [],
+        _createThinInstanceFragment: null,
+    });
+    const { features, features2 } = _computePbrMaterialFeatures(material);
+    const shader = compose(features, features2, material._uv2Mask ? MSH_HAS_UV2 : 0, undefined, undefined, undefined, undefined, undefined, undefined, material._uv2Mask);
+    expect(shader._fragmentWGSL).toMatch(/var occlusion\s*=\s*mix\(1\.0,\s*orm\.r,\s*material\.occlusionStrength\)/);
+    const spec = shader._materialUboSpec!;
+    const data = new Float32Array(spec._totalBytes / 4);
+    _writeMaterialData(data, material, spec);
+    expect(data[spec._offsets.get("occlusionStrength")! / 4]).toBe(expectedStrength);
 }
 
 async function load(
@@ -441,7 +482,7 @@ describe("glTF material textures displaced by a material feature", () => {
             {
                 extensionsUsed: transform ? [SPEC_GLOSS, "KHR_texture_transform"] : [SPEC_GLOSS],
                 subject: {
-                    occlusionTexture: { index: 0, extensions: transform ? { KHR_texture_transform: { offset } } : undefined },
+                    occlusionTexture: { index: 0, strength: 0.5, extensions: transform ? { KHR_texture_transform: { offset } } : undefined },
                     extensions: {
                         KHR_materials_pbrSpecularGlossiness: {
                             diffuseTexture: { index: 1 },
@@ -471,6 +512,7 @@ describe("glTF material textures displaced by a material feature", () => {
         }
         expect(imageDataWrites).toHaveLength(1);
         expect([...imageDataWrites[0]!.slice(0, 4)]).toEqual([128, 255, 0, 255]);
+        expectOcclusionShader(subject, 0.5);
         expect(unowned).toEqual([]);
     });
 
@@ -522,7 +564,7 @@ describe("glTF material textures displaced by a material feature", () => {
         const subject = subjects[0]!;
         expect(subject.specGlossTexture).toBeUndefined();
         expect(subject.roughnessFactor).toBe(0.25);
-        expect(subject.occlusionStrength).toBe(0.5);
+        expectOcclusionShader(subject, 0.5);
         expect(subject.ormTexture).toMatchObject({ width: 4, _texCoord: 1 });
         expect(subject._uv2Mask).toBe(2);
         expect(subject.ormTexture?.uOffset).toBe(transform ? 0.25 : undefined);
@@ -531,6 +573,93 @@ describe("glTF material textures displaced by a material feature", () => {
         expect(uploadKtx2Texture2D).not.toHaveBeenCalled();
         expect(bitmap.close).toHaveBeenCalledOnce();
         expect(unowned).toEqual([]);
+    });
+
+    it("reuses the compressed AO repack for the original material and a variant", async () => {
+        const bitmap = { width: 4, height: 4, close: vi.fn() } as unknown as ImageBitmap;
+        vi.mocked(decodeKtx2ImageBitmapFromBuffer).mockClear().mockResolvedValueOnce(bitmap);
+        const { subjects } = await load(
+            {
+                extensionsUsed: [BASISU, SPEC_GLOSS],
+                subject: { occlusionTexture: { index: 0 }, extensions: { [SPEC_GLOSS]: {} } },
+                textures: [ktx2(0)],
+                images: ["ktx2"],
+            },
+            "variants"
+        );
+        expect(subjects).toHaveLength(2);
+        expect(subjects[0]!.ormTexture?.width).toBe(4);
+        expect(subjects[0]!.ormTexture).toBe(subjects[1]!.ormTexture);
+        expect(imageDataWrites).toHaveLength(1);
+        expect(decodeKtx2ImageBitmapFromBuffer).toHaveBeenCalledOnce();
+        expect(bitmap.close).toHaveBeenCalledOnce();
+    });
+
+    it.each(["ktx2", "png"] as const)("animates a repacked %s occlusion texture from zero strength", async (kind) => {
+        const compressed = kind === "ktx2";
+        if (compressed) {
+            vi.mocked(decodeKtx2ImageBitmapFromBuffer).mockResolvedValueOnce({ width: 4, height: 4, close: vi.fn() } as unknown as ImageBitmap);
+        }
+        const { subjects, animationGroups } = await load(
+            {
+                extensionsUsed: compressed ? [BASISU, SPEC_GLOSS] : [SPEC_GLOSS],
+                subject: { occlusionTexture: { index: 0, strength: 0 }, extensions: { [SPEC_GLOSS]: {} } },
+                textures: [compressed ? ktx2(0) : png(0)],
+                images: [kind],
+                occlusionAnimation: [0, 1],
+            },
+            "fast"
+        );
+        const material = subjects[0]!;
+        expectOcclusionShader(material, 0);
+        goToFrame(animationGroups![0]!, 30);
+        expectOcclusionShader(material, 0.5);
+    });
+
+    it.each([false, true])("rebuilds the shared KTX2 allocation only when device recovery was enabled (%s)", async (enabled) => {
+        const { engine } = makeMockEngine();
+        if (enabled) {
+            engine._deviceLostRecovery = { _captureRefs: 0, _textures: new Set(), _texturesPruneAt: 64 } as unknown as DeviceLostRecoveryState;
+            _retainDeviceLostRecoveryCapture(engine);
+        }
+        try {
+            vi.mocked(uploadKtx2Texture2D).mockClear();
+            const glb = makeGlb(
+                {
+                    extensionsUsed: [BASISU, SPEC_GLOSS, "KHR_texture_transform"],
+                    subject: {
+                        extensions: {
+                            [SPEC_GLOSS]: {
+                                diffuseTexture: { index: 0, extensions: { KHR_texture_transform: { offset: [0.25, 0] } } },
+                                specularGlossinessTexture: { index: 0, extensions: { KHR_texture_transform: { offset: [0.5, 0] } } },
+                            },
+                        },
+                    },
+                    textures: [ktx2(0)],
+                    images: ["ktx2"],
+                },
+                "uv-transform"
+            );
+            const material = collectMaterials(await loadGltf(engine, glb)).find((candidate) => candidate.name === "subject")!;
+            const textures = [material.baseColorTexture!, material.specGlossTexture!];
+            const initial = textures[0]!.texture;
+            const replacement = makeMockEngine().engine;
+            await Promise.all(textures.map((texture) => rebuildTexture2D(replacement, texture)));
+            expect(textures[0]!.texture).toBe(textures[1]!.texture);
+            expect(textures.map((texture) => texture.uOffset)).toEqual([0.25, 0.5]);
+            expect(uploadKtx2Texture2D).toHaveBeenCalledTimes(enabled ? 2 : 1);
+            if (enabled) {
+                expect(textures[0]!.texture).not.toBe(initial);
+                expect(uploadKtx2Texture2D).toHaveBeenLastCalledWith(replacement, expect.any(ArrayBuffer), true);
+                expect([...engine._deviceLostRecovery!._textures].map((ref) => ref.deref())).toEqual(expect.arrayContaining(textures));
+            } else {
+                expect(textures[0]!.texture).toBe(initial);
+            }
+        } finally {
+            if (enabled) {
+                _releaseDeviceLostRecoveryCapture(engine);
+            }
+        }
     });
 
     it.each([false, true])("applies unbaked spec-gloss factors in both mixed directions (compressed specular: %s)", async (compressedSpecular) => {

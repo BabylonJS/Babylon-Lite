@@ -259,9 +259,9 @@ export interface ComposedShader {
     /** @internal Shadow bind group layout descriptor (group 2), or null */
     readonly _shadowBGLDescriptor: GPUBindGroupLayoutDescriptor | null;
     /** @internal Parallax has provided the screen-space offset used by surface samples. */
-    readonly _parallax?: { _offset: WgslSource; _surfaceUV(uv: string): WgslSource };
-    /** @internal The neural runtime's surface UV must also be displaced by parallax. */
-    readonly _neuralSurfaceUV?: boolean;
+    readonly _parallaxOffset?: WgslSource;
+    /** @internal Optional late patch for custom samples installed before parallax runs. */
+    readonly _afterParallax?: (shader: ComposedShader, offset: WgslSource) => ComposedShader;
     /** @internal Vertex buffer layouts for pipeline descriptor */
     readonly _vertexBufferLayouts: GPUVertexBufferLayout[];
     /** @internal Mesh UBO spec */

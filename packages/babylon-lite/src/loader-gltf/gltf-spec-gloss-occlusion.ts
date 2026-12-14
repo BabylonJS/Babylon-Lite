@@ -1,7 +1,25 @@
 import { TU } from "../engine/gpu-flags.js";
+import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
 import { readTexturePixels } from "../texture/read-texture-pixels.js";
 import type { Texture2D } from "../texture/texture-2d.js";
-import type { GltfMatExtCtx } from "./gltf-material.js";
+import type { GltfMatExtCtx, GltfMaterialData } from "./gltf-material.js";
+
+/** @internal Repack a raster AO-only texture without bringing readback into the common path. */
+export async function repackSpecGlossOcclusion(out: Partial<PbrMaterialProps>, ctx: GltfMatExtCtx, mat: GltfMaterialData): Promise<void> {
+    const info = mat._rawMatDef.occlusionTexture;
+    await applySpecGlossOcclusion(out, await uploadSpecGlossOcclusion(ctx, mat._occlusionImage!, info), info?.strength);
+}
+
+/** @internal Keep strength in a uniform so animation can reuse the unweighted AO. */
+export async function applySpecGlossOcclusion(out: Partial<PbrMaterialProps>, texture: Texture2D, strength = 1): Promise<void> {
+    out.ormTexture = texture;
+    out.occlusionStrength = strength;
+    if (strength !== 1) {
+        const { setPbrMetallicReflectance } = await import("../material/pbr/set-metallic-reflectance.js");
+        out._occlStrengthMix = true;
+        setPbrMetallicReflectance(out, {});
+    }
+}
 
 /** @internal Neutralize the unused ORM channels without replacing the authored sampler or UVs. */
 export async function uploadSpecGlossOcclusion(ctx: GltfMatExtCtx, image: ImageBitmap, texInfo: unknown): Promise<Texture2D> {

@@ -3,14 +3,43 @@ import specGloss, { SPEC_GLOSS } from "./gltf-ext-spec-gloss.js";
 import { loadBasisuBitmap, textureUsesBasisu, uploadBasisuTexture, type BasisuMaterialData } from "./gltf-ext-basisu.js";
 import uvTransform from "./gltf-ext-uv-transform.js";
 import type { GltfFeature } from "./gltf-feature.js";
+import type { GltfMatExtCtx } from "./gltf-material.js";
+import type { EngineContext } from "../engine/engine.js";
+import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
+import { uploadKtx2Texture2D } from "../texture/ktx2-loader.js";
+import type { Texture2D } from "../texture/texture-2d.js";
 
 interface MixedMaterial extends BasisuMaterialData {
     diffuse: boolean;
     specular: boolean;
     aoOnly?: { index: number; strength?: number };
+    aoTexture?: Promise<Texture2D | undefined>;
 }
 
 let materials: WeakMap<object, MixedMaterial> | undefined;
+
+async function uploadRecoverableKtx2(engine: EngineContext, buffer: ArrayBuffer, sRGB: boolean): Promise<Texture2D> {
+    const texture = await uploadKtx2Texture2D(engine, buffer, sRGB);
+    engine._dlr?.t(texture, { kind: "generated", rebuild: (current) => uploadKtx2Texture2D(current, buffer, sRGB) });
+    return texture;
+}
+
+async function applyCompressedOcclusion(out: Partial<PbrMaterialProps>, ctx: GltfMatExtCtx, data: MixedMaterial, ao: NonNullable<MixedMaterial["aoOnly"]>): Promise<void> {
+    const { applySpecGlossOcclusion, uploadSpecGlossOcclusion } = await import("./gltf-spec-gloss-occlusion.js");
+    data.aoTexture ??= loadBasisuBitmap(data, ao, false).then(async (bitmap) => {
+        if (bitmap) {
+            try {
+                return await uploadSpecGlossOcclusion(ctx, bitmap, ao);
+            } finally {
+                bitmap.close();
+            }
+        }
+    });
+    const texture = await data.aoTexture;
+    if (texture) {
+        await applySpecGlossOcclusion(out, texture, ao.strength);
+    }
+}
 
 const mixed: GltfFeature = {
     ...specGloss,
@@ -50,7 +79,7 @@ const mixed: GltfFeature = {
             ...ctx,
             async _texture(info, sRGB) {
                 if ((data.diffuse && info === sg.diffuseTexture) || (data.specular && info === sg.specularGlossinessTexture)) {
-                    const texture = await uploadBasisuTexture(data, ctx, info, sRGB);
+                    const texture = await uploadBasisuTexture(data, ctx, info, sRGB, uploadRecoverableKtx2);
                     return texture && uvTransform.wrapTexture!(texture, info);
                 }
                 return ctx._texture(info, sRGB);
@@ -65,18 +94,8 @@ const mixed: GltfFeature = {
                 enableGltfSpecGlossFactors(mat, [r, g, b, a]);
             }
         }
-        const ao = data.aoOnly;
-        if (ao) {
-            const bitmap = await loadBasisuBitmap(data, ao);
-            if (bitmap) {
-                try {
-                    const { uploadSpecGlossOcclusion } = await import("./gltf-spec-gloss-occlusion.js");
-                    out.ormTexture = await uploadSpecGlossOcclusion(ctx, bitmap, ao);
-                    out.occlusionStrength = ao.strength ?? 1;
-                } finally {
-                    bitmap.close();
-                }
-            }
+        if (data.aoOnly) {
+            await applyCompressedOcclusion(out, ctx, data, data.aoOnly);
         }
         return out;
     },

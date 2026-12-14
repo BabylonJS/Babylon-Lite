@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +9,7 @@ import ts from "typescript";
 
 import { demoOwnsBundleFile } from "../../../scripts/demo-bundle-name";
 import { createLiteCodeSplitting, litePackageResolverPlugin, resolveLitePackageSpecifier, terserPropertyManglePlugin } from "../../../scripts/bundle-scenes-core";
-import { compareLiteErrorFiles, isDeferredLiteErrorFile } from "../../../scripts/lite-error-plugin";
+import { compareLiteErrorFiles, isDeferredLiteErrorFile, liteErrorPlugin } from "../../../scripts/lite-error-plugin";
 import { enumerateLibEntries } from "../../../packages/babylon-lite/vite.config";
 
 const tempDirs: string[] = [];
@@ -20,6 +21,20 @@ afterEach(() => {
 });
 
 describe("bundle tooling correctness", () => {
+    it("preserves the message-to-code table from before neural texture support", () => {
+        const plugin = liteErrorPlugin();
+        (plugin.buildStart as () => void)();
+        const transform = plugin.transform as (source: string, id: string) => { code: string };
+        const { code } = transform("", join("packages", "babylon-lite", "src", "error-messages.ts"));
+        // Generated on master b962b7b9f: each line includes the numeric ID and message template.
+        // New tiers can append entries without invalidating the established mapping.
+        const masterEntries = code
+            .split("\n")
+            .filter((line) => /^\/\*\d+\*\//.test(line))
+            .slice(0, 1498);
+        expect(createHash("sha256").update(masterEntries.join("\n")).digest("hex")).toBe("2fbb326a14d7a486d4bd984c3563705263fa74b60acf18b7e796417f2ce2b46d");
+    });
+
     it("keeps short ESM export names without aliases or binding collisions", async () => {
         const root = mkdtempSync(join(tmpdir(), "lite-mangle-export-bindings-"));
         tempDirs.push(root);

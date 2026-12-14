@@ -38,9 +38,9 @@ const ext: GltfFeature = {
         if (specGloss) {
             out.specGlossTexture = specGloss;
         }
-        if (!out.specGlossTexture && !mat._occlusionTexCoord && mat._occlusionImage && !mat._metallicRoughnessImage) {
-            const { uploadSpecGlossOcclusion } = await import("./gltf-spec-gloss-occlusion.js");
-            out.ormTexture = await uploadSpecGlossOcclusion(ctx, mat._occlusionImage, mat._rawMatDef.occlusionTexture);
+        if (!specGloss && !mat._occlusionTexCoord && mat._occlusionImage) {
+            const { repackSpecGlossOcclusion } = await import("./gltf-spec-gloss-occlusion.js");
+            await repackSpecGlossOcclusion(out, ctx, mat);
         }
         return out;
     },

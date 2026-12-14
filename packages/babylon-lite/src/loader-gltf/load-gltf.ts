@@ -627,7 +627,7 @@ async function uploadMeshes(meshDatas: GltfMeshData[], features: GltfFeature[], 
                     // module so the import plumbing is not emitted into this file, which every
                     // glTF scene loads. Applied before emissive to keep the ext registration
                     // order identical to when both lived inside assemblePbrPropsExt.
-                    await extMod.applyGltfUvTransform(props, tex);
+                    await extMod.applyGltfUvTransform(props);
                 } else {
                     const tex = buildSampledPbrTextures
                         ? buildSampledPbrTextures(engine, mat, sampler, _generateMipmaps!, samplerFor!, getCachedTexture, extLayers)

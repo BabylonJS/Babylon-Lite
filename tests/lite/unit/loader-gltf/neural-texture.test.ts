@@ -249,6 +249,9 @@ describe("glTF neural texture payload", () => {
         const baked = neuralBakedColorFragment(definition)._pbrShader!._patch!;
         const bakedCode = (parallaxFirst ? baked(parallax(source)) : parallax(baked(source)))._fragmentWGSL;
         expect(bakedCode).toContain("ntGamma(parallaxSample(baseColorTexture,baseColorSampler,input.uv,parallaxScreenOffset))");
+        const bakedOrm = neuralBakedOrmFragment({} as Texture2D, true)._pbrShader!._patch!;
+        const bakedOrmCode = (parallaxFirst ? bakedOrm(parallax(source)) : parallax(bakedOrm(source)))._fragmentWGSL;
+        expect(bakedOrmCode).toContain("parallaxSample(ntBakedOrm,ntBakedOrmSampler,input.uv,parallaxScreenOffset).r");
     });
 
     it("validates the combined mesh and shadow fragment bindings against the device limits", () => {

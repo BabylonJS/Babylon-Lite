@@ -12,19 +12,7 @@ import { _registerAssetContainerSceneCleanup } from "./gltf-scene-cleanup.js";
 import type { MaterialVariantData } from "./material-variants.js";
 
 function createVariantTextureSetup(data: MaterialVariantData): NonNullable<AssetContainer["_sceneSetup"]> {
-    const textures = [data.originals, ...Object.values(data.variants)].flat().flatMap(({ material }) => {
-        const pbr = material as PbrMaterialProps;
-        const bound = collectPbrBoundTextures(pbr);
-        if (!pbr._preparedPlugins) {
-            // Variants can own plugin textures before the material builds a renderable.
-            for (const plugin of pbr.plugins ?? []) {
-                if (plugin.isEnabled !== false) {
-                    plugin.getActiveTextures?.(bound);
-                }
-            }
-        }
-        return bound;
-    });
+    const textures = [data.originals, ...Object.values(data.variants)].flat().flatMap(({ material }) => collectPbrBoundTextures(material as PbrMaterialProps));
 
     return (scene, container) => {
         textures.forEach(acquireTexture);

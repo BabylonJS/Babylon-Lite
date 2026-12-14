@@ -124,7 +124,9 @@ hook drops the inactive metallic-roughness texture infos before material
 assembly. The active diffuse and specular-glossiness infos remain visible for
 UV discovery. Only documents declaring both spec-gloss and BasisU load the
 mixed feature. That feature selects compression per slot; its shared BasisU
-upload promise is keyed by texture index and color space. Each compressed
+upload promise is keyed by texture index and color space. With recovery enabled,
+that upload registers a generated source which retranscodes the retained KTX2
+bytes against the replacement device's compression capabilities. Each compressed
 slot gets a wrapper with its authored UV set and transform. RGB samples are
 linearized by the sRGB sampler; alpha stays linear. When an unbaked mixed or
 neural sample needs non-identity factors, a lazy PBR contribution multiplies
@@ -140,8 +142,13 @@ packed pixels in row batches bounded by `maxBufferSize`, and destroys the
 temporary texture. It preserves red even at zero alpha, sets green to 255,
 blue to 0 and alpha to 255, then uses the
 regular mipmapped upload with the occlusion texture's authored sampler and UV
-transform. The mixed feature routes a compressed AO-only input through the
-same repacker after BasisU bitmap decoding; it is not also bound as raw ORM.
+transform. Raster and compressed AO-only inputs use the same repacker. The
+compressed path caches the _repacked texture promise_, not the decoded bitmap,
+so original and variant materials share the upload without reusing a closed
+bitmap. It is not also bound as raw ORM. AO red is kept unweighted in the
+texture: non-default strengths opt in to the same `mix(1, red, strength)`
+shader uniform as `KHR_animation_pointer`, including when the initial strength
+is zero. Ordinary metal-rough materials keep their existing AO path.
 The upload retains the generated bitmap for device-loss recovery
 when enabled; otherwise the helper closes it. When a spec-gloss texture supplies
 roughness, the loader samples AO directly and never fetches the repacking helper.

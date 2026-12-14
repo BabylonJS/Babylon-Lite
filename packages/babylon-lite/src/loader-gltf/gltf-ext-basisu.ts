@@ -119,7 +119,7 @@ async function resolveImageBuffer(ctx: BasisuMaterialData, imageIdx: number): Pr
     throw new Error(`${NAME}: image has neither bufferView nor uri`);
 }
 
-export async function loadBasisuBitmap(data: BasisuMaterialData, texInfo: unknown): Promise<ImageBitmap | null> {
+export async function loadBasisuBitmap(data: BasisuMaterialData, texInfo: unknown, cache = true): Promise<ImageBitmap | null> {
     const index = textureIndex(texInfo);
     if (index === null) {
         return null;
@@ -127,6 +127,9 @@ export async function loadBasisuBitmap(data: BasisuMaterialData, texInfo: unknow
     const source = basisSourceIndex(data.json.textures?.[index]);
     if (source === null) {
         return null;
+    }
+    if (!cache) {
+        return decodeKtx2ImageBitmapFromBuffer(await resolveImageBuffer(data, source));
     }
     data.bitmaps ??= new Map();
     let bitmap = data.bitmaps.get(index);
@@ -138,7 +141,13 @@ export async function loadBasisuBitmap(data: BasisuMaterialData, texInfo: unknow
 }
 
 /** @internal Upload one stripped KTX2 slot, cached per material by texture index and colour space. */
-export async function uploadBasisuTexture(data: BasisuMaterialData, ctx: GltfMatExtCtx, texInfo: unknown, sRGB: boolean): Promise<Texture2D | undefined> {
+export async function uploadBasisuTexture(
+    data: BasisuMaterialData,
+    ctx: GltfMatExtCtx,
+    texInfo: unknown,
+    sRGB: boolean,
+    upload = uploadKtx2Texture2D
+): Promise<Texture2D | undefined> {
     const index = textureIndex(texInfo);
     if (index === null) {
         return undefined;
@@ -151,7 +160,7 @@ export async function uploadBasisuTexture(data: BasisuMaterialData, ctx: GltfMat
         if (source === null) {
             return undefined;
         }
-        tex = resolveImageBuffer(data, source).then((buffer) => uploadKtx2Texture2D(ctx._engine, buffer, sRGB));
+        tex = resolveImageBuffer(data, source).then((buffer) => upload(ctx._engine, buffer, sRGB));
         data.textures.set(key, tex);
     }
     return tex;
