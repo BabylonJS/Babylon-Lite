@@ -180,7 +180,9 @@ Lite scene/render-target/effect/readback APIs. No additional npm dependency.
 - Factor-only spec-gloss roughness remains unchanged by the green channel of an
   occlusion-only texture. Repacked AO retains red for transparent PNG texels
   across staging-buffer batches. Compressed AO retains straight red and
-  distinct authored mip levels after KTX2 transcoding and GPU upload.
+  distinct authored mip levels after KTX2 transcoding and GPU upload. The
+  readback test generates a synthetic two-level UASTC KTX2 in memory, using
+  distinct straight RGBA colors with nonzero red at zero alpha.
   Both paths preserve authored UV offsets and samplers on variant materials.
 - Textured spec-gloss preserves the same AO sampling without repacking.
 - Baked and runtime neural spec-gloss preserve decoded F0 with conventional

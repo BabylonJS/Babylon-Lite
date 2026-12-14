@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 import { build } from "esbuild";
@@ -13,6 +12,7 @@ import type { SceneNode } from "../../../packages/babylon-lite/src/scene/scene-n
 import type * as Mipmaps from "../../../packages/babylon-lite/src/texture/generate-mipmaps.js";
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
 import type { CubeTexture } from "../../../packages/babylon-lite/src/texture/cube-texture.js";
+import { createSpecGlossOcclusionKtx2 } from "./fixtures/spec-gloss-occlusion-ktx2.js";
 
 let script: string;
 
@@ -250,7 +250,7 @@ test("factor-only spec-gloss preserves authored KTX2 AO mips and straight red", 
     const positions = new Float32Array([-1, -1, 0, 1, -1, 0, 0, 1, 0]);
     const uvs = new Float32Array([0, 0, 1, 0, 0.5, 1]);
     const bytes = Buffer.concat([Buffer.from(positions.buffer), Buffer.from(uvs.buffer)]);
-    const ktx2 = readFileSync(resolve(__dirname, "fixtures/spec-gloss-occlusion.ktx2")).toString("base64");
+    const ktx2 = createSpecGlossOcclusionKtx2().toString("base64");
     const gltf = {
         asset: { version: "2.0" },
         extensionsUsed: ["KHR_texture_basisu", "KHR_materials_pbrSpecularGlossiness"],
