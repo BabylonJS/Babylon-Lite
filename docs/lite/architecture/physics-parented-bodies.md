@@ -114,6 +114,14 @@ body's existing scratch. Otherwise, or when no parent context is installed,
 the thin context uses the carrier's local TRS. Passing the decomposer through
 the seam keeps the two optional modules independent at load time.
 
+The thin decomposer keeps the effective matrix's column lengths for scale,
+assigning a negative determinant to Y. For a nondegenerate pose it keeps the
+unit X axis, takes unit Z from the cross product of X and the sign-corrected Y
+column, then rebuilds Y from Z × X. This removes shear before quaternion
+extraction without changing the signed-Y convention. Seeding and TELEPORT use
+the effective instance matrix; the shared ACTION target uses the carrier
+matrix, equivalent to the effective matrix of an identity instance.
+
 ### Math
 
 For a node `N` with parent world matrix `P` (column-major):
@@ -228,7 +236,9 @@ parented teleports depend on:
   A thin instance retains its simulated world pose after its dynamic ancestor
   moves, and all instances receive the carrier's world-space ACTION target.
   A stationary mirrored carrier with an identity instance receives its seeded
-  pose as the ACTION target.
+  pose as the ACTION target. Under non-uniform parent X scale `4` or `−4`,
+  rotating the carrier through 110–120° around Z starts at its seeded
+  identity-instance pose and produces continuous shared ACTION targets.
 - Floating origin with a float32-emulating Havok mock: teleporting from origin
   X=0 to X=5,000,000.125 with a region at X=5,000,000 stores local X=0.125,
   calls AddBody before SetQTransform, and preserves velocities.

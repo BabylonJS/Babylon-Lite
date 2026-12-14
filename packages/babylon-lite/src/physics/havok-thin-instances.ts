@@ -134,21 +134,34 @@ function decomposeThinPose(
         scales[scaleOffset + 1] = sy;
         scales[scaleOffset + 2] = sz;
     }
-    const invSx = sx > 1e-8 ? 1 / sx : 0;
+    const invSx = sxMagnitude > 1e-8 ? 1 / sxMagnitude : 0;
     const invSy = syMagnitude > 1e-8 ? 1 / sy : 0;
     const invSz = sz > 1e-8 ? 1 / sz : 0;
-    _quatFromRotationBasis(
-        source[offset]! * invSx,
-        source[offset + 4]! * invSy,
-        source[offset + 8]! * invSz,
-        source[offset + 1]! * invSx,
-        source[offset + 5]! * invSy,
-        source[offset + 9]! * invSz,
-        source[offset + 2]! * invSx,
-        source[offset + 6]! * invSy,
-        source[offset + 10]! * invSz,
-        rotation
-    );
+    const x0 = source[offset]! * invSx;
+    const x1 = source[offset + 1]! * invSx;
+    const x2 = source[offset + 2]! * invSx;
+    let y0 = source[offset + 4]! * invSy;
+    let y1 = source[offset + 5]! * invSy;
+    let y2 = source[offset + 6]! * invSy;
+    let z0 = source[offset + 8]! * invSz;
+    let z1 = source[offset + 9]! * invSz;
+    let z2 = source[offset + 10]! * invSz;
+    if (determinant !== 0 && invSz) {
+        // Keep X, then rebuild Z and Y from the signed Y direction. Degenerate axes keep the normalized-column fallback.
+        const cross0 = x1 * y2 - x2 * y1;
+        const cross1 = x2 * y0 - x0 * y2;
+        const cross2 = x0 * y1 - x1 * y0;
+        const length = Math.hypot(cross0, cross1, cross2);
+        if (length > 0) {
+            z0 = cross0 / length;
+            z1 = cross1 / length;
+            z2 = cross2 / length;
+            y0 = z1 * x2 - z2 * x1;
+            y1 = z2 * x0 - z0 * x2;
+            y2 = z0 * x1 - z1 * x0;
+        }
+    }
+    _quatFromRotationBasis(x0, y0, z0, x1, y1, z1, x2, y2, z2, rotation);
     const invLength = 1 / Math.hypot(rotation.x, rotation.y, rotation.z, rotation.w);
     const positionOut = transform[0];
     const rotationOut = transform[1];

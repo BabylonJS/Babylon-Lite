@@ -400,6 +400,47 @@ describe("parented bodies in a Havok world", () => {
         expectQuat(rotation!, seeded[1]);
     });
 
+    it.each([4, -4])("keeps thin ACTION rotations continuous through shear from parent X scale %s", async (scaleX) => {
+        const scene = makeScene();
+        const hknp = makeFloat32Hknp();
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokParentedPhysics(world);
+        await enableHavokThinInstancePhysics(world);
+        const parent = node("parent", 0, 0, 0, yaw(0), scaleX);
+        const carrier = thinCarrier(parent, 1, 0, 3);
+        const rotateCarrier = (deg: number) => carrier.rotationQuaternion.set(0, 0, Math.sin((deg * DEG) / 2), Math.cos((deg * DEG) / 2));
+        rotateCarrier(110);
+        const body = createPhysicsBody(world, carrier, PhysicsMotionType.ANIMATED);
+        const seeded = hknp.HP_Body_GetQTransform(body._hkBody)[1];
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+
+        let previousRotation: number[] | undefined;
+        const steps: number[] = [];
+        for (let angle = 110; angle <= 120; angle++) {
+            rotateCarrier(angle);
+            scene._beforeRender[0]!(1000 / 60);
+            const [[position, rotation], [otherPosition, otherRotation]] = hknp.stepSnapshots.at(-1)!.transforms as [[number[], number[]], [number[], number[]]];
+            expect(otherPosition).toEqual(position);
+            expectQuat(otherRotation, rotation);
+            if (previousRotation) {
+                const dot = rotation.reduce((sum, component, index) => sum + component * previousRotation![index]!, 0);
+                const lengthProduct = Math.hypot(...rotation) * Math.hypot(...previousRotation);
+                steps.push((2 * Math.acos(Math.min(1, Math.abs(dot) / lengthProduct))) / DEG);
+            } else {
+                expect(position).toEqual(seeded[0]);
+                expectQuat(rotation, seeded[1]);
+            }
+            previousRotation = rotation;
+        }
+        const peakStep = Math.max(...steps);
+        const angleBeforePeak = 110 + steps.indexOf(peakStep);
+        expect(peakStep, `native ACTION rotation changed ${peakStep.toFixed(2)}° from ${angleBeforePeak}° to ${angleBeforePeak + 1}°`).toBeLessThan(3);
+        expect(Math.min(...steps)).toBeGreaterThan(0.5);
+        // The rigid X axis follows the transformed X column even when the reflection is carried on Y.
+        const halfAngle = Math.atan2(Math.sin(120 * DEG), scaleX * Math.cos(120 * DEG)) / 2;
+        expectQuat(previousRotation!, [0, 0, Math.sin(halfAngle), Math.cos(halfAngle)]);
+    });
+
     it("seeds Havok with the world pose and writes back the local pose", async () => {
         const hknp = makeFloat32Hknp();
         const scene = makeScene();
