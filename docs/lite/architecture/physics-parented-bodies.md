@@ -51,9 +51,10 @@ Behavior once enabled:
   instead applies the scale of each effective matrix to the shared shape.
   Parented capsules and cylinders place inferred endpoints at the signed,
   scaled X/Z midpoint and along the ordered, scaled Y bounds; capsule endpoints
-  are inset by the inferred radius. Explicit endpoints are unchanged. Root
-  meshes retain Babylon.js's endpoint inference with X and Z fixed at zero,
-  even when a retained local matrix supplies their scale after detachment.
+  are inset by the inferred radius. Each endpoint option is read once;
+  explicit endpoints are unchanged even when the other endpoint is inferred.
+  Root meshes retain Babylon.js's endpoint inference with X and Z fixed at
+  zero, even when a retained local matrix supplies their scale after detachment.
   Shear has no Havok shape equivalent and is dropped. Shapes built separately
   (`createPhysicsShape` mesh/convex-hull shapes, or a prebuilt `options.shape`)
   are used as given and do not inherit the node's world scale.
@@ -95,8 +96,9 @@ path. All storage (pose arrays, parent quaternion, inverse matrix, sort arrays)
 is owned by the context and reused, so steady-state stepping allocates nothing
 beyond the Havok binding's own return values.
 Aggregate creation uses the completed `shapeParams` result when available and
-otherwise falls back to ordinary inference. The seam owns all preparation of
-reflected bounds and centering of parented capsules and cylinders.
+otherwise falls back to ordinary inference. The seam prepares reflected bounds
+and supplies the X/Z midpoint for any missing endpoint to the shared primitive
+inference.
 
 ### Math
 
@@ -221,6 +223,8 @@ parented teleports depend on:
 - Aggregate colliders use the inherited (and mirrored) world scale, including
   offset capsule/cylinder bounds under a Y-mirrored parent with an X-mirrored
   child, both as an ordinary mesh and with one identity thin instance.
+- Parented capsule and cylinder aggregates pass getter-backed explicit
+  endpoints unchanged to Havok while centering any missing endpoint.
 - `removePhysicsBody` after a cross-region teleport releases from the owning
   region; out-of-region ACTION targets are skipped and recover once corrected;
   collision/trigger subscriptions

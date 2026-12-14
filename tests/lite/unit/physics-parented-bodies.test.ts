@@ -655,6 +655,40 @@ describe("parented bodies in a Havok world", () => {
         expect(explicit.shape._parameters?.pointB).toBe(pointB);
     });
 
+    it.each([
+        [PhysicsShapeType.CAPSULE, "HP_Shape_CreateCapsule", 3, 9],
+        [PhysicsShapeType.CYLINDER, "HP_Shape_CreateCylinder", 2, 10],
+    ] as const)("preserves getter-backed endpoints for parented shape %s and centers only missing ones", async (type, createShape, yA, yB) => {
+        const hknp = makeFloat32Hknp();
+        const create = vi.spyOn(hknp, createShape);
+        const world = createHavokWorld(makeScene(), hknp);
+        await enableHavokParentedPhysics(world);
+        const parent = node("parent");
+
+        for (const [hasA, hasB] of [
+            [true, true],
+            [true, false],
+            [false, true],
+        ] as const) {
+            const mesh = Object.assign(node("child", 0, 0, 0, yaw(0), 1, 1, 1, parent), { boundMin: [0, 2, 1], boundMax: [2, 10, 3] }) as unknown as Mesh;
+            const getA = vi.fn(() => (hasA ? { x: 3, y: 4, z: 5 } : undefined));
+            const getB = vi.fn(() => (hasB ? { x: 7, y: 8, z: 9 } : undefined));
+            createPhysicsAggregate(world, mesh, type, {
+                mass: 0,
+                get pointA() {
+                    return getA();
+                },
+                get pointB() {
+                    return getB();
+                },
+            });
+
+            expect(create).toHaveBeenLastCalledWith(hasA ? [3, 4, 5] : [1, yA, 2], hasB ? [7, 8, 9] : [1, yB, 2], 1);
+            expect(getA).toHaveBeenCalledTimes(1);
+            expect(getB).toHaveBeenCalledTimes(1);
+        }
+    });
+
     it("keeps Babylon.js's zero X/Z inferred endpoints on root TRS meshes even when parenting is enabled", async () => {
         const world = createHavokWorld(makeScene(), makeFloat32Hknp());
         const check = () => {

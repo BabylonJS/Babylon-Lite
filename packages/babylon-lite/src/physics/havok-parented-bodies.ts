@@ -155,18 +155,9 @@ export function createHavokParentContext(): HavokParentContext {
                 max = [max[0], -minY, max[2]];
                 sy = -sy;
             }
-            const params = _primitiveShapeParams(type, options, min, max, sx, sy, sz);
-            if (parent) {
-                const x = (min[0] + max[0]) * 0.5 * sx;
-                const z = (min[2] + max[2]) * 0.5 * sz;
-                for (const point of [params.pointA, params.pointB]) {
-                    if (point && point !== options.pointA && point !== options.pointB) {
-                        point.x = x;
-                        point.z = z;
-                    }
-                }
-            }
-            return params;
+            const endpointX = parent ? (min[0] + max[0]) * 0.5 * sx : 0;
+            const endpointZ = parent ? (min[2] + max[2]) * 0.5 * sz : 0;
+            return _primitiveShapeParams(type, options, min, max, sx, sy, sz, endpointX, endpointZ);
         },
 
         write(node, px, py, pz, qx, qy, qz, qw) {

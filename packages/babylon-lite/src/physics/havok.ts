@@ -1643,7 +1643,9 @@ export function _primitiveShapeParams(
     max: readonly [number, number, number],
     scaleX: number,
     scaleY: number,
-    scaleZ: number
+    scaleZ: number,
+    endpointX = 0,
+    endpointZ = 0
 ): PhysicsShapeParameters {
     const extents = {
         x: (max[0] - min[0]) * Math.abs(scaleX),
@@ -1668,8 +1670,8 @@ export function _primitiveShapeParams(
         const inset = type === PhysicsShapeType.CAPSULE ? radius : 0;
         const lowY = min[1] * scaleY;
         params.radius = options.radius ?? radius;
-        params.pointA = options.pointA ?? { x: 0, y: lowY + inset, z: 0 };
-        params.pointB = options.pointB ?? { x: 0, y: lowY + extents.y - inset, z: 0 };
+        params.pointA = options.pointA ?? { x: endpointX, y: lowY + inset, z: endpointZ };
+        params.pointB = options.pointB ?? { x: endpointX, y: lowY + extents.y - inset, z: endpointZ };
     }
     return params;
 }
