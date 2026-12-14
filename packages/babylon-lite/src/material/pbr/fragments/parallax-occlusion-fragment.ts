@@ -1,4 +1,5 @@
 import type { ShaderFragment } from "../../../shader/fragment-types.js";
+import { wgsl } from "../../../shader/wgsl.js";
 import type { PbrExt } from "../pbr-flags.js";
 import { PBR2_ESM_SHADOW_OUTPUT, PBR2_NO_COLOR_OUTPUT } from "../pbr-flag-bits.js";
 import type { PbrMaterialProps } from "../pbr-material.js";
@@ -56,14 +57,17 @@ export const pbrParallaxOcclusionExt: PbrExt = {
                 { _name: "parallaxHeightSampler", _type: { _kind: "sampler", _samplerType: "sampler" }, _visibility: STAGE_FRAGMENT },
             ],
             _helperFunctions: _PARALLAX_WGSL,
-            _pc: (composed) =>
-                _patchParallaxShader(composed, {
+            _pc(composed) {
+                const shader = _patchParallaxShader(composed, {
                     _position: "input.worldPos",
                     _normal: ctx._meshFeatures & MSH_FLAT_NORMAL ? "cross(dpdx(input.worldPos),dpdy(input.worldPos))" : "input.worldNormal",
                     _uv: "input.uv",
                     _uniform: "material",
                     _surfaceTextures: SURFACE_TEXTURES,
-                }),
+                });
+                const displaced = { ...shader, _parallaxOffset: wgsl`parallaxScreenOffset` };
+                return shader._afterParallax?.(displaced, displaced._parallaxOffset) ?? displaced;
+            },
         };
     },
     writeUbo(data, material, offsets) {

@@ -66,6 +66,8 @@ Metadata alone does not establish that an allocation is live/readable.
 The public implementation imports wrapper and engine types only, plus GPU flag aliases and the
 existing internal RGBA8 staging-copy helper (`read-texture-pixels.ts`). No factory changes,
 registries, cached pipelines, or module-level allocations are needed.
+The staging helper's row-limit diagnostic is assigned in a deferred error-code
+tier, so it does not change codes for pre-existing errors.
 
 Resolve the native texture from `Texture2D.texture` or `CubeTexture._texture`. Determine kind
 from the cube wrapper, native `dimension`, and the array wrapper's `layers` property (also
@@ -95,11 +97,20 @@ quantization and (when applicable) sRGB encoding.
 ## State Machine / Lifecycle
 
 Each call owns its output attachment, pipeline, view, bind group and staging buffer independently.
-Push validation and out-of-memory scopes, synchronously record/submit the conversion, start
-the staging copy/map and pop both scopes before any await. This prevents concurrent reads
-from capturing one another's error scopes. Await both scoped errors and CPU pixels.
-Reject any scoped error. The staging helper unmaps/destroys its buffer in `finally`;
-the public function destroys the output attachment in its own `finally`, including failures.
+Push validation and out-of-memory scopes, synchronously record/submit the conversion, allocate
+the staging buffer and start the first copy/map, then pop both scopes before any await.
+This prevents concurrent reads from capturing one another's error scopes. Await both scoped
+errors and CPU pixels. Reject any scoped error.
+
+The staging helper aligns row pitch to 256 bytes and fits as many rows into the reusable
+buffer as `device.limits.maxBufferSize` allows, without reserving padding after the last row.
+It rejects if even one packed row cannot fit. For each batch it copies from the next source
+row, maps the buffer, copies only packed RGBA8 bytes into the result, and unmaps before reuse.
+It destroys the buffer in `finally`; the public function destroys the output attachment in its
+own `finally`, including failures.
+Area-light preprocessing reads its fixed 1024×1024 intermediate in a single
+4 MiB staging copy, always within the WebGPU minimum buffer size. It does not
+include the batching logic for arbitrarily sized public or glTF sources.
 No retain/release or destruction of source textures occurs. A submitted application pass
 precedes the readback; unsubmitted application commands are not flushed by this API.
 Call after the application's frame submission when that frame's contents are required.

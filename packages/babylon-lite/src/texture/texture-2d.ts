@@ -55,6 +55,7 @@ export type Texture2DRecoverySource =
     | { kind: "url"; url: string; opts: Texture2DOptions }
     | { kind: "solid"; rgba: readonly [number, number, number, number] }
     | { kind: "bitmap"; bitmap: ImageBitmap | null; srgb: boolean; mipMaps: boolean; fallback?: Uint8Array }
+    | { kind: "generated"; rebuild: (engine: EngineContext) => Texture2D | Promise<Texture2D> }
     | {
           /** Factory-owned decoded image retained only while opt-in device-lost recovery is active. */
           kind: "external";

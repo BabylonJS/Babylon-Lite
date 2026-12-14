@@ -18,7 +18,7 @@ import type { Texture2D } from "../../../packages/babylon-lite/src/texture/textu
 // Distinctive WGSL from each lazily loaded module.
 const TANGENT_MARKER = "let normalMapNorm=";
 const COTANGENT_MARKER = "cotangentFrame";
-const SPEC_GLOSS_MARKER = "let specGloss=textureSample(specGlossTexture";
+const SPEC_GLOSS_MARKER = "specGloss=textureSample(specGlossTexture";
 
 const texture = { texture: {} as GPUTexture, view: {} as GPUTextureView, sampler: {} as GPUSampler } as Texture2D;
 const signature = { _colorFormat: "rgba8unorm", _depthStencilFormat: "depth24plus", _sampleCount: 1 } as RenderTargetSignature;

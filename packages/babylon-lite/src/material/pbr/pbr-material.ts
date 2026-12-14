@@ -72,6 +72,8 @@ export interface PbrMaterialProps extends Material {
     roughnessFactor?: number;
     /** Strength of ambient occlusion from ORM R channel. Default 1.0; 0.0 ignores R channel. */
     occlusionStrength?: number;
+    /** @internal Route occlusion through the reflectance fragment's strength uniform. */
+    _occlStrengthMix?: boolean;
     /** glTF-derived UV set index for the occlusion texture: 0 = first UV set (TEXCOORD_0),
      *  1 = second UV set (TEXCOORD_1). Default 0. Populated only by the glTF loader paths
      *  (gltf-pbr-builder-ext and KHR_texture_basisu). It selects WHICH UV set occlusion samples;
