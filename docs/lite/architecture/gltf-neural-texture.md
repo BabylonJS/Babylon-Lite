@@ -133,23 +133,25 @@ neural sample needs non-identity factors, a lazy PBR contribution multiplies
 the sample by a per-material vec4 before computing F0 and roughness. The
 ordinary spec-gloss shader has no factor uniform. Without a specular-glossiness
 texture, the material applies roughness as `1 - glossinessFactor` (default
-glossiness 1) against a neutral ORM roughness channel, so it is applied only
-once. Ordinary KTX2 and spec-gloss scenes never fetch the mixed-workflow helper.
-Factor-only spec-gloss materials that use an occlusion image as ORM import
+glossiness 1), independent of the AO sample's green channel. Ordinary KTX2
+and spec-gloss scenes never fetch the mixed-workflow helper.
+Factor-only spec-gloss materials that use a raster occlusion image as ORM import
 `uploadSpecGlossOcclusion(ctx, image, texInfo)` on demand. It copies the decoded
 bitmap into a temporary linear RGBA8 texture without premultiplying, reads the
 packed pixels in row batches bounded by `maxBufferSize`, and destroys the
 temporary texture. It preserves red even at zero alpha, sets green to 255,
 blue to 0 and alpha to 255, then uses the
 regular mipmapped upload with the occlusion texture's authored sampler and UV
-transform. Raster and compressed AO-only inputs use the same repacker. The
-compressed path caches the _repacked texture promise_, not the decoded bitmap,
-so original and variant materials share the upload without reusing a closed
-bitmap. It is not also bound as raw ORM. AO red is kept unweighted in the
+transform. Compressed AO instead keeps the KTX2 texture in the ORM slot, with
+its original mip chain, straight red samples, sampler and UVs. Original and
+variant materials reuse its upload promise. A lazy shader contribution takes
+roughness directly from the material uniform, not ORM green, unless another
+feature has supplied a spec-gloss texture (including a neural decoder slot).
+AO red is kept unweighted in the
 texture: non-default strengths opt in to the same `mix(1, red, strength)`
 shader uniform as `KHR_animation_pointer`, including when the initial strength
 is zero. Ordinary metal-rough materials keep their existing AO path.
-The upload retains the generated bitmap for device-loss recovery
+The raster upload retains the generated bitmap for device-loss recovery
 when enabled; otherwise the helper closes it. When an ordinary spec-gloss texture
 supplies roughness, the loader samples AO directly without the repacking helper.
 A neural replacement can instead restore the spec-gloss slot after conventional
@@ -177,8 +179,9 @@ Lite scene/render-target/effect/readback APIs. No additional npm dependency.
   overlapping requests share an upload without sharing slot UV metadata.
 - Factor-only spec-gloss roughness remains unchanged by the green channel of an
   occlusion-only texture. Repacked AO retains red for transparent PNG texels
-  across staging-buffer batches. It also retains authored UV offsets and
-  non-default samplers, including on variant materials.
+  across staging-buffer batches. Compressed AO retains straight red and
+  distinct authored mip levels after KTX2 transcoding and GPU upload.
+  Both paths preserve authored UV offsets and samplers on variant materials.
 - Textured spec-gloss preserves the same AO sampling without repacking.
 - Baked and runtime neural spec-gloss preserve decoded F0 with conventional
   fractional or animated AO strength.

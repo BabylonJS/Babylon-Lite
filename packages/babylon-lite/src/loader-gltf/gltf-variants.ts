@@ -44,6 +44,13 @@ export async function loadVariantMaterials(
         maxAnisotropy: 4,
     });
 
+    // The core fast path accepts LINEAR/repeat, but variants must still clamp those
+    // explicit non-mipmapped samplers to level zero.
+    if (!samplerFor && json.samplers?.some((entry: { minFilter?: number }) => entry.minFilter === 9729)) {
+        const { makeSamplerFor } = await import("./gltf-sampler-desc.js");
+        samplerFor = makeSamplerFor(engine, json, sampler);
+    }
+
     const matCache: Promise<GltfMaterialData>[] = [];
     const imageCache: GltfImageCache = [];
     const fetchImg = makeImageFetcher(json, binChunk, baseUrl, imageCache);

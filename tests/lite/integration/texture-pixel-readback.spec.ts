@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 import { build } from "esbuild";
@@ -5,6 +6,10 @@ import type * as ReadbackApi from "../../../packages/babylon-lite/src/texture/te
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine.js";
 import type * as GltfPbrBuilder from "../../../packages/babylon-lite/src/loader-gltf/gltf-pbr-builder.js";
 import type * as GltfSpecGlossOcclusion from "../../../packages/babylon-lite/src/loader-gltf/gltf-spec-gloss-occlusion.js";
+import type * as GltfLoader from "../../../packages/babylon-lite/src/loader-gltf/load-gltf.js";
+import type { PbrMaterialProps } from "../../../packages/babylon-lite/src/material/pbr/pbr-material.js";
+import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh.js";
+import type { SceneNode } from "../../../packages/babylon-lite/src/scene/scene-node.js";
 import type * as Mipmaps from "../../../packages/babylon-lite/src/texture/generate-mipmaps.js";
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
 import type { CubeTexture } from "../../../packages/babylon-lite/src/texture/cube-texture.js";
@@ -238,4 +243,82 @@ test("factor-only spec-gloss preserves transparent AO across staging-buffer batc
         }
     }, moduleBase);
     expect(pixels).toEqual([128, 123, 42, 255, 1, 77].flatMap((red) => [red, 255, 0, 255]));
+});
+
+test("factor-only spec-gloss preserves authored KTX2 AO mips and straight red", async ({ page }) => {
+    const url = `http://localhost:${process.env.LAB_TEST_PORT ?? "5179"}/__ktx2_occlusion_test__`;
+    const positions = new Float32Array([-1, -1, 0, 1, -1, 0, 0, 1, 0]);
+    const uvs = new Float32Array([0, 0, 1, 0, 0.5, 1]);
+    const bytes = Buffer.concat([Buffer.from(positions.buffer), Buffer.from(uvs.buffer)]);
+    const ktx2 = readFileSync(resolve(__dirname, "fixtures/spec-gloss-occlusion.ktx2")).toString("base64");
+    const gltf = {
+        asset: { version: "2.0" },
+        extensionsUsed: ["KHR_texture_basisu", "KHR_materials_pbrSpecularGlossiness"],
+        scene: 0,
+        scenes: [{ nodes: [0] }],
+        nodes: [{ mesh: 0 }],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 }, material: 0 }] }],
+        materials: [{ name: "authored-ao", occlusionTexture: { index: 0 }, extensions: { KHR_materials_pbrSpecularGlossiness: { glossinessFactor: 0.75 } } }],
+        buffers: [{ byteLength: bytes.length, uri: `data:application/octet-stream;base64,${bytes.toString("base64")}` }],
+        bufferViews: [
+            { buffer: 0, byteLength: positions.byteLength },
+            { buffer: 0, byteOffset: positions.byteLength, byteLength: uvs.byteLength },
+        ],
+        accessors: [
+            { bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [-1, -1, 0], max: [1, 1, 0] },
+            { bufferView: 1, componentType: 5126, count: 3, type: "VEC2" },
+        ],
+        textures: [{ extensions: { KHR_texture_basisu: { source: 0 } } }],
+        images: [{ uri: `data:image/ktx2;base64,${ktx2}` }],
+    };
+    await page.route(url, (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>KTX2 occlusion readback</title>" }));
+    await page.route(`${url}/fixture.gltf`, (route) => route.fulfill({ json: gltf }));
+    await page.goto(url);
+    await page.addScriptTag({ content: script });
+
+    const moduleBase = `/@fs/${resolve("packages", "babylon-lite", "src").replaceAll("\\", "/")}`;
+    const result = await page.evaluate(
+        async ({ moduleBase, url }) => {
+            const { readTexturePixelsRGBA8 } = (globalThis as typeof globalThis & { textureReadbackApi: typeof ReadbackApi }).textureReadbackApi;
+            const { loadGltf }: typeof GltfLoader = await import(`${moduleBase}/loader-gltf/load-gltf.ts`);
+            const adapter = (await navigator.gpu.requestAdapter()) ?? (await navigator.gpu.requestAdapter({ forceFallbackAdapter: true }));
+            if (!adapter) {
+                throw new Error("KTX2 occlusion readback requires a WebGPU adapter");
+            }
+            const compression = (["texture-compression-bc", "texture-compression-astc", "texture-compression-etc2"] as const).find((f) => adapter.features.has(f));
+            const device = await adapter.requestDevice({ requiredFeatures: compression ? [compression] : [] });
+            const engine = { _device: device } as EngineContext;
+            try {
+                const asset = await loadGltf(engine, `${url}/fixture.gltf`);
+                const findMaterial = (node: SceneNode): PbrMaterialProps | undefined => {
+                    const material = (node as Partial<Mesh>).material as PbrMaterialProps | undefined;
+                    return material?.name === "authored-ao" ? material : node.children?.map(findMaterial).find(Boolean);
+                };
+                const material = (asset.entities as SceneNode[]).map(findMaterial).find(Boolean)!;
+                const texture = material.ormTexture!;
+                const base = await readTexturePixelsRGBA8(engine, texture);
+                const lower = await readTexturePixelsRGBA8(engine, texture, { mipLevel: 1 });
+                return {
+                    mipCount: texture.texture.mipLevelCount,
+                    compressed: /^(bc|astc|etc2)/.test(texture.texture.format),
+                    compressionAvailable: !!compression,
+                    roughnessFactor: material.roughnessFactor,
+                    base: [...base.pixels.slice(0, 4)],
+                    lower: [...lower.pixels.slice(0, 4)],
+                };
+            } finally {
+                device.destroy();
+            }
+        },
+        { moduleBase, url }
+    );
+    expect(result.mipCount).toBe(2);
+    expect(result.compressed).toBe(result.compressionAvailable);
+    expect(result.roughnessFactor).toBe(0.25);
+    // UASTC and the adapter's target format can quantize color slightly, but neither
+    // can turn these into premultiplied samples or a mip generated from constant mip 0.
+    expect(result.base[3]).toBe(0);
+    expect(result.lower[3]).toBe(0);
+    expect(Math.abs(result.base[0]! - 220)).toBeLessThan(12);
+    expect(Math.abs(result.lower[0]! - 53)).toBeLessThan(12);
 });

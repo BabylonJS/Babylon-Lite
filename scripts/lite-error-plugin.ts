@@ -171,8 +171,7 @@ function collectCandidates(text: string, fileName: string): Candidate[] {
     return candidates;
 }
 
-export function liteErrorPlugin(): Plugin {
-    const srcRoot = path.resolve(__dirname, "../packages/babylon-lite/src");
+export function liteErrorPlugin(srcRoot = path.resolve(__dirname, "../packages/babylon-lite/src")): Plugin {
     const liteErrorFile = path.join(srcRoot, "lite-error.ts");
     const errorMessagesFile = path.join(srcRoot, "error-messages.ts");
 

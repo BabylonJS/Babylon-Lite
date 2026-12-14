@@ -1,6 +1,5 @@
 import { TU } from "../engine/gpu-flags.js";
 import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
-import { readTexturePixels } from "../texture/read-texture-pixels.js";
 import type { Texture2D } from "../texture/texture-2d.js";
 import type { GltfMatExtCtx, GltfMaterialData } from "./gltf-material.js";
 
@@ -23,6 +22,7 @@ export async function applySpecGlossOcclusion(out: Partial<PbrMaterialProps>, te
 
 /** @internal Neutralize the unused ORM channels without replacing the authored sampler or UVs. */
 export async function uploadSpecGlossOcclusion(ctx: GltfMatExtCtx, image: ImageBitmap, texInfo: unknown): Promise<Texture2D> {
+    const { readTexturePixels } = await import("../texture/read-texture-pixels.js");
     const { width, height } = image;
     const device = ctx._engine._device;
     const source = device.createTexture({ size: { width, height }, format: "rgba8unorm", usage: TU.COPY_DST | TU.COPY_SRC | TU.RENDER_ATTACHMENT });

@@ -119,7 +119,7 @@ async function resolveImageBuffer(ctx: BasisuMaterialData, imageIdx: number): Pr
     throw new Error(`${NAME}: image has neither bufferView nor uri`);
 }
 
-export async function loadBasisuBitmap(data: BasisuMaterialData, texInfo: unknown, cache = true): Promise<ImageBitmap | null> {
+async function loadBasisuBitmap(data: BasisuMaterialData, texInfo: unknown): Promise<ImageBitmap | null> {
     const index = textureIndex(texInfo);
     if (index === null) {
         return null;
@@ -127,9 +127,6 @@ export async function loadBasisuBitmap(data: BasisuMaterialData, texInfo: unknow
     const source = basisSourceIndex(data.json.textures?.[index]);
     if (source === null) {
         return null;
-    }
-    if (!cache) {
-        return decodeKtx2ImageBitmapFromBuffer(await resolveImageBuffer(data, source));
     }
     data.bitmaps ??= new Map();
     let bitmap = data.bitmaps.get(index);

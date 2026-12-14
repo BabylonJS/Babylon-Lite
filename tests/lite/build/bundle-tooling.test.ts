@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build, normalizePath, type Plugin } from "vite";
 import ts from "typescript";
@@ -21,18 +21,42 @@ afterEach(() => {
 });
 
 describe("bundle tooling correctness", () => {
-    it("preserves the message-to-code table from before neural texture support", () => {
-        const plugin = liteErrorPlugin();
-        (plugin.buildStart as () => void)();
+    it("appends neural and readback diagnostics without renumbering established core or deferred diagnostics", () => {
+        const root = resolve(`.lite-error-order-${randomUUID()}`);
+        tempDirs.push(root);
+        const plugin = liteErrorPlugin(root);
         const transform = plugin.transform as (source: string, id: string) => { code: string };
-        const { code } = transform("", join("packages", "babylon-lite", "src", "error-messages.ts"));
-        // Generated on master b962b7b9f: each line includes the numeric ID and message template.
-        // New tiers can append entries without invalidating the established mapping.
-        const masterEntries = code
-            .split("\n")
-            .filter((line) => /^\/\*\d+\*\//.test(line))
-            .slice(0, 1498);
-        expect(createHash("sha256").update(masterEntries.join("\n")).digest("hex")).toBe("2fbb326a14d7a486d4bd984c3563705263fa74b60acf18b7e796417f2ce2b46d");
+        const entries: [string, string][] = [];
+        const add = (relative: string, message: string) => {
+            const file = join(root, relative);
+            const source = `throw new Error(${JSON.stringify(message)});`;
+            mkdirSync(dirname(file), { recursive: true });
+            writeFileSync(file, source);
+            entries.push([file, source]);
+        };
+        const snapshot = () => {
+            (plugin.buildStart as () => void)();
+            return {
+                rewrites: entries.map(([file, source]) => transform(source, file).code),
+                table: transform("", join(root, "error-messages.ts"))
+                    .code.split("\n")
+                    .filter((line) => /^\/\*\d+\*\//.test(line)),
+            };
+        };
+        add("texture/upload.ts", "core texture");
+        add("compute/pipeline.ts", "compute");
+        add("frame-graph/depth-pyramid.ts", "established opt-in");
+        const before = snapshot();
+        add("loader-gltf/neural-shader.ts", "neural");
+        const withNeural = snapshot();
+        add("texture/read-texture-pixels.ts", "readback");
+        const withReadback = snapshot();
+
+        expect(before.table).toHaveLength(3);
+        expect(withNeural.table).toEqual([...before.table, '/*3*/ () => "neural",']);
+        expect(withNeural.rewrites.slice(0, 3)).toEqual(before.rewrites);
+        expect(withReadback.table).toEqual([...withNeural.table, '/*4*/ () => "readback",']);
+        expect(withReadback.rewrites.slice(0, 4)).toEqual(withNeural.rewrites);
     });
 
     it("keeps short ESM export names without aliases or binding collisions", async () => {

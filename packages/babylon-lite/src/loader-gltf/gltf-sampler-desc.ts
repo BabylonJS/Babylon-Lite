@@ -8,8 +8,9 @@ import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
 
 /** Map a glTF textureInfo's sampler (wrapS/wrapT/magFilter/minFilter) to a WebGPU sampler
  *  descriptor. glTF wrap: 33071 CLAMP_TO_EDGE, 33648 MIRRORED_REPEAT, else REPEAT.
- *  glTF filter: 9728 NEAREST else LINEAR; min/mip from the combined min filter enum. */
-function gltfTexSamplerDesc(json: any, texInfo: any): GPUSamplerDescriptor {
+ *  glTF filter: 9728 NEAREST else LINEAR; min/mip from the combined min filter enum.
+ *  @internal */
+export function gltfTexSamplerDesc(json: any, texInfo: any): GPUSamplerDescriptor {
     const s = json.textures?.[texInfo.index]?.sampler != null ? json.samplers?.[json.textures[texInfo.index].sampler] : undefined;
     const wrap = (m: number | undefined): GPUAddressMode => (m === 33071 ? "clamp-to-edge" : m === 33648 ? "mirror-repeat" : "repeat");
     const minF: number | undefined = s?.minFilter;

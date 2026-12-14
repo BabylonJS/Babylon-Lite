@@ -113,7 +113,7 @@ interface Scenario {
     subject: Record<string, unknown>;
     textures: Record<string, unknown>[];
     images: ("ktx2" | "png")[];
-    samplers?: { wrapS: number; wrapT: number }[];
+    samplers?: { wrapS?: number; wrapT?: number; minFilter?: number }[];
     baseColorAnimation?: readonly [readonly number[], readonly number[], ...(readonly number[][])];
     occlusionAnimation?: readonly [number, number];
     subjectOnlyInVariants?: boolean;
@@ -302,7 +302,7 @@ function collectMaterials(container: AssetContainer): PbrMaterialProps[] {
     return [...materials];
 }
 
-function expectOcclusionShader(material: PbrMaterialProps, expectedStrength: number): void {
+function expectOcclusionShader(material: PbrMaterialProps, expectedStrength: number, factorOnlyRoughness = false): void {
     const compose = createPbrComposer({
         _singleLightWGSL: "",
         _getSingleLightBlock: null,
@@ -318,8 +318,23 @@ function expectOcclusionShader(material: PbrMaterialProps, expectedStrength: num
         _createThinInstanceFragment: null,
     });
     const { features, features2 } = _computePbrMaterialFeatures(material);
-    const shader = compose(features, features2, material._uv2Mask ? MSH_HAS_UV2 : 0, undefined, undefined, undefined, undefined, undefined, undefined, material._uv2Mask);
+    const shader = compose(
+        features,
+        features2,
+        material._uv2Mask ? MSH_HAS_UV2 : 0,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        material._uv2Mask,
+        material._pi
+    );
     expect(shader._fragmentWGSL).toMatch(/var occlusion\s*=\s*mix\(1\.0,\s*orm\.r,\s*material\.occlusionStrength\)/);
+    if (factorOnlyRoughness) {
+        expect(shader._fragmentWGSL).toMatch(/roughness\s*=\s*clamp\(material\.roughnessFactor,\s*0\.0,\s*1\.0\)/);
+    }
     const spec = shader._materialUboSpec!;
     const data = new Float32Array(spec._totalBytes / 4);
     _writeMaterialData(data, material, spec);
@@ -539,9 +554,23 @@ describe("glTF material textures displaced by a material feature", () => {
         expect(unowned).toEqual([]);
     });
 
-    it.each([false, true])("routes compressed factor-only AO through the neutral ORM repack (transform: %s)", async (transform) => {
-        const bitmap = { width: 4, height: 4, close: vi.fn() } as unknown as ImageBitmap;
-        vi.mocked(decodeKtx2ImageBitmapFromBuffer).mockResolvedValueOnce(bitmap);
+    it("clamps an explicit LINEAR variant sampler even when no other sampler activates the core resolver", async () => {
+        const { subjects, samplers } = await load(
+            {
+                extensionsUsed: [],
+                subject: { pbrMetallicRoughness: { baseColorTexture: { index: 0 } } },
+                textures: [{ ...png(0), sampler: 0 }],
+                images: ["png"],
+                samplers: [{ minFilter: 9729, wrapS: 10497, wrapT: 10497 }],
+                subjectOnlyInVariants: true,
+            },
+            "variants"
+        );
+        expect(samplers.get(subjects[0]!.baseColorTexture!.sampler)).toMatchObject({ minFilter: "linear", lodMaxClamp: 0, maxAnisotropy: 1 });
+    });
+
+    it.each([false, true])("samples compressed AO red independently of factor-only roughness (transform: %s)", async (transform) => {
+        vi.mocked(decodeKtx2ImageBitmapFromBuffer).mockClear();
         vi.mocked(uploadKtx2Texture2D).mockClear();
         const { subjects, samplers, unowned } = await load(
             {
@@ -564,20 +593,19 @@ describe("glTF material textures displaced by a material feature", () => {
         const subject = subjects[0]!;
         expect(subject.specGlossTexture).toBeUndefined();
         expect(subject.roughnessFactor).toBe(0.25);
-        expectOcclusionShader(subject, 0.5);
-        expect(subject.ormTexture).toMatchObject({ width: 4, _texCoord: 1 });
+        expectOcclusionShader(subject, 0.5, true);
+        expect(subject.ormTexture).toMatchObject({ width: 4, _texCoord: 1, invertY: true });
         expect(subject._uv2Mask).toBe(2);
         expect(subject.ormTexture?.uOffset).toBe(transform ? 0.25 : undefined);
         expect(samplers.get(subject.ormTexture!.sampler)).toMatchObject({ addressModeU: "clamp-to-edge", addressModeV: "mirror-repeat" });
-        expect([...imageDataWrites[0]!.slice(0, 4)]).toEqual([128, 255, 0, 255]);
-        expect(uploadKtx2Texture2D).not.toHaveBeenCalled();
-        expect(bitmap.close).toHaveBeenCalledOnce();
+        expect(imageDataWrites).toHaveLength(0);
+        expect(uploadKtx2Texture2D).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.any(ArrayBuffer), false);
+        expect(decodeKtx2ImageBitmapFromBuffer).not.toHaveBeenCalled();
         expect(unowned).toEqual([]);
     });
 
-    it("reuses the compressed AO repack for the original material and a variant", async () => {
-        const bitmap = { width: 4, height: 4, close: vi.fn() } as unknown as ImageBitmap;
-        vi.mocked(decodeKtx2ImageBitmapFromBuffer).mockClear().mockResolvedValueOnce(bitmap);
+    it("reuses the authored compressed AO texture for the original material and a variant", async () => {
+        vi.mocked(uploadKtx2Texture2D).mockClear();
         const { subjects } = await load(
             {
                 extensionsUsed: [BASISU, SPEC_GLOSS],
@@ -590,16 +618,44 @@ describe("glTF material textures displaced by a material feature", () => {
         expect(subjects).toHaveLength(2);
         expect(subjects[0]!.ormTexture?.width).toBe(4);
         expect(subjects[0]!.ormTexture).toBe(subjects[1]!.ormTexture);
-        expect(imageDataWrites).toHaveLength(1);
-        expect(decodeKtx2ImageBitmapFromBuffer).toHaveBeenCalledOnce();
-        expect(bitmap.close).toHaveBeenCalledOnce();
+        expect(uploadKtx2Texture2D).toHaveBeenCalledOnce();
     });
 
-    it.each(["ktx2", "png"] as const)("animates a repacked %s occlusion texture from zero strength", async (kind) => {
-        const compressed = kind === "ktx2";
-        if (compressed) {
-            vi.mocked(decodeKtx2ImageBitmapFromBuffer).mockResolvedValueOnce({ width: 4, height: 4, close: vi.fn() } as unknown as ImageBitmap);
+    it("retranscodes compressed AO and restores its authored sampler on device replacement", async () => {
+        const { engine } = makeMockEngine();
+        engine._deviceLostRecovery = { _captureRefs: 0, _textures: new Set(), _texturesPruneAt: 64 } as unknown as DeviceLostRecoveryState;
+        _retainDeviceLostRecoveryCapture(engine);
+        try {
+            vi.mocked(uploadKtx2Texture2D).mockClear();
+            const glb = makeGlb(
+                {
+                    extensionsUsed: [BASISU, SPEC_GLOSS, "KHR_texture_transform"],
+                    subject: {
+                        occlusionTexture: { index: 0, extensions: { KHR_texture_transform: { offset: [0.25, 0.5] } } },
+                        extensions: { [SPEC_GLOSS]: {} },
+                    },
+                    textures: [{ ...ktx2(0), sampler: 0 }],
+                    images: ["ktx2"],
+                    samplers: [{ minFilter: 9729, wrapS: 33071 }],
+                },
+                "uv-transform"
+            );
+            const { ormTexture } = collectMaterials(await loadGltf(engine, glb)).find((candidate) => candidate.name === "subject")!;
+            const initial = ormTexture!.texture;
+            const replacement = makeMockEngine();
+            await rebuildTexture2D(replacement.engine, ormTexture!);
+            expect(ormTexture!.texture).not.toBe(initial);
+            expect(ormTexture!.uOffset).toBe(0.25);
+            expect(replacement.samplers.get(ormTexture!.sampler)).toMatchObject({ addressModeU: "clamp-to-edge", lodMaxClamp: 0 });
+            expect(uploadKtx2Texture2D).toHaveBeenCalledTimes(2);
+            expect(uploadKtx2Texture2D).toHaveBeenLastCalledWith(replacement.engine, expect.any(ArrayBuffer), false);
+        } finally {
+            _releaseDeviceLostRecoveryCapture(engine);
         }
+    });
+
+    it.each(["ktx2", "png"] as const)("animates a %s occlusion texture from zero strength", async (kind) => {
+        const compressed = kind === "ktx2";
         const { subjects, animationGroups } = await load(
             {
                 extensionsUsed: compressed ? [BASISU, SPEC_GLOSS] : [SPEC_GLOSS],
@@ -611,9 +667,9 @@ describe("glTF material textures displaced by a material feature", () => {
             "fast"
         );
         const material = subjects[0]!;
-        expectOcclusionShader(material, 0);
+        expectOcclusionShader(material, 0, compressed);
         goToFrame(animationGroups![0]!, 30);
-        expectOcclusionShader(material, 0.5);
+        expectOcclusionShader(material, 0.5, compressed);
     });
 
     it.each([false, true])("rebuilds the shared KTX2 allocation only when device recovery was enabled (%s)", async (enabled) => {
