@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createParticleBillboard } from "../../../packages/babylon-lite/src/particle/particle-billboard";
+import { createParticleBillboard, syncParticleBillboard } from "../../../packages/babylon-lite/src/particle/particle-billboard";
+import { killParticle } from "../../../packages/babylon-lite/src/particle/particle-buffer";
 import { addFacingBillboardSystemWithParticleBlend } from "../../../packages/babylon-lite/src/particle/particle-billboard-scene";
 import { createParticleBlend } from "../../../packages/babylon-lite/src/particle/particle-blend";
 import { createParticleSystem } from "../../../packages/babylon-lite/src/particle/particle-system";
@@ -195,23 +196,53 @@ describe("NPE particle render settings", () => {
 describe("NPE particle direction modes", () => {
     const texture = { texture: {} as GPUTexture, view: {} as GPUTextureView, sampler: {} as GPUSampler, width: 1, height: 1 } satisfies Texture2D;
 
-    /** Builds `shader`'s GPU attachment against a recording device; returns the latest direction upload. */
-    function attachDirections(shader: ParticleShader): { update: () => void; directions: () => number[] } {
-        let directions: number[] = [];
+    /** A recording device: every direction upload, and every direction buffer it created. */
+    function recordingEngine() {
+        const uploads: { buffer: object; data: number[] }[] = [];
+        const created: object[] = [];
         const engine = {
             _device: {
-                createBuffer: (descriptor: GPUBufferDescriptor) => ({ label: descriptor.label, destroy() {} }),
+                createBuffer: (descriptor: GPUBufferDescriptor) => {
+                    const buffer = { label: descriptor.label, destroy() {} };
+                    if (descriptor.label?.endsWith("-directions")) {
+                        created.push(buffer);
+                    }
+                    return buffer;
+                },
                 queue: {
-                    writeBuffer: (buffer: { label?: string }, _offset: number, data: Float32Array, dataOffset = 0, size = data.length) => {
+                    // Typed-array writes count `dataOffset` and `size` in elements, as WebGPU specifies.
+                    writeBuffer: (buffer: { label?: string }, _offset: number, data: Float32Array, dataOffset = 0, size = data.length - dataOffset) => {
                         if (buffer.label?.endsWith("-directions")) {
-                            directions = Array.from(data.subarray(dataOffset, dataOffset + size));
+                            uploads.push({ buffer, data: Array.from(data.subarray(dataOffset, dataOffset + size)) });
                         }
                     },
                 },
             },
         } as unknown as EngineContext;
-        const fx = shader._createLayerFx(engine, "test")!;
-        return { update: () => fx.update([], 0), directions: () => directions };
+        return { engine, uploads, created };
+    }
+
+    /** Syncs `system` into a new billboard, then draws its particle shader once; returns the direction upload. */
+    function drawDirections(system: ReturnType<typeof createSystem>): number[] {
+        const billboard = createParticleBillboard(system);
+        syncParticleBillboard(system, billboard);
+        const { engine, uploads } = recordingEngine();
+        (billboard._customShader as ParticleShader)._createLayerFx(engine, "test")!.update([], 0);
+        return uploads.at(-1)?.data ?? [];
+    }
+
+    function nonBillboardSystem(count: number, matrix: Mat4 | null = null) {
+        const system = createSystem(count);
+        const buffer = system.buffer;
+        system.createEmitPower = (i) => {
+            buffer.dirX[i] = buffer.dirX[i]! * system._emitPower;
+            buffer.dirY[i] = buffer.dirY[i]! * system._emitPower;
+            buffer.dirZ[i] = buffer.dirZ[i]! * system._emitPower;
+        };
+        captureInitialRenderDirection(system, matrix);
+        system._isBillboardBased = false;
+        system.texture = texture;
+        return system;
     }
 
     it("selects the Babylon.js stretched and non-billboard shaders, which bind a direction buffer", async () => {
@@ -235,22 +266,30 @@ describe("NPE particle direction modes", () => {
         const buffer = system.buffer;
         buffer.alive = 1;
         [buffer.dirX[0], buffer.dirY[0], buffer.dirZ[0]] = [0, 2, 0];
-        const upload = attachDirections(createParticleBillboard(system)._customShader as ParticleShader);
-        upload.update();
-        expect(upload.directions().slice(0, 3)).toEqual([0, 2, 0]);
+        expect(drawDirections(system).slice(0, 3)).toEqual([0, 2, 0]);
+    });
+
+    it("draws the directions of the particles last synced, even after the simulation moves on", () => {
+        const system = createSystem(2);
+        system._billboardMode = 8;
+        system.texture = texture;
+        const buffer = system.buffer;
+        buffer.alive = 2;
+        [buffer.dirX[0], buffer.dirY[0], buffer.dirZ[0]] = [1, 0, 0];
+        [buffer.dirX[1], buffer.dirY[1], buffer.dirZ[1]] = [0, 0, 1];
+        const billboard = createParticleBillboard(system);
+        syncParticleBillboard(system, billboard);
+        // Particle 0 dies and particle 1 moves into its slot before the next draw, without another sync.
+        killParticle(buffer, 0);
+        buffer.dirX[0] = 5;
+        const { engine, uploads } = recordingEngine();
+        (billboard._customShader as ParticleShader)._createLayerFx(engine, "test")!.update([], 0);
+        expect(uploads.at(-1)!.data).toEqual([1, 0, 0, 0, 0, 0, 1, 0]);
     });
 
     it("draws a non-billboard particle along its birth direction only when born with zero emit power, as Babylon.js does", () => {
-        const system = createSystem(2);
+        const system = nonBillboardSystem(2);
         const buffer = system.buffer;
-        system.createEmitPower = (i) => {
-            buffer.dirX[i] = buffer.dirX[i]! * system._emitPower;
-            buffer.dirY[i] = buffer.dirY[i]! * system._emitPower;
-            buffer.dirZ[i] = buffer.dirZ[i]! * system._emitPower;
-        };
-        captureInitialRenderDirection(system, null);
-        system._isBillboardBased = false;
-        system.texture = texture;
         for (const [i, power] of [
             [0, 0],
             [1, 2],
@@ -260,32 +299,65 @@ describe("NPE particle direction modes", () => {
             system.createEmitPower!(i);
         }
         buffer.alive = 2;
-        const upload = attachDirections(createParticleBillboard(system)._customShader as ParticleShader);
-        upload.update();
         // Particle 0 keeps its pre-power direction; particle 1 uses its scaled current one. Both have zero X and Z, so
         // Babylon.js nudges X to 0.001 for the shader.
-        expect(upload.directions().map((value) => Math.fround(value))).toEqual([0.001, 1, 0, 0, 0.001, 2, 0, 0].map((value) => Math.fround(value)));
+        expect(drawDirections(system).map((value) => Math.fround(value))).toEqual([0.001, 1, 0, 0, 0.001, 2, 0, 0].map((value) => Math.fround(value)));
     });
 
-    it("turns a local non-billboard system's directions through its emitter matrix when drawn", () => {
-        const system = createSystem(1);
+    it("writes the vertical-direction nudge back into a world-space particle at sync, so it drifts like Babylon.js", () => {
+        const system = nonBillboardSystem(1);
         const buffer = system.buffer;
-        // A 90° turn around Z: local +Y points along world -X.
-        const matrix = [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] as unknown as Mat4;
-        captureInitialRenderDirection(system, matrix);
-        system._isBillboardBased = false;
-        system.texture = texture;
-        [buffer.dirX[0], buffer.dirY[0], buffer.dirZ[0]] = [0, 1, 0];
+        [buffer.dirX[0], buffer.dirY[0], buffer.dirZ[0]] = [0, 2, 0];
         system._emitPower = 1;
         system.createEmitPower!(0);
         buffer.alive = 1;
-        const upload = attachDirections(createParticleBillboard(system)._customShader as ParticleShader);
-        upload.update();
-        expect(
-            upload
-                .directions()
-                .slice(0, 3)
-                .map((value) => Math.round(value * 1e6) / 1e6)
-        ).toEqual([-1, 0, 0]);
+        syncParticleBillboard(system, createParticleBillboard(system));
+        expect(buffer.dirX[0]).toBe(Math.fround(0.001));
+        // The next position step integrates the nudged direction, as Babylon.js's does.
+        system.updateSteps.push((i) => {
+            buffer.posX[i] = buffer.posX[i]! + buffer.dirX[i]!;
+        });
+        system.updateSteps[0]!(0);
+        expect(buffer.posX[0]).toBe(Math.fround(0.001));
+    });
+
+    it("turns a local non-billboard system's directions through its emitter matrix when drawn, leaving the particle untouched", () => {
+        // A 90° turn around Z: local +Y points along world -X, and local +Z stays put.
+        const matrix = [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] as unknown as Mat4;
+        const system = nonBillboardSystem(2, matrix);
+        const buffer = system.buffer;
+        [buffer.dirX[0], buffer.dirY[0], buffer.dirZ[0]] = [0, 1, 0];
+        [buffer.dirX[1], buffer.dirY[1], buffer.dirZ[1]] = [0, 1, 0];
+        system._emitPower = 1;
+        system.createEmitPower!(0);
+        system.createEmitPower!(1);
+        // Particle 1 turns to world -X; a local direction is nudged only for the shader, as in Babylon.js.
+        [buffer.dirX[0], buffer.dirY[0]] = [0, 0];
+        buffer.dirZ[0] = 0;
+        buffer.alive = 2;
+        const directions = drawDirections(system).map((value) => Math.round(value * 1e6) / 1e6);
+        expect(directions).toEqual([0.001, 0, 0, 0, -1, 0, 0, 0]);
+        expect(buffer.dirX[0]).toBe(0);
+    });
+
+    it("uploads each snapshot once per device, shared by every renderable and both MultiplyAdd passes", async () => {
+        const system = (await buildRenderSettingsSet({ billBoardMode: 9 })).systems[0]!;
+        system.texture = texture;
+        system.buffer.alive = 1;
+        const billboard = createParticleBillboard(system);
+        const [ordinary, multiply] = (billboard._customShader as ParticleShader)._variants;
+        const { engine, uploads, created } = recordingEngine();
+        const passes = [multiply._createLayerFx(engine, "multiply")!, ordinary._createLayerFx(engine, "add")!];
+        syncParticleBillboard(system, billboard);
+        for (const pass of passes) {
+            pass.update([], 0);
+        }
+        expect(created).toHaveLength(1);
+        expect(uploads).toHaveLength(1);
+        const bound = passes.map((pass) => (pass.bindEntries(3)[1]!.resource as GPUBufferBinding).buffer);
+        expect(bound).toEqual([created[0], created[0]]);
+        // Nothing new is uploaded until the next sync.
+        passes[0]!.update([], 0);
+        expect(uploads).toHaveLength(1);
     });
 });

@@ -43,7 +43,9 @@ function setBlockValue(blocks: MutableBlock[], name: string, value: number | num
  * - `stretched` (bottom left): billboard mode 8, quads turned along the direction as seen from the eye.
  * - `stretched-local` (bottom right): billboard mode 9, whose quad up axis is the direction itself.
  *
- * The non-billboard directions spread around the direction towards the camera, so their quads are tilted but never seen\n * edge-on, where a hairline sliver's coverage would depend on float rounding. The particle angles stay positive and the\n * glyph has no symmetry, so a wrong axis, sign, or turn changes every quad.
+ * The non-billboard directions spread around the direction towards the camera, so their quads are tilted but never seen
+ * edge-on, where a hairline sliver's coverage would depend on float rounding. The particle angles stay positive and the
+ * glyph has no symmetry, so a wrong axis, sign, or turn changes every quad.
  */
 export function createScene381NpeJson(variant: Scene381Variant): unknown {
     const graph = structuredClone(SCENE262_NPE_JSON) as unknown as { blocks: MutableBlock[] };

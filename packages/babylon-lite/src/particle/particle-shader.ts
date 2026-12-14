@@ -48,6 +48,8 @@ const UNIFORM_BYTES = 32;
 export interface ParticleShader extends BillboardCustomShader {
     /** @internal `[ordinary output, Multiply output]` for the same system and settings. */
     readonly _variants: readonly [ParticleShader, ParticleShader];
+    /** @internal Snapshot the particle directions, for the modes that turn quads by them; `syncParticleBillboard` calls it. */
+    readonly _captureDirections?: () => void;
 }
 
 let _modules: WeakMap<GPUDevice, Map<string, GPUShaderModule>> | null = null;
@@ -165,12 +167,13 @@ function getModule(engine: EngineContext, key: string, mode: number, multiply: b
 }
 
 /**
- * The directions `system`'s particles are drawn along, written as `vec4f`s into `out`; returns the particle count. The
+ * Snapshot the directions `system`'s particles are drawn along into `out` as `vec4f`s; returns the particle count. The
  * stretched modes use the current direction. Non-billboard particles use their birth direction when they have one,
- * through the emitter matrix for a local system, and nudge a direction with zero X and Z to `x = 0.001`, as Babylon.js
- * does (Babylon.js writes that nudge back into the particle; Lite leaves the simulation untouched).
+ * through the emitter matrix for a local system, and nudge a direction with zero X and Z to `x = 0.001`. Like
+ * Babylon.js, which applies that nudge while it writes each rendered frame's vertices, a world-space system writes it
+ * back into the direction it read, so the particle drifts from the next step on.
  */
-function makeDirectionWriter(system: ParticleSystem, mode: number): (out: Float32Array) => number {
+function makeDirectionCapture(system: ParticleSystem, mode: number): (out: Float32Array) => number {
     const buffer = system.buffer;
     const { dirX, dirY, dirZ } = buffer;
     if (mode !== NOT_BILLBOARD) {
@@ -190,14 +193,20 @@ function makeDirectionWriter(system: ParticleSystem, mode: number): (out: Float3
         const count = buffer.alive;
         const matrix = system._localRenderMatrix;
         for (let i = 0; i < count; i++) {
-            const initial = hasInitial[i] === 1;
-            scratch.x = initial ? initialX[i]! : dirX[i]!;
-            scratch.y = initial ? initialY[i]! : dirY[i]!;
-            scratch.z = initial ? initialZ[i]! : dirZ[i]!;
+            const x = hasInitial[i] ? initialX : dirX;
+            scratch.x = x[i]!;
+            scratch.y = (hasInitial[i] ? initialY : dirY)[i]!;
+            scratch.z = (hasInitial[i] ? initialZ : dirZ)[i]!;
             if (matrix) {
                 transformNormalToRef(scratch.x, scratch.y, scratch.z, matrix, scratch);
             }
-            out[i * 4] = scratch.x === 0 && scratch.z === 0 ? 0.001 : scratch.x;
+            if (scratch.x === 0 && scratch.z === 0) {
+                scratch.x = 0.001;
+                if (!matrix) {
+                    x[i] = 0.001;
+                }
+            }
+            out[i * 4] = scratch.x;
             out[i * 4 + 1] = scratch.y;
             out[i * 4 + 2] = scratch.z;
         }
@@ -205,20 +214,35 @@ function makeDirectionWriter(system: ParticleSystem, mode: number): (out: Float3
     };
 }
 
-function createVariant(mode: number, uniforms: Float32Array, multiply: boolean, variants: ParticleShader[], system?: ParticleSystem): ParticleShader {
+/** The directions of one billboard's particles, snapshotted at sync and uploaded once per device. */
+interface DirectionSnapshot {
+    readonly _data: Float32Array;
+    _count: number;
+    _version: number;
+    readonly _gpu: WeakMap<GPUDevice, { _buffer: GPUBuffer; _version: number; _users: number }>;
+}
+
+function createVariant(
+    mode: number,
+    uniforms: Float32Array,
+    multiply: boolean,
+    variants: ParticleShader[],
+    directions: DirectionSnapshot | null,
+    captureDirections: (() => void) | undefined
+): ParticleShader {
     // Systems with the same billboard mode and blend output share shader modules and pipelines; the settings are uniforms.
     const key = `particle:${mode}:${multiply ? 1 : 0}`;
-    const direction = usesDirection(mode);
     return {
         _entityType: "billboard-custom-shader",
         _extraTextures: [],
         _key: key,
         _variants: variants as unknown as ParticleShader["_variants"],
+        _captureDirections: captureDirections,
         _composeWgsl: () => makeParticleWgsl(mode, multiply),
         _getShaderModule: (engine) => getModule(engine, key, mode, multiply),
         _layoutEntries: (startBinding) => {
             const entries: GPUBindGroupLayoutEntry[] = [{ binding: startBinding, visibility: SS.VERTEX | SS.FRAGMENT, buffer: { type: "uniform" } }];
-            if (direction) {
+            if (directions) {
                 entries.push({ binding: startBinding + 1, visibility: SS.VERTEX, buffer: { type: "read-only-storage" } });
             }
             return entries;
@@ -226,31 +250,41 @@ function createVariant(mode: number, uniforms: Float32Array, multiply: boolean, 
         _createLayerFx: (engine, label) => {
             const buffer = createEmptyUniformBuffer(engine, UNIFORM_BYTES, `${label}-particle`);
             engine._device.queue.writeBuffer(buffer, 0, uniforms);
-            if (!direction) {
+            if (!directions) {
                 return {
                     bindEntries: (startBinding) => [{ binding: startBinding, resource: { buffer } }],
                     update() {},
                     destroy: () => buffer.destroy(),
                 };
             }
-            const capacity = Math.max(1, system!.buffer.capacity);
-            const directions = engine._device.createBuffer({ label: `${label}-particle-directions`, size: capacity * 16, usage: BU.STORAGE | BU.COPY_DST });
-            const data = new F32(capacity * 4);
-            const write = makeDirectionWriter(system!, mode);
+            // Every renderable of this billboard on a device (each scene, and both MultiplyAdd passes) binds one
+            // direction buffer, uploaded once per snapshot.
+            const device = engine._device;
+            let shared = directions._gpu.get(device);
+            if (!shared) {
+                const size = directions._data.byteLength;
+                shared = { _buffer: device.createBuffer({ label: `${label}-particle-directions`, size, usage: BU.STORAGE | BU.COPY_DST }), _version: -1, _users: 0 };
+                directions._gpu.set(device, shared);
+            }
+            const gpu = shared;
+            gpu._users++;
             return {
                 bindEntries: (startBinding) => [
                     { binding: startBinding, resource: { buffer } },
-                    { binding: startBinding + 1, resource: { buffer: directions } },
+                    { binding: startBinding + 1, resource: { buffer: gpu._buffer } },
                 ],
                 update() {
-                    const count = write(data);
-                    if (count > 0) {
-                        engine._device.queue.writeBuffer(directions, 0, data, 0, count * 4);
+                    if (gpu._version !== directions._version && directions._count > 0) {
+                        gpu._version = directions._version;
+                        device.queue.writeBuffer(gpu._buffer, 0, directions._data, 0, directions._count * 4);
                     }
                 },
                 destroy() {
                     buffer.destroy();
-                    directions.destroy();
+                    if (--gpu._users === 0) {
+                        gpu._buffer.destroy();
+                        directions._gpu.delete(device);
+                    }
                 },
             };
         },
@@ -261,7 +295,8 @@ function createVariant(mode: number, uniforms: Float32Array, multiply: boolean, 
  * @internal Draw `billboard` through the particle shader with `system`'s Babylon.js render settings, or with the
  * defaults when there is no system. The billboard mode is `2` (Y), `8` (stretched), `9` (stretched local), or any other
  * value as `7` (all axes), and is ignored when the system is not billboard-based. The translation pivot and the texture
- * mask are copied; the directions are read from the system each frame.
+ * mask are copied. The modes that turn quads by direction snapshot the directions at each `syncParticleBillboard`, from
+ * the same particles as the billboard instances.
  */
 export function attachParticleShader(billboard: FacingBillboardSpriteSystem, system?: ParticleSystem): void {
     _registerBillboardFxHook(BILLBOARD_CUSTOM_SHADER_HOOK);
@@ -276,8 +311,18 @@ export function attachParticleShader(billboard: FacingBillboardSpriteSystem, sys
     const mask = system?._textureMask;
     // The mask, then the pivot in Lite's billboard convention.
     const uniforms = new F32([mask?.r ?? 1, mask?.g ?? 1, mask?.b ?? 1, mask?.a ?? 1, pivot?.x ?? 0, -(pivot?.y ?? 0), 0, 0]);
+    let directions: DirectionSnapshot | null = null;
+    let captureDirections: (() => void) | undefined;
+    if (system && usesDirection(mode)) {
+        const capture = makeDirectionCapture(system, mode);
+        const snapshot: DirectionSnapshot = (directions = { _data: new F32(Math.max(1, system.buffer.capacity) * 4), _count: 0, _version: 0, _gpu: new WeakMap() });
+        captureDirections = () => {
+            snapshot._count = capture(snapshot._data);
+            snapshot._version++;
+        };
+    }
     const variants: ParticleShader[] = [];
-    variants.push(createVariant(mode, uniforms, false, variants, system), createVariant(mode, uniforms, true, variants, system));
+    variants.push(createVariant(mode, uniforms, false, variants, directions, captureDirections), createVariant(mode, uniforms, true, variants, directions, captureDirections));
     (billboard as { _customShader?: BillboardCustomShader })._customShader = variants[0];
 }
 
