@@ -157,6 +157,31 @@ function determinant3(matrix: ArrayLike<number>): number {
 }
 
 describe("thin-instance physics bodies", () => {
+    it("rejects a Float64 carrier whose inverse cofactors are lost to cancellation", async () => {
+        const scene = makeScene();
+        const hknp = makeMockHknp();
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokThinInstancePhysics(world);
+        const n = 134217728;
+        // The determinant is exactly one, but the X cofactor from double products rounds to zero.
+        const illConditioned = new Float64Array([1, 0, 0, 0, 0, n, n - 1, 0, 0, n + 1, n, 0, 0, 0, 0, 1]);
+        const mesh = makeThinMesh();
+        const invalid = Object.assign(makeThinMesh(), { worldMatrix: illConditioned });
+        expect(() => createPhysicsBody(world, invalid, PhysicsMotionType.DYNAMIC)).toThrow("nonsingular carrier world transform");
+        expect(hknp.HP_Body_Create).not.toHaveBeenCalled();
+
+        const body = createPhysicsBody(world, mesh, PhysicsMotionType.DYNAMIC);
+        const matrices = mesh.thinInstances!.matrices;
+        const before = matrices.slice();
+        hknp.HP_Body_SetQTransform(body._hkBody, [
+            [7, 0, 0],
+            [0, 0, 0, 1],
+        ]);
+        Object.assign(mesh, { worldMatrix: illConditioned, worldMatrixVersion: 1 });
+        expect(() => stepFrame(scene)).toThrow("nonsingular carrier world transform");
+        expect(matrices).toEqual(before);
+    });
+
     it("creates one native body per matrix and ignores the carrier mesh transform", async () => {
         const hknp = makeMockHknp();
         const world = createHavokWorld(makeScene(), hknp);

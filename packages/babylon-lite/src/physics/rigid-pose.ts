@@ -1,15 +1,31 @@
 import { basisCofactor } from "../math/basis-cofactor.js";
-import { _quatFromRotationBasis } from "../math/create-quat-from-rotation-mat4.js";
-import { robustBasisDeterminant } from "../math/robust-basis-determinant.js";
+import { basisPowerOfTwoScale, conditionedBasisSign, usesFloat32Basis } from "../math/conditioned-basis.js";
 import type { Quat } from "../math/types.js";
 
 let polarScratch: Float64Array | undefined;
 
+export function rigidColumnLength(x: number, y: number, z: number): number {
+    const squared = x * x + y * y + z * z;
+    if (squared >= 2 ** -1022 && squared < Infinity) {
+        return Math.sqrt(squared);
+    }
+    const largest = Math.max(Math.abs(x), Math.abs(y), Math.abs(z));
+    if (!(largest > 0 && largest < Infinity)) {
+        return 0;
+    }
+    const scale = basisPowerOfTwoScale(largest);
+    x *= scale;
+    y *= scale;
+    z *= scale;
+    return Math.min(Number.MAX_VALUE, Math.sqrt(x * x + y * y + z * z) / scale);
+}
+
 /** Writes a unit rotation and returns whether the basis is mirrored, optionally recording its signed scales. */
-export function writeRigidRotation(source: ArrayLike<number>, offset: number, out: Quat, scales?: Float64Array, scaleOffset = 0, storageUnitRoundoff = 0): boolean {
-    const mirrored = robustBasisDeterminant(source, offset) < 0;
+export function writeRigidRotation(source: ArrayLike<number>, offset: number, out: Quat, scales?: Float64Array, scaleOffset = 0, float32 = usesFloat32Basis(source)): boolean {
+    const mirrored = conditionedBasisSign(source, offset, float32) < 0;
     // Two packed 3×3 matrices: the iterate and its cofactor.
     const q = (polarScratch ??= new Float64Array(18));
+    const scaleRoundoff = float32 ? 2 ** -23 : 4 * Number.EPSILON;
     let largest = 0;
     for (let column = 0; column < 3; column++) {
         const i = column * 3;
@@ -20,17 +36,16 @@ export function writeRigidRotation(source: ArrayLike<number>, offset: number, ou
         const sign = column === 1 && mirrored ? -1 : 1;
         largest = Math.max(largest, Math.abs(x), Math.abs(y), Math.abs(z));
         if (scales) {
-            const length = Math.hypot(x, y, z);
-            scales[scaleOffset + column] = sign * (Math.abs(length - 1) <= storageUnitRoundoff ? 1 : length);
+            const length = rigidColumnLength(x, y, z);
+            scales[scaleOffset + column] = sign * (Math.abs(length - 1) <= scaleRoundoff ? 1 : length);
         }
         q[i] = sign * x;
         q[i + 1] = sign * y;
         q[i + 2] = sign * z;
     }
-    if (largest) {
-        for (let i = 0; i < 9; i++) {
-            q[i] = q[i]! / largest;
-        }
+    const normalization = basisPowerOfTwoScale(largest);
+    for (let i = 0; i < 9; i++) {
+        q[i] = q[i]! * normalization;
     }
 
     // Frobenius-scaled Newton polar iteration, up to a positive scalar. Normalizing the
@@ -54,7 +69,7 @@ export function writeRigidRotation(source: ArrayLike<number>, offset: number, ou
                 cofactorNormSq += cofactor * cofactor;
             }
         }
-        if (!(cofactorNormSq > 0)) {
+        if (!(cofactorNormSq > 0 && cofactorNormSq < Infinity)) {
             out.x = out.y = out.z = 0;
             out.w = 1;
             return mirrored;
@@ -65,12 +80,47 @@ export function writeRigidRotation(source: ArrayLike<number>, offset: number, ou
             q[j] = q[j]! / norm + q[j + 9]! / cofactorNorm;
         }
     }
-    const scale = 1 / Math.hypot(q[0]!, q[1]!, q[2]!);
-    _quatFromRotationBasis(q[0]! * scale, q[3]! * scale, q[6]! * scale, q[1]! * scale, q[4]! * scale, q[7]! * scale, q[2]! * scale, q[5]! * scale, q[8]! * scale, out);
-    const invLength = 1 / Math.hypot(out.x, out.y, out.z, out.w);
-    out.x *= invLength;
-    out.y *= invLength;
-    out.z *= invLength;
-    out.w *= invLength;
+    writePolarQuaternion(q, out);
     return mirrored;
+}
+
+function writePolarQuaternion(q: Float64Array, out: Quat): void {
+    // Shepperd's trace branches up to a common factor. Keep the iterate's uniform scale
+    // in the diagonal terms so only the final quaternion needs to be normalized.
+    const scale = Math.sqrt(q[0]! * q[0]! + q[1]! * q[1]! + q[2]! * q[2]!);
+    const xx = q[0]!,
+        yy = q[4]!,
+        zz = q[8]!;
+    const trace = xx + yy + zz;
+    if (trace > 0) {
+        out.x = q[5]! - q[7]!;
+        out.y = q[6]! - q[2]!;
+        out.z = q[1]! - q[3]!;
+        out.w = scale + trace;
+    } else if (xx > yy && xx > zz) {
+        out.x = scale + xx - yy - zz;
+        out.y = q[3]! + q[1]!;
+        out.z = q[6]! + q[2]!;
+        out.w = q[5]! - q[7]!;
+    } else if (yy > zz) {
+        out.x = q[3]! + q[1]!;
+        out.y = scale + yy - xx - zz;
+        out.z = q[7]! + q[5]!;
+        out.w = q[6]! - q[2]!;
+    } else {
+        out.x = q[6]! + q[2]!;
+        out.y = q[7]! + q[5]!;
+        out.z = scale + zz - xx - yy;
+        out.w = q[1]! - q[3]!;
+    }
+    const invLength = 1 / Math.sqrt(out.x * out.x + out.y * out.y + out.z * out.z + out.w * out.w);
+    if (invLength < Infinity) {
+        out.x *= invLength;
+        out.y *= invLength;
+        out.z *= invLength;
+        out.w *= invLength;
+    } else {
+        out.x = out.y = out.z = 0;
+        out.w = 1;
+    }
 }

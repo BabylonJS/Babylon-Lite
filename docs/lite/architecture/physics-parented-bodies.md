@@ -116,28 +116,42 @@ This keeps the target consistent with seeding even for mirrored root carriers
 and does not require the optional parent context.
 
 The pure `rigid-pose.ts` leaf is shared by the optional parent, thin-instance
-and constraint-viewer code. It determines handedness on the original basis,
-before any rounding from normalization. A double-precision determinant with
-an error bound handles the usual case; if cancellation obscures the sign,
-an exact determinant of the binary significands resolves it. Only a strictly
-negative determinant negates the Y column, so an exactly singular matrix
-uses the non-mirrored convention. The basic thin collider's scale and the
-opt-in mesh winding check use the same sign. The rigid frame is the proper
-polar factor of the resulting raw 3×3 basis: the rotation closest in Frobenius norm. This
-weights all three columns without choosing an axis pair or switching bases
-when two columns become nearly parallel. For orthogonal columns, the result
-is the rotation given by normalizing the signed columns.
+and constraint-viewer code. A basis with columns `c0`, `c1`, `c2` is considered
+nonsingular only when `|det| > 64 × ε × ‖c0‖ × ‖c1‖ × ‖c2‖`, with ε = `2^-23`
+for Float32 storage and `2^-52` for Float64. For effective instance matrices,
+use the larger epsilon of the carrier and instance buffer even when their
+product is stored in Float64 scratch. This relative test detects cancellation
+from nearly dependent columns without rejecting a short but independent axis.
+It evaluates the determinant and lengths in double precision from the original
+entries, rescaling each column by an exact power of two to keep products in
+range. The factor 64 leaves room for both product/sum roundoff and rounding at
+the input precision.
 
-The implementation divides the basis by its largest absolute entry and runs
-six balanced polar iterations. With `C = cofactor(Q)` (the cross products
+Thin carrier creation and re-preparation reject a basis that fails this test
+with the same diagnostic as a singular carrier. The carrier inverse uses the
+same rescaled cofactors and undoes the column scaling on the inverse rows;
+an inverse that cannot be represented finitely is also rejected. Pose readers
+treat a basis that fails the test as non-mirrored and use the singular polar
+fallback. Only a negative determinant that passes the test negates the Y
+column. Basic thin collider scale and the opt-in mesh winding check use the
+same sign.
+
+The rigid frame is the proper polar factor of the resulting raw 3×3 basis:
+the rotation closest in Frobenius norm. This weights all three columns
+without choosing an axis pair. For orthogonal columns, the result is the
+rotation given by normalizing the signed columns. To preserve their relative
+weights and avoid injecting rounding into zero minors, the implementation
+rescales the entire polar basis by a single power of two and runs six
+balanced iterations. With `C = cofactor(Q)` (the cross products
 Y × Z, Z × X, X × Y), each update is `Q = Q / ‖Q‖F + C / ‖C‖F`. For
 positive determinant this is the scaled Newton polar iteration up to a
 common positive factor, without division by a potentially tiny determinant.
 The Frobenius norms use scalar sums of squares; tiny cofactor entries are
 rescaled before squaring to avoid underflow. It extends to a rank-two basis
 using its cofactor to supply the missing direction; if there is no finite
-cofactor direction, the helper returns the identity rotation. The final
-basis is rescaled to unit columns and converted to a unit quaternion.
+cofactor direction, the helper returns the identity rotation. The trace-based
+conversion retains the polar iterate's common scale and only normalizes
+the final quaternion.
 
 Thin instances also keep the effective matrix's original column lengths for
 scale (negative on Y for a reflection); this is independent of the rotation fit.
@@ -160,7 +174,7 @@ For a node `N` with parent world matrix `P` (column-major):
   with the authored local rotation, rather than fitting the child's world
   matrix. A 55° parent with scale `(3, 0.5, 0.5)` and a 15° child therefore
   give 70° of world rotation.
-- **Mirrored parent** (`det(P) < 0`): the reflection is folded into a negative Y
+- **Mirrored parent** (negative determinant passing the relative guard): the reflection is folded into a negative Y
   axis, matching `decomposeMat4`. The polar fit uses `P · F` and the local
   rotation is conjugated by `F = diag(1, −1, 1)`; for a quaternion that negates
   X and Z.
@@ -238,7 +252,7 @@ parented teleports depend on:
 ## Dependencies
 
 - `physics/rigid-pose.ts` (shared signed-Y polar decomposition and quaternion extraction)
-- `math/robust-basis-determinant.ts` (filtered determinant with exact binary fallback)
+- `math/conditioned-basis.ts` (relative determinant guard and optional carrier inverse)
 - `math/basis-cofactor.ts` (minors for the polar step and carrier inverse)
 - `math/invert-mat4-to-ref.ts` (`tryInvertMat4ToRef`)
 - `math/decompose-mat4.ts` (raw-matrix unlock and canonical scale)
@@ -269,11 +283,17 @@ parented teleports depend on:
   columns, consecutive ACTION targets track a `0–2°` local X tilt without
   amplifying it, with positive and mirrored parent scales. The first target
   agrees with the seed pose.
-- An ill-conditioned Float32 carrier with a fixed positive determinant keeps
-  the same orientation in the thin seed, thin ACTION, and ordinary parent
-  reader. A small rescale of a rank-two basis never introduces a reflection.
-  A quarter turn with subnormal cofactors keeps its orientation and signed-Y
+- Ill-conditioned Float32 carriers with a fixed positive determinant are
+  rejected for thin physics, but ordinary parent reads keep a continuous
+  non-mirrored orientation. A small rescale of a rank-two basis never
+  introduces a reflection, including nearly rank-one input with adjacent
+  Float32 Z scales. A quarter turn with subnormal cofactors keeps its signed-Y
   convention even when its determinant is too small to represent in Float64.
+
+`tests/lite/unit/physics-thin-instances.test.ts` checks that the guard rejects
+a cancellation-prone Float64 carrier before native body creation and prevents
+instance write-back when an already-simulating carrier becomes ill-conditioned.
+
 - Floating origin with a float32-emulating Havok mock: teleporting from origin
   X=0 to X=5,000,000.125 with a region at X=5,000,000 stores local X=0.125,
   calls AddBody before SetQTransform, and preserves velocities.
@@ -291,9 +311,11 @@ parented teleports depend on:
   collision/trigger subscriptions
   throw under floating origin.
 
-`tests/lite/unit/physics-viewer.test.ts` checks that views recorded in one
-submission keep their own offsets and that a standalone graph reuses slots as
-it replaces cameras after unregistering the source scene.
+`tests/lite/unit/physics-viewer.test.ts` checks that a Float64 carrier with a
+Float32 identity instance agrees across seed, ACTION target and viewer, even
+when the basis is singular only at Float32 precision. It also checks that
+views recorded in one submission keep their own offsets and that a standalone
+graph reuses slots as it replaces cameras after unregistering the source scene.
 
 `tests/lite/build/lazy-import-cycles.test.ts` checks the shipped module graph
 for dependencies that lead from a lazy module back to its loader and bundles

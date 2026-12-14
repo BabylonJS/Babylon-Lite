@@ -24,7 +24,7 @@ import type { SceneNode } from "../scene/scene-node.js";
 import type { PhysicsAggregateOptions, PhysicsBody, PhysicsShapeParameters, PhysicsWorld } from "./havok.js";
 import { inferPrimitiveShapeParams, type PhysicsShapeType } from "./havok-primitive-shape-params.js";
 import { decomposeMat4 } from "../math/decompose-mat4.js";
-import { robustBasisDeterminant } from "../math/robust-basis-determinant.js";
+import { conditionedBasisSign, usesFloat32Basis } from "../math/conditioned-basis.js";
 import { tryInvertMat4ToRef } from "../math/invert-mat4-to-ref.js";
 import { PhysicsMotionType } from "./physics-motion-types.js";
 import { writeRigidRotation } from "./rigid-pose.js";
@@ -138,8 +138,9 @@ export function createHavokParentContext(): HavokParentContext {
                 const m = node.worldMatrix;
                 if (!parent || (world._thin && node.thinInstances)) {
                     // Thin-instance poses use a canonical signed-Y scale, not the ordinary carrier pose.
+                    const float32 = usesFloat32Basis(m, world._thin ? node.thinInstances?.matrices : undefined);
                     sx = Math.hypot(m[0]!, m[1]!, m[2]!);
-                    sy = Math.hypot(m[4]!, m[5]!, m[6]!) * (robustBasisDeterminant(m) < 0 ? -1 : 1);
+                    sy = Math.hypot(m[4]!, m[5]!, m[6]!) * (conditionedBasisSign(m, 0, float32) < 0 ? -1 : 1);
                     sz = Math.hypot(m[8]!, m[9]!, m[10]!);
                 } else {
                     // Sign each basis length in the ordinary body's rigid frame, even when two mirrors cancel the determinant.

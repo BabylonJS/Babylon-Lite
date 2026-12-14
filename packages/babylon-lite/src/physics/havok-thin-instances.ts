@@ -1,15 +1,14 @@
-import { basisCofactor } from "../math/basis-cofactor.js";
 import { composeMat4 } from "../math/compose-mat4.js";
 import { composeMat4IntoBuffer } from "../math/compose-mat4-into-buffer.js";
+import { tryInvertConditionedBasis, usesFloat32Basis } from "../math/conditioned-basis.js";
 import { multiplyMat4IntoBuffer } from "../math/multiply-mat4-into-buffer.js";
-import { robustBasisDeterminant } from "../math/robust-basis-determinant.js";
 import type { Mat4, Mat4Storage, Quat } from "../math/types.js";
 import type { Mesh } from "../mesh/mesh.js";
 import { flushThinInstances } from "../mesh/thin-instance.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import type { HavokThinInstanceContext, PhysicsBody, PhysicsWorld } from "./havok.js";
-import { writeRigidRotation } from "./rigid-pose.js";
+import { rigidColumnLength, writeRigidRotation } from "./rigid-pose.js";
 
 type NativeTransform = [number[], number[]];
 type ThinBodyState = [
@@ -34,22 +33,9 @@ function prepareCarrier(carrier: Mat4, inverseStorage: Float64Array): boolean {
     if (index === 16) {
         return true;
     }
-    const determinant = robustBasisDeterminant(carrier);
-    const magnitude = Math.abs(determinant);
-    if (!(magnitude >= 1e-10 && magnitude < Infinity)) {
+    if (!tryInvertConditionedBasis(carrier, inverseStorage)) {
         throw new Error("Thin-instance physics requires a nonsingular carrier world transform.");
     }
-    const inverseDeterminant = 1 / determinant;
-    for (let row = 0; row < 3; row++) {
-        let translation = 0;
-        for (let column = 0; column < 3; column++) {
-            const value = basisCofactor(carrier, row, column, 4) * inverseDeterminant;
-            inverseStorage[column * 4 + row] = value;
-            translation += value * carrier[12 + column]!;
-        }
-        inverseStorage[12 + row] = -translation;
-    }
-    inverseStorage[15] = 1;
     return false;
 }
 
@@ -82,8 +68,7 @@ function thinInstanceTransform(
         source = matrixScratch;
         offset = 0;
     }
-    const storageUnitRoundoff = matrices instanceof Float32Array || carrier instanceof Float32Array ? 2 ** -23 : Number.EPSILON * 4;
-    return writeThinPose(source, offset, rotation, transform, scales, index * 3, storageUnitRoundoff);
+    return writeThinPose(source, offset, rotation, transform, scales, index * 3, usesFloat32Basis(matrices, carrier));
 }
 
 function writeThinPose(
@@ -93,9 +78,9 @@ function writeThinPose(
     transform: NativeTransform,
     scales?: Float64Array,
     scaleOffset?: number,
-    storageUnitRoundoff?: number
+    float32?: boolean
 ): NativeTransform {
-    writeRigidRotation(source, offset, rotation, scales, scaleOffset, storageUnitRoundoff);
+    writeRigidRotation(source, offset, rotation, scales, scaleOffset, float32);
     const positionOut = transform[0];
     for (let i = 0; i < 3; i++) {
         positionOut[i] = source[offset + 12 + i]!;
@@ -134,7 +119,7 @@ function writeInstanceMatrix(state: ThinBodyState, matrices: Mat4Storage, index:
     const offset = index * 16;
     for (let column = 0; column < 3; column++) {
         const columnOffset = offset + column * 4;
-        const roundoff = Number.EPSILON * Math.hypot(matrices[columnOffset]!, matrices[columnOffset + 1]!, matrices[columnOffset + 2]!) * 8;
+        const roundoff = Number.EPSILON * rigidColumnLength(matrices[columnOffset]!, matrices[columnOffset + 1]!, matrices[columnOffset + 2]!) * 8;
         for (let row = 0; row < 3; row++) {
             if (Math.abs(matrices[columnOffset + row]!) <= roundoff) {
                 matrices[columnOffset + row] = 0;
@@ -337,7 +322,9 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
             if (!state) {
                 return false;
             }
-            const transform = writeThinPose(body.node.worldMatrix, 0, state[4], state[3]);
+            const node = body.node as Mesh;
+            const carrier = node.worldMatrix;
+            const transform = writeThinPose(carrier, 0, state[4], state[3], undefined, 0, usesFloat32Basis(carrier, node.thinInstances!.matrices));
             for (const handle of state[1]) {
                 raw.HP_Body_SetTargetQTransform(handle, transform);
             }

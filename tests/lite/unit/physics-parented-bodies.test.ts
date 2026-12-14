@@ -100,6 +100,16 @@ describe("parented body pose conversion", () => {
         expectQuat(rotation, reference);
     });
 
+    it("keeps the singular polar fallback stable at adjacent Float32 Z scales", () => {
+        const matrix = new Float32Array([1, 5, 0, 0, 5, 25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        const rotation = { x: 0, y: 0, z: 0, w: 1 };
+        for (const height of [1.6670618224056435e-16, 1.6670619547545415e-16]) {
+            matrix[10] = height;
+            expect(writeRigidRotation(matrix, 0, rotation)).toBe(false);
+            expectQuat(rotation, yaw(0));
+        }
+    });
+
     it.each([1, -1])("recovers a quarter turn with subnormal cofactors and Y sign %s", (sign) => {
         const tiny = 1e-310;
         const matrix = new Float64Array([0, 1, 0, 0, -sign * tiny, 0, 0, 0, 0, 0, tiny, 0, 0, 0, 0, 1]);
@@ -444,7 +454,7 @@ describe("parented bodies in a Havok world", () => {
         expectQuat(rotation!, seeded[1]);
     });
 
-    it("keeps thin seeds, thin ACTION, and ordinary reads continuous for a cancellation-prone Float32 carrier", async () => {
+    it("rejects cancellation-prone Float32 thin carriers and keeps ordinary reads continuous", async () => {
         const scene = makeScene();
         const hknp = makeFloat32Hknp();
         const world = createHavokWorld(scene, hknp);
@@ -458,22 +468,18 @@ describe("parented bodies in a Havok world", () => {
             );
         const carrier = thinCarrier(rawParent(131099), 0, 0);
         const child = node("ordinary child", 0, 0, 0, yaw(0), 1, 1, 1, carrier);
-        const thin = createPhysicsBody(world, carrier, PhysicsMotionType.ANIMATED);
+        expect(() => createPhysicsBody(world, carrier, PhysicsMotionType.ANIMATED)).toThrow("nonsingular carrier world transform");
         const ordinary = createPhysicsBody(world, child, PhysicsMotionType.ANIMATED);
-        setPhysicsBodyPrestepType(thin, PhysicsPrestepType.ACTION);
         setPhysicsBodyPrestepType(ordinary, PhysicsPrestepType.ACTION);
         // Proper polar factor from an independent SVD of the first basis; the second changes by < 1e-6°.
         const expected = [-0.85355313, -0.35355403, 0.14644507, 0.35355403];
-        expectQuat(hknp.HP_Body_GetQTransform(thin._hkBody)[1][1], expected, 5);
         expectQuat(hknp.HP_Body_GetQTransform(ordinary._hkBody)[1][1], expected, 5);
         scene._beforeRender[0]!(1000 / 60);
         carrier.parent = rawParent(131100);
         scene._beforeRender[0]!(1000 / 60);
         for (const { transforms } of hknp.stepSnapshots) {
-            expect(transforms).toHaveLength(2);
-            for (const [, rotation] of transforms) {
-                expectQuat(rotation!, expected, 5);
-            }
+            expect(transforms).toHaveLength(1);
+            expectQuat(transforms[0]![1]!, expected, 5);
         }
     });
 

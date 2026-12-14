@@ -430,6 +430,36 @@ describe("physics constraint viewer", () => {
         expect(hknp.HP_Body_GetQTransform).not.toHaveBeenCalled();
     });
 
+    it("shares the Float32 conditioning convention between the thin seed, ACTION target and viewer", async () => {
+        const { viewer, world, hknp, constraint } = setup();
+        const seedTransform = vi.fn<(handle: object, pose: [number[], number[]]) => void>();
+        const targetTransform = vi.fn<(handle: object, pose: [number[], number[]]) => void>();
+        Object.assign(hknp, {
+            MotionType: { KINEMATIC: 1 },
+            HP_Body_Create: () => [0, {}],
+            HP_Body_SetMotionType: vi.fn(),
+            HP_World_AddBody: vi.fn(),
+            HP_Body_SetQTransform: seedTransform,
+            HP_Body_SetTargetQTransform: targetTransform,
+        });
+        await enableHavokThinInstancePhysics(world);
+        const matrices = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+        // The inverse is valid in Float64, but the effective pose must ignore the negative sign at Float32 precision.
+        const worldMatrix = new Float64Array([1, 0, 0, 0, 1, -1e-7, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+        const carrier = { worldMatrix, worldMatrixVersion: 0, thinInstances: { matrices, count: 1 } } as unknown as Mesh;
+        const thin = createPhysicsBody(world, carrier, PhysicsMotionType.ANIMATED);
+        const q = seedTransform.mock.lastCall![1][1].slice();
+        expect(q[2]).toBeLessThan(0);
+
+        world._thin!.target(thin);
+        expect(targetTransform.mock.lastCall![1][1]).toEqual(q);
+        showPhysicsConstraint(viewer, getPhysicsConstraintDebug(constraint(thin, { pivotA: { x: 1, y: 0, z: 0 } })));
+        const [x, y, z] = anchorA(viewer);
+        expect(x).toBeCloseTo(1 - 2 * q[2]! ** 2, 6);
+        expect(y).toBeCloseTo(2 * q[2]! * q[3]!, 6);
+        expect(z).toBeCloseTo(0, 6);
+    });
+
     it("hides exactly one group including arrowheads, preserves other groups, and rejects duplicate shows", () => {
         const { viewer, scene, constraint } = setup();
         const a = getPhysicsConstraintDebug(constraint());
