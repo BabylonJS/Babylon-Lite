@@ -476,7 +476,7 @@ describe("NPE moving emitter transforms", () => {
 
         expect(system._registerBillboard).toBe(registerBillboard);
         expect(billboard.blendMode._key).toBe("p4");
-        expect(billboard._customShader?._key).toBe("particle-multiply");
+        expect(billboard._customShader?._key).toBe("particle:7:1");
         expect(system.buffer.posX[0]).toBeCloseTo(2);
         expect(system.buffer.posY[0]).toBeCloseTo(3);
         expect(system.buffer.posZ[0]).toBeCloseTo(4);
