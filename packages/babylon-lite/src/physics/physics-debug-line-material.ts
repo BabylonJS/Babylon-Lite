@@ -23,7 +23,7 @@ interface CameraSlot {
     bindGroup: GPUBindGroup;
     worldVersion: number;
     cameraVersion: number;
-    frame: number;
+    encoder?: GPUCommandEncoder;
 }
 
 const LINE_WGSL = wgsl`
@@ -46,22 +46,6 @@ return mat.color;
 let _cachedDevice: GPUDevice | null = null;
 let _meshBGL: GPUBindGroupLayout | null = null;
 let _pipelineCache: Map<string, GPURenderPipeline> | null = null;
-let _frameClocks: WeakMap<SceneContext, { frame: number }> | null = null;
-
-/** Per-scene frame counter advanced by a before-render hook, i.e. at the actual frame boundary. */
-function getFrameClock(scene: SceneContext): { frame: number } {
-    const clocks = (_frameClocks ??= new WeakMap());
-    let clock = clocks.get(scene);
-    if (!clock) {
-        const tick = { frame: 0 };
-        clocks.set(scene, tick);
-        scene._beforeRender.push(() => {
-            tick.frame++;
-        });
-        clock = tick;
-    }
-    return clock;
-}
 
 function ensureDevice(engine: EngineContext): void {
     if (_cachedDevice !== engine._device) {
@@ -156,12 +140,10 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
     disposers.push(() => materialUBO.destroy());
 
     // Absolute world data is camera-independent, so every non-floating-origin view shares one slot.
-    // Floating-origin views need camera-relative data, so each one recorded in the same frame claims
-    // its own slot until submit. Claims reset at the scene's frame boundary (before-render), so the
-    // pool is bounded by the views recorded per frame rather than by the history of camera objects.
+    // Floating-origin views recorded into the same command encoder claim separate slots until
+    // submit. The encoder changes even if the source scene no longer runs its update callbacks.
     // The first slot is allocated with the renderable, so single-view scenes never allocate during a
     // frame and build failures roll back with the task allocation.
-    const clock = getFrameClock(scene);
     const createSlot = (camera: DrawUpdateContext["_camera"]): CameraSlot => {
         const data = new F32(16);
         const ubo = createUniformBuffer(engine, data);
@@ -173,19 +155,18 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
                 { binding: 1, resource: { buffer: materialUBO } },
             ],
         });
-        return { camera, data, ubo, bindGroup, worldVersion: -1, cameraVersion: -1, frame: -1 };
+        return { camera, data, ubo, bindGroup, worldVersion: -1, cameraVersion: -1 };
     };
     const slots: CameraSlot[] = [createSlot(null)];
-    const getSlot = (camera: DrawUpdateContext["_camera"]): CameraSlot => {
-        const frame = clock.frame;
+    const getSlot = (camera: DrawUpdateContext["_camera"], encoder: GPUCommandEncoder): CameraSlot => {
         const key = camera?._useFloatingOrigin ? camera : null;
         let free: CameraSlot | undefined;
         for (const slot of slots) {
             if (slot.camera === key) {
-                slot.frame = frame;
+                slot.encoder = encoder;
                 return slot;
             }
-            if (!free && slot.frame !== frame) {
+            if (!free && slot.encoder !== encoder) {
                 free = slot;
             }
         }
@@ -194,7 +175,7 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
             slots.push(slot);
         }
         slot.camera = key;
-        slot.frame = frame;
+        slot.encoder = encoder;
         slot.worldVersion = -1;
         return slot;
     };
@@ -211,7 +192,7 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
                 pipeline: getOrCreateLinePipeline(eng as EngineContext, sig),
                 update(context) {
                     const camera = context._camera;
-                    const s = (slot = getSlot(camera));
+                    const s = (slot = getSlot(camera, eng._currentEncoder));
                     const cameraVersion = camera?._useFloatingOrigin ? camera.worldMatrixVersion : -1;
                     if (mesh.worldMatrixVersion !== s.worldVersion || cameraVersion !== s.cameraVersion) {
                         packWorld(s.data, mesh, camera);

@@ -27,23 +27,11 @@ import { decomposeMat4 } from "../math/decompose-mat4.js";
 import type { PhysicsConstraintDebug } from "./physics-viewer.js";
 import { _rightHanded } from "#coordinate-system";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
+import { inferPrimitiveShapeParams, PhysicsShapeType } from "./havok-primitive-shape-params.js";
 
 // ─── Enums ───────────────────────────────────────────────────────────
 
-export { PhysicsMotionType, PhysicsPrestepType };
-
-/** Geometry type of a physics collision shape. */
-export const PhysicsShapeType = {
-    SPHERE: 0,
-    CAPSULE: 1,
-    CYLINDER: 2,
-    BOX: 3,
-    CONVEX_HULL: 4,
-    CONTAINER: 5,
-    MESH: 6,
-    HEIGHTFIELD: 7,
-} as const;
-export type PhysicsShapeType = (typeof PhysicsShapeType)[keyof typeof PhysicsShapeType];
+export { PhysicsMotionType, PhysicsPrestepType, PhysicsShapeType };
 
 /** Type of Havok Physics V2 constraint. */
 export const PhysicsConstraintType = {
@@ -1632,48 +1620,7 @@ function _rootShapeParams(
     max: readonly [number, number, number]
 ): PhysicsShapeParameters {
     const scaleY = x * y * z < 0 ? -Math.abs(y) : Math.abs(y);
-    return _primitiveShapeParams(type, options, min, max, applyNodeScale ? Math.abs(x) : 1, applyNodeScale ? scaleY : 1, applyNodeScale ? Math.abs(z) : 1);
-}
-
-/** @internal Infer missing primitive dimensions from scaled bounds. */
-export function _primitiveShapeParams(
-    type: PhysicsShapeType,
-    options: PhysicsAggregateOptions,
-    min: readonly [number, number, number],
-    max: readonly [number, number, number],
-    scaleX: number,
-    scaleY: number,
-    scaleZ: number,
-    endpointX = 0,
-    endpointZ = 0
-): PhysicsShapeParameters {
-    const extents = {
-        x: (max[0] - min[0]) * Math.abs(scaleX),
-        y: (max[1] - min[1]) * Math.abs(scaleY),
-        z: (max[2] - min[2]) * Math.abs(scaleZ),
-    };
-
-    const params: PhysicsShapeParameters = { center: options.center, rotation: options.rotation };
-    if (type === PhysicsShapeType.SPHERE || type === PhysicsShapeType.BOX) {
-        if (type === PhysicsShapeType.SPHERE) {
-            params.radius = options.radius ?? Math.max(extents.x, extents.y, extents.z) * 0.5;
-        } else {
-            params.extents = options.extents ?? extents;
-        }
-        params.center ??= {
-            x: (min[0] + max[0]) * 0.5 * scaleX,
-            y: (min[1] + max[1]) * 0.5 * scaleY,
-            z: (min[2] + max[2]) * 0.5 * scaleZ,
-        };
-    } else if (type === PhysicsShapeType.CAPSULE || type === PhysicsShapeType.CYLINDER) {
-        const radius = extents.x * 0.5;
-        const inset = type === PhysicsShapeType.CAPSULE ? radius : 0;
-        const lowY = min[1] * scaleY;
-        params.radius = options.radius ?? radius;
-        params.pointA = options.pointA ?? { x: endpointX, y: lowY + inset, z: endpointZ };
-        params.pointB = options.pointB ?? { x: endpointX, y: lowY + extents.y - inset, z: endpointZ };
-    }
-    return params;
+    return inferPrimitiveShapeParams(type, options, min, max, applyNodeScale ? Math.abs(x) : 1, applyNodeScale ? scaleY : 1, applyNodeScale ? Math.abs(z) : 1);
 }
 
 interface PhysicsDebugGeometry {

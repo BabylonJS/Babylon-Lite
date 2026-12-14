@@ -83,7 +83,6 @@ function updateCarrier(state: ThinBodyState): Mat4 {
     return carrier;
 }
 
-/** @internal Shared transform decomposition for optional thin-instance reset support. */
 function thinInstanceTransform(
     matrices: Mat4Storage,
     index: number,
@@ -105,7 +104,22 @@ function thinInstanceTransform(
         source = matrixScratch;
         offset = 0;
     }
-    const storageUnitRoundoff = matrices instanceof Float32Array || carrier instanceof Float32Array ? 2 ** -23 : Number.EPSILON * 4;
+    return decomposeThinPose(source, offset, poseRoundoff(matrices, carrier), transform, rotation, scales, index * 3);
+}
+
+function poseRoundoff(matrices: Mat4Storage, carrier: Mat4): number {
+    return matrices instanceof Float32Array || carrier instanceof Float32Array ? 2 ** -23 : Number.EPSILON * 4;
+}
+
+function decomposeThinPose(
+    source: Mat4 | Mat4Storage,
+    offset: number,
+    storageUnitRoundoff: number,
+    transform: NativeTransform,
+    rotation: Quat,
+    scales?: Float64Array,
+    scaleOffset = 0
+): NativeTransform {
     const sxMagnitude = Math.hypot(source[offset]!, source[offset + 1]!, source[offset + 2]!);
     const rawSyMagnitude = Math.hypot(source[offset + 4]!, source[offset + 5]!, source[offset + 6]!);
     const szMagnitude = Math.hypot(source[offset + 8]!, source[offset + 9]!, source[offset + 10]!);
@@ -117,10 +131,11 @@ function thinInstanceTransform(
         source[offset + 1]! * (source[offset + 6]! * source[offset + 8]! - source[offset + 4]! * source[offset + 10]!) +
         source[offset + 2]! * (source[offset + 4]! * source[offset + 9]! - source[offset + 5]! * source[offset + 8]!);
     const sy = determinant < 0 ? -syMagnitude : syMagnitude;
-    const scaleOffset = index * 3;
-    scales[scaleOffset] = sx;
-    scales[scaleOffset + 1] = sy;
-    scales[scaleOffset + 2] = sz;
+    if (scales) {
+        scales[scaleOffset] = sx;
+        scales[scaleOffset + 1] = sy;
+        scales[scaleOffset + 2] = sz;
+    }
     const invSx = sx > 1e-8 ? 1 / sx : 0;
     const invSy = syMagnitude > 1e-8 ? 1 / sy : 0;
     const invSz = sz > 1e-8 ? 1 / sz : 0;
@@ -381,11 +396,14 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
             if (!state) {
                 return false;
             }
-            let transform = world._parent?.read(body.node);
-            if (!transform) {
-                const p = body.node.position;
-                const q = body.node.rotationQuaternion;
-                transform = state[3];
+            const mesh = body.node as Mesh;
+            const transform = state[3];
+            if (world._parent && (mesh.parent || mesh._localMatrix)) {
+                const carrier = mesh.worldMatrix;
+                decomposeThinPose(carrier, 0, poseRoundoff(mesh.thinInstances!.matrices, carrier), transform, state[4]);
+            } else {
+                const p = mesh.position;
+                const q = mesh.rotationQuaternion;
                 transform[0][0] = p.x;
                 transform[0][1] = p.y;
                 transform[0][2] = p.z;

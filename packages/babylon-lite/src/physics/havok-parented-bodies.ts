@@ -21,8 +21,8 @@ import type { Mat4, Mat4Storage, Quat } from "../math/types.js";
 import type { Mesh } from "../mesh/mesh.js";
 import type { IWorldMatrixProvider } from "../scene/parentable.js";
 import type { SceneNode } from "../scene/scene-node.js";
-import type { PhysicsAggregateOptions, PhysicsBody, PhysicsShapeParameters, PhysicsShapeType, PhysicsWorld } from "./havok.js";
-import { _primitiveShapeParams } from "./havok.js";
+import type { PhysicsAggregateOptions, PhysicsBody, PhysicsShapeParameters, PhysicsWorld } from "./havok.js";
+import { inferPrimitiveShapeParams, type PhysicsShapeType } from "./havok-primitive-shape-params.js";
 import { _quatFromRotationBasis } from "../math/create-quat-from-rotation-mat4.js";
 import { decomposeMat4 } from "../math/decompose-mat4.js";
 import { tryInvertMat4ToRef } from "../math/invert-mat4-to-ref.js";
@@ -157,7 +157,7 @@ export function createHavokParentContext(): HavokParentContext {
             }
             const endpointX = parent ? (min[0] + max[0]) * 0.5 * sx : 0;
             const endpointZ = parent ? (min[2] + max[2]) * 0.5 * sz : 0;
-            return _primitiveShapeParams(type, options, min, max, sx, sy, sz, endpointX, endpointZ);
+            return inferPrimitiveShapeParams(type, options, min, max, sx, sy, sz, endpointX, endpointZ);
         },
 
         write(node, px, py, pz, qx, qy, qz, qw) {
