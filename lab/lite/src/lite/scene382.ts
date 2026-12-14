@@ -20,6 +20,7 @@ import {
     eulerXYZToQuatTuple,
     onBeforeRender,
     onPhysicsAfterStep,
+    type Mesh,
     type PhysicsBody,
     PhysicsMotionType,
     PhysicsPrestepType,
@@ -106,15 +107,17 @@ async function main(): Promise<void> {
     });
     const bodies: PhysicsBody[] = [groundAggregate.body];
 
-    // cube material
-    const cubeMat = createStandardMaterial();
+    const cubeMaterial = createStandardMaterial();
+    const addDynamicBox = (box: Mesh): PhysicsBody => {
+        box.material = cubeMaterial;
+        addToScene(scene, box);
+        return createPhysicsAggregate(world, box, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 }).body;
+    };
 
     // dynamic cube1 without parent
     const cube1 = createBox(engine, 1);
-    cube1.material = cubeMat;
     cube1.position.set(OFFSET - 6, 3, OFFSET);
-    addToScene(scene, cube1);
-    bodies.push(createPhysicsAggregate(world, cube1, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 }).body);
+    bodies.push(addDynamicBox(cube1));
 
     // dynamic cube2 with offset parent
     const parent2 = createTransformNode("parent2", OFFSET - 4, 3, OFFSET);
@@ -122,10 +125,8 @@ async function main(): Promise<void> {
     parent2.rotationQuaternion.set(rotQ[0], rotQ[1], rotQ[2], rotQ[3]);
     addToScene(scene, parent2);
     const cube2 = createBox(engine, 1);
-    cube2.material = cubeMat;
     attach(cube2, parent2);
-    addToScene(scene, cube2);
-    bodies.push(createPhysicsAggregate(world, cube2, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 }).body);
+    bodies.push(addDynamicBox(cube2));
 
     // dynamic cube3 with simulated glTF root
     const root = createTransformNode("root");
@@ -133,9 +134,7 @@ async function main(): Promise<void> {
     addToScene(scene, root);
     const cube3 = createBox(engine, 1);
     attach(cube3, root, 2 - OFFSET, 3, OFFSET, eulerXYZToQuatTuple(0, (40 * Math.PI) / 180, 0));
-    cube3.material = cubeMat;
-    addToScene(scene, cube3);
-    bodies.push(createPhysicsAggregate(world, cube3, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 }).body);
+    bodies.push(addDynamicBox(cube3));
 
     // dynamic cube4 with offset parents and pre-step
     const parent4a = createTransformNode("parent4a");
@@ -144,12 +143,10 @@ async function main(): Promise<void> {
     attach(parent4b, parent4a, OFFSET + 2, 3, OFFSET);
     addToScene(scene, parent4b);
     const cube4 = createBox(engine, 1);
-    cube4.material = cubeMat;
     attach(cube4, parent4b);
-    addToScene(scene, cube4);
-    const agg4 = createPhysicsAggregate(world, cube4, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 });
-    setPhysicsBodyPreStep(agg4.body, true);
-    bodies.push(agg4.body);
+    const body4 = addDynamicBox(cube4);
+    setPhysicsBodyPreStep(body4, true);
+    bodies.push(body4);
 
     // animated cube5 with offset parents
     const parent5a = createTransformNode("parent5a");
@@ -158,14 +155,12 @@ async function main(): Promise<void> {
     attach(parent5b, parent5a, OFFSET + 4, 2, OFFSET);
     addToScene(scene, parent5b);
     const cube5 = createBox(engine, 1);
-    cube5.material = cubeMat;
     attach(cube5, parent5b);
-    addToScene(scene, cube5);
-    const agg5 = createPhysicsAggregate(world, cube5, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 });
-    setPhysicsBodyPreStep(agg5.body, false);
-    setPhysicsBodyPrestepType(agg5.body, PhysicsPrestepType.ACTION);
-    setPhysicsBodyMotionType(world, agg5.body, PhysicsMotionType.ANIMATED);
-    bodies.push(agg5.body);
+    const body5 = addDynamicBox(cube5);
+    setPhysicsBodyPreStep(body5, false);
+    setPhysicsBodyPrestepType(body5, PhysicsPrestepType.ACTION);
+    setPhysicsBodyMotionType(world, body5, PhysicsMotionType.ANIMATED);
+    bodies.push(body5);
 
     // dynamic cube6 with offset parent, driven toward a target pose (BJS setTargetTransform)
     const parent6 = createTransformNode("parent6", OFFSET + 6, 3, OFFSET);
@@ -173,14 +168,12 @@ async function main(): Promise<void> {
     parent6.rotationQuaternion.set(rotQ6[0], rotQ6[1], rotQ6[2], rotQ6[3]);
     addToScene(scene, parent6);
     const cube6 = createBox(engine, 1);
-    cube6.material = cubeMat;
     attach(cube6, parent6);
-    addToScene(scene, cube6);
-    const agg6 = createPhysicsAggregate(world, cube6, PhysicsShapeType.BOX, { mass: 1, friction: 0.5, restitution: 0.1 });
+    const body6 = addDynamicBox(cube6);
     // ACTION pre-step sets the body velocity so it reaches the node's pose (Havok SetTargetQTransform).
-    setPhysicsBodyPreStep(agg6.body, true);
-    setPhysicsBodyPrestepType(agg6.body, PhysicsPrestepType.ACTION);
-    bodies.push(agg6.body);
+    setPhysicsBodyPreStep(body6, true);
+    setPhysicsBodyPrestepType(body6, PhysicsPrestepType.ACTION);
+    bodies.push(body6);
     // Before-render callbacks run newest-first, so this one (registered after the world) runs ahead of
     // the physics step: author cube6's next ACTION target before the solver step instead of after the
     // body-to-node sync, so each frame renders its simulated pose. Drive it toward a world target:
@@ -213,11 +206,11 @@ async function main(): Promise<void> {
 
         if (!captureQueued) {
             // update animated parents
-            parent4a.position.z = Math.sin((simulatedFrames * Math.PI) / 180);
-            const rotQ4 = eulerXYZToQuatTuple(0, (simulatedFrames * Math.PI) / 180, 0);
-            parent4b.rotationQuaternion.set(rotQ4[0], rotQ4[1], rotQ4[2], rotQ4[3]);
-
-            parent5a.position.y = Math.sin((simulatedFrames * Math.PI) / 180);
+            const angle = (simulatedFrames * Math.PI) / 180;
+            const offset = Math.sin(angle);
+            parent4a.position.z = offset;
+            parent4b.rotationQuaternion.set(...eulerXYZToQuatTuple(0, angle, 0));
+            parent5a.position.y = offset;
         }
     });
 
