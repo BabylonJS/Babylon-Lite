@@ -114,8 +114,10 @@ describe("parented body pose conversion", () => {
         const tiny = 1e-310;
         const matrix = new Float64Array([0, 1, 0, 0, -sign * tiny, 0, 0, 0, 0, 0, tiny, 0, 0, 0, 0, 1]);
         const rotation = { x: 0, y: 0, z: 0, w: 1 };
-        expect(writeRigidRotation(matrix, 0, rotation)).toBe(sign < 0);
+        const scales = new Float64Array(3);
+        expect(writeRigidRotation(matrix, 0, rotation, scales)).toBe(sign < 0);
         expectQuat(rotation, [0, 0, Math.SQRT1_2, Math.SQRT1_2]);
+        expect([...scales]).toEqual([1, sign * tiny, tiny]);
     });
 
     it("uses an orthonormal parent orientation under non-uniform parent scale and round-trips", () => {
@@ -210,6 +212,38 @@ describe("parented body pose conversion", () => {
         expect(child.position.y).toBeCloseTo(5, 5);
         expect(worldPosition(child)[1]).toBeCloseTo(15, 5);
         expectQuat(child.rotationQuaternion, yaw(20));
+    });
+
+    it("preserves the local pose when a Float32 parent fails the relative basis guard", () => {
+        const ctx = createHavokParentContext();
+        const root = node("scaled", 0, 0, 0, yaw(0), 1, 1e-7, 1);
+        const halfAngle = Math.PI / 8;
+        const parent = node("rotated", 0, 0, 0, [0, 0, Math.sin(halfAngle), Math.cos(halfAngle)], 1, 1, 1, root);
+        const child = node("child", 0, 2, 0, yaw(20), 1, 1, 1, parent);
+        const [position, rotation] = ctx.read(child)!;
+        const p = position.slice();
+        const q = rotation.slice();
+
+        expect(ctx.write(child, 1, 0, 0, ...yaw(0))).toBe("singular");
+        expect(ctx.read(child)![0]).toEqual(p);
+        expectQuat(ctx.read(child)![1], q);
+        expect(child.position.y).toBe(2);
+        expectQuat(child.rotationQuaternion, yaw(20));
+    });
+
+    it("round-trips an ordinary body through a near-parallel but invertible Float64 parent", () => {
+        const ctx = createHavokParentContext();
+        const matrix = new Float64Array([1, 1, 0, 0, 1, 1 + 1e-11, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+        const parent = createSceneNodeFromMatrix("parent", matrix as unknown as SceneNode["worldMatrix"]);
+        const child = node("child", 0, 0, 0, yaw(0), 1, 1, 1, parent);
+
+        expect(ctx.write(child, 2, 2 + 1e-11, 7, ...yaw(20))).toBe("written");
+        expect(child.position.x).toBeCloseTo(1, 3);
+        expect(child.position.y).toBeCloseTo(1, 3);
+        expect(ctx.read(child)![0][0]).toBeCloseTo(2, 8);
+        expect(ctx.read(child)![0][1]).toBeCloseTo(2 + 1e-11, 8);
+        expect(ctx.read(child)![0][2]).toBe(7);
+        expectQuat(ctx.read(child)![1], yaw(20));
     });
 
     it("reads a locked raw-matrix node without unlocking it, then converts it on write", () => {
@@ -452,6 +486,35 @@ describe("parented bodies in a Havok world", () => {
         const [position, rotation] = hknp.stepSnapshots[0]!.transforms[0]!;
         expect(position).toEqual(seeded[0]);
         expectQuat(rotation!, seeded[1]);
+    });
+
+    it("rejects ACTION and TELEPORT before native writes when an animated mirrored carrier becomes ill-conditioned", async () => {
+        const scene = makeScene();
+        const hknp = makeFloat32Hknp();
+        const targets = vi.spyOn(hknp, "HP_Body_SetTargetQTransform");
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokThinInstancePhysics(world);
+        const parent = node("mirrored scale", 0, 0, 0, yaw(0), 1, -0.01, 1);
+        const carrier = thinCarrier(parent, 0, 0, 2);
+        carrier.rotationQuaternion.set(0, 0, Math.sin(Math.PI / 8), Math.cos(Math.PI / 8));
+        const body = createPhysicsBody(world, carrier, PhysicsMotionType.ANIMATED);
+        const step = () => scene._beforeRender[0]!(1000 / 60);
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+        step();
+        expect(targets).toHaveBeenCalledTimes(2);
+        const nativeWrites = vi.spyOn(hknp, "HP_Body_SetQTransform");
+
+        parent.scaling.y = -1e-7;
+        expect(step).toThrow("nonsingular carrier world transform");
+        expect(targets).toHaveBeenCalledTimes(2);
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.TELEPORT);
+        expect(step).toThrow("nonsingular carrier world transform");
+        expect(nativeWrites).not.toHaveBeenCalled();
+
+        parent.scaling.y = -0.01;
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+        step();
+        expect(targets).toHaveBeenCalledTimes(4);
     });
 
     it("rejects cancellation-prone Float32 thin carriers and keeps ordinary reads continuous", async () => {

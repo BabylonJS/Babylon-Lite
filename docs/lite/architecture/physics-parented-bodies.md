@@ -36,8 +36,13 @@ Behavior once enabled:
   effective world transform. ACTION sends the carrier's world pose as a shared
   target for every instance. For a parented or raw-matrix carrier, that target
   uses the same signed-Y scale convention as an identity instance at seeding time,
-  not the ordinary parented body reader. Dynamic instance write-back uses the
-  carrier's inverse world matrix after its dynamic ancestors have been synchronized.
+  not the ordinary parented body reader. Both pre-steps validate a changed carrier
+  before sending a native transform. Dynamic instance write-back uses the carrier's
+  inverse world matrix after its dynamic ancestors have been synchronized.
+  `setPhysicsBodyTransform` validates the carrier and stages all local matrices
+  before moving any native instance. Write-back stages the same way: if any
+  matrix would become non-finite at the destination precision, the instance
+  buffer is left unchanged and the singular-carrier diagnostic is reported.
   Thin-instance bodies still cannot use floating-origin worlds.
 - The physics viewer draws parented bodies at the simulated world pose. Constraint
   lines store float32 vertices relative to the first endpoint, held in the line
@@ -128,13 +133,13 @@ range. The factor 64 leaves room for both product/sum roundoff and rounding at
 the input precision.
 
 Thin carrier creation and re-preparation reject a basis that fails this test
-with the same diagnostic as a singular carrier. The carrier inverse uses the
-same rescaled cofactors and undoes the column scaling on the inverse rows;
-an inverse that cannot be represented finitely is also rejected. Pose readers
-treat a basis that fails the test as non-mirrored and use the singular polar
-fallback. Only a negative determinant that passes the test negates the Y
-column. Basic thin collider scale and the opt-in mesh winding check use the
-same sign.
+with the same diagnostic as a singular carrier. Thin carrier inverses and
+ordinary parent write-back use the same rescaled cofactors and undo the column
+scaling on the inverse rows; an inverse that cannot be represented finitely is
+also rejected. Ordinary pose readers treat a basis that fails the test as
+non-mirrored and use the singular polar fallback. Only a negative determinant
+that passes the test negates the Y column. Basic thin collider scale and the
+opt-in mesh winding check use the same sign.
 
 The rigid frame is the proper polar factor of the resulting raw 3×3 basis:
 the rotation closest in Frobenius norm. This weights all three columns
@@ -155,6 +160,9 @@ the final quaternion.
 
 Thin instances also keep the effective matrix's original column lengths for
 scale (negative on Y for a reflection); this is independent of the rotation fit.
+Write-back composes the native pose with those scales into reusable Float64
+scratch and clears world-basis roundoff before applying the carrier inverse,
+so extreme inverse scaling cannot cause legitimate world components to be zeroed.
 Seeding and TELEPORT use the effective instance matrix; the shared ACTION
 target uses the carrier matrix, equivalent to the effective matrix of an
 identity instance. The constraint viewer uses the helper on the first
@@ -168,7 +176,8 @@ For a node `N` with parent world matrix `P` (column-major):
 
 - **World position** = translation column of `N.worldMatrix`.
 - **Local position** = `inverse(P) · worldPosition` (exact affine inverse,
-  `tryInvertMat4ToRef`). A singular parent makes `write` return `"singular"`.
+  `tryInvertConditionedBasis`). A parent that fails the shared basis guard or
+  has no finite inverse makes `write` return `"singular"` without changing local TRS.
 - **Parent orientation** `Rp` is the rigid factor of `P` computed above.
   Ordinary bodies extract the parent's orientation separately and compose it
   with the authored local rotation, rather than fitting the child's world
@@ -254,7 +263,6 @@ parented teleports depend on:
 - `physics/rigid-pose.ts` (shared signed-Y polar decomposition and quaternion extraction)
 - `math/conditioned-basis.ts` (relative determinant guard and optional carrier inverse)
 - `math/basis-cofactor.ts` (minors for the polar step and carrier inverse)
-- `math/invert-mat4-to-ref.ts` (`tryInvertMat4ToRef`)
 - `math/decompose-mat4.ts` (raw-matrix unlock and canonical scale)
 - `physics/havok-primitive-shape-params.ts` (shared primitive inference)
 - Type-only: `physics/havok.ts`, `mesh/mesh.ts`, `scene/scene-node.ts`, `scene/parentable.ts`
@@ -285,7 +293,11 @@ parented teleports depend on:
   agrees with the seed pose.
 - Ill-conditioned Float32 carriers with a fixed positive determinant are
   rejected for thin physics, but ordinary parent reads keep a continuous
-  non-mirrored orientation. A small rescale of a rank-two basis never
+  non-mirrored orientation. Ordinary write-back preserves local TRS under a
+  parent that fails the shared guard and accepts a near-parallel Float64 basis
+  that still has a finite conditioned inverse. Shrinking a mirrored thin
+  carrier's parent scale after seeding rejects both ACTION and TELEPORT without
+  sending native transforms. A small rescale of a rank-two basis never
   introduces a reflection, including nearly rank-one input with adjacent
   Float32 Z scales. A quarter turn with subnormal cofactors keeps its signed-Y
   convention even when its determinant is too small to represent in Float64.
@@ -293,6 +305,10 @@ parented teleports depend on:
 `tests/lite/unit/physics-thin-instances.test.ts` checks that the guard rejects
 a cancellation-prone Float64 carrier before native body creation and prevents
 instance write-back when an already-simulating carrier becomes ill-conditioned.
+Explicit teleports likewise leave every native body and the matrix buffer
+unchanged when the carrier or a staged local matrix is rejected. Write-back
+retains significant world-basis elements under extreme inverse scaling and
+does not touch the buffer when a later local matrix overflows Float32 storage.
 
 - Floating origin with a float32-emulating Havok mock: teleporting from origin
   X=0 to X=5,000,000.125 with a region at X=5,000,000 stores local X=0.125,

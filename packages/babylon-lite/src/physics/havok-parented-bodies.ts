@@ -17,15 +17,14 @@
  *   `decomposeMat4`. Conjugating a rotation by that reflection negates its quaternion X and Z.
  */
 
-import type { Mat4, Mat4Storage, Quat } from "../math/types.js";
+import type { Mat4, Quat } from "../math/types.js";
 import type { Mesh } from "../mesh/mesh.js";
 import type { IWorldMatrixProvider } from "../scene/parentable.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import type { PhysicsAggregateOptions, PhysicsBody, PhysicsShapeParameters, PhysicsWorld } from "./havok.js";
 import { inferPrimitiveShapeParams, type PhysicsShapeType } from "./havok-primitive-shape-params.js";
 import { decomposeMat4 } from "../math/decompose-mat4.js";
-import { conditionedBasisSign, usesFloat32Basis } from "../math/conditioned-basis.js";
-import { tryInvertMat4ToRef } from "../math/invert-mat4-to-ref.js";
+import { conditionedBasisSign, tryInvertConditionedBasis, usesFloat32Basis } from "../math/conditioned-basis.js";
 import { PhysicsMotionType } from "./physics-motion-types.js";
 import { writeRigidRotation } from "./rigid-pose.js";
 
@@ -168,13 +167,14 @@ export function createHavokParentContext(): HavokParentContext {
                 unlockMatrixNode(node);
                 return "unparented";
             }
-            if (!tryInvertMat4ToRef(parent.worldMatrix as unknown as Mat4Storage, inverseParent)) {
+            const parentMatrix = parent.worldMatrix;
+            if (!tryInvertConditionedBasis(parentMatrix, inverseParent)) {
                 return "singular";
             }
             unlockMatrixNode(node);
             const m = inverseParent;
             node.position.set(m[0]! * px + m[4]! * py + m[8]! * pz + m[12]!, m[1]! * px + m[5]! * py + m[9]! * pz + m[13]!, m[2]! * px + m[6]! * py + m[10]! * pz + m[14]!);
-            const mirrored = writeRigidRotation(parent.worldMatrix, 0, parentRotation);
+            const mirrored = writeRigidRotation(parentMatrix, 0, parentRotation);
             const r = parentRotation;
             // Conjugate in place: the next rotation extraction rewrites the scratch.
             r.x = -r.x;

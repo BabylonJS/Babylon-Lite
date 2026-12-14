@@ -4,20 +4,13 @@ import type { Quat } from "../math/types.js";
 
 let polarScratch: Float64Array | undefined;
 
-export function rigidColumnLength(x: number, y: number, z: number): number {
+function rigidColumnLength(x: number, y: number, z: number): number {
     const squared = x * x + y * y + z * z;
     if (squared >= 2 ** -1022 && squared < Infinity) {
         return Math.sqrt(squared);
     }
     const largest = Math.max(Math.abs(x), Math.abs(y), Math.abs(z));
-    if (!(largest > 0 && largest < Infinity)) {
-        return 0;
-    }
-    const scale = basisPowerOfTwoScale(largest);
-    x *= scale;
-    y *= scale;
-    z *= scale;
-    return Math.min(Number.MAX_VALUE, Math.sqrt(x * x + y * y + z * z) / scale);
+    return Number.isFinite(largest) ? Math.min(Number.MAX_VALUE, Math.hypot(x, y, z)) : 0;
 }
 
 /** Writes a unit rotation and returns whether the basis is mirrored, optionally recording its signed scales. */
