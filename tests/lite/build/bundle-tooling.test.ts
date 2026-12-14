@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build, normalizePath, type Plugin } from "vite";
 import ts from "typescript";
 
 import { demoOwnsBundleFile } from "../../../scripts/demo-bundle-name";
 import { createLiteCodeSplitting, litePackageResolverPlugin, resolveLitePackageSpecifier, terserPropertyManglePlugin } from "../../../scripts/bundle-scenes-core";
-import { compareLiteErrorFiles, isDeferredLiteErrorFile } from "../../../scripts/lite-error-plugin";
+import { compareLiteErrorFiles, isDeferredLiteErrorFile, liteErrorPlugin } from "../../../scripts/lite-error-plugin";
 import { enumerateLibEntries } from "../../../packages/babylon-lite/vite.config";
 
 const tempDirs: string[] = [];
@@ -20,6 +21,44 @@ afterEach(() => {
 });
 
 describe("bundle tooling correctness", () => {
+    it("appends neural and readback diagnostics without renumbering established core or deferred diagnostics", () => {
+        const root = resolve(`.lite-error-order-${randomUUID()}`);
+        tempDirs.push(root);
+        const plugin = liteErrorPlugin(root);
+        const transform = plugin.transform as (source: string, id: string) => { code: string };
+        const entries: [string, string][] = [];
+        const add = (relative: string, message: string) => {
+            const file = join(root, relative);
+            const source = `throw new Error(${JSON.stringify(message)});`;
+            mkdirSync(dirname(file), { recursive: true });
+            writeFileSync(file, source);
+            entries.push([file, source]);
+        };
+        const snapshot = () => {
+            (plugin.buildStart as () => void)();
+            return {
+                rewrites: entries.map(([file, source]) => transform(source, file).code),
+                table: transform("", join(root, "error-messages.ts"))
+                    .code.split("\n")
+                    .filter((line) => /^\/\*\d+\*\//.test(line)),
+            };
+        };
+        add("texture/upload.ts", "core texture");
+        add("compute/pipeline.ts", "compute");
+        add("frame-graph/depth-pyramid.ts", "established opt-in");
+        const before = snapshot();
+        add("loader-gltf/neural-shader.ts", "neural");
+        const withNeural = snapshot();
+        add("texture/read-texture-pixels.ts", "readback");
+        const withReadback = snapshot();
+
+        expect(before.table).toHaveLength(3);
+        expect(withNeural.table).toEqual([...before.table, '/*3*/ () => "neural",']);
+        expect(withNeural.rewrites.slice(0, 3)).toEqual(before.rewrites);
+        expect(withReadback.table).toEqual([...withNeural.table, '/*4*/ () => "readback",']);
+        expect(withReadback.rewrites.slice(0, 4)).toEqual(withNeural.rewrites);
+    });
+
     it("keeps short ESM export names without aliases or binding collisions", async () => {
         const root = mkdtempSync(join(tmpdir(), "lite-mangle-export-bindings-"));
         tempDirs.push(root);
@@ -140,6 +179,16 @@ export { x as a, y as b, calculate as c, calculate as alias, reservedExport as i
             for (const established of ["post-process/ssao/ssao-temporal.ts", "material/glow/glow-material.ts", "post-process/glow.ts"]) {
                 expect(compareLiteErrorFiles(root, join(root, established), integration)).toBeLessThan(0);
             }
+        }
+    });
+
+    it("keeps neural-only error codes after established deferred tiers", () => {
+        const root = join("fixture", "src");
+        const existing = join(root, "post-process", "screen-space-reflection.ts");
+        for (const relative of ["loader-gltf/neural-texture.ts", "loader-gltf/gltf-ext-neural-texture.ts", "material/pbr/fragments/neural-texture-fragment.ts"]) {
+            const neural = join(root, relative);
+            expect(isDeferredLiteErrorFile(root, neural)).toBe(true);
+            expect(compareLiteErrorFiles(root, existing, neural)).toBeLessThan(0);
         }
     });
 

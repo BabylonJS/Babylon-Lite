@@ -9,7 +9,6 @@
  */
 
 import type { BindingDecl, FragmentSlot, ShaderFragment, UboField, UboSpec, VertexSlot, WgslScalarType } from "../../shader/fragment-types.js";
-import { computeUboLayout } from "../../shader/ubo-layout.js";
 import type { Texture2D } from "../../texture/texture-2d.js";
 import type { MaterialPlugin, MaterialPluginPoint, PluginTextureBinding } from "./material-plugin.js";
 import { wgsl, type WgslSource } from "../../shader/wgsl.js";
@@ -75,13 +74,14 @@ export interface BuiltPluginFragment {
  *
  *  @param plugins - The material's attached plugins.
  *  @param index - Per-signature index folded into the fragment id / cache key.
- *  @param forStandard - When true, plugin uniforms are delivered through a dedicated
- *      self-managed uniform buffer (`pluginUbo`) declared as a fragment binding —
- *      this keeps ALL shared standard code untouched (the engine routes it through
- *      the pre-existing `_bind` loop). When false (PBR), uniforms are appended to
- *      the host material UBO via `_uboFields` and written by the pre-existing PBR
- *      `writeUbo` loop. */
-export function buildPluginFragment(plugins: readonly MaterialPlugin[], index: number, forStandard: boolean): BuiltPluginFragment {
+ *  @param computeStdUboLayout - Supplied only by the Standard host: plugin uniforms are then
+ *      delivered through a dedicated self-managed uniform buffer (`pluginUbo`) declared as
+ *      a fragment binding — this keeps ALL shared standard code untouched (the engine routes
+ *      it through the pre-existing `_bind` loop). Omitted for PBR, where uniforms are appended
+ *      to the host material UBO via `_uboFields` and written by the pre-existing PBR `writeUbo`
+ *      loop. Passing the layout function in (instead of importing it here) keeps the UBO
+ *      layout module out of PBR-only plugin chunks. */
+export function buildPluginFragment(plugins: readonly MaterialPlugin[], index: number, computeStdUboLayout?: (fields: readonly UboField[]) => UboSpec): BuiltPluginFragment {
     const enabled = enabledPlugins(plugins);
     if (enabled.length === 0) {
         // Disabled-only: still emit an (empty) fragment so the cache key differs
@@ -151,8 +151,8 @@ export function buildPluginFragment(plugins: readonly MaterialPlugin[], index: n
     // changes. PBR keeps `_uboFields` (uniforms ride the material UBO).
     let stdUboSpec: UboSpec | null = null;
     let stdUboFields: readonly UboField[] | undefined = uboFields.length ? uboFields : undefined;
-    if (forStandard && uboFields.length) {
-        stdUboSpec = computeUboLayout(uboFields);
+    if (computeStdUboLayout && uboFields.length) {
+        stdUboSpec = computeStdUboLayout(uboFields);
         // Declare the UBO struct (referenced by the generated `var<uniform>
         // pluginUbo:pluginUboUniforms;`). Module-scope WGSL allows forward refs.
         helpers = wgsl`struct ${STD_PLUGIN_UBO}Uniforms{\n${stdUboSpec._structBody}\n}\n${helpers}`;

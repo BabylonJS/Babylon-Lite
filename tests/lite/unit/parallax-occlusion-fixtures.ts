@@ -20,6 +20,7 @@ import { setPbrParallaxOcclusion } from "../../../packages/babylon-lite/src/mate
 import { setPbrEmissive } from "../../../packages/babylon-lite/src/material/pbr/set-emissive.js";
 import { setPbrClearCoat } from "../../../packages/babylon-lite/src/material/pbr/set-clearcoat.js";
 import { setPbrSheen } from "../../../packages/babylon-lite/src/material/pbr/set-sheen.js";
+import { setPbrMetallicReflectance } from "../../../packages/babylon-lite/src/material/pbr/set-metallic-reflectance.js";
 import { enableMaterialUvTransform } from "../../../packages/babylon-lite/src/material/enable-material-uv-transform.js";
 import { createStandardMaterial } from "../../../packages/babylon-lite/src/material/standard/create-standard-material.js";
 import { _computeStandardMaterialFeatures } from "../../../packages/babylon-lite/src/material/standard/standard-flags.js";
@@ -71,6 +72,8 @@ interface FixtureOptions {
     transforms?: boolean;
     optionalTextures?: boolean;
     specGloss?: boolean;
+    occlusionStrength?: number;
+    sheenAlbedoScaling?: boolean;
     uv2?: boolean;
     caster?: "no-color" | "esm";
     settings?: Partial<ParallaxOcclusionProps>;
@@ -106,6 +109,11 @@ export function makeParallaxPbrFixture(options: FixtureOptions = {}): ParallaxPb
     if (options.specGloss) {
         material.specGlossTexture = texture;
     }
+    if (options.occlusionStrength !== undefined) {
+        material.occlusionStrength = options.occlusionStrength;
+        material._occlStrengthMix = true;
+        setPbrMetallicReflectance(material, {});
+    }
     if (options.bentNormals) {
         enableBentNormals();
         _registerPbrExt(iblExt);
@@ -117,7 +125,7 @@ export function makeParallaxPbrFixture(options: FixtureOptions = {}): ParallaxPb
         material.occlusionTexture = texture;
         setPbrEmissive(material, [0.1, 0.1, 0.1]);
         setPbrClearCoat(material, { isEnabled: true, texture, roughnessTexture: makeParallaxTexture(), bumpTexture: texture });
-        setPbrSheen(material, { isEnabled: true, color: [1, 1, 1], texture, roughnessTexture: makeParallaxTexture() });
+        setPbrSheen(material, { isEnabled: true, color: [1, 1, 1], texture, roughnessTexture: makeParallaxTexture(), albedoScaling: options.sheenAlbedoScaling });
     }
     if (options.transforms) {
         enableMaterialUvTransform(material);

@@ -37,7 +37,8 @@ const feature: GltfFeature = {
             ctx._engine,
             ctx._matExts,
             ctx._runMatExts!,
-            ctx._wrapTex
+            ctx._wrapTex,
+            ctx._samplerFor
         );
         return { materialVariants, _sceneSetup: createVariantTextureSetup(materialVariants) };
     },

@@ -103,7 +103,7 @@ export interface PbrTemplateConfig {
     /** Has emissive color UBO field (fragment handles emissive computation) */
     /** @internal */
     readonly _hasEmissiveColor?: boolean;
-    /** When true, the reflectance fragment handles F0 + occlusion computation */
+    /** When true, the reflectance fragment handles occlusion and metallic-workflow F0. */
     /** @internal */
     readonly _hasReflectanceExt?: boolean;
     /** When true, include IBL SH coefficients in scene UBO */
@@ -339,11 +339,11 @@ var metallic=orm.b*material.metallicFactor;`;
 
     // Occlusion default (overridden by reflectance fragment's AT slot or ext occlusion override)
     const occlusionDefault = _hasReflectanceExt ? `` : _ext?.occlusionOverride ? _ext.occlusionOverride : _hasOcclusion ? wgsl`var occlusion=orm.r;` : wgsl`var occlusion=1.0;`;
-    // F0 computation (overridden by reflectance fragment's MF slot)
-    const f0Default = _hasReflectanceExt
-        ? ``
-        : _specGloss
-          ? _specGloss.SPEC_GLOSS_F0
+    // The reflectance fragment can supply AO without replacing spec-gloss F0.
+    const f0Default = _specGloss
+        ? _specGloss.SPEC_GLOSS_F0
+        : _hasReflectanceExt
+          ? ``
           : wgsl`let dielectricF0=material.reflectance;
 var colorF0=mix(vec3<f32>(dielectricF0),baseColor,metallic);
 let colorF90=vec3<f32>(1.0);

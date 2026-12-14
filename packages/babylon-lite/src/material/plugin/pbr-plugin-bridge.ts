@@ -28,7 +28,7 @@ function _indexFor(plugins: readonly MaterialPlugin[]): number {
     let index = map.get(sig);
     if (index === undefined) {
         index = _allocatePbrPluginIndex();
-        _registerPbrPluginFragment(index, buildPluginFragment(plugins, index, false)._fragment);
+        _registerPbrPluginFragment(index, buildPluginFragment(plugins, index)._fragment);
         map.set(sig, index);
     }
     return index;

@@ -5,13 +5,13 @@ import { acquireTexture } from "../../../packages/babylon-lite/src/resource/text
 import { releaseTexture } from "../../../packages/babylon-lite/src/resource/texture-release.js";
 import { _textureOwners } from "../../../packages/babylon-lite/src/resource/texture-owner-state.js";
 import { processAreaLightTexture } from "../../../packages/babylon-lite/src/light/process-area-light-texture.js";
-import { readTexturePixels } from "../../../packages/babylon-lite/src/texture/read-texture-pixels.js";
+import { readSmallTexturePixels } from "../../../packages/babylon-lite/src/texture/read-texture-pixels.js";
 import { blurAreaLightPixels } from "../../../packages/babylon-lite/src/light/area-light-blur.js";
 import { getOrCreateSampler, getTextureSamplerDescriptor } from "../../../packages/babylon-lite/src/resource/texture-sampler-pool.js";
 import { rebuildTexture2D, settleRebuiltTextureOwnership } from "../../../packages/babylon-lite/src/texture/texture-recovery.js";
 import type { DeviceLostRecoveryState } from "../../../packages/babylon-lite/src/engine/device-lost-recovery.js";
 
-vi.mock("../../../packages/babylon-lite/src/texture/read-texture-pixels.js", () => ({ readTexturePixels: vi.fn(async () => new Uint8Array(1024 * 1024 * 4)) }));
+vi.mock("../../../packages/babylon-lite/src/texture/read-texture-pixels.js", () => ({ readSmallTexturePixels: vi.fn() }));
 vi.mock("../../../packages/babylon-lite/src/light/area-light-blur.js", () => ({ blurAreaLightPixels: vi.fn((pixels: Uint8Array) => pixels) }));
 
 function deferred<T>() {
@@ -62,7 +62,7 @@ function fixture() {
 }
 
 beforeEach(() => {
-    vi.mocked(readTexturePixels)
+    vi.mocked(readSmallTexturePixels)
         .mockReset()
         .mockResolvedValue(new Uint8Array(1024 * 1024 * 4));
     vi.mocked(blurAreaLightPixels).mockClear();
@@ -107,7 +107,7 @@ describe("public area texture processing ownership and failures", () => {
         expect(shader).toContain("p*vec2<f32>(0.5,-0.5)");
         expect(shader).toContain("(sourceUV - vec2<f32>(0.125))/0.75");
         expect(shader).toContain("textureSample(image,imageSampler");
-        expect(vi.mocked(readTexturePixels)).toHaveBeenCalledExactlyOnceWith(f.engine._device, result.texture);
+        expect(vi.mocked(readSmallTexturePixels)).toHaveBeenCalledExactlyOnceWith(f.engine._device, result.texture);
         expect(vi.mocked(blurAreaLightPixels)).toHaveBeenCalledTimes(1);
         releaseTexture(result);
         expect(f.device.createTexture.mock.results[1]!.value.destroy).toHaveBeenCalledTimes(1);
@@ -130,7 +130,7 @@ describe("public area texture processing ownership and failures", () => {
         if (failure === "scale") {
             f.device.popErrorScope.mockResolvedValueOnce({ message: "wrong source device" } as GPUError);
         } else if (failure === "map") {
-            vi.mocked(readTexturePixels).mockRejectedValueOnce(new Error("map failed"));
+            vi.mocked(readSmallTexturePixels).mockRejectedValueOnce(new Error("map failed"));
         } else if (failure === "upload") {
             f.device.popErrorScope.mockResolvedValueOnce(null).mockResolvedValueOnce({ message: "upload failed" } as GPUError);
         } else {

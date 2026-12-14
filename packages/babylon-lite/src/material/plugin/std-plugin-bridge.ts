@@ -24,6 +24,7 @@ import type { SceneContext } from "../../scene/scene.js";
 import type { Mesh } from "../../mesh/mesh.js";
 import { enqueueMaterialSwap } from "../../scene/mesh-scene-registry.js";
 import type { ShaderFragment, UboSpec } from "../../shader/fragment-types.js";
+import { computeUboLayout } from "../../shader/ubo-layout.js";
 import { createUniformBuffer } from "../../resource/uniform-buffer.js";
 import type { MaterialPlugin } from "./material-plugin.js";
 import { bindPluginTextures, buildPluginFragment, collectPluginTextures, enabledPlugins, pluginSignature, writePluginUbo } from "./plugin-bridge-shared.js";
@@ -63,7 +64,7 @@ function _indexFor(plugins: readonly MaterialPlugin[]): number {
     let idx = map.get(sig);
     if (idx === undefined) {
         idx = _counter + 1;
-        const built = buildPluginFragment(plugins, idx, true);
+        const built = buildPluginFragment(plugins, idx, computeUboLayout);
         (_indexToEntry ??= [])[idx] = { _fragment: built._fragment, _uboSpec: built._stdUboSpec };
         map.set(sig, idx);
         _counter = idx;

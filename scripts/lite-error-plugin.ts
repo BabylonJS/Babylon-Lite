@@ -73,6 +73,12 @@ function liteErrorFileRank(root: string, file: string): number {
     const relative = path.relative(root, file).replace(/\\/g, "/");
     // Opt-in feature errors must not renumber core errors and grow consumers that never import them.
     // Each later feature takes a new tier, so it cannot renumber an established opt-in feature either.
+    if (relative === "texture/read-texture-pixels.ts") {
+        return 8;
+    }
+    if (/^loader-gltf\/(?:gltf-(?:ext-)?neural-texture|neural-)/.test(relative) || relative === "material/pbr/fragments/neural-texture-fragment.ts") {
+        return 7;
+    }
     if (relative.startsWith("post-process/screen-space-reflection") || relative === "frame-graph/depth-pyramid.ts") {
         return 6;
     }
@@ -165,8 +171,7 @@ function collectCandidates(text: string, fileName: string): Candidate[] {
     return candidates;
 }
 
-export function liteErrorPlugin(): Plugin {
-    const srcRoot = path.resolve(__dirname, "../packages/babylon-lite/src");
+export function liteErrorPlugin(srcRoot = path.resolve(__dirname, "../packages/babylon-lite/src")): Plugin {
     const liteErrorFile = path.join(srcRoot, "lite-error.ts");
     const errorMessagesFile = path.join(srcRoot, "error-messages.ts");
 

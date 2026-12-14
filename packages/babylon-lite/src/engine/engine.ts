@@ -148,6 +148,8 @@ export interface EngineContext extends SurfaceContext {
     _attachGpuEvents?: (engine: EngineContext) => void;
     /** @internal */
     _dlr?: DeviceLostRecoveryCapture;
+    /** @internal Copy-on-write loader settings, keyed by glTF extension name. */
+    _gltfFeatureOptions?: Readonly<Record<string, unknown>>;
     /** @internal Installed only by recovery opt-in; keeps already-captured dynamic sources current across disable/re-enable. */
     _updateCapturedDynamicTexture?: (tex: Texture2D, source: GPUCopyExternalImageSource, flipY: boolean, premultipliedAlpha: boolean) => void;
     /** @internal */
@@ -268,6 +270,7 @@ export function getRenderingContextKind(context: RenderingContext): string {
 /** @internal */
 interface DeviceLostRecoveryCapture {
     t(tex: Texture2D, source: Texture2DRecoverySource): void;
+    _releaseTexture(tex: Texture2D): void;
     dt(tex: Texture2D, width: number, height: number, format: GPUTextureFormat, levels: number, samplerDesc: GPUSamplerDescriptor): void;
     c<Args extends unknown[]>(renderable: Renderable, builder: (...args: Args) => Renderable | Promise<Renderable>, ...args: Args): void;
     x(

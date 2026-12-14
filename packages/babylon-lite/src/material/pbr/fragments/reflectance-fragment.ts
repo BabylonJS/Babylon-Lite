@@ -11,7 +11,14 @@
 import type { ShaderFragment, BindingDecl, UboField } from "../../../shader/fragment-types.js";
 import type { PbrMaterialProps } from "../pbr-material.js";
 import type { PbrExt } from "../pbr-flags.js";
-import { PBR_HAS_METALLIC_REFLECTANCE_MAP, PBR_HAS_REFLECTANCE_MAP, PBR_HAS_USE_ALPHA_ONLY_MR, PBR2_HAS_REFLECTANCE_FACTORS, PBR2_HAS_UV_TRANSFORM } from "../pbr-flag-bits.js";
+import {
+    PBR_HAS_METALLIC_REFLECTANCE_MAP,
+    PBR_HAS_REFLECTANCE_MAP,
+    PBR_HAS_SPEC_GLOSS,
+    PBR_HAS_USE_ALPHA_ONLY_MR,
+    PBR2_HAS_REFLECTANCE_FACTORS,
+    PBR2_HAS_UV_TRANSFORM,
+} from "../pbr-flag-bits.js";
 import { wgsl } from "../../../shader/wgsl.js";
 
 // Reflectance-only features2 bit (reserved in pbr-flag-bits.ts). Defined here,
@@ -92,7 +99,8 @@ export function createReflectanceFragment(
     useAlphaOnlyMR: boolean,
     hasOcclusionUv2: boolean = false,
     hasUvTx: boolean = false,
-    hasOcclusionSplit: boolean = false
+    hasOcclusionSplit: boolean = false,
+    hasSpecGloss: boolean = false
 ): ShaderFragment {
     // Every arm wraps the same `mix(1.0, _, occlusionStrength)`, so only the
     // sampled expression varies. Mirrors createPbrTemplateExt's three-arm
@@ -177,7 +185,7 @@ let surfaceAlbedo = baseColor * (vec3<f32>(1.0) - vec3<f32>(dielectricF0) * surf
         _bindings: bindings,
 
         _fragmentSlots: {
-            MF: f0Code,
+            MF: hasSpecGloss ? undefined : f0Code,
             AT: wgsl`var occlusion = mix(1.0, ${occlusionSample}, material.occlusionStrength);`,
         },
     };
@@ -201,11 +209,8 @@ export const pbrExt: PbrExt = {
             const hasNonDefaultF0 = m._metallicF0Factor != null && Math.abs(m._metallicF0Factor - 1) > 1e-6;
             const mrc = m._metallicReflectanceColor;
             const hasNonDefaultColor = mrc != null && (mrc[0] !== 1 || mrc[1] !== 1 || mrc[2] !== 1);
-            // `_occlStrengthAnimated` (set lazily by the animation-pointer feature) routes an
-            // animated occlusionTexture.strength through this ext's occlusion mix slot. Reflectance
-            // factors stay default, so F0/albedo is identical to the base template path — only the
-            // `mix(1, orm.r, occlusionStrength)` is added. Non-animated scenes never set the flag.
-            if (hasNonDefaultF0 || hasNonDefaultColor || (m as { _occlStrengthAnimated?: boolean })._occlStrengthAnimated) {
+            // Strength controls opt into the AO mix without changing the material's F0.
+            if (hasNonDefaultF0 || hasNonDefaultColor || m._occlStrengthMix) {
                 f2 |= PBR2_HAS_REFLECTANCE_FACTORS;
             }
         }
@@ -238,7 +243,8 @@ export const pbrExt: PbrExt = {
             // createPbrTemplateExt's `_hasOcclusionSplit`, `occlUV` included: this slot
             // replaces the template's occlusion line, so dropping the arm silently drops
             // occlusion's transform.
-            (ctx._features2 & PBR2_HAS_UV_TRANSFORM) !== 0 && (ctx._features2 & (1 << 28)) !== 0
+            (ctx._features2 & PBR2_HAS_UV_TRANSFORM) !== 0 && (ctx._features2 & (1 << 28)) !== 0,
+            (ctx._features & PBR_HAS_SPEC_GLOSS) !== 0
         );
     },
     writeUbo: writeReflectanceUBO as PbrExt["writeUbo"],

@@ -102,6 +102,16 @@ test("parallax material variants compile into real WebGPU pipelines without scre
     }
     cases.push(shaderCase("PBR transformed UV2 surface layers", makeParallaxPbrFixture({ normal: "cotangent", optionalTextures: true, transforms: true, uv2: true }).shader));
     cases.push(shaderCase("PBR specular/glossiness UV2", makeParallaxPbrFixture({ normal: "cotangent", specGloss: true, transforms: true, uv2: true }).shader));
+    for (const occlusionStrength of [0.6, undefined]) {
+        for (const sheenAlbedoScaling of [false, true]) {
+            const name = `PBR spec-gloss + sheen (AO mix: ${occlusionStrength !== undefined}, albedo scaling: ${sheenAlbedoScaling})`;
+            const { shader } = makeParallaxPbrFixture({ specGloss: true, optionalTextures: true, occlusionStrength, sheenAlbedoScaling });
+            expect(shader._fragmentWGSL).toContain("var colorF0=specGloss.rgb");
+            expect(shader._materialUboSpec!._offsets.has("occlusionStrength")).toBe(occlusionStrength !== undefined);
+            expect(shader._fragmentWGSL.includes("material.sheenParams.a * (1.0 - dielectricF0)")).toBe(!sheenAlbedoScaling);
+            cases.push(shaderCase(name, shader));
+        }
+    }
     for (const normal of ["none", "cotangent"] as const) {
         cases.push(shaderCase(`Standard ${normal}`, (await makeParallaxStandardFixture({ normal })).shader));
     }
