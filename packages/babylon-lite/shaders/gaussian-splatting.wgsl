@@ -35,7 +35,7 @@ fn vs(@location(0) corner: vec2<f32>, @location(1) splatIndex: f32) -> VOut {
   var out: VOut;
   let uv = dataUv(splatIndex);
   let center = textureSampleLevel(centersTex, samp, uv, 0.0).xyz;
-  let color  = textureSampleLevel(colorsTex,  samp, uv, 0.0);
+  var color  = textureSampleLevel(colorsTex,  samp, uv, 0.0);
   let covA   = textureSampleLevel(covATex,    samp, uv, 0.0).xyz;
   let covB   = textureSampleLevel(covBTex,    samp, uv, 0.0).xyz;
 
@@ -85,6 +85,7 @@ fn vs(@location(0) corner: vec2<f32>, @location(1) splatIndex: f32) -> VOut {
   // — keeps sub-pixel splats from disappearing, see gaussianSplatting.fx).
   // The +epsilon in the eigenvalues mirrors the same shader's numerical safety.
   let kernelSize: f32 = 0.3;
+  /*GS_VERTEX_KERNEL*/
   cov2d[0][0] += kernelSize;
   cov2d[1][1] += kernelSize;
 
