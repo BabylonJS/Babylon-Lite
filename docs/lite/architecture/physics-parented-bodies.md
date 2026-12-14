@@ -123,10 +123,12 @@ and does not require the optional parent context.
 The pure `rigid-pose.ts` leaf is shared by the optional parent, thin-instance
 and constraint-viewer code. A basis with columns `c0`, `c1`, `c2` is considered
 nonsingular only when `|det| > 64 × ε × ‖c0‖ × ‖c1‖ × ‖c2‖`, with ε = `2^-23`
-for Float32 storage and `2^-52` for Float64. For effective instance matrices,
-use the larger epsilon of the carrier and instance buffer even when their
-product is stored in Float64 scratch. This relative test detects cancellation
-from nearly dependent columns without rejecting a short but independent axis.
+for Float32 storage and `2^-52` for Float64. Precision detection uses the element
+width of the storage, so Float32 matrices from other realms use the same guards.
+For effective instance matrices, use the larger epsilon of the carrier and
+instance buffer even when their product is stored in Float64 scratch. This
+relative test detects cancellation from nearly dependent columns without
+rejecting a short but independent axis.
 It evaluates the determinant and lengths in double precision from the original
 entries, rescaling each column by an exact power of two to keep products in
 range. The factor 64 leaves room for both product/sum roundoff and rounding at

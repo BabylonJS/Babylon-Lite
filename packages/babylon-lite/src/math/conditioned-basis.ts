@@ -2,8 +2,10 @@ import { basisCofactor } from "./basis-cofactor.js";
 
 let conditionedScratch: Float64Array | undefined;
 
-export function usesFloat32Basis(source: ArrayLike<number>, other?: ArrayLike<number>): boolean {
-    return source instanceof Float32Array || other instanceof Float32Array;
+type BasisSource = ArrayLike<number> & { readonly BYTES_PER_ELEMENT?: number };
+
+export function usesFloat32Basis(source: BasisSource, other?: BasisSource): boolean {
+    return source.BYTES_PER_ELEMENT === 4 || other?.BYTES_PER_ELEMENT === 4;
 }
 
 /** Finite even for subnormal inputs and maximum finite doubles. */

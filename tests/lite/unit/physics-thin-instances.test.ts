@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh";
@@ -386,6 +387,36 @@ describe("thin-instance physics bodies", () => {
         thin.matrices = new Float64Array(before);
         stepFrame(scene);
         expect(multiplyMatrices(mesh.worldMatrix, thin.matrices.subarray(16))[12]).toBeCloseTo(20);
+    });
+
+    it.each(["dynamic write-back", "explicit teleport"])("rejects cross-realm Float32 overflow during %s", async (operation) => {
+        const hknp = makeMockHknp();
+        const scene = makeScene();
+        const mesh = makeThinMesh();
+        const thin = mesh.thinInstances!;
+        const matrices = runInNewContext("new Float32Array(16)") as Float32Array;
+        matrices.set(thin.matrices.subarray(0, 16));
+        thin.matrices = matrices;
+        thin.count = 1;
+        const before = Array.from(matrices);
+        const carrier = mesh.worldMatrix as unknown as Float32Array;
+        carrier[0] = carrier[5] = carrier[10] = 2e-38;
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokThinInstancePhysics(world);
+        const body = createPhysicsBody(world, mesh, PhysicsMotionType.DYNAMIC);
+        hknp.HP_Body_SetQTransform.mockClear();
+
+        if (operation === "dynamic write-back") {
+            hknp.transforms.set(1, [
+                [20, 0, 0],
+                [0, 0, 0, 1],
+            ]);
+            expect(() => stepFrame(scene)).toThrow("nonsingular carrier world transform");
+        } else {
+            expect(() => setPhysicsBodyTransform(world, body, { x: 20, y: 0, z: 0 }, { x: 0, y: 0, z: 0, w: 1 })).toThrow("nonsingular carrier world transform");
+        }
+        expect(hknp.HP_Body_SetQTransform).not.toHaveBeenCalled();
+        expect(Array.from(matrices)).toEqual(before);
     });
 
     it("activates thin detection only after explicit enable and validates in the installed seam", async () => {
