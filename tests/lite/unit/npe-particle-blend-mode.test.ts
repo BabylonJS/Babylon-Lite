@@ -6,6 +6,9 @@ import { createParticleSystem } from "../../../packages/babylon-lite/src/particl
 import { buildNodeParticleSetWithBlendModes, enableNodeParticleBlendModes } from "../../../packages/babylon-lite/src/particle/node/npe-blend-modes";
 import { buildNodeParticleSet } from "../../../packages/babylon-lite/src/particle/node/npe-build";
 import type { ParticleShader } from "../../../packages/babylon-lite/src/particle/particle-shader";
+import { captureInitialRenderDirection } from "../../../packages/babylon-lite/src/particle/particle-render-direction";
+import { createParticleSystem as createSystem } from "../../../packages/babylon-lite/src/particle/particle-system";
+import type { Mat4 } from "../../../packages/babylon-lite/src/math/types";
 import { parseNodeParticleSource } from "../../../packages/babylon-lite/src/particle/node/npe-parser";
 import { npeBlock as systemBlock } from "../../../packages/babylon-lite/src/particle/node/blocks/system-block";
 import type { NpeBuildContext } from "../../../packages/babylon-lite/src/particle/node/npe-build";
@@ -159,9 +162,9 @@ describe("NPE particle render settings", () => {
         const set = (await buildRenderSettingsSet({ billBoardMode: 2, translationPivot: [0.35, -0.2], textureMask: [1, 0.5, 1, 1] })).systems[0]!;
         expect([set._billboardMode, set._translationPivot, set._textureMask]).toEqual([2, { x: 0.35, y: -0.2 }, { r: 1, g: 0.5, b: 1, a: 1 }]);
 
-        // A system that is not billboard-based keeps the camera-facing fallback whatever billboard mode it retains.
+        // A system that is not billboard-based keeps its billboard mode, which its shader then ignores, as Babylon.js does.
         const notBillboard = (await buildRenderSettingsSet({ billBoardMode: 2, isBillboardBased: false })).systems[0]!;
-        expect(notBillboard._billboardMode).toBe(7);
+        expect([notBillboard._isBillboardBased, notBillboard._billboardMode]).toEqual([false, 2]);
     });
 
     it("draws every particle billboard with its system's settings, including through the exact Multiply pass", async () => {
@@ -186,5 +189,103 @@ describe("NPE particle render settings", () => {
         } as unknown as EngineContext;
         shader._createLayerFx(engine, "test");
         expect(written).toEqual([1, 0.5, 1, 1, Math.fround(0.35), Math.fround(0.2), 0, 0]);
+    });
+});
+
+describe("NPE particle direction modes", () => {
+    const texture = { texture: {} as GPUTexture, view: {} as GPUTextureView, sampler: {} as GPUSampler, width: 1, height: 1 } satisfies Texture2D;
+
+    /** Builds `shader`'s GPU attachment against a recording device; returns the latest direction upload. */
+    function attachDirections(shader: ParticleShader): { update: () => void; directions: () => number[] } {
+        let directions: number[] = [];
+        const engine = {
+            _device: {
+                createBuffer: (descriptor: GPUBufferDescriptor) => ({ label: descriptor.label, destroy() {} }),
+                queue: {
+                    writeBuffer: (buffer: { label?: string }, _offset: number, data: Float32Array, dataOffset = 0, size = data.length) => {
+                        if (buffer.label?.endsWith("-directions")) {
+                            directions = Array.from(data.subarray(dataOffset, dataOffset + size));
+                        }
+                    },
+                },
+            },
+        } as unknown as EngineContext;
+        const fx = shader._createLayerFx(engine, "test")!;
+        return { update: () => fx.update([], 0), directions: () => directions };
+    }
+
+    it("selects the Babylon.js stretched and non-billboard shaders, which bind a direction buffer", async () => {
+        const cases: [{ billBoardMode?: number; isBillboardBased?: boolean }, string, number][] = [
+            [{ billBoardMode: 7 }, "particle:7:0", 1],
+            [{ billBoardMode: 8 }, "particle:8:0", 2],
+            [{ billBoardMode: 9 }, "particle:9:0", 2],
+            [{ billBoardMode: 8, isBillboardBased: false }, "particle:0:0", 2],
+        ];
+        for (const [settings, key, bindings] of cases) {
+            const system = (await buildRenderSettingsSet(settings)).systems[0]!;
+            system.texture = texture;
+            const shader = createParticleBillboard(system)._customShader as ParticleShader;
+            expect([shader._key, shader._layoutEntries(3).length], JSON.stringify(settings)).toEqual([key, bindings]);
+        }
+    });
+
+    it("draws stretched particles along their current direction", async () => {
+        const system = (await buildRenderSettingsSet({ billBoardMode: 9 })).systems[0]!;
+        system.texture = texture;
+        const buffer = system.buffer;
+        buffer.alive = 1;
+        [buffer.dirX[0], buffer.dirY[0], buffer.dirZ[0]] = [0, 2, 0];
+        const upload = attachDirections(createParticleBillboard(system)._customShader as ParticleShader);
+        upload.update();
+        expect(upload.directions().slice(0, 3)).toEqual([0, 2, 0]);
+    });
+
+    it("draws a non-billboard particle along its birth direction only when born with zero emit power, as Babylon.js does", () => {
+        const system = createSystem(2);
+        const buffer = system.buffer;
+        system.createEmitPower = (i) => {
+            buffer.dirX[i] = buffer.dirX[i]! * system._emitPower;
+            buffer.dirY[i] = buffer.dirY[i]! * system._emitPower;
+            buffer.dirZ[i] = buffer.dirZ[i]! * system._emitPower;
+        };
+        captureInitialRenderDirection(system, null);
+        system._isBillboardBased = false;
+        system.texture = texture;
+        for (const [i, power] of [
+            [0, 0],
+            [1, 2],
+        ] as const) {
+            [buffer.dirX[i], buffer.dirY[i], buffer.dirZ[i]] = [0, 1, 0];
+            system._emitPower = power;
+            system.createEmitPower!(i);
+        }
+        buffer.alive = 2;
+        const upload = attachDirections(createParticleBillboard(system)._customShader as ParticleShader);
+        upload.update();
+        // Particle 0 keeps its pre-power direction; particle 1 uses its scaled current one. Both have zero X and Z, so
+        // Babylon.js nudges X to 0.001 for the shader.
+        expect(upload.directions().map((value) => Math.fround(value))).toEqual([0.001, 1, 0, 0, 0.001, 2, 0, 0].map((value) => Math.fround(value)));
+    });
+
+    it("turns a local non-billboard system's directions through its emitter matrix when drawn", () => {
+        const system = createSystem(1);
+        const buffer = system.buffer;
+        // A 90° turn around Z: local +Y points along world -X.
+        const matrix = [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] as unknown as Mat4;
+        captureInitialRenderDirection(system, matrix);
+        system._isBillboardBased = false;
+        system.texture = texture;
+        [buffer.dirX[0], buffer.dirY[0], buffer.dirZ[0]] = [0, 1, 0];
+        system._emitPower = 1;
+        system.createEmitPower!(0);
+        buffer.alive = 1;
+        const upload = attachDirections(createParticleBillboard(system)._customShader as ParticleShader);
+        upload.update();
+        expect(
+            upload
+                .directions()
+                .slice(0, 3)
+                .map((value) => Math.round(value * 1e6) / 1e6)
+        ).toEqual([-1, 0, 0]);
     });
 });

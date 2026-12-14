@@ -18,6 +18,8 @@ import type { BillboardSpriteSystem, FacingBillboardSpriteSystem } from "../spri
 import { createParticleBlend } from "./particle-blend.js";
 import { getParticleShaderVariants } from "./particle-shader.js";
 
+const EMPTY_PARAMS: readonly number[] = [];
+
 /** @internal Draw `billboard` with the Multiply variant of its particle shader (see `particle-shader.ts`), before the
  *  generic billboard builder runs. */
 export function attachParticleMultiplyShader(billboard: FacingBillboardSpriteSystem): void {
@@ -80,6 +82,10 @@ export function buildParticleBlendBillboardRenderable(
                 buildBillboardSystemUbo(system, scratchUbo);
                 writeBillboardSystemUboIfDirty(bindEngine._device, uniformBuffer, scratchUbo, lastUbo, !uboUploaded);
                 uboUploaded = true;
+                // The Add pass reads its own copy of the particle directions, for the modes that use them.
+                if (system.visible && system.count > 0) {
+                    addFx?.update(EMPTY_PARAMS, 0);
+                }
             },
             draw(pass, drawEngine) {
                 const primaryDraws = primary.draw(pass, drawEngine);

@@ -3514,5 +3514,26 @@
         "tags": ["npe", "particles", "billboards", "right-handed"],
         "rightHanded": true,
         "skipPerf": true
+    },
+    {
+        "id": 381,
+        "slug": "scene381-npe-direction-modes",
+        "name": "Scene 381 — NPE Direction Render Modes",
+        "maxMad": 0.02,
+        "maxRawKB": 60,
+        "description": "Four deterministic NPE systems, seen from an elevated camera, whose quads Babylon.js turns by each particle's direction: non-billboard particles born with zero emit power (drawn across their birth direction) and moving ones (drawn across their current direction), and the stretched and stretched local billboard modes. Lite must reproduce Babylon.js's per-mode axes, the birth-direction rule, and the zero-X/Z nudge.",
+        "tags": ["npe", "particles", "billboards", "blend-modes"],
+        "skipPerf": true
+    },
+    {
+        "id": 382,
+        "slug": "scene382-rh-npe-direction-modes",
+        "name": "Scene 382 — NPE Direction Render Modes (right-handed)",
+        "maxMad": 0.02,
+        "maxRawKB": 60,
+        "description": "Right-handed twin of scene 381: the same four direction-turned NPE systems built with the babylon-lite-rh resolve condition, against Babylon.js with useRightHandedSystem = true.",
+        "tags": ["npe", "particles", "billboards", "right-handed"],
+        "rightHanded": true,
+        "skipPerf": true
     }
 ]

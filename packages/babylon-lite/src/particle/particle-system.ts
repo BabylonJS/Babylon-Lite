@@ -111,8 +111,14 @@ export interface ParticleSystem {
     _disposeOnStop: boolean;
     /** @internal Babylon.js SystemBlock `doNoStart`: starts are ignored, as for a sub-emitter template. */
     _doNoStart: boolean;
-    /** @internal Babylon.js `billboardMode`, read when a billboard is created: `2` (Y) or `7` (all axes). */
+    /** @internal Babylon.js `billboardMode`, read when a billboard is created: `2` (Y), `8` (stretched), `9` (stretched
+     *  local), or `7` (all axes). */
     _billboardMode: number;
+    /** @internal Babylon.js `isBillboardBased`, read when a billboard is created; `false` draws each particle across its
+     *  direction and ignores the billboard mode. */
+    _isBillboardBased: boolean;
+    /** @internal The emitter matrix a local non-billboard system's directions are drawn through. */
+    _localRenderMatrix?: Mat4;
     /** @internal Babylon.js `translationPivot`, read when a billboard is created: the quads' rotation and scaling origin. */
     _translationPivot: Vec2;
     /** @internal Babylon.js `textureMask`, read when a billboard is created: texture channels kept (1) or whitened (0). */
@@ -156,6 +162,7 @@ export function createParticleSystem(capacity: number): ParticleSystem {
         _disposeOnStop: false,
         _doNoStart: false,
         _billboardMode: 7,
+        _isBillboardBased: true,
         _translationPivot: { x: 0, y: 0 },
         _textureMask: { r: 1, g: 1, b: 1, a: 1 },
     };
