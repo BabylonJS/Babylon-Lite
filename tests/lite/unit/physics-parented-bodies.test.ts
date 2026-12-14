@@ -87,6 +87,27 @@ describe("parented body pose conversion", () => {
         }
     });
 
+    it("does not introduce a reflection when rescaling a rank-two Float32 basis", () => {
+        const matrix = new Float32Array([1, 1, 1, 0, 1, 0, 2, 0, 2, 1, 3, 0, 0, 0, 0, 1]);
+        const rotation = { x: 0, y: 0, z: 0, w: 1 };
+        const scales = new Float64Array(3);
+        expect(writeRigidRotation(matrix, 0, rotation, scales)).toBe(false);
+        const reference = [rotation.x, rotation.y, rotation.z, rotation.w];
+        const factor = 1 + 2 ** -20;
+        matrix.set([2 * factor, factor, 3 * factor], 8); // Z is still exactly factor * (X + Y).
+        expect(writeRigidRotation(matrix, 0, rotation, scales)).toBe(false);
+        expect(scales[1]).toBeGreaterThan(0);
+        expectQuat(rotation, reference);
+    });
+
+    it.each([1, -1])("recovers a quarter turn with subnormal cofactors and Y sign %s", (sign) => {
+        const tiny = 1e-310;
+        const matrix = new Float64Array([0, 1, 0, 0, -sign * tiny, 0, 0, 0, 0, 0, tiny, 0, 0, 0, 0, 1]);
+        const rotation = { x: 0, y: 0, z: 0, w: 1 };
+        expect(writeRigidRotation(matrix, 0, rotation)).toBe(sign < 0);
+        expectQuat(rotation, [0, 0, Math.SQRT1_2, Math.SQRT1_2]);
+    });
+
     it("uses an orthonormal parent orientation under non-uniform parent scale and round-trips", () => {
         const ctx = createHavokParentContext();
         const parent = node("parent", 8, 3, 0, yaw(55), 3, 0.5, 0.5);
@@ -421,6 +442,39 @@ describe("parented bodies in a Havok world", () => {
         const [position, rotation] = hknp.stepSnapshots[0]!.transforms[0]!;
         expect(position).toEqual(seeded[0]);
         expectQuat(rotation!, seeded[1]);
+    });
+
+    it("keeps thin seeds, thin ACTION, and ordinary reads continuous for a cancellation-prone Float32 carrier", async () => {
+        const scene = makeScene();
+        const hknp = makeFloat32Hknp();
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokParentedPhysics(world);
+        await enableHavokThinInstancePhysics(world);
+        const rawParent = (a: number) =>
+            // Both have exact determinant 2^-30, despite nearly parallel columns.
+            createSceneNodeFromMatrix(
+                "raw parent",
+                new Float32Array([a, a, 1 - 2 * a, 0, a + 1, a, -2 * a, 0, a, a + 1, -2 * a, 0, 0, 0, 0, 1024].map((x) => x / 1024)) as unknown as Mesh["worldMatrix"]
+            );
+        const carrier = thinCarrier(rawParent(131099), 0, 0);
+        const child = node("ordinary child", 0, 0, 0, yaw(0), 1, 1, 1, carrier);
+        const thin = createPhysicsBody(world, carrier, PhysicsMotionType.ANIMATED);
+        const ordinary = createPhysicsBody(world, child, PhysicsMotionType.ANIMATED);
+        setPhysicsBodyPrestepType(thin, PhysicsPrestepType.ACTION);
+        setPhysicsBodyPrestepType(ordinary, PhysicsPrestepType.ACTION);
+        // Proper polar factor from an independent SVD of the first basis; the second changes by < 1e-6°.
+        const expected = [-0.85355313, -0.35355403, 0.14644507, 0.35355403];
+        expectQuat(hknp.HP_Body_GetQTransform(thin._hkBody)[1][1], expected, 5);
+        expectQuat(hknp.HP_Body_GetQTransform(ordinary._hkBody)[1][1], expected, 5);
+        scene._beforeRender[0]!(1000 / 60);
+        carrier.parent = rawParent(131100);
+        scene._beforeRender[0]!(1000 / 60);
+        for (const { transforms } of hknp.stepSnapshots) {
+            expect(transforms).toHaveLength(2);
+            for (const [, rotation] of transforms) {
+                expectQuat(rotation!, expected, 5);
+            }
+        }
     });
 
     it.each([4, -4])("keeps thin ACTION rotations continuous through shear from parent X scale %s", async (scaleX) => {

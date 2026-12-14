@@ -1,6 +1,8 @@
+import { basisCofactor } from "../math/basis-cofactor.js";
 import { composeMat4 } from "../math/compose-mat4.js";
 import { composeMat4IntoBuffer } from "../math/compose-mat4-into-buffer.js";
 import { multiplyMat4IntoBuffer } from "../math/multiply-mat4-into-buffer.js";
+import { robustBasisDeterminant } from "../math/robust-basis-determinant.js";
 import type { Mat4, Mat4Storage, Quat } from "../math/types.js";
 import type { Mesh } from "../mesh/mesh.js";
 import { flushThinInstances } from "../mesh/thin-instance.js";
@@ -23,52 +25,32 @@ type ThinBodyState = [
     carrierIdentity: boolean,
 ];
 
-function isIdentity(matrix: Mat4): boolean {
-    for (let index = 0; index < 16; index++) {
-        if (matrix[index] !== (index % 5 === 0 ? 1 : 0)) {
-            return false;
-        }
+/** Returns whether the carrier is identity and otherwise writes its affine inverse. */
+function prepareCarrier(carrier: Mat4, inverseStorage: Float64Array): boolean {
+    let index = 0;
+    while (index < 16 && carrier[index] === (index % 5 === 0 ? 1 : 0)) {
+        index++;
     }
-    return true;
-}
-
-function setCarrierInverse(carrier: Mat4, inverseStorage: Float64Array): void {
-    const a00 = carrier[0]!;
-    const a01 = carrier[1]!;
-    const a02 = carrier[2]!;
-    const a10 = carrier[4]!;
-    const a11 = carrier[5]!;
-    const a12 = carrier[6]!;
-    const a20 = carrier[8]!;
-    const a21 = carrier[9]!;
-    const a22 = carrier[10]!;
-    const c00 = a11 * a22 - a12 * a21;
-    const c10 = a12 * a20 - a10 * a22;
-    const c20 = a10 * a21 - a11 * a20;
-    let determinant = a00 * c00 + a01 * c10 + a02 * c20;
-    if (Math.abs(determinant) < 1e-10) {
+    if (index === 16) {
+        return true;
+    }
+    const determinant = robustBasisDeterminant(carrier);
+    const magnitude = Math.abs(determinant);
+    if (!(magnitude >= 1e-10 && magnitude < Infinity)) {
         throw new Error("Thin-instance physics requires a nonsingular carrier world transform.");
     }
-    determinant = 1 / determinant;
-    inverseStorage[0] = c00 * determinant;
-    inverseStorage[1] = (a02 * a21 - a01 * a22) * determinant;
-    inverseStorage[2] = (a01 * a12 - a02 * a11) * determinant;
-    inverseStorage[3] = 0;
-    inverseStorage[4] = c10 * determinant;
-    inverseStorage[5] = (a00 * a22 - a02 * a20) * determinant;
-    inverseStorage[6] = (a02 * a10 - a00 * a12) * determinant;
-    inverseStorage[7] = 0;
-    inverseStorage[8] = c20 * determinant;
-    inverseStorage[9] = (a01 * a20 - a00 * a21) * determinant;
-    inverseStorage[10] = (a00 * a11 - a01 * a10) * determinant;
-    inverseStorage[11] = 0;
-    const x = carrier[12]!;
-    const y = carrier[13]!;
-    const z = carrier[14]!;
-    inverseStorage[12] = -(inverseStorage[0]! * x + inverseStorage[4]! * y + inverseStorage[8]! * z);
-    inverseStorage[13] = -(inverseStorage[1]! * x + inverseStorage[5]! * y + inverseStorage[9]! * z);
-    inverseStorage[14] = -(inverseStorage[2]! * x + inverseStorage[6]! * y + inverseStorage[10]! * z);
+    const inverseDeterminant = 1 / determinant;
+    for (let row = 0; row < 3; row++) {
+        let translation = 0;
+        for (let column = 0; column < 3; column++) {
+            const value = basisCofactor(carrier, row, column, 4) * inverseDeterminant;
+            inverseStorage[column * 4 + row] = value;
+            translation += value * carrier[12 + column]!;
+        }
+        inverseStorage[12 + row] = -translation;
+    }
     inverseStorage[15] = 1;
+    return false;
 }
 
 function updateCarrier(state: ThinBodyState): Mat4 {
@@ -76,8 +58,7 @@ function updateCarrier(state: ThinBodyState): Mat4 {
     const carrier = mesh.worldMatrix;
     const version = mesh.worldMatrixVersion;
     if (version !== state[8]) {
-        setCarrierInverse(carrier, state[7]);
-        state[9] = isIdentity(carrier);
+        state[9] = prepareCarrier(carrier, state[7]);
         state[8] = version;
     }
     return carrier;
@@ -97,10 +78,7 @@ function thinInstanceTransform(
     let source = matrices;
     let offset = matrixOffset;
     if (!carrierIdentity) {
-        for (let i = 0; i < 16; i++) {
-            matrixScratch[i] = carrier[i]!;
-        }
-        multiplyMat4IntoBuffer(matrixScratch, 0, matrixScratch, 0, matrices, matrixOffset);
+        multiplyMat4IntoBuffer(matrixScratch, 0, carrier as unknown as Mat4Storage, 0, matrices, matrixOffset);
         source = matrixScratch;
         offset = 0;
     }
@@ -119,10 +97,10 @@ function writeThinPose(
 ): NativeTransform {
     writeRigidRotation(source, offset, rotation, scales, scaleOffset, storageUnitRoundoff);
     const positionOut = transform[0];
+    for (let i = 0; i < 3; i++) {
+        positionOut[i] = source[offset + 12 + i]!;
+    }
     const rotationOut = transform[1];
-    positionOut[0] = source[offset + 12]!;
-    positionOut[1] = source[offset + 13]!;
-    positionOut[2] = source[offset + 14]!;
     rotationOut[0] = rotation.x;
     rotationOut[1] = rotation.y;
     rotationOut[2] = rotation.z;
@@ -130,22 +108,9 @@ function writeThinPose(
     return transform;
 }
 
-function localActionTarget(mesh: Mesh, transform: NativeTransform): NativeTransform {
-    const p = mesh.position;
-    const q = mesh.rotationQuaternion;
+function writeInstanceMatrix(state: ThinBodyState, matrices: Mat4Storage, index: number, transform: NativeTransform): void {
     const position = transform[0];
     const rotation = transform[1];
-    position[0] = p.x;
-    position[1] = p.y;
-    position[2] = p.z;
-    rotation[0] = q.x;
-    rotation[1] = q.y;
-    rotation[2] = q.z;
-    rotation[3] = q.w;
-    return transform;
-}
-
-function writeInstanceMatrix(state: ThinBodyState, matrices: Mat4Storage, index: number, position: number[], rotation: number[]): void {
     const scaleOffset = index * 3;
     composeMat4IntoBuffer(
         state[6],
@@ -175,7 +140,6 @@ function writeInstanceMatrix(state: ThinBodyState, matrices: Mat4Storage, index:
                 matrices[columnOffset + row] = 0;
             }
         }
-        matrices[columnOffset + 3] = 0;
     }
 }
 
@@ -235,11 +199,9 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
         }
         const mesh = state[0].node as Mesh;
         const matrices = mesh.thinInstances!.matrices;
-        const position = transform[0];
-        const rotation = transform[1];
         updateCarrier(state);
         for (let i = 0; i < state[1].length; i++) {
-            writeInstanceMatrix(state, matrices, i, position, rotation);
+            writeInstanceMatrix(state, matrices, i, transform);
         }
         flushThinInstances(mesh);
         return result;
@@ -311,9 +273,8 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
             const scales = new Float64Array(thin.count * 3);
             const matrixScratch = new Float64Array(16);
             const carrier = mesh.worldMatrix;
-            const carrierIdentity = isIdentity(carrier);
             const inverseStorage = new Float64Array(16);
-            setCarrierInverse(carrier, inverseStorage);
+            const carrierIdentity = prepareCarrier(carrier, inverseStorage);
             for (let i = 0; i < handles.length; i++) {
                 const handle = raw.HP_Body_Create()[1];
                 handles[i] = handle;
@@ -354,8 +315,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
             const handles = state[1];
             updateCarrier(state);
             for (let i = 0; i < handles.length; i++) {
-                const nativeTransform = raw.HP_Body_GetQTransform(handles[i])[1];
-                writeInstanceMatrix(state, matrices, i, nativeTransform[0], nativeTransform[1]);
+                writeInstanceMatrix(state, matrices, i, raw.HP_Body_GetQTransform(handles[i])[1]);
             }
             flushThinInstances(mesh);
             return true;
@@ -377,8 +337,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
             if (!state) {
                 return false;
             }
-            const mesh = body.node as Mesh;
-            const transform = world._parent?.thinActionTarget(mesh, writeThinPose) ?? localActionTarget(mesh, state[3]);
+            const transform = writeThinPose(body.node.worldMatrix, 0, state[4], state[3]);
             for (const handle of state[1]) {
                 raw.HP_Body_SetTargetQTransform(handle, transform);
             }

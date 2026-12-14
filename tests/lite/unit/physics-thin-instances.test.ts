@@ -347,10 +347,11 @@ describe("thin-instance physics bodies", () => {
         expect(hknp.transforms.get(2)![0][0]).toBe(9);
     });
 
-    it("uses the carrier target for ACTION prestep without allocating per instance", async () => {
+    it("uses the mirrored carrier's world pose for ACTION prestep without allocating per instance", async () => {
         const hknp = makeMockHknp();
         const scene = makeScene();
         const mesh = makeThinMesh();
+        (mesh.worldMatrix as unknown as Float32Array).set([-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 50, 60, 70, 1]);
         const world = createHavokWorld(scene, hknp);
         await enableHavokThinInstancePhysics(world);
         const body = createPhysicsBody(world, mesh, PhysicsMotionType.ANIMATED);
@@ -362,7 +363,7 @@ describe("thin-instance physics bodies", () => {
         expect(hknp.HP_Body_SetTargetQTransform.mock.calls[0]![1]).toBe(hknp.HP_Body_SetTargetQTransform.mock.calls[1]![1]);
         expect(hknp.HP_Body_SetTargetQTransform.mock.calls[0]![1]).toEqual([
             [50, 60, 70],
-            [0, 0, 0, 1],
+            [0, 0, 1, 0],
         ]);
     });
 

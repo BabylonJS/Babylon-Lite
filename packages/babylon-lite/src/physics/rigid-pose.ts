@@ -1,78 +1,72 @@
+import { basisCofactor } from "../math/basis-cofactor.js";
 import { _quatFromRotationBasis } from "../math/create-quat-from-rotation-mat4.js";
+import { robustBasisDeterminant } from "../math/robust-basis-determinant.js";
 import type { Quat } from "../math/types.js";
 
-function snapUnitScale(scale: number, roundoff: number): number {
-    return Math.abs(scale - 1) <= roundoff ? 1 : scale;
-}
+let polarScratch: Float64Array | undefined;
 
 /** Writes a unit rotation and returns whether the basis is mirrored, optionally recording its signed scales. */
 export function writeRigidRotation(source: ArrayLike<number>, offset: number, out: Quat, scales?: Float64Array, scaleOffset = 0, storageUnitRoundoff = 0): boolean {
-    let x0 = source[offset]!;
-    let x1 = source[offset + 1]!;
-    let x2 = source[offset + 2]!;
-    let y0 = source[offset + 4]!;
-    let y1 = source[offset + 5]!;
-    let y2 = source[offset + 6]!;
-    let z0 = source[offset + 8]!;
-    let z1 = source[offset + 9]!;
-    let z2 = source[offset + 10]!;
-    const sx = Math.hypot(x0, x1, x2);
-    const sy = Math.hypot(y0, y1, y2);
-    const sz = Math.hypot(z0, z1, z2);
-    const largest = Math.max(sx, sy, sz) || 1;
-    x0 /= largest;
-    x1 /= largest;
-    x2 /= largest;
-    y0 /= largest;
-    y1 /= largest;
-    y2 /= largest;
-    z0 /= largest;
-    z1 /= largest;
-    z2 /= largest;
-    const determinant = x0 * (y1 * z2 - y2 * z1) + x1 * (y2 * z0 - y0 * z2) + x2 * (y0 * z1 - y1 * z0);
-    const mirrored = determinant < 0;
-    const signY = mirrored ? -1 : 1;
-    if (scales) {
-        scales[scaleOffset] = snapUnitScale(sx, storageUnitRoundoff);
-        scales[scaleOffset + 1] = signY * snapUnitScale(sy, storageUnitRoundoff);
-        scales[scaleOffset + 2] = snapUnitScale(sz, storageUnitRoundoff);
+    const mirrored = robustBasisDeterminant(source, offset) < 0;
+    // Two packed 3×3 matrices: the iterate and its cofactor.
+    const q = (polarScratch ??= new Float64Array(18));
+    let largest = 0;
+    for (let column = 0; column < 3; column++) {
+        const i = column * 3;
+        const j = offset + column * 4;
+        const x = source[j]!,
+            y = source[j + 1]!,
+            z = source[j + 2]!;
+        const sign = column === 1 && mirrored ? -1 : 1;
+        largest = Math.max(largest, Math.abs(x), Math.abs(y), Math.abs(z));
+        if (scales) {
+            const length = Math.hypot(x, y, z);
+            scales[scaleOffset + column] = sign * (Math.abs(length - 1) <= storageUnitRoundoff ? 1 : length);
+        }
+        q[i] = sign * x;
+        q[i + 1] = sign * y;
+        q[i + 2] = sign * z;
     }
-
-    y0 *= signY;
-    y1 *= signY;
-    y2 *= signY;
+    if (largest) {
+        for (let i = 0; i < 9; i++) {
+            q[i] = q[i]! / largest;
+        }
+    }
 
     // Frobenius-scaled Newton polar iteration, up to a positive scalar. Normalizing the
     // cofactor instead of the inverse transpose avoids dividing by a small determinant.
     for (let i = 0; i < 6; i++) {
-        const cx0 = y1 * z2 - y2 * z1;
-        const cx1 = y2 * z0 - y0 * z2;
-        const cx2 = y0 * z1 - y1 * z0;
-        const cy0 = z1 * x2 - z2 * x1;
-        const cy1 = z2 * x0 - z0 * x2;
-        const cy2 = z0 * x1 - z1 * x0;
-        const cz0 = x1 * y2 - x2 * y1;
-        const cz1 = x2 * y0 - x0 * y2;
-        const cz2 = x0 * y1 - x1 * y0;
-        const cofactorNorm = Math.hypot(cx0, cx1, cx2, cy0, cy1, cy2, cz0, cz1, cz2);
-        if (!(cofactorNorm > 0)) {
+        let normSq = 0,
+            cofactorNormSq = 0;
+        for (let j = 0; j < 9; j++) {
+            const x = q[j]!;
+            const cofactor = basisCofactor(q, Math.floor(j / 3), j % 3, 3);
+            q[j + 9] = cofactor;
+            normSq += x * x;
+            cofactorNormSq += cofactor * cofactor;
+        }
+        // The iterates are bounded; rescale very small cofactors so even subnormals square safely.
+        if (cofactorNormSq < 2 ** -1000) {
+            cofactorNormSq = 0;
+            for (let j = 9; j < 18; j++) {
+                const cofactor = q[j]! * 2 ** 600;
+                q[j] = cofactor;
+                cofactorNormSq += cofactor * cofactor;
+            }
+        }
+        if (!(cofactorNormSq > 0)) {
             out.x = out.y = out.z = 0;
             out.w = 1;
             return mirrored;
         }
-        const norm = Math.hypot(x0, x1, x2, y0, y1, y2, z0, z1, z2);
-        x0 = x0 / norm + cx0 / cofactorNorm;
-        x1 = x1 / norm + cx1 / cofactorNorm;
-        x2 = x2 / norm + cx2 / cofactorNorm;
-        y0 = y0 / norm + cy0 / cofactorNorm;
-        y1 = y1 / norm + cy1 / cofactorNorm;
-        y2 = y2 / norm + cy2 / cofactorNorm;
-        z0 = z0 / norm + cz0 / cofactorNorm;
-        z1 = z1 / norm + cz1 / cofactorNorm;
-        z2 = z2 / norm + cz2 / cofactorNorm;
+        const norm = Math.sqrt(normSq);
+        const cofactorNorm = Math.sqrt(cofactorNormSq);
+        for (let j = 0; j < 9; j++) {
+            q[j] = q[j]! / norm + q[j + 9]! / cofactorNorm;
+        }
     }
-    const scale = 1 / Math.hypot(x0, x1, x2);
-    _quatFromRotationBasis(x0 * scale, y0 * scale, z0 * scale, x1 * scale, y1 * scale, z1 * scale, x2 * scale, y2 * scale, z2 * scale, out);
+    const scale = 1 / Math.hypot(q[0]!, q[1]!, q[2]!);
+    _quatFromRotationBasis(q[0]! * scale, q[3]! * scale, q[6]! * scale, q[1]! * scale, q[4]! * scale, q[7]! * scale, q[2]! * scale, q[5]! * scale, q[8]! * scale, out);
     const invLength = 1 / Math.hypot(out.x, out.y, out.z, out.w);
     out.x *= invLength;
     out.y *= invLength;

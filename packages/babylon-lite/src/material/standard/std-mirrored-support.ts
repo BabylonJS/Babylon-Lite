@@ -15,7 +15,7 @@ import { _installMeshFeatureExtra } from "../mesh-features.js";
 import { _installStdPrimitiveResolver } from "./standard-pipeline.js";
 import { _installStdGeometryWinding } from "./standard-geometry-renderable.js";
 import { enqueueMaterialSwap } from "../../scene/mesh-scene-registry.js";
-import { mat4Determinant3 } from "../../math/mat4-determinant3.js";
+import { robustBasisDeterminant } from "../../math/robust-basis-determinant.js";
 import { _rightHanded } from "#coordinate-system";
 
 /** Front-face winding for a mirrored mesh's geometry-pass pipeline.
@@ -39,7 +39,7 @@ function _stdPrimitive(meshFeatures: number, hasDoubleSided: boolean): GPUPrimit
 
 /** Sign of the upper-left 3x3 determinant. Negative means the transform mirrors the geometry. */
 function detSign(m: Mat4): number {
-    return mat4Determinant3(m) < 0 ? -1 : 1;
+    return robustBasisDeterminant(m) < 0 ? -1 : 1;
 }
 
 /** A mesh is mirrored when its current world determinant disagrees with the sign its geometry was

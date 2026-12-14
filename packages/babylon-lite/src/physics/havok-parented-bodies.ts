@@ -24,6 +24,7 @@ import type { SceneNode } from "../scene/scene-node.js";
 import type { PhysicsAggregateOptions, PhysicsBody, PhysicsShapeParameters, PhysicsWorld } from "./havok.js";
 import { inferPrimitiveShapeParams, type PhysicsShapeType } from "./havok-primitive-shape-params.js";
 import { decomposeMat4 } from "../math/decompose-mat4.js";
+import { robustBasisDeterminant } from "../math/robust-basis-determinant.js";
 import { tryInvertMat4ToRef } from "../math/invert-mat4-to-ref.js";
 import { PhysicsMotionType } from "./physics-motion-types.js";
 import { writeRigidRotation } from "./rigid-pose.js";
@@ -36,8 +37,6 @@ export interface HavokParentContext {
     /** Node world pose, or `null` when the node's local TRS already is its world pose.
      *  The returned arrays are context-owned scratch, valid until the next call. */
     read(node: SceneNode): HavokQTransform | null;
-    /** Shared thin ACTION world pose in context scratch, or undefined for a root TRS carrier. */
-    thinActionTarget(mesh: Mesh, writeThinPose: (source: Mat4, offset: number, rotation: Quat, transform: HavokQTransform) => HavokQTransform): HavokQTransform | undefined;
     /** Throws before a body may write `node`: a locked sheared local matrix has no TRS equivalent. */
     validateWritable(node: SceneNode): void;
     /** Completed primitive parameters in the inherited rigid frame, or undefined for a root TRS node. */
@@ -121,10 +120,6 @@ export function createHavokParentContext(): HavokParentContext {
             return pose;
         },
 
-        thinActionTarget(mesh, writeThinPose) {
-            return mesh.parent || mesh._localMatrix ? writeThinPose(mesh.worldMatrix, 0, rawRotation, pose) : undefined;
-        },
-
         validateWritable(node) {
             if (node._localMatrixLocked && hasShear(node._localMatrix as Mat4)) {
                 throw new Error(`Cannot drive matrix-backed node "${node.name}" with a Havok body because its local matrix contains shear.`);
@@ -143,10 +138,9 @@ export function createHavokParentContext(): HavokParentContext {
                 const m = node.worldMatrix;
                 if (!parent || (world._thin && node.thinInstances)) {
                     // Thin-instance poses use a canonical signed-Y scale, not the ordinary carrier pose.
-                    const { scale } = decomposeMat4(m);
-                    sx = scale.x;
-                    sy = scale.y;
-                    sz = scale.z;
+                    sx = Math.hypot(m[0]!, m[1]!, m[2]!);
+                    sy = Math.hypot(m[4]!, m[5]!, m[6]!) * (robustBasisDeterminant(m) < 0 ? -1 : 1);
+                    sz = Math.hypot(m[8]!, m[9]!, m[10]!);
                 } else {
                     // Sign each basis length in the ordinary body's rigid frame, even when two mirrors cancel the determinant.
                     const [x, y, z, w] = this.read(node)![1] as [number, number, number, number];

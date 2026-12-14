@@ -88,7 +88,6 @@ concurrent enable calls share one context:
 ```ts
 interface HavokParentContext {
     read(node): [[x, y, z], [x, y, z, w]] | null; // world pose (ctx scratch) or null for a root TRS node
-    thinActionTarget(mesh, writeThinPose): HavokQTransform | undefined; // world pose (ctx scratch) or fallback for a root TRS carrier
     validateWritable(node): void; // throws for a locked, sheared raw-matrix node
     shapeParams(world, node, type, options, applyNodeScale, min, max): PhysicsShapeParameters | undefined; // completed sizing, or fallback for root TRS
     write(node, px, py, pz, qx, qy, qz, qw): "written" | "unparented" | "singular";
@@ -111,30 +110,34 @@ and supplies the X/Z midpoint for any missing endpoint to the shared primitive
 inference in `havok-primitive-shape-params.ts`. Both paths import this pure
 leaf module; the optional parented module has no runtime dependency on its loader.
 
-For thin-instance ACTION, the parent context checks whether the carrier has a
-parent or a retained local matrix. If so, it passes the carrier's world matrix
-to the thin context's pose writer, using the parent context's scratch and
-omitting instance scale output. Otherwise, or when no parent context is
-installed, the thin context uses the carrier's local TRS. The callback
-keeps parent-only consumers from bundling the thin-instance context.
+For thin-instance ACTION, the thin context passes the carrier's world matrix
+to its pose writer, reusing its own scratch and omitting instance scale output.
+This keeps the target consistent with seeding even for mirrored root carriers
+and does not require the optional parent context.
 
 The pure `rigid-pose.ts` leaf is shared by the optional parent, thin-instance
-and constraint-viewer code. For a basis with a negative determinant, it
-first negates the Y column. The rigid frame is the proper polar factor of
-the resulting raw 3×3 basis: the rotation closest in Frobenius norm. This
+and constraint-viewer code. It determines handedness on the original basis,
+before any rounding from normalization. A double-precision determinant with
+an error bound handles the usual case; if cancellation obscures the sign,
+an exact determinant of the binary significands resolves it. Only a strictly
+negative determinant negates the Y column, so an exactly singular matrix
+uses the non-mirrored convention. The basic thin collider's scale and the
+opt-in mesh winding check use the same sign. The rigid frame is the proper
+polar factor of the resulting raw 3×3 basis: the rotation closest in Frobenius norm. This
 weights all three columns without choosing an axis pair or switching bases
 when two columns become nearly parallel. For orthogonal columns, the result
 is the rotation given by normalizing the signed columns.
 
-The implementation divides the basis by its largest column length and runs
+The implementation divides the basis by its largest absolute entry and runs
 six balanced polar iterations. With `C = cofactor(Q)` (the cross products
 Y × Z, Z × X, X × Y), each update is `Q = Q / ‖Q‖F + C / ‖C‖F`. For
 positive determinant this is the scaled Newton polar iteration up to a
 common positive factor, without division by a potentially tiny determinant.
-It extends to a rank-two basis using its cofactor to supply the missing
-direction; if there is no finite cofactor direction, the helper returns the
-identity rotation. The final basis is rescaled to unit columns and converted
-to a unit quaternion.
+The Frobenius norms use scalar sums of squares; tiny cofactor entries are
+rescaled before squaring to avoid underflow. It extends to a rank-two basis
+using its cofactor to supply the missing direction; if there is no finite
+cofactor direction, the helper returns the identity rotation. The final
+basis is rescaled to unit columns and converted to a unit quaternion.
 
 Thin instances also keep the effective matrix's original column lengths for
 scale (negative on Y for a reflection); this is independent of the rotation fit.
@@ -235,6 +238,8 @@ parented teleports depend on:
 ## Dependencies
 
 - `physics/rigid-pose.ts` (shared signed-Y polar decomposition and quaternion extraction)
+- `math/robust-basis-determinant.ts` (filtered determinant with exact binary fallback)
+- `math/basis-cofactor.ts` (minors for the polar step and carrier inverse)
 - `math/invert-mat4-to-ref.ts` (`tryInvertMat4ToRef`)
 - `math/decompose-mat4.ts` (raw-matrix unlock and canonical scale)
 - `physics/havok-primitive-shape-params.ts` (shared primitive inference)
@@ -264,6 +269,11 @@ parented teleports depend on:
   columns, consecutive ACTION targets track a `0–2°` local X tilt without
   amplifying it, with positive and mirrored parent scales. The first target
   agrees with the seed pose.
+- An ill-conditioned Float32 carrier with a fixed positive determinant keeps
+  the same orientation in the thin seed, thin ACTION, and ordinary parent
+  reader. A small rescale of a rank-two basis never introduces a reflection.
+  A quarter turn with subnormal cofactors keeps its orientation and signed-Y
+  convention even when its determinant is too small to represent in Float64.
 - Floating origin with a float32-emulating Havok mock: teleporting from origin
   X=0 to X=5,000,000.125 with a region at X=5,000,000 stores local X=0.125,
   calls AddBody before SetQTransform, and preserves velocities.
