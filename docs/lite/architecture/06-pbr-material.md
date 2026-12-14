@@ -482,12 +482,12 @@ Port of BJS `PBRMaterial.bentNormalTexture` (BENTNORMAL define, Babylon.js PR #1
 
 ### `reflectance-fragment.ts` — Metallic Reflectance Extension
 
-- **Factory**: `createReflectanceFragment(hasMetallicReflectanceMap: boolean, hasReflectanceMap: boolean, useAlphaOnlyMR: boolean): ShaderFragment`
+- **Factory**: `createReflectanceFragment(hasMetallicReflectanceMap: boolean, hasReflectanceMap: boolean, useAlphaOnlyMR: boolean, hasOcclusionUv2?: boolean, hasUvTx?: boolean, hasOcclusionSplit?: boolean, hasSpecGloss?: boolean): ShaderFragment`
 - **ID**: `"reflectance"`
 - **Bindings**: conditionally `metallicReflectanceMap` + sampler, `reflectanceMap` + sampler
 - **Fragment slots**:
-    - `MF` — computes `mrFactors`, dielectric F0, surface reflectivity, `colorF0`/`colorF90`, surface albedo
-    - `AT` — computes occlusion from ORM with `mesh.occlusionStrength`
+    - `MF` — computes metallic-workflow `mrFactors`, dielectric F0, surface reflectivity, `colorF0`/`colorF90`, and surface albedo. Omitted for spec-gloss; the template already computes F0 from `specGloss.rgb`.
+    - `AT` — computes `mix(1.0, sampledAO, material.occlusionStrength)` in either workflow. The sample comes from ORM red, ORM red at the split occlusion UV, or the bound UV1 occlusion texture.
 
 ### `emissive-fragment.ts` — Emissive Color Uniform
 
@@ -709,7 +709,7 @@ The exact layout is computed by `computeUboLayout()` from the merged UBO field l
 - **Fragment template** — texture sampling, BRDF functions (always included: GGX NDF, Smith-GGX geometry, Schlick Fresnel), optional specular AA, optional gamma decode, slot markers for material setup (`/*MF*/`, `/*SV*/`, `/*BL*/`), direct lighting (`/*AD*/`), IBL (`/*AI*/` or `/*NI*/`), post-effects (`/*AT*/`, `/*BC*/`, `/*BA*/`)
 - **Base UBO fields** for the mesh light-selection data and **base bindings** for the always-present textures; direct lighting uses the fixed group-0 lights UBO
 
-Supports both metallic-roughness and specular-glossiness workflows via `_hasSpecGloss`.
+Supports both metallic-roughness and specular-glossiness workflows via the lazy `_specGloss` WGSL helpers. When present, `_specGloss` supplies roughness and F0 regardless of whether the reflectance fragment supplies occlusion.
 
 ### Composed Shader Caching
 

@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { prepareExtMaterials } from "../../../../packages/babylon-lite/src/loader-gltf/animation-pointer-ext.js";
+import { resolveAnimationPointer, type PointerMaterial } from "../../../../packages/babylon-lite/src/loader-gltf/animation-pointer.js";
+import { applySpecGlossOcclusion } from "../../../../packages/babylon-lite/src/loader-gltf/gltf-spec-gloss-occlusion.js";
 import { validateNeuralTexture, validateNeuralTextureOptions } from "../../../../packages/babylon-lite/src/loader-gltf/neural-types.js";
 import type { NeuralTextureOptions } from "../../../../packages/babylon-lite/src/loader-gltf/neural-types.js";
 import { packNeuralWeights } from "../../../../packages/babylon-lite/src/loader-gltf/neural-weights.js";
@@ -8,9 +11,12 @@ import {
     neuralRuntimeFragment,
     registerNeuralPbrFragment,
 } from "../../../../packages/babylon-lite/src/material/pbr/fragments/neural-texture-fragment.js";
-import type { PbrExt } from "../../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
-import type { PbrMaterialProps } from "../../../../packages/babylon-lite/src/material/pbr/pbr-material.js";
-import { pbrPluginExt } from "../../../../packages/babylon-lite/src/material/plugin/pbr-plugin-bridge.js";
+import * as specGlossWgsl from "../../../../packages/babylon-lite/src/material/pbr/fragments/pbr-spec-gloss-wgsl.js";
+import { createPbrComposer } from "../../../../packages/babylon-lite/src/material/pbr/pbr-compose.js";
+import { _computePbrMaterialFeatures, _registerPbrExt, type PbrExt } from "../../../../packages/babylon-lite/src/material/pbr/pbr-flags.js";
+import { createPbrMaterial, type PbrMaterialProps } from "../../../../packages/babylon-lite/src/material/pbr/pbr-material.js";
+import { _writeMaterialData } from "../../../../packages/babylon-lite/src/material/pbr/pbr-renderable.js";
+import { pbrPluginExt, registerPbrPlugins } from "../../../../packages/babylon-lite/src/material/plugin/pbr-plugin-bridge.js";
 import { buildPluginFragment } from "../../../../packages/babylon-lite/src/material/plugin/plugin-bridge-shared.js";
 import type { MaterialPlugin } from "../../../../packages/babylon-lite/src/material/plugin/material-plugin.js";
 import type { Texture2D } from "../../../../packages/babylon-lite/src/texture/texture-2d.js";
@@ -225,6 +231,85 @@ describe("glTF neural texture payload", () => {
         const bakedOrmCode = bakedOrm._pbrShader!._patch!(shader(source))._fragmentWGSL;
         expect(bakedOrmCode).toContain("let occlusion=mix(1.0,textureSample(ntBakedOrm,ntBakedOrmSampler,input.uv).r,material.ntOcclusionStrength);");
         expect(bakedOrmCode).not.toContain("material.occlusionStrength");
+    });
+
+    it.each([
+        ["baked", "fractional"],
+        ["runtime", "fractional"],
+        ["baked", "animated"],
+        ["runtime", "animated"],
+    ])("preserves %s specular color with conventional %s AO in the composed shader", async (mode, ao) => {
+        const payload = v4Payload();
+        const definition = validateNeuralTexture({
+            ...payload,
+            channels: payload.channels.slice(0, 4),
+            network: { ...payload.network, outputs: 4, layers: [...payload.network.layers.slice(0, 2), { in: 64, inStride: 64, out: 4 }] },
+            weights: { ...payload.weights, byteLength: 19208 },
+            outputs: { specular: [0, 3], glossiness: [3, 1] },
+            replacedSlots: ["KHR_materials_pbrSpecularGlossiness.specularGlossinessTexture"],
+        })!;
+        const texture = { view: {} } as Texture2D;
+        const strength = ao === "animated" ? 1 : 0.375;
+        const material = createPbrMaterial();
+        await applySpecGlossOcclusion(material, texture, strength);
+        material.specGlossTexture = texture;
+        material.plugins = [
+            mode === "baked"
+                ? neuralBakedColorFragment(definition)
+                : neuralRuntimeFragment(
+                      definition,
+                      definition.latentTextures.map(() => texture),
+                      false,
+                      texture,
+                      "f32",
+                      {}
+                  ),
+        ];
+        registerPbrPlugins(_registerPbrExt);
+        _registerPbrExt(extensions[0]!);
+
+        const pointer = "/materials/0/occlusionTexture/strength";
+        const materials = [material as unknown as PointerMaterial];
+        if (ao === "animated") {
+            const seed = await prepareExtMaterials({
+                materials: [{ occlusionTexture: { strength } }],
+                animations: [{ channels: [{ target: { extensions: { KHR_animation_pointer: { pointer } } } }] }],
+            });
+            seed(materials);
+        }
+
+        const compose = createPbrComposer({
+            _singleLightWGSL: "",
+            _getSingleLightBlock: null,
+            _multiLightWGSL: "",
+            _multiLightLoop: "",
+            _fogHelper: "",
+            _fogBlock: "",
+            _createPbrTemplateExt: null,
+            _flatNormalWgsl: "",
+            _specGloss: specGlossWgsl,
+            _createPbrShadowFragment: null,
+            _shadowLights: [],
+            _createThinInstanceFragment: null,
+        });
+        const { features, features2 } = _computePbrMaterialFeatures(material);
+        const composed = compose(features, features2, 0, 0, 0, "", "", undefined, "", 0, material._pi);
+        const code = composed._fragmentWGSL.replace(/\s+/g, "");
+        expect(code).toContain("varocclusion=mix(1.0,orm.r,material.occlusionStrength);");
+        expect(code).toContain(mode === "baked" ? "varspecGloss=ntGamma(textureSample(specGlossTexture,specGlossSampler,input.uv));" : "varspecGloss=ntGamma(vec4f(");
+        expect(code.match(/varcolorF0=[^;]+;/g)).toEqual(["varcolorF0=specGloss.rgb;"]);
+
+        const spec = composed._materialUboSpec!;
+        const data = new Float32Array(spec._totalBytes / 4);
+        const offset = spec._offsets.get("occlusionStrength")! / 4;
+        _writeMaterialData(data, material, spec);
+        expect(data[offset]).toBe(strength);
+        if (ao === "animated") {
+            const animation = resolveAnimationPointer(pointer, { nodes: [], materials })!;
+            animation.writer(new Float32Array([0.25]), 0);
+            _writeMaterialData(data, material, spec);
+            expect(data[offset]).toBe(0.25);
+        }
     });
 
     it.each([true, false])("uses parallax-displaced UVs whichever shader patch runs first (parallax first: %s)", (parallaxFirst) => {

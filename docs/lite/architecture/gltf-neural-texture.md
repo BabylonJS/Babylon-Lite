@@ -150,8 +150,12 @@ texture: non-default strengths opt in to the same `mix(1, red, strength)`
 shader uniform as `KHR_animation_pointer`, including when the initial strength
 is zero. Ordinary metal-rough materials keep their existing AO path.
 The upload retains the generated bitmap for device-loss recovery
-when enabled; otherwise the helper closes it. When a spec-gloss texture supplies
-roughness, the loader samples AO directly and never fetches the repacking helper.
+when enabled; otherwise the helper closes it. When an ordinary spec-gloss texture
+supplies roughness, the loader samples AO directly without the repacking helper.
+A neural replacement can instead restore the spec-gloss slot after conventional
+AO has been repacked. In either decode mode, spec-gloss owns F0 and roughness;
+the reflectance fragment can mix conventional AO with its strength (including an
+animated strength) but does not insert a metallic-workflow F0 block.
 
 Runtime neural shaders validate the complete fragment layout against their
 device limits in the neural contribution. When parallax is active, neural
@@ -176,6 +180,8 @@ Lite scene/render-target/effect/readback APIs. No additional npm dependency.
   across staging-buffer batches. It also retains authored UV offsets and
   non-default samplers, including on variant materials.
 - Textured spec-gloss preserves the same AO sampling without repacking.
+- Baked and runtime neural spec-gloss preserve decoded F0 with conventional
+  fractional or animated AO strength.
 - Variant switches preserve live decoder textures. Both decode modes restore
   the rendered material after device loss and reject unsupported GPU limits.
   Baked outputs share one latent preparation, including a slot requested only
