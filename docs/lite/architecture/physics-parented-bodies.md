@@ -115,12 +115,18 @@ the thin context uses the carrier's local TRS. Passing the decomposer through
 the seam keeps the two optional modules independent at load time.
 
 The thin decomposer keeps the effective matrix's column lengths for scale,
-assigning a negative determinant to Y. For a nondegenerate pose it keeps the
-unit X axis, takes unit Z from the cross product of X and the sign-corrected Y
-column, then rebuilds Y from Z × X. This removes shear before quaternion
-extraction without changing the signed-Y convention. Seeding and TELEPORT use
-the effective instance matrix; the shared ACTION target uses the carrier
-matrix, equivalent to the effective matrix of an identity instance.
+assigning a negative determinant to Y. The pure `thin-rigid-pose.ts` helper
+keeps the unit X axis, takes unit Z from the cross product of X and the
+sign-corrected Y column, then rebuilds Y from Z × X. Independent X and Y
+directions define this frame regardless of the authored Z magnitude; a
+degenerate X/Y basis falls back to normalized columns. This removes shear
+before quaternion extraction without changing the signed-Y convention.
+Seeding and TELEPORT use the effective instance matrix; the shared ACTION
+target uses the carrier matrix, equivalent to the effective matrix of an
+identity instance. The constraint viewer uses the same helper on the first
+instance's effective matrix without importing either optional Havok context.
+Showing a constraint installs its per-frame updater; viewers that only show
+body wireframes do not retain the constraint update code or its pose helper.
 
 ### Math
 

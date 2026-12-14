@@ -3,7 +3,6 @@ import { createCylinder, createDisc, createMeshFromData, updateMeshPositions } f
 import { _hasSceneChangeHook, _runSceneChange, addToScene, type SceneContext } from "../scene/scene-core.js";
 import { removeFromScene } from "../scene/scene-remove.js";
 import type { Mat4Storage, Quat, Vec3 } from "../math/types.js";
-import { _quatFromRotationBasis } from "../math/create-quat-from-rotation-mat4.js";
 import { multiplyMat4IntoBuffer } from "../math/multiply-mat4-into-buffer.js";
 import { composeMat4IntoBuffer } from "../math/compose-mat4-into-buffer.js";
 import { createStandardMaterial } from "../material/standard/create-standard-material.js";
@@ -11,6 +10,7 @@ import type { PhysicsBody, PhysicsWorld, PhysicsConstraint } from "./havok.js";
 import { getPhysicsBodyDebugGeometry } from "./havok.js";
 import { createPhysicsDebugLineMaterial } from "./physics-debug-line-material.js";
 import type { HavokQTransform } from "./havok-parented-bodies.js";
+import { extractThinRigidRotation } from "./thin-rigid-pose.js";
 
 /** Options used when creating a physics debug viewer. */
 export interface PhysicsViewerOptions {
@@ -42,6 +42,8 @@ export interface PhysicsViewer {
     readonly _color: readonly [number, number, number, number];
     /** @internal */
     readonly _update: () => void;
+    /** @internal */
+    _updateConstraints?: (viewer: PhysicsViewer) => void;
     /** @internal */
     _registered: boolean;
 }
@@ -190,6 +192,7 @@ function addConstraintMeshes(viewer: PhysicsViewer, constraint: PhysicsConstrain
     }
     viewer._constraintKeys.push(constraint);
     viewer._constraintGroups.push(viewer._constraintMeshes.slice(meshStart));
+    viewer._updateConstraints = updateConstraints;
     registerViewerUpdate(viewer);
     return meshes;
 }
@@ -216,6 +219,9 @@ export function hidePhysicsConstraint(viewer: PhysicsViewer, constraint: Physics
                 entries.splice(i, 1);
             }
         }
+    }
+    if (viewer._constraintKeys.length === 0) {
+        viewer._updateConstraints = undefined;
     }
     unregisterViewerUpdateIfEmpty(viewer);
     batchSceneChanges(viewer.scene, () => {
@@ -292,6 +298,7 @@ export function disposePhysicsViewer(viewer: PhysicsViewer): void {
     viewer._constraintArrowheads.length = 0;
     viewer._constraintKeys.length = 0;
     viewer._constraintGroups.length = 0;
+    viewer._updateConstraints = undefined;
     unregisterViewerUpdate(viewer);
     batchSceneChanges(viewer.scene, () => {
         for (const mesh of meshes) {
@@ -309,7 +316,7 @@ function registerViewerUpdate(viewer: PhysicsViewer): void {
 }
 
 function unregisterViewerUpdateIfEmpty(viewer: PhysicsViewer): void {
-    if (viewer._bodies.length === 0 && viewer._constraintLines.length === 0 && viewer._constraintDisks.length === 0 && viewer._constraintArrowheads.length === 0) {
+    if (viewer._bodies.length === 0 && !viewer._updateConstraints) {
         unregisterViewerUpdate(viewer);
     }
 }
@@ -331,19 +338,23 @@ function updatePhysicsViewer(viewer: PhysicsViewer): void {
         for (let i = 0; i < viewer._bodies.length; i++) {
             copyBodyTransform(viewer._bodies[i]!, viewer._meshes[i]!);
         }
-        for (let i = 0; i < viewer._constraintLines.length; i++) {
-            updateConstraintLine(viewer, viewer._constraintLines[i]!);
-        }
-        for (let i = 0; i < viewer._constraintDisks.length; i++) {
-            updateConstraintDisk(viewer._constraintDisks[i]!);
-        }
-        for (let i = 0; i < viewer._constraintArrowheads.length; i++) {
-            updateConstraintArrowhead(viewer._constraintArrowheads[i]!);
-        }
+        viewer._updateConstraints?.(viewer);
     } finally {
         // Constraint markers created outside the update use node poses.
         poses.clear();
         viewerPoses = null;
+    }
+}
+
+function updateConstraints(viewer: PhysicsViewer): void {
+    for (const line of viewer._constraintLines) {
+        updateConstraintLine(viewer, line);
+    }
+    for (const disk of viewer._constraintDisks) {
+        updateConstraintDisk(disk);
+    }
+    for (const arrowhead of viewer._constraintArrowheads) {
+        updateConstraintArrowhead(arrowhead);
     }
 }
 
@@ -489,26 +500,8 @@ function rigidMatrix(body: PhysicsBody): Float64Array {
         return m;
     }
     multiplyMat4IntoBuffer(m, 0, node.worldMatrix as unknown as Mat4Storage, 0, thin.matrices, 0);
-    for (let c = 0; c < 12; c += 4) {
-        const len = Math.hypot(m[c]!, m[c + 1]!, m[c + 2]!);
-        if (len > 0) {
-            m[c]! /= len;
-            m[c + 1]! /= len;
-            m[c + 2]! /= len;
-        }
-    }
-    const det = m[0]! * (m[5]! * m[10]! - m[6]! * m[9]!) - m[4]! * (m[1]! * m[10]! - m[2]! * m[9]!) + m[8]! * (m[1]! * m[6]! - m[2]! * m[5]!);
-    if (det < 0) {
-        // Mirrored carriers are represented by a negated Y scale, matching thinInstanceTransform.
-        m[4] = -m[4]!;
-        m[5] = -m[5]!;
-        m[6] = -m[6]!;
-    }
-    // A nonuniform carrier × rotated instance leaves a sheared basis; recover the same normalized
-    // quaternion thinInstanceTransform hands to Havok and recompose with unit scale.
-    const q = _quatFromRotationBasis(m[0]!, m[4]!, m[8]!, m[1]!, m[5]!, m[9]!, m[2]!, m[6]!, m[10]!, (rigidQuat ??= { x: 0, y: 0, z: 0, w: 1 }));
-    const inv = 1 / Math.hypot(q.x, q.y, q.z, q.w);
-    composeMat4IntoBuffer(m, 0, m[12]!, m[13]!, m[14]!, q.x * inv, q.y * inv, q.z * inv, q.w * inv, 1, 1, 1);
+    const q = extractThinRigidRotation(m, 0, (rigidQuat ??= { x: 0, y: 0, z: 0, w: 1 }));
+    composeMat4IntoBuffer(m, 0, m[12]!, m[13]!, m[14]!, q.x, q.y, q.z, q.w, 1, 1, 1);
     return m;
 }
 

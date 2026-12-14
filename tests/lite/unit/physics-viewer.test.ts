@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { allocateF64Mat4 } from "../../../packages/babylon-lite/src/math/_mat4-storage-f64";
 import { _resetMatrixAllocatorForTests, _setHpmAllocator } from "../../../packages/babylon-lite/src/math/_matrix-allocator";
+import { composeMat4IntoBuffer } from "../../../packages/babylon-lite/src/math/compose-mat4-into-buffer";
 import { createSceneContext, onBeforeRender, registerScene, unregisterScene, type SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import type { PhysicsBody, PhysicsConstraint } from "../../../packages/babylon-lite/src/physics/havok";
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh";
@@ -15,7 +16,14 @@ import type { DrawUpdateContext, Renderable } from "../../../packages/babylon-li
 import { createPhysicsDebugLineMaterial, physicsDebugLineGroupBuilder } from "../../../packages/babylon-lite/src/physics/physics-debug-line-material";
 import { createTransformNode } from "../../../packages/babylon-lite/src/scene/transform-node";
 import { onSceneChange } from "../../../packages/babylon-lite/src/scene/scene-change";
-import { createHavokWorld, disposePhysics, releasePhysicsConstraint, PhysicsConstraintType } from "../../../packages/babylon-lite/src/physics/havok";
+import {
+    createHavokWorld,
+    createPhysicsBody,
+    disposePhysics,
+    enableHavokThinInstancePhysics,
+    releasePhysicsConstraint,
+    PhysicsConstraintType,
+} from "../../../packages/babylon-lite/src/physics/havok";
 import {
     _copyPhysicsBodyPose,
     createPhysicsViewer,
@@ -390,21 +398,36 @@ describe("physics constraint viewer", () => {
         expect(z).toBeCloseTo(0);
     });
 
-    it("recovers the normalized Havok quaternion for a nonuniform carrier and rotated thin instance", () => {
-        const { viewer, world, constraint } = setup();
-        // Instance 0 rotated 45° about Z; carrier scaled (2, 1, 1) — product basis is sheared.
+    it.each([2, -2])("matches native thin constraint anchors and axes with sheared carrier scale X = %s", async (scaleX) => {
+        const { viewer, world, hknp, constraint } = setup();
+        const seedTransform = vi.fn<(handle: object, pose: [number[], number[]]) => void>();
+        Object.assign(hknp, {
+            MotionType: { STATIC: 0 },
+            HP_Body_Create: () => [0, {}],
+            HP_Body_SetMotionType: vi.fn(),
+            HP_World_AddBody: vi.fn(),
+            HP_Body_SetQTransform: seedTransform,
+        });
+        await enableHavokThinInstancePhysics(world);
+        // Instance 0 rotated 45° about Z under nonuniform carrier scale gives a sheared basis.
         const c = Math.SQRT1_2;
         const matrices = Float32Array.from([c, c, 0, 0, -c, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-        const carrier = Float32Array.from([2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-        const thinWorld = { ...world, _thin: { count: () => 1 } };
-        const thin = { node: { worldMatrix: carrier, thinInstances: { matrices, count: 1 } }, _world: thinWorld } as unknown as PhysicsBody;
-        showPhysicsConstraint(viewer, getPhysicsConstraintDebug(constraint(thin, { pivotA: { x: 1, y: 0, z: 0 } })));
-        // Normalized columns (0.894,0.447)/(-0.894,0.447) → Shepperd quaternion ≈ (0,0,0.3727,0.9280), ≈43.8° about Z.
-        const [x, y, z] = anchorA(viewer);
-        expect(x).toBeCloseTo(0.7224, 4);
-        expect(y).toBeCloseTo(0.6915, 4);
-        expect(z).toBeCloseTo(0);
-        expect(Math.hypot(x, y, z)).toBeCloseTo(1, 6);
+        const carrier = createTransformNode("carrier", 3, 5, 0, 0, 0, 0, 1, scaleX, 1, 1);
+        Object.assign(carrier, { thinInstances: { matrices, count: 1 } });
+        const thin = createPhysicsBody(world, carrier, PhysicsMotionType.STATIC);
+        const [p, q] = seedTransform.mock.lastCall![1];
+        const native = new Float64Array(16);
+        composeMat4IntoBuffer(native, 0, p[0]!, p[1]!, p[2]!, q[0]!, q[1]!, q[2]!, q[3]!, 1, 1, 1);
+
+        showPhysicsConstraint(viewer, getPhysicsConstraintDebug(constraint(thin, { pivotA: { x: 1, y: 0, z: 0 }, perpAxisA: { x: 0, y: 1, z: 0 } })));
+        const anchor = anchorA(viewer);
+        const yAxis = viewer._constraintLines[1]!.positions.subarray(3);
+        const length = Math.hypot(...yAxis);
+        for (let i = 0; i < 3; i++) {
+            expect(anchor[i]).toBeCloseTo(native[i]! + native[12 + i]!, 6);
+            expect(yAxis[i]! / length).toBeCloseTo(native[4 + i]!, 6);
+        }
+        expect(hknp.HP_Body_GetQTransform).not.toHaveBeenCalled();
     });
 
     it("hides exactly one group including arrowheads, preserves other groups, and rejects duplicate shows", () => {

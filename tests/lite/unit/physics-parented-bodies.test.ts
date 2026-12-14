@@ -441,6 +441,29 @@ describe("parented bodies in a Havok world", () => {
         expectQuat(previousRotation!, [0, 0, Math.sin(halfAngle), Math.cos(halfAngle)]);
     });
 
+    it("keeps the thin ACTION orientation unchanged across the old Z scale cutoff", async () => {
+        const scene = makeScene();
+        const hknp = makeFloat32Hknp();
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokParentedPhysics(world);
+        await enableHavokThinInstancePhysics(world);
+        const carrier = thinCarrier(node("parent", 0, 0, 0, yaw(0), 4), 0, 0);
+        const halfAngle = (115 * DEG) / 2;
+        carrier.rotationQuaternion.set(0, 0, Math.sin(halfAngle), Math.cos(halfAngle));
+        carrier.scaling.set(1, 1, 1.01e-8);
+        const body = createPhysicsBody(world, carrier, PhysicsMotionType.ANIMATED);
+        const seeded = hknp.HP_Body_GetQTransform(body._hkBody)[1][1];
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+
+        scene._beforeRender[0]!(1000 / 60);
+        const above = hknp.stepSnapshots[0]!.transforms[0]![1]!;
+        expectQuat(above, seeded);
+        carrier.scaling.set(1, 1, 0.99e-8);
+        scene._beforeRender[0]!(1000 / 60);
+        const below = hknp.stepSnapshots[1]!.transforms[0]![1]!;
+        expectQuat(below, above);
+    });
+
     it("seeds Havok with the world pose and writes back the local pose", async () => {
         const hknp = makeFloat32Hknp();
         const scene = makeScene();

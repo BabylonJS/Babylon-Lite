@@ -1,6 +1,5 @@
 import { composeMat4 } from "../math/compose-mat4.js";
 import { composeMat4IntoBuffer } from "../math/compose-mat4-into-buffer.js";
-import { _quatFromRotationBasis } from "../math/create-quat-from-rotation-mat4.js";
 import { multiplyMat4IntoBuffer } from "../math/multiply-mat4-into-buffer.js";
 import type { Mat4, Mat4Storage, Quat } from "../math/types.js";
 import type { Mesh } from "../mesh/mesh.js";
@@ -8,6 +7,7 @@ import { flushThinInstances } from "../mesh/thin-instance.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import type { HavokThinInstanceContext, PhysicsBody, PhysicsWorld } from "./havok.js";
+import { extractThinRigidRotation } from "./thin-rigid-pose.js";
 
 type NativeTransform = [number[], number[]];
 type ThinBodyState = [
@@ -118,60 +118,16 @@ function decomposeThinPose(
     scaleOffset = 0
 ): NativeTransform {
     const storageUnitRoundoff = matrices instanceof Float32Array || carrier instanceof Float32Array ? 2 ** -23 : Number.EPSILON * 4;
-    const sxMagnitude = Math.hypot(source[offset]!, source[offset + 1]!, source[offset + 2]!);
-    const rawSyMagnitude = Math.hypot(source[offset + 4]!, source[offset + 5]!, source[offset + 6]!);
-    const szMagnitude = Math.hypot(source[offset + 8]!, source[offset + 9]!, source[offset + 10]!);
-    const sx = Math.abs(sxMagnitude - 1) <= storageUnitRoundoff ? 1 : sxMagnitude;
-    const syMagnitude = Math.abs(rawSyMagnitude - 1) <= storageUnitRoundoff ? 1 : rawSyMagnitude;
-    const sz = Math.abs(szMagnitude - 1) <= storageUnitRoundoff ? 1 : szMagnitude;
-    const determinant =
-        source[offset]! * (source[offset + 5]! * source[offset + 10]! - source[offset + 6]! * source[offset + 9]!) +
-        source[offset + 1]! * (source[offset + 6]! * source[offset + 8]! - source[offset + 4]! * source[offset + 10]!) +
-        source[offset + 2]! * (source[offset + 4]! * source[offset + 9]! - source[offset + 5]! * source[offset + 8]!);
-    const sy = determinant < 0 ? -syMagnitude : syMagnitude;
-    if (scales) {
-        scales[scaleOffset] = sx;
-        scales[scaleOffset + 1] = sy;
-        scales[scaleOffset + 2] = sz;
-    }
-    const invSx = sxMagnitude > 1e-8 ? 1 / sxMagnitude : 0;
-    const invSy = syMagnitude > 1e-8 ? 1 / sy : 0;
-    const invSz = sz > 1e-8 ? 1 / sz : 0;
-    const x0 = source[offset]! * invSx;
-    const x1 = source[offset + 1]! * invSx;
-    const x2 = source[offset + 2]! * invSx;
-    let y0 = source[offset + 4]! * invSy;
-    let y1 = source[offset + 5]! * invSy;
-    let y2 = source[offset + 6]! * invSy;
-    let z0 = source[offset + 8]! * invSz;
-    let z1 = source[offset + 9]! * invSz;
-    let z2 = source[offset + 10]! * invSz;
-    if (determinant !== 0 && invSz) {
-        // Keep X, then rebuild Z and Y from the signed Y direction. Degenerate axes keep the normalized-column fallback.
-        const cross0 = x1 * y2 - x2 * y1;
-        const cross1 = x2 * y0 - x0 * y2;
-        const cross2 = x0 * y1 - x1 * y0;
-        const length = Math.hypot(cross0, cross1, cross2);
-        if (length > 0) {
-            z0 = cross0 / length;
-            z1 = cross1 / length;
-            z2 = cross2 / length;
-            y0 = z1 * x2 - z2 * x1;
-            y1 = z2 * x0 - z0 * x2;
-            y2 = z0 * x1 - z1 * x0;
-        }
-    }
-    _quatFromRotationBasis(x0, y0, z0, x1, y1, z1, x2, y2, z2, rotation);
-    const invLength = 1 / Math.hypot(rotation.x, rotation.y, rotation.z, rotation.w);
+    extractThinRigidRotation(source, offset, rotation, scales, scaleOffset, storageUnitRoundoff);
     const positionOut = transform[0];
     const rotationOut = transform[1];
     positionOut[0] = source[offset + 12]!;
     positionOut[1] = source[offset + 13]!;
     positionOut[2] = source[offset + 14]!;
-    rotationOut[0] = rotation.x * invLength;
-    rotationOut[1] = rotation.y * invLength;
-    rotationOut[2] = rotation.z * invLength;
-    rotationOut[3] = rotation.w * invLength;
+    rotationOut[0] = rotation.x;
+    rotationOut[1] = rotation.y;
+    rotationOut[2] = rotation.z;
+    rotationOut[3] = rotation.w;
     return transform;
 }
 
