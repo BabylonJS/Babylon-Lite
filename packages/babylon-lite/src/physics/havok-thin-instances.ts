@@ -381,16 +381,19 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
             if (!state) {
                 return false;
             }
-            const p = body.node.position;
-            const q = body.node.rotationQuaternion;
-            const transform = state[3];
-            transform[0][0] = p.x;
-            transform[0][1] = p.y;
-            transform[0][2] = p.z;
-            transform[1][0] = q.x;
-            transform[1][1] = q.y;
-            transform[1][2] = q.z;
-            transform[1][3] = q.w;
+            let transform = world._parent?.read(body.node);
+            if (!transform) {
+                const p = body.node.position;
+                const q = body.node.rotationQuaternion;
+                transform = state[3];
+                transform[0][0] = p.x;
+                transform[0][1] = p.y;
+                transform[0][2] = p.z;
+                transform[1][0] = q.x;
+                transform[1][1] = q.y;
+                transform[1][2] = q.z;
+                transform[1][3] = q.w;
+            }
             for (const handle of state[1]) {
                 raw.HP_Body_SetTargetQTransform(handle, transform);
             }

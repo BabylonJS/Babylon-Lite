@@ -341,7 +341,7 @@ function updatePhysicsViewer(viewer: PhysicsViewer): void {
             updateConstraintArrowhead(viewer._constraintArrowheads[i]!);
         }
     } finally {
-        // Ending the update: show/hide paths outside it read node poses only.
+        // Constraint markers created outside the update use node poses.
         poses.clear();
         viewerPoses = null;
     }
@@ -447,11 +447,11 @@ function createConstraintDiskMesh(viewer: PhysicsViewer, body: PhysicsBody, pivo
 
 function createConstraintLineMesh(viewer: PhysicsViewer, color: [number, number, number, number], name: string, a: ConstraintEndpoint, b: ConstraintEndpoint): Mesh {
     const positions = new Float32Array(6);
-    writeEndpoint(positions, 0, a);
-    writeEndpoint(positions, 3, b);
+    const anchor = writeConstraintLinePositions(positions, a, b);
     const normals = new Float32Array(positions.length);
     const indices = new Uint32Array([0, 1]);
     const mesh = createMeshFromData(viewer.scene.surface.engine, name, positions, normals, indices);
+    mesh.position.set(anchor.x, anchor.y, anchor.z);
     mesh.material = createPhysicsDebugLineMaterial(color);
     mesh.pickable = false;
     mesh.renderOrder = 1000;
@@ -460,8 +460,8 @@ function createConstraintLineMesh(viewer: PhysicsViewer, color: [number, number,
 }
 
 function updateConstraintLine(viewer: PhysicsViewer, line: ConstraintLine): void {
-    writeEndpoint(line.positions, 0, line.a);
-    writeEndpoint(line.positions, 3, line.b);
+    const anchor = writeConstraintLinePositions(line.positions, line.a, line.b);
+    line.mesh.position.set(anchor.x, anchor.y, anchor.z);
     updateMeshPositions(viewer.scene.surface.engine, line.mesh, line.positions);
 }
 
@@ -529,11 +529,14 @@ function updateConstraintArrowhead(arrowhead: ConstraintArrowhead): void {
     arrowhead.mesh.rotationQuaternion.set(q.x, q.y, q.z, q.w);
 }
 
-function writeEndpoint(out: Float32Array, offset: number, endpoint: ConstraintEndpoint): void {
-    const p = endpointWorld(endpoint);
-    out[offset] = p.x;
-    out[offset + 1] = p.y;
-    out[offset + 2] = p.z;
+/** The first vertex stays at local zero; keep the absolute anchor out of float32 vertex storage. */
+function writeConstraintLinePositions(out: Float32Array, a: ConstraintEndpoint, b: ConstraintEndpoint): Vec3 {
+    const anchor = endpointWorld(a);
+    const end = endpointWorld(b);
+    out[3] = end.x - anchor.x;
+    out[4] = end.y - anchor.y;
+    out[5] = end.z - anchor.z;
+    return anchor;
 }
 
 function endpointWorld(endpoint: ConstraintEndpoint): Vec3 {

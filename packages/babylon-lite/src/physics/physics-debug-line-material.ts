@@ -146,10 +146,14 @@ function clearPhysicsDebugLinePipelineCache(): void {
 function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?: Material, resources?: MeshRebuildResources): Renderable {
     const engine = scene.surface.engine;
     const material = (materialOverride ?? mesh.material) as PhysicsDebugLineMaterial;
+    const disposers = resources?._lifetimeDisposers ?? [];
+    if (!resources) {
+        scene._meshDisposables.set(mesh, disposers);
+    }
     const materialData = new F32(4);
     materialData.set(material.color);
     const materialUBO = createUniformBuffer(engine, materialData);
-    resources?._lifetimeDisposers.push(() => materialUBO.destroy());
+    disposers.push(() => materialUBO.destroy());
 
     // Absolute world data is camera-independent, so every non-floating-origin view shares one slot.
     // Floating-origin views need camera-relative data, so each one recorded in the same frame claims
@@ -161,7 +165,7 @@ function buildLineRenderable(scene: SceneContext, mesh: Mesh, materialOverride?:
     const createSlot = (camera: DrawUpdateContext["_camera"]): CameraSlot => {
         const data = new F32(16);
         const ubo = createUniformBuffer(engine, data);
-        resources?._lifetimeDisposers.push(() => ubo.destroy());
+        disposers.push(() => ubo.destroy());
         const bindGroup = engine._device.createBindGroup({
             layout: getMeshBindGroupLayout(engine),
             entries: [

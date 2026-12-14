@@ -1488,29 +1488,27 @@ export function setPhysicsBodyMotionType(world: PhysicsWorld, body: PhysicsBody,
  * space; with {@link enableHavokParentedPhysics}, a parented node receives the equivalent local pose.
  */
 export function setPhysicsBodyTransform(world: PhysicsWorld, body: PhysicsBody, position: Vec3, rotation: Quat): void {
-    if (world._thin?.count(body) !== undefined) {
-        world._hknp.HP_Body_SetQTransform(body._hkBody, [
-            [position.x, position.y, position.z],
-            [rotation.x, rotation.y, rotation.z, rotation.w],
-        ]);
-        return;
-    }
+    // The arguments can alias the node's TRS, which unlocking a matrix-backed node overwrites.
+    const { x: px, y: py, z: pz } = position;
+    const { x: qx, y: qy, z: qz, w: qw } = rotation;
+    const thin = world._thin?.count(body) !== undefined;
     const node = body.node;
-    // Reject before Havok moves: the node write below must not fail after the native pose changed.
-    world._parent?.validateWritable(node);
-    if (world._fo) {
+    if (!thin) {
+        // Reject before Havok moves: the node write below must not fail after the native pose changed.
+        world._parent?.validateWritable(node);
+    }
+    if (!thin && world._fo) {
         // The floating-origin runtime selects the destination from the requested world pose.
-        world._fo.setTransform(world, body, position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, rotation.w);
+        world._fo.setTransform(world, body, px, py, pz, qx, qy, qz, qw);
     } else {
         world._hknp.HP_Body_SetQTransform(body._hkBody, [
-            [position.x, position.y, position.z],
-            [rotation.x, rotation.y, rotation.z, rotation.w],
+            [px, py, pz],
+            [qx, qy, qz, qw],
         ]);
     }
-    const result = world._parent?.write(node, position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, rotation.w) ?? "unparented";
-    if (result === "unparented") {
-        node.position.set(position.x, position.y, position.z);
-        node.rotationQuaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
+    if (!thin && (world._parent?.write(node, px, py, pz, qx, qy, qz, qw) ?? "unparented") === "unparented") {
+        node.position.set(px, py, pz);
+        node.rotationQuaternion.set(qx, qy, qz, qw);
     }
 }
 
@@ -1620,69 +1618,54 @@ export function createPhysicsAggregate(world: PhysicsWorld, node: Mesh, type: Ph
 }
 
 function _buildShapeParams(world: PhysicsWorld, node: Mesh, type: PhysicsShapeType, options: PhysicsAggregateOptions, applyNodeScale: boolean): PhysicsShapeParameters {
-    const params: PhysicsShapeParameters = {};
-    let { x: scaleX, y: scaleY, z: scaleZ } = node.scaling;
-    // A parented or matrix-backed node is rendered with its inherited world scale; size the rigid
-    // primitive from it, already signed in the body's rigid frame (shear has no rigid-primitive
-    // equivalent and is dropped).
-    const inherited: number[] = [];
-    const parented = world._parent?.worldScale(node, inherited);
-    if (parented) {
-        [scaleX, scaleY, scaleZ] = inherited as [number, number, number];
-    }
-    if (!applyNodeScale) {
-        scaleX = scaleY = scaleZ = 1;
-    }
-    if (!parented) {
-        scaleY = scaleX * scaleY * scaleZ < 0 ? -Math.abs(scaleY) : Math.abs(scaleY);
-        scaleX = Math.abs(scaleX);
-        scaleZ = Math.abs(scaleZ);
-    }
     const min = node.boundMin ?? [-0.5, -0.5, -0.5];
     const max = node.boundMax ?? [0.5, 0.5, 0.5];
+    const prepared = world._parent?.shapeBounds(node, applyNodeScale, min, max);
+    if (prepared) {
+        return _primitiveShapeParams(type, options, min, max, ...prepared);
+    }
+    const { x, y, z } = node.scaling;
+    const scaleY = x * y * z < 0 ? -Math.abs(y) : Math.abs(y);
+    return _primitiveShapeParams(type, options, min, max, applyNodeScale ? Math.abs(x) : 1, applyNodeScale ? scaleY : 1, applyNodeScale ? Math.abs(z) : 1);
+}
+
+/** Infer missing primitive dimensions from scaled bounds and an optional axis origin. */
+function _primitiveShapeParams(
+    type: PhysicsShapeType,
+    options: PhysicsAggregateOptions,
+    min: readonly [number, number, number],
+    max: readonly [number, number, number],
+    scaleX: number,
+    scaleY: number,
+    scaleZ: number,
+    lowY = min[1] * scaleY,
+    axisX = 0,
+    axisZ = 0
+): PhysicsShapeParameters {
     const extents = {
         x: (max[0] - min[0]) * Math.abs(scaleX),
         y: (max[1] - min[1]) * Math.abs(scaleY),
         z: (max[2] - min[2]) * Math.abs(scaleZ),
     };
 
-    params.center = options.center;
-    params.rotation = options.rotation;
-    // Inherited mirroring can flip the signed Y scale; endpoints grow from the reflected lower bound.
-    const lowY = parented ? Math.min(min[1] * scaleY, max[1] * scaleY) : min[1] * scaleY;
-
-    switch (type) {
-        case PhysicsShapeType.SPHERE: {
+    const params: PhysicsShapeParameters = { center: options.center, rotation: options.rotation };
+    if (type === PhysicsShapeType.SPHERE || type === PhysicsShapeType.BOX) {
+        if (type === PhysicsShapeType.SPHERE) {
             params.radius = options.radius ?? Math.max(extents.x, extents.y, extents.z) * 0.5;
-            params.center = params.center ?? {
-                x: (min[0] + max[0]) * 0.5 * scaleX,
-                y: (min[1] + max[1]) * 0.5 * scaleY,
-                z: (min[2] + max[2]) * 0.5 * scaleZ,
-            };
-            break;
-        }
-        case PhysicsShapeType.BOX: {
+        } else {
             params.extents = options.extents ?? extents;
-            params.center = params.center ?? {
-                x: (min[0] + max[0]) * 0.5 * scaleX,
-                y: (min[1] + max[1]) * 0.5 * scaleY,
-                z: (min[2] + max[2]) * 0.5 * scaleZ,
-            };
-            break;
         }
-        case PhysicsShapeType.CAPSULE: {
-            const radius = extents.x * 0.5;
-            params.radius = options.radius ?? radius;
-            params.pointA = options.pointA ?? { x: 0, y: lowY + radius, z: 0 };
-            params.pointB = options.pointB ?? { x: 0, y: lowY + extents.y - radius, z: 0 };
-            break;
-        }
-        case PhysicsShapeType.CYLINDER: {
-            params.radius = options.radius ?? extents.x * 0.5;
-            params.pointA = options.pointA ?? { x: 0, y: lowY, z: 0 };
-            params.pointB = options.pointB ?? { x: 0, y: lowY + extents.y, z: 0 };
-            break;
-        }
+        params.center ??= {
+            x: (min[0] + max[0]) * 0.5 * scaleX,
+            y: (min[1] + max[1]) * 0.5 * scaleY,
+            z: (min[2] + max[2]) * 0.5 * scaleZ,
+        };
+    } else if (type === PhysicsShapeType.CAPSULE || type === PhysicsShapeType.CYLINDER) {
+        const radius = extents.x * 0.5;
+        const inset = type === PhysicsShapeType.CAPSULE ? radius : 0;
+        params.radius = options.radius ?? radius;
+        params.pointA = options.pointA ?? { x: axisX, y: lowY + inset, z: axisZ };
+        params.pointB = options.pointB ?? { x: axisX, y: lowY + extents.y - inset, z: axisZ };
     }
     return params;
 }
