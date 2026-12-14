@@ -113,6 +113,7 @@ describe("KHR_materials_variants texture lifetime", () => {
             originals: [{ mesh, material: mesh.material }],
             variants: { neural: [{ mesh, material: neural }] },
         });
+        registerPbrPlugins(_registerPbrExt);
         const fragment = await feature.applyAsset!(
             [],
             null as never,
@@ -123,7 +124,6 @@ describe("KHR_materials_variants texture lifetime", () => {
         const container = { entities: [], ...fragment } as AssetContainer;
         const scene = fakeScene();
         addToScene(scene, container);
-        registerPbrPlugins(_registerPbrExt);
         for (let i = 0; i < 2; i++) {
             selectVariant(container, "neural");
             expect(mesh.material).toBe(neural);

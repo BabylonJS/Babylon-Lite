@@ -1,7 +1,8 @@
 import type { EngineContext } from "../engine/engine.js";
 import type { NeuralTextureOptions } from "./neural-types.js";
 
-let optionsByDocument: WeakMap<object, NeuralTextureOptions> | undefined;
+/** @internal */
+export const NEURAL_TEXTURE_EXTENSION = "BABYLON_materials_neural_texture";
 
 /**
  * Configure neural texture decoding for subsequent glTF loads on this engine.
@@ -9,13 +10,5 @@ let optionsByDocument: WeakMap<object, NeuralTextureOptions> | undefined;
  * In-flight loads and existing materials are unchanged. Options are copied.
  */
 export function setGltfNeuralTextureOptions(engine: EngineContext, options: NeuralTextureOptions): void {
-    const snapshot = { ...options };
-    engine._prepareGltfDocument = (document) => {
-        (optionsByDocument ??= new WeakMap()).set(document, snapshot);
-    };
-}
-
-/** @internal Settings in effect when this document's load started. */
-export function getGltfNeuralTextureOptions(document: object): NeuralTextureOptions | undefined {
-    return optionsByDocument?.get(document);
+    engine._gltfFeatureOptions = { ...engine._gltfFeatureOptions, [NEURAL_TEXTURE_EXTENSION]: { ...options } };
 }

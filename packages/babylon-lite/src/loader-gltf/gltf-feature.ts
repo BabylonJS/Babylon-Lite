@@ -48,6 +48,8 @@ export interface GltfLoadCtx {
      *  `wrapTexture` hook. Identity when no feature contributes one. */
     /** @internal */
     _wrapTex: TextureWrapFn;
+    /** @internal Shared resolver when the document uses non-default glTF samplers. */
+    _samplerFor?: (texInfo: unknown) => GPUSampler;
     /** glTF-node-index → SceneNode, populated by buildNodeHierarchy. Consumers:
      *  KHR_node_visibility (load-time), KHR_animation_pointer (runtime pointer writers).
      *  `undefined` for a given index means the node was unreachable from any scene root. */
@@ -87,7 +89,7 @@ export interface GltfFeature {
      *  bufferViews) and KHR_mesh_quantization (dequantizes accessors to FLOAT).
      *  Returning `undefined`/`void` leaves the binary chunk unchanged. Hooks run
      *  sequentially in registry order so later features see earlier rewrites. */
-    preParse?(json: any, binChunk: DataView): Promise<DataView | void>;
+    preParse?(json: any, binChunk: DataView, options?: Readonly<Record<string, unknown>>): Promise<DataView | void>;
     /** Pre-extract hook: runs before mesh extraction. Returns a map of glTF
      *  primitive objects to pre-decoded attribute/index data. Used by e.g. Draco. */
     preMesh?(json: unknown, binChunk: DataView, baseUrl: string): Promise<Map<unknown, DecodedPrimitive>>;

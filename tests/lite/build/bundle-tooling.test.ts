@@ -143,6 +143,16 @@ export { x as a, y as b, calculate as c, calculate as alias, reservedExport as i
         }
     });
 
+    it("keeps neural-only error codes after established deferred tiers", () => {
+        const root = join("fixture", "src");
+        const existing = join(root, "post-process", "screen-space-reflection.ts");
+        for (const relative of ["loader-gltf/neural-texture.ts", "loader-gltf/gltf-ext-neural-texture.ts", "material/pbr/fragments/neural-texture-fragment.ts"]) {
+            const neural = join(root, relative);
+            expect(isDeferredLiteErrorFile(root, neural)).toBe(true);
+            expect(compareLiteErrorFiles(root, existing, neural)).toBeLessThan(0);
+        }
+    });
+
     it("keeps a loaded chunk byte-identical when an unrelated chunk is minified first", async () => {
         const root = mkdtempSync(join(tmpdir(), "lite-mangle-identifiers-"));
         tempDirs.push(root);

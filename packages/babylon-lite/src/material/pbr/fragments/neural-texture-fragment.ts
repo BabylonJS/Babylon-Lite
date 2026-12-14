@@ -8,6 +8,7 @@ import type { PbrExt } from "../pbr-flags.js";
 import type { PbrMaterialProps } from "../pbr-material.js";
 
 type Precision = "f32" | "f16";
+type SampleLimits = Pick<GPUSupportedLimits, "maxSampledTexturesPerShaderStage" | "maxSamplersPerShaderStage">;
 
 const NEURAL_COLOR_WGSL = `
 fn ntGamma(value:vec4f)->vec4f {
@@ -19,13 +20,17 @@ function textureBinding(name: string): BindingDecl {
     return { _name: name, _type: { _kind: "texture", _textureType: "texture_2d<f32>", _sampleType: "unfilterable-float" }, _visibility: 2 };
 }
 
+function samplePattern(texture: string): string {
+    return `(?:textureSample|parallaxSample)\\s*\\(\\s*${texture}\\s*,\\s*\\w+\\s*,\\s*[\\w.]+\\s*(?:,\\s*parallaxScreenOffset\\s*)?\\)`;
+}
+
 function sampleCode(code: string, texture: string, replacement: string | ((original: string) => string)): string {
-    const sample = new RegExp(`textureSample\\s*\\(\\s*${texture}\\s*,\\s*\\w+\\s*,\\s*[\\w.]+\\s*\\)`, "g");
+    const sample = new RegExp(samplePattern(texture), "g");
     return code.replace(sample, (original) => (typeof replacement === "string" ? replacement : replacement(original)));
 }
 
 function ormSample(code: string, replacement: (original: string) => string): string {
-    return code.replace(/(\blet\s+orm\s*=\s*)(textureSample\(\s*ormTexture\s*,\s*\w+\s*,\s*[\w.]+\s*\))\.rgb/g, (_, left: string, original: string) => {
+    return code.replace(new RegExp(`(\\blet\\s+orm\\s*=\\s*)(${samplePattern("ormTexture")})\\.rgb`, "g"), (_, left: string, original: string) => {
         return `${left}${replacement(original)}`;
     });
 }
@@ -35,7 +40,7 @@ function occlusionSample(code: string, replacement: string): string {
     return code.replace(/(\b(?:var|let)\s+occlusion\s*=\s*)[^;]+;/, (_, left: string) => `${left}mix(1.0,${replacement},material.ntOcclusionStrength);`);
 }
 
-function validateLayout(shader: ComposedShader, limits: GPUSupportedLimits): void {
+function validateLayout(shader: ComposedShader, limits: SampleLimits): void {
     // The scene group contains uniforms only. Environment and shadows contribute to these groups.
     let textures = 0;
     let samplers = 0;
@@ -54,6 +59,10 @@ function validateLayout(shader: ComposedShader, limits: GPUSupportedLimits): voi
     }
 }
 
+function limitsKey(limits?: SampleLimits): string {
+    return limits ? `:${limits.maxSampledTexturesPerShaderStage}:${limits.maxSamplersPerShaderStage}` : "";
+}
+
 function runtimePatch(
     precision: Precision,
     base: string | undefined,
@@ -61,15 +70,20 @@ function runtimePatch(
     emissive: string | undefined,
     normal: string | undefined,
     mr: readonly [string, string] | undefined,
-    occlusion: string | undefined
+    occlusion: string | undefined,
+    limits?: SampleLimits
 ): NonNullable<ShaderFragment["_pc"]> {
     return (shader) => {
+        if (limits) {
+            validateLayout(shader, limits);
+        }
         let code: string = shader._fragmentWGSL;
         const start = /\blet\s+baseColorSample\s*=/;
         if (!start.test(code)) {
             throw new Error("Neural PBR fragment: missing base material sample site");
         }
-        code = code.replace(start, (site) => `let nt=ntSample(input.uv,input.clipPos.xy);${site}`);
+        const uv = shader._parallax?._surfaceUV("input.uv") ?? "input.uv";
+        code = code.replace(start, (site) => `let nt=ntSample(${uv},input.clipPos.xy);${site}`);
         if (base) {
             code = sampleCode(code, "baseColorTexture", base);
         }
@@ -88,7 +102,7 @@ function runtimePatch(
         if (occlusion) {
             code = occlusionSample(code, occlusion);
         }
-        return { ...shader, _fragmentWGSL: wgsl`${precision === "f16" ? "enable f16;" : ""}${code}` };
+        return { ...shader, _neuralSurfaceUV: true, _fragmentWGSL: wgsl`${precision === "f16" ? "enable f16;" : ""}${code}` };
     };
 }
 
@@ -115,10 +129,7 @@ export function registerNeuralPbrFragment(register: (extension: PbrExt) => void)
                         _id: "zz-neural-texture",
                         _bindings: bindings,
                         _uboFields: native.flatMap((shader) => shader._uboFields ?? []),
-                        _pc(shader) {
-                            const result = patches.reduce((patched, patch) => patch(patched), shader);
-                            return bindings.length ? { ...result, _validateLimits: (limits) => validateLayout(result, limits) } : result;
-                        },
+                        _pc: (shader) => patches.reduce((patched, patch) => patch(patched), shader),
                     });
                 }
             }
@@ -148,7 +159,8 @@ export function neuralRuntimeFragment(
     legacy: boolean,
     weight: Texture2D | Float32Array<ArrayBuffer> | undefined,
     precision: Precision,
-    options: NeuralTextureOptions
+    options: NeuralTextureOptions,
+    limits?: SampleLimits
 ): MaterialPlugin {
     const outputs = definition.outputs;
     const uniformWeights = weight instanceof Float32Array ? weight : undefined;
@@ -174,7 +186,7 @@ export function neuralRuntimeFragment(
     const occlusion = outputs.occlusion ? neuralComponent(definition, "occlusion") : undefined;
     const helper = `${neuralDecoderWgsl(definition, mode, precision)}${neuralFilterWgsl(definition, options)}${normal ? NEURAL_NORMAL_WGSL : ""}${base || spec || emissive ? NEURAL_COLOR_WGSL : ""}`;
     return {
-        name: `neural-texture:${JSON.stringify([precision, mode, base, spec, emissive, normal, mr, occlusion])}`,
+        name: `neural-texture:${JSON.stringify([precision, mode, base, spec, emissive, normal, mr, occlusion])}${limitsKey(limits)}`,
         getCustomCode: (stage) => (stage === "fragment" ? { CUSTOM_FRAGMENT_DEFINITIONS: helper } : null),
         getUniforms: uniformWeights ? () => ({ ubo: [{ name: "ntWeights", type: `array<vec4<u32>, ${uniformWeights.length / 4}>` }] }) : undefined,
         writeUbo: uniformWeights
@@ -206,7 +218,7 @@ export function neuralRuntimeFragment(
                 }
                 return binding;
             },
-            _patch: runtimePatch(precision, base, spec, emissive, normal, mr, occlusion),
+            _patch: runtimePatch(precision, base, spec, emissive, normal, mr, occlusion, limits),
         },
     };
 }
@@ -233,18 +245,23 @@ export function neuralBakedColorFragment(definition: NeuralTextureDefinition): M
     };
 }
 
-function bakedOrmPatch(occlusion: boolean): NonNullable<ShaderFragment["_pc"]> {
+function bakedOrmPatch(occlusion: boolean, limits?: SampleLimits): NonNullable<ShaderFragment["_pc"]> {
     return (shader) => {
-        const sample = "textureSample(ntBakedOrm,ntBakedOrmSampler,input.uv)";
+        if (limits) {
+            validateLayout(shader, limits);
+        }
+        const sample = shader._parallax
+            ? `parallaxSample(ntBakedOrm,ntBakedOrmSampler,input.uv,${shader._parallax._offset})`
+            : "textureSample(ntBakedOrm,ntBakedOrmSampler,input.uv)";
         const code = occlusion ? occlusionSample(shader._fragmentWGSL, `${sample}.r`) : ormSample(shader._fragmentWGSL, (original) => `vec3f(${original}.r,${sample}.gb)`);
         return { ...shader, _fragmentWGSL: wgsl`${code}` };
     };
 }
 
 /** When only one part of ORM is encoded, keep the ordinary texture for the other part. */
-export function neuralBakedOrmFragment(texture: Texture2D, occlusion: boolean): MaterialPlugin {
+export function neuralBakedOrmFragment(texture: Texture2D, occlusion: boolean, limits?: SampleLimits): MaterialPlugin {
     return {
-        name: `neural-texture-orm:${occlusion ? "occlusion" : "roughness-metallic"}`,
+        name: `neural-texture-orm:${occlusion ? "occlusion" : "roughness-metallic"}${limitsKey(limits)}`,
         getActiveTextures: occlusion ? undefined : (out) => out.push(texture),
         _pbrShader: {
             _bindings: [
@@ -256,7 +273,7 @@ export function neuralBakedOrmFragment(texture: Texture2D, occlusion: boolean): 
                 entries.push({ binding: binding++, resource: texture.view }, { binding: binding++, resource: texture.sampler });
                 return binding;
             },
-            _patch: bakedOrmPatch(occlusion),
+            _patch: bakedOrmPatch(occlusion, limits),
         },
     };
 }

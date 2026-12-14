@@ -31,15 +31,7 @@ const TYPE_SIZES: Record<string, number> = {
     MAT3: 9,
     MAT4: 16,
 };
-const BASISU_MATERIAL_DATA = "__basisuMaterialData" satisfies keyof BasisuMaterialHost;
-
-/** @internal Raw glTF material carrying the KTX2 texture slots stripped by this extension. Other
- *  material features read it by type (not by importing this chunk) and reach the upload helper
- *  through a dynamic import that resolves to this already-loaded module. */
-export interface BasisuMaterialHost {
-    /** @internal */
-    readonly __basisuMaterialData?: BasisuMaterialData;
-}
+const BASISU_MATERIAL_DATA = "__basisuMaterialData";
 
 /** @internal */
 export interface BasisuMaterialData {
@@ -53,10 +45,8 @@ export interface BasisuMaterialData {
     emissiveTexture?: any;
     specularTexture?: any;
     specularColorTexture?: any;
-    diffuseTexture?: any;
-    specularGlossinessTexture?: any;
     bitmaps?: Map<number, Promise<ImageBitmap>>;
-    textures?: Map<string, Promise<Texture2D>>;
+    textures?: Map<string, Promise<Texture2D | undefined>>;
 }
 
 function basisSourceIndex(tex: unknown): number | null {
@@ -69,7 +59,7 @@ function textureIndex(texInfo: unknown): number | null {
     return typeof index === "number" ? index : null;
 }
 
-function textureUsesBasisu(json: any, texInfo: unknown): boolean {
+export function textureUsesBasisu(json: any, texInfo: unknown): boolean {
     const index = textureIndex(texInfo);
     return index !== null && basisSourceIndex(json.textures?.[index]) !== null;
 }
@@ -96,17 +86,6 @@ function prepareBasisuMaterials(json: any, binChunk: DataView, baseUrl: string):
         if (spec) {
             hasBasisu = stripBasisuTexture(json, spec, "specularTexture", data) || hasBasisu;
             hasBasisu = stripBasisuTexture(json, spec, "specularColorTexture", data) || hasBasisu;
-        }
-        const specGloss = mat.extensions?.KHR_materials_pbrSpecularGlossiness;
-        if (specGloss) {
-            for (const slot of ["diffuseTexture", "specularGlossinessTexture"] as const) {
-                if (textureUsesBasisu(json, specGloss[slot])) {
-                    // Only the spec-gloss feature loads these slots. Keep the authored infos
-                    // visible to the loader's UV1/transform detection.
-                    data[slot] = specGloss[slot];
-                    hasBasisu = true;
-                }
-            }
         }
         if (hasBasisu) {
             Object.defineProperty(mat, BASISU_MATERIAL_DATA, { value: data });
@@ -140,7 +119,7 @@ async function resolveImageBuffer(ctx: BasisuMaterialData, imageIdx: number): Pr
     throw new Error(`${NAME}: image has neither bufferView nor uri`);
 }
 
-async function loadBasisuBitmap(data: BasisuMaterialData, texInfo: unknown): Promise<ImageBitmap | null> {
+export async function loadBasisuBitmap(data: BasisuMaterialData, texInfo: unknown): Promise<ImageBitmap | null> {
     const index = textureIndex(texInfo);
     if (index === null) {
         return null;
@@ -211,12 +190,9 @@ async function uploadOrmTexture(data: BasisuMaterialData, ctx: GltfMatExtCtx): P
     const key = `orm:${mrIndex}:${occIndex}`;
     let tex = data.textures.get(key);
     if (!tex) {
-        tex = Promise.all([loadBasisuBitmap(data, mrInfo), loadBasisuBitmap(data, occInfo)]).then(async ([mr, occ]) => {
-            if (!mr || !occ) {
-                throw new Error(`${NAME}: missing source for metallic-roughness and occlusion composite`);
-            }
-            return ctx._uploadImage(await compositeOrm(mr, occ), false);
-        });
+        tex = Promise.all([loadBasisuBitmap(data, mrInfo), loadBasisuBitmap(data, occInfo)]).then(async ([mr, occ]) =>
+            mr && occ ? ctx._uploadImage(await compositeOrm(mr, occ), false) : undefined
+        );
         data.textures.set(key, tex);
     }
     return tex;

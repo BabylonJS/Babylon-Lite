@@ -155,9 +155,8 @@ function buildTightGltfMesh(engine: EngineContext, meshData: GltfMeshData, mater
  * @param source - A URL string, or the raw `ArrayBuffer`/`Blob` of a self-contained glTF/GLB asset.
  */
 export async function loadGltf(engine: EngineContext, source: string | ArrayBuffer | Blob): Promise<AssetContainer> {
-    const prepareDocument = engine._prepareGltfDocument;
+    const options = engine._gltfFeatureOptions;
     const { json, binChunk, baseUrl } = await fetchGltfAsset(source);
-    prepareDocument?.(json);
 
     // Build parent map + world-matrix cache once for O(n) hierarchy traversal
     const parentMap = buildParentMap(json);
@@ -180,7 +179,7 @@ export async function loadGltf(engine: EngineContext, source: string | ArrayBuff
     let activeBin = binChunk;
     for (const f of features) {
         if (f.preParse) {
-            const replacement = await f.preParse(json, activeBin);
+            const replacement = await f.preParse(json, activeBin, options);
             if (replacement) {
                 activeBin = replacement;
             }
@@ -559,7 +558,7 @@ async function uploadMeshes(meshDatas: GltfMeshData[], features: GltfFeature[], 
     let buildSampledPbrTextures: typeof import("./gltf-sampler-desc.js").buildSampledPbrTextures | undefined;
     if (json.samplers?.some((s: any) => s.wrapS > 10497 || s.wrapT > 10497 || s.magFilter === 9728 || (s.minFilter != null && s.minFilter !== 9729 && s.minFilter !== 9987))) {
         const mod = await import("./gltf-sampler-desc.js");
-        samplerFor = mod.makeSamplerFor(engine, json, sampler);
+        ctx._samplerFor = samplerFor = mod.makeSamplerFor(engine, json, sampler);
         buildSampledPbrTextures = mod.buildSampledPbrTextures;
     }
 

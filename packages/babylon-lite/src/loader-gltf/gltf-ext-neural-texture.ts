@@ -1,12 +1,12 @@
 import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
 import type { GltfFeature } from "./gltf-feature.js";
-import { getGltfNeuralTextureOptions } from "./gltf-neural-texture-options.js";
+import type { SpecGlossFactors } from "./gltf-spec-gloss-factors.js";
+import { NEURAL_TEXTURE_EXTENSION as NAME } from "./gltf-neural-texture-options.js";
 import { getTextureImageIndex, resolveImage } from "./gltf-parser.js";
 import { createNeuralTextures } from "./neural-texture.js";
 import { validateNeuralTexture } from "./neural-types.js";
-import type { NeuralTextureDefinition } from "./neural-types.js";
+import type { NeuralTextureDefinition, NeuralTextureOptions } from "./neural-types.js";
 
-const NAME = "BABYLON_materials_neural_texture";
 const DATA = "__neuralTexture";
 
 interface TextureInfo {
@@ -40,8 +40,9 @@ interface MaterialData {
     binary: DataView;
     baseUrl: string;
     normalScale: number;
+    options?: NeuralTextureOptions;
     occlusionStrength?: number;
-    specGlossFactors?: NonNullable<PbrMaterialProps["_specGlossFactors"]>;
+    specGlossFactors?: SpecGlossFactors;
 }
 
 function unitFactor(value: unknown, field: string): number {
@@ -51,7 +52,7 @@ function unitFactor(value: unknown, field: string): number {
     return value;
 }
 
-function getSpecGlossFactors(raw: unknown): NonNullable<PbrMaterialProps["_specGlossFactors"]> {
+function getSpecGlossFactors(raw: unknown): SpecGlossFactors {
     const sg = raw as { specularFactor?: unknown; glossinessFactor?: unknown } | undefined;
     const factor = sg?.specularFactor;
     if (factor !== undefined && (!Array.isArray(factor) || factor.length !== 3)) {
@@ -116,7 +117,7 @@ async function loadLatents(data: MaterialData): Promise<ImageBitmap[]> {
 
 const feature: GltfFeature = {
     id: NAME,
-    async preParse(json: Document, binary) {
+    async preParse(json: Document, binary, options) {
         for (const material of json.materials ?? []) {
             const raw = material.extensions?.[NAME];
             if (!raw) {
@@ -133,6 +134,7 @@ const feature: GltfFeature = {
                 binary,
                 baseUrl: "",
                 normalScale: material.normalTexture?.scale ?? 1,
+                options: options?.[NAME] as NeuralTextureOptions | undefined,
             };
             weightView(data);
             if (definition.outputs.occlusion) {
@@ -165,13 +167,12 @@ const feature: GltfFeature = {
         if (!data) {
             return null;
         }
-        const options = getGltfNeuralTextureOptions(data.document);
         const specGloss = raw.extensions?.KHR_materials_pbrSpecularGlossiness as { diffuseFactor?: [number, number, number, number] } | undefined;
         const weights = weightView(data);
         const latents = await loadLatents(data);
         try {
             const engine = context._engine;
-            const properties = await createNeuralTextures(engine, data.definition, weights, latents, options, engine._dlr && (() => loadLatents(data)));
+            const properties = await createNeuralTextures(engine, data.definition, weights, latents, data.options, engine._dlr && (() => loadLatents(data)));
             const slots = data.definition.replacedSlots;
             if (slots.includes("baseColorTexture")) {
                 const factor = material._baseColorFactor;
@@ -187,8 +188,9 @@ const feature: GltfFeature = {
             if (slots.includes("occlusionTexture")) {
                 properties.occlusionStrength = data.occlusionStrength;
             }
-            if (data.specGlossFactors) {
-                properties._specGlossFactors = data.specGlossFactors;
+            if (data.specGlossFactors?.some((factor) => factor !== 1)) {
+                const { enableGltfSpecGlossFactors } = await import("./gltf-spec-gloss-factors.js");
+                enableGltfSpecGlossFactors(material, data.specGlossFactors);
             }
             if (slots.some((slot) => slot.startsWith("KHR_materials_pbrSpecularGlossiness."))) {
                 if (slots.includes("KHR_materials_pbrSpecularGlossiness.diffuseTexture") && specGloss?.diffuseFactor) {

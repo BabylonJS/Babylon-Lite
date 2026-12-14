@@ -1,4 +1,5 @@
 import type { ShaderFragment } from "../../../shader/fragment-types.js";
+import { wgsl, type WgslSource } from "../../../shader/wgsl.js";
 import type { PbrExt } from "../pbr-flags.js";
 import { PBR2_ESM_SHADOW_OUTPUT, PBR2_NO_COLOR_OUTPUT } from "../pbr-flag-bits.js";
 import type { PbrMaterialProps } from "../pbr-material.js";
@@ -34,6 +35,7 @@ const SURFACE_TEXTURES = [
     "translucencyColorTexture_",
     "translucencyIntensityTexture_",
     "bentNormalTexture_",
+    "ntBakedOrm",
 ];
 
 /** @internal Opt-in PBR parallax extension; no registration at module load. */
@@ -56,14 +58,26 @@ export const pbrParallaxOcclusionExt: PbrExt = {
                 { _name: "parallaxHeightSampler", _type: { _kind: "sampler", _samplerType: "sampler" }, _visibility: STAGE_FRAGMENT },
             ],
             _helperFunctions: _PARALLAX_WGSL,
-            _pc: (composed) =>
-                _patchParallaxShader(composed, {
+            _pc(composed) {
+                const shader = _patchParallaxShader(composed, {
                     _position: "input.worldPos",
                     _normal: ctx._meshFeatures & MSH_FLAT_NORMAL ? "cross(dpdx(input.worldPos),dpdy(input.worldPos))" : "input.worldNormal",
                     _uv: "input.uv",
                     _uniform: "material",
                     _surfaceTextures: SURFACE_TEXTURES,
-                }),
+                });
+                const offset = wgsl`parallaxScreenOffset`;
+                // Use the same derivative displacement as parallaxSample. An already patched
+                // neural runtime has an explicit sample site; a later one reads this UV hook.
+                const surfaceUV = (uv: string): WgslSource => wgsl`${uv}+dpdx(${uv})*${offset}.x+dpdy(${uv})*${offset}.y`;
+                return {
+                    ...shader,
+                    _parallax: { _offset: offset, _surfaceUV: surfaceUV },
+                    _fragmentWGSL: shader._neuralSurfaceUV
+                        ? wgsl`${shader._fragmentWGSL.replace(/\bntSample\(\s*input\.uv\s*,/, `ntSample(${surfaceUV("input.uv")},`)}`
+                        : shader._fragmentWGSL,
+                };
+            },
         };
     },
     writeUbo(data, material, offsets) {

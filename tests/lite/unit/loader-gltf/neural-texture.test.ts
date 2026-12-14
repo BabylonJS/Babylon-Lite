@@ -17,6 +17,7 @@ import type { Texture2D } from "../../../../packages/babylon-lite/src/texture/te
 import type { EngineContext } from "../../../../packages/babylon-lite/src/engine/engine.js";
 import type { ComposedShader } from "../../../../packages/babylon-lite/src/shader/fragment-types.js";
 import { wgsl } from "../../../../packages/babylon-lite/src/shader/wgsl.js";
+import { pbrParallaxOcclusionExt } from "../../../../packages/babylon-lite/src/material/pbr/fragments/parallax-occlusion-fragment.js";
 
 function shader(fragmentWGSL: string): ComposedShader {
     return {
@@ -224,5 +225,45 @@ describe("glTF neural texture payload", () => {
         const bakedOrmCode = bakedOrm._pbrShader!._patch!(shader(source))._fragmentWGSL;
         expect(bakedOrmCode).toContain("let occlusion=mix(1.0,textureSample(ntBakedOrm,ntBakedOrmSampler,input.uv).r,material.ntOcclusionStrength);");
         expect(bakedOrmCode).not.toContain("material.occlusionStrength");
+    });
+
+    it.each([true, false])("uses parallax-displaced UVs whichever shader patch runs first (parallax first: %s)", (parallaxFirst) => {
+        const definition = validateNeuralTexture(v4Payload())!;
+        const source = shader(
+            "@fragment fn fs() { let baseColorSample=textureSample(baseColorTexture,baseColorSampler,input.uv);let orm=textureSample(ormTexture,ormSampler,input.uv).rgb;let occlusion=orm.r; }"
+        );
+        const bits = pbrParallaxOcclusionExt.detect!({ _parallaxOcclusion: {} });
+        const parallax = pbrParallaxOcclusionExt.frag!({
+            _features: bits.f,
+            _features2: bits.f2,
+            _meshFeatures: 0,
+            _hasIbl: false,
+            _hasAnyNormal: false,
+            _hasSpecularAA: false,
+        })!._pc!;
+        const runtime = neuralRuntimeFragment(definition, [], false, undefined, "f32", {})._pbrShader!._patch!;
+        const runtimeCode = (parallaxFirst ? runtime(parallax(source)) : parallax(runtime(source)))._fragmentWGSL;
+        expect(runtimeCode).toContain("ntSample(input.uv+dpdx(input.uv)*parallaxScreenOffset.x+dpdy(input.uv)*parallaxScreenOffset.y,input.clipPos.xy)");
+        expect(runtimeCode).toContain("let baseColorSample=ntGamma(");
+        expect(runtimeCode).toMatch(/let orm=vec3f\(parallaxSample\(ormTexture,ormSampler,input\.uv,parallaxScreenOffset\)\.r,/);
+        const baked = neuralBakedColorFragment(definition)._pbrShader!._patch!;
+        const bakedCode = (parallaxFirst ? baked(parallax(source)) : parallax(baked(source)))._fragmentWGSL;
+        expect(bakedCode).toContain("ntGamma(parallaxSample(baseColorTexture,baseColorSampler,input.uv,parallaxScreenOffset))");
+    });
+
+    it("validates the combined mesh and shadow fragment bindings against the device limits", () => {
+        const definition = validateNeuralTexture(v4Payload())!;
+        const source = {
+            ...shader("let baseColorSample=textureSample(baseColorTexture,baseColorSampler,input.uv);"),
+            _meshBGLDescriptor: {
+                entries: [
+                    { binding: 0, visibility: 2, texture: {} },
+                    { binding: 1, visibility: 2, sampler: {} },
+                ],
+            },
+            _shadowBGLDescriptor: { entries: [{ binding: 0, visibility: 2, texture: {} }] },
+        };
+        const runtime = neuralRuntimeFragment(definition, [], false, undefined, "f32", {}, { maxSampledTexturesPerShaderStage: 1, maxSamplersPerShaderStage: 1 });
+        expect(() => runtime._pbrShader!._patch!(source)).toThrow("fragment needs 2 sampled textures and 1 samplers; device limits are 1 and 1");
     });
 });

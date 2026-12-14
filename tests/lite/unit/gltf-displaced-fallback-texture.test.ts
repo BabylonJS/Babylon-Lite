@@ -20,7 +20,7 @@ import { _writeMaterialData } from "../../../packages/babylon-lite/src/material/
 import { computeUboLayout } from "../../../packages/babylon-lite/src/shader/ubo-layout.js";
 import { readTexturePixels } from "../../../packages/babylon-lite/src/texture/read-texture-pixels.js";
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
-import { uploadKtx2Texture2D } from "../../../packages/babylon-lite/src/texture/ktx2-loader.js";
+import { decodeKtx2ImageBitmapFromBuffer, uploadKtx2Texture2D } from "../../../packages/babylon-lite/src/texture/ktx2-loader.js";
 
 // KTX2 transcoding is out of scope: the extension's upload returns a ready 4×4 texture that the
 // loader never creates through the device, so every `createTexture` below is a loader upload.
@@ -497,21 +497,58 @@ describe("glTF material textures displaced by a material feature", () => {
         expect(unowned).toEqual([]);
     });
 
-    it("multiplies KTX2 spec-gloss samples by their material factors before shading", async () => {
+    it.each([false, true])("routes compressed factor-only AO through the neutral ORM repack (transform: %s)", async (transform) => {
+        const bitmap = { width: 4, height: 4, close: vi.fn() } as unknown as ImageBitmap;
+        vi.mocked(decodeKtx2ImageBitmapFromBuffer).mockResolvedValueOnce(bitmap);
+        vi.mocked(uploadKtx2Texture2D).mockClear();
+        const { subjects, samplers, unowned } = await load(
+            {
+                extensionsUsed: [BASISU, SPEC_GLOSS, ...(transform ? ["KHR_texture_transform"] : [])],
+                subject: {
+                    occlusionTexture: {
+                        index: 0,
+                        strength: 0.5,
+                        texCoord: transform ? 0 : 1,
+                        extensions: transform ? { KHR_texture_transform: { offset: [0.25, 0.5], texCoord: 1 } } : undefined,
+                    },
+                    extensions: { [SPEC_GLOSS]: { glossinessFactor: 0.75 } },
+                },
+                textures: [{ ...ktx2(0), sampler: 0 }],
+                images: ["ktx2"],
+                samplers: [{ wrapS: 33071, wrapT: 33648 }],
+            },
+            transform ? "uv-transform" : "glTF sampler"
+        );
+        const subject = subjects[0]!;
+        expect(subject.specGlossTexture).toBeUndefined();
+        expect(subject.roughnessFactor).toBe(0.25);
+        expect(subject.occlusionStrength).toBe(0.5);
+        expect(subject.ormTexture).toMatchObject({ width: 4, _texCoord: 1 });
+        expect(subject._uv2Mask).toBe(2);
+        expect(subject.ormTexture?.uOffset).toBe(transform ? 0.25 : undefined);
+        expect(samplers.get(subject.ormTexture!.sampler)).toMatchObject({ addressModeU: "clamp-to-edge", addressModeV: "mirror-repeat" });
+        expect([...imageDataWrites[0]!.slice(0, 4)]).toEqual([128, 255, 0, 255]);
+        expect(uploadKtx2Texture2D).not.toHaveBeenCalled();
+        expect(bitmap.close).toHaveBeenCalledOnce();
+        expect(unowned).toEqual([]);
+    });
+
+    it.each([false, true])("applies unbaked spec-gloss factors in both mixed directions (compressed specular: %s)", async (compressedSpecular) => {
         const { subjects } = await load(
             {
                 extensionsUsed: [BASISU, SPEC_GLOSS],
                 subject: {
                     extensions: {
                         KHR_materials_pbrSpecularGlossiness: {
-                            specularGlossinessTexture: { index: 0 },
+                            diffuseTexture: { index: 0 },
+                            specularGlossinessTexture: { index: 1 },
                             specularFactor: [0.5, 0.125, 0.75],
                             glossinessFactor: 0.25,
                         },
                     },
                 },
-                textures: [ktx2(0)],
-                images: ["ktx2"],
+                textures: compressedSpecular ? [png(0), ktx2(1)] : [ktx2(0), png(1)],
+                images: compressedSpecular ? ["png", "ktx2"] : ["ktx2", "png"],
             },
             "fast"
         );
@@ -531,15 +568,27 @@ describe("glTF material textures displaced by a material feature", () => {
             _createThinInstanceFragment: null,
         });
         const { features, features2 } = _computePbrMaterialFeatures(subject);
-        const { _fragmentWGSL, _materialUboSpec } = compose(features, features2);
-        expect(subject.specGlossTexture?.width).toBe(4);
-        expect(_fragmentWGSL).toMatch(/let specGloss=textureSample\(specGlossTexture,[^;]+\)\*material.specGlossFactors;[\s\S]*1\.0-specGloss\.a[\s\S]*colorF0=specGloss\.rgb/);
+        const { _fragmentWGSL, _materialUboSpec } = compose(
+            features,
+            features2,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            subject._pi
+        );
+        expect(subject.specGlossTexture?.width).toBe(compressedSpecular ? 4 : IMAGE_SIZE);
+        expect(subject.baseColorTexture?.width).toBe(compressedSpecular ? IMAGE_SIZE : 4);
+        expect(_fragmentWGSL).toMatch(/specGloss\*=material.specGlossFactors;[\s\S]*1\.0-specGloss\.a[\s\S]*colorF0=specGloss\.rgb/);
         const data = new Float32Array(_materialUboSpec!._totalBytes / 4);
         const offset = _materialUboSpec!._offsets.get("specGlossFactors")! / 4;
         _writeMaterialData(data, subject, _materialUboSpec!);
         expect([...data.slice(offset, offset + 4)]).toEqual([0.5, 0.125, 0.75, 0.25]);
-        _writeMaterialData(data, { ...subject, _specGlossFactors: undefined }, _materialUboSpec!);
-        expect([...data.slice(offset, offset + 4)]).toEqual([1, 1, 1, 1]);
+        expect(compose(features, features2)._materialUboSpec!._offsets.has("specGlossFactors")).toBe(false);
     });
 
     it.each([false, true])("shares a KTX2 allocation across spec-gloss slots but retains their own UVs (transform: %s)", async (transform) => {
@@ -585,7 +634,6 @@ describe("glTF material textures displaced by a material feature", () => {
         expect(material.baseColorFactor).toEqual([0.25, 0.5, 0.75, 1]);
         expect(material.alpha).toBe(0.875);
         expect(material.metallicFactor).toBe(0);
-        expect(material._specGlossFactors).toEqual([1, 1, 1, 0.5]);
     });
 
     describe.each(SCENARIOS)("%s", (_name, scenario, checks) => {

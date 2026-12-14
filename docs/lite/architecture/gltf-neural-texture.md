@@ -122,17 +122,17 @@ Lite is WebGPU-only; no WebGL fallback or Babylon.js dependency is introduced.
 Specular-glossiness takes precedence over metallic-roughness. Its `preParse`
 hook drops the inactive metallic-roughness texture infos before material
 assembly. The active diffuse and specular-glossiness infos remain visible for
-UV discovery. If either uses BasisU, the lazy KTX2 spec-gloss helper reuses the
-shared BasisU upload promise keyed by texture index and color space. Each
-material slot gets a wrapper with its own authored UV set and transform. RGB
-samples are linearized by the sRGB sampler; alpha stays linear. The lazy
-spec-gloss fragment applies a per-material vec4 of specular and glossiness
-factors before computing F0 and roughness. Without a specular-glossiness
+UV discovery. Only documents declaring both spec-gloss and BasisU load the
+mixed feature. That feature selects compression per slot; its shared BasisU
+upload promise is keyed by texture index and color space. Each compressed
+slot gets a wrapper with its authored UV set and transform. RGB samples are
+linearized by the sRGB sampler; alpha stays linear. When an unbaked mixed or
+neural sample needs non-identity factors, a lazy PBR contribution multiplies
+the sample by a per-material vec4 before computing F0 and roughness. The
+ordinary spec-gloss shader has no factor uniform. Without a specular-glossiness
 texture, the material applies roughness as `1 - glossinessFactor` (default
 glossiness 1) against a neutral ORM roughness channel, so it is applied only
-once. The spec-gloss uniform defaults to ones when
-the factors were already applied during a CPU or GPU bake. Ordinary KTX2 and
-spec-gloss scenes never fetch the mixed-workflow helper.
+once. Ordinary KTX2 and spec-gloss scenes never fetch the mixed-workflow helper.
 Factor-only spec-gloss materials that use an occlusion image as ORM import
 `uploadSpecGlossOcclusion(ctx, image, texInfo)` on demand. It copies the decoded
 bitmap into a temporary linear RGBA8 texture without premultiplying, reads the
@@ -140,9 +140,15 @@ packed pixels in row batches bounded by `maxBufferSize`, and destroys the
 temporary texture. It preserves red even at zero alpha, sets green to 255,
 blue to 0 and alpha to 255, then uses the
 regular mipmapped upload with the occlusion texture's authored sampler and UV
-transform. The upload retains the generated bitmap for device-loss recovery
+transform. The mixed feature routes a compressed AO-only input through the
+same repacker after BasisU bitmap decoding; it is not also bound as raw ORM.
+The upload retains the generated bitmap for device-loss recovery
 when enabled; otherwise the helper closes it. When a spec-gloss texture supplies
 roughness, the loader samples AO directly and never fetches the repacking helper.
+
+Runtime neural shaders validate the complete fragment layout against their
+device limits in the neural contribution. When parallax is active, neural
+sampling uses the derivative-displaced surface UV in either registration order.
 
 ## Dependencies
 

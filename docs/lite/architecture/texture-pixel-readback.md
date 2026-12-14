@@ -106,6 +106,9 @@ It rejects if even one packed row cannot fit. For each batch it copies from the 
 row, maps the buffer, copies only packed RGBA8 bytes into the result, and unmaps before reuse.
 It destroys the buffer in `finally`; the public function destroys the output attachment in its
 own `finally`, including failures.
+Area-light preprocessing reads its fixed 1024×1024 intermediate in a single
+4 MiB staging copy, always within the WebGPU minimum buffer size. It does not
+include the batching logic for arbitrarily sized public or glTF sources.
 No retain/release or destruction of source textures occurs. A submitted application pass
 precedes the readback; unsubmitted application commands are not flushed by this API.
 Call after the application's frame submission when that frame's contents are required.

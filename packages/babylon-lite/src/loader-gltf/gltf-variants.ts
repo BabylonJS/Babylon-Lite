@@ -30,7 +30,8 @@ export async function loadVariantMaterials(
     engine: EngineContext,
     exts: GltfFeature[],
     runMatExts: GltfMaterialFeatureRunner,
-    wrapTex: TextureWrapFn = identityTexWrap
+    wrapTex: TextureWrapFn = identityTexWrap,
+    samplerFor?: (texInfo: unknown) => GPUSampler
 ): Promise<MaterialVariantData> {
     const generateMipmaps: GenerateMipmapsFn = (await import("../texture/generate-mipmaps.js")).generateMipmaps;
 
@@ -42,7 +43,6 @@ export async function loadVariantMaterials(
         addressModeV: "repeat",
         maxAnisotropy: 4,
     });
-    const samplerFor = json.samplers?.length ? (await import("./gltf-sampler-desc.js")).makeSamplerFor(engine, json, sampler) : undefined;
 
     const matCache: Promise<GltfMaterialData>[] = [];
     const imageCache: GltfImageCache = [];

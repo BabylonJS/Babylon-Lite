@@ -2,7 +2,6 @@ import type { EngineContext } from "../engine/engine.js";
 import { TU } from "../engine/gpu-flags.js";
 import { _registerPbrExt } from "../material/pbr/pbr-flags.js";
 import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
-import { releaseTexture } from "../resource/texture-release.js";
 import { getOrCreateSampler } from "../resource/texture-sampler-pool.js";
 import type { Texture2D } from "../texture/texture-2d.js";
 import type { NeuralTextureDefinition, NeuralTextureOptions } from "./neural-types.js";
@@ -235,7 +234,7 @@ export async function createNeuralTextures(
                 if (options.runtimePrecision === "f16" && precision === "f32") {
                     console.warn(`${NAME}: shader-f16 is not enabled on this device; using f32`);
                 }
-                const plugin = neuralRuntimeFragment(definition, uploaded, legacy, uniform ? packed : weightTexture, precision, options);
+                const plugin = neuralRuntimeFragment(definition, uploaded, legacy, uniform ? packed : weightTexture, precision, options, device.limits);
                 let slotTexture: Texture2D | undefined;
                 for (const { slot } of outputs) {
                     if (slot !== "occlusionTexture" && slot !== "ormTexture") {
@@ -256,7 +255,7 @@ export async function createNeuralTextures(
                 if (standaloneMr) {
                     delete props.ormTexture;
                 }
-                plugins.push(neuralBakedOrmFragment(texture, hasOcclusion));
+                plugins.push(neuralBakedOrmFragment(texture, hasOcclusion, device.limits));
             }
             props.plugins = plugins;
             if (timing) {
@@ -271,10 +270,15 @@ export async function createNeuralTextures(
         return result;
     } finally {
         if (!keepInputs) {
-            for (const texture of uploaded) {
-                releaseTexture(texture);
+            if (decodeInShader && recovery) {
+                uploaded.forEach((texture) => recovery._releaseTexture(texture));
+                if (weightTexture) {
+                    recovery._releaseTexture(weightTexture);
+                }
+            } else {
+                uploaded.forEach((texture) => texture.texture.destroy());
+                weightTexture?.texture.destroy();
             }
-            weightTexture?.texture.destroy();
         }
         if (label) {
             console.timeEnd(label);
