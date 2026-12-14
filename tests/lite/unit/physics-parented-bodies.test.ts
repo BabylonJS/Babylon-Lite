@@ -380,6 +380,26 @@ describe("parented bodies in a Havok world", () => {
         }
     });
 
+    it("keeps a stationary mirrored carrier's ACTION target at the seeded identity-instance pose", async () => {
+        const scene = makeScene();
+        const hknp = makeFloat32Hknp();
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokParentedPhysics(world);
+        await enableHavokThinInstancePhysics(world);
+        const parent = node("half-turn", 12, 0, 0, [0, 1, 0, 0]);
+        const carrier = thinCarrier(parent, 1, 0);
+        carrier.scaling.set(-1, 1, -1);
+        const body = createPhysicsBody(world, carrier, PhysicsMotionType.ANIMATED);
+        const seeded = hknp.HP_Body_GetQTransform(body._hkBody)[1];
+        expectQuat(seeded[1], yaw(0));
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+
+        scene._beforeRender[0]!(1000 / 60);
+        const [position, rotation] = hknp.stepSnapshots[0]!.transforms[0]!;
+        expect(position).toEqual(seeded[0]);
+        expectQuat(rotation!, seeded[1]);
+    });
+
     it("seeds Havok with the world pose and writes back the local pose", async () => {
         const hknp = makeFloat32Hknp();
         const scene = makeScene();

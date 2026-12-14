@@ -1,12 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import { allocateF64Mat4 } from "../../../packages/babylon-lite/src/math/_mat4-storage-f64";
 import { _resetMatrixAllocatorForTests, _setHpmAllocator } from "../../../packages/babylon-lite/src/math/_matrix-allocator";
-import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
+import { createSceneContext, onBeforeRender, registerScene, unregisterScene, type SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import type { PhysicsBody, PhysicsConstraint } from "../../../packages/babylon-lite/src/physics/havok";
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh";
 import { PhysicsMotionType } from "../../../packages/babylon-lite/src/physics/physics-motion-types";
-import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
+import { renderFrame, type EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import type { RenderTargetSignature } from "../../../packages/babylon-lite/src/engine/render-target";
+import { createFreeCamera } from "../../../packages/babylon-lite/src/camera/free-camera";
+import { addTask } from "../../../packages/babylon-lite/src/frame-graph/frame-graph-actions";
+import { createFrameGraphContext, registerFrameGraphContext } from "../../../packages/babylon-lite/src/frame-graph/frame-graph-context";
+import { createRenderTask } from "../../../packages/babylon-lite/src/frame-graph/render-task";
 import type { DrawUpdateContext, Renderable } from "../../../packages/babylon-lite/src/render/renderable";
 import { createPhysicsDebugLineMaterial, physicsDebugLineGroupBuilder } from "../../../packages/babylon-lite/src/physics/physics-debug-line-material";
 import { createTransformNode } from "../../../packages/babylon-lite/src/scene/transform-node";
@@ -79,6 +83,30 @@ function setup() {
         return c;
     }
     return { hknp, scene, world, viewer, constraint };
+}
+
+function setupDebugLineDevice() {
+    const createBuffer = vi.fn(({ size }: { size: number }) => ({ getMappedRange: () => new ArrayBuffer(size), unmap: vi.fn(), destroy: vi.fn() }));
+    const contents = new Map<object, Float32Array>();
+    const device = {
+        createBuffer,
+        createBindGroup: vi.fn((desc: { entries: { resource: { buffer: object } }[] }) => ({ meshBuffer: desc.entries[0]!.resource.buffer })),
+        createBindGroupLayout: vi.fn(() => ({})),
+        createPipelineLayout: vi.fn(() => ({})),
+        createShaderModule: vi.fn(() => ({})),
+        createRenderPipeline: vi.fn(() => ({})),
+        queue: { writeBuffer: vi.fn((buffer: object, _offset: number, data: Float32Array) => contents.set(buffer, data.slice())), submit: vi.fn() },
+    };
+    const pass = { setVertexBuffer: vi.fn(), setIndexBuffer: vi.fn(), setBindGroup: vi.fn(), drawIndexed: vi.fn() };
+    const drawnOffset = (): number => contents.get((pass.setBindGroup.mock.lastCall![1] as { meshBuffer: object }).meshBuffer)![12]!;
+    return { createBuffer, contents, device, pass, drawnOffset };
+}
+
+function createDebugLineMesh(): Mesh {
+    const mesh = createTransformNode("line", 100, 0, 0) as unknown as Mesh;
+    (mesh as { _gpu: unknown })._gpu = { positionBuffer: {}, indexBuffer: {}, indexFormat: "uint32", indexCount: 2, _baseVertex: 0 };
+    mesh.material = createPhysicsDebugLineMaterial([1, 0, 0, 1]);
+    return mesh;
 }
 
 describe("physics constraint viewer", () => {
@@ -211,23 +239,14 @@ describe("physics constraint viewer", () => {
     });
 
     it.each(["task", "scene"])("keeps each camera's debug-line offset and disposes every %s-owned buffer", async (owner) => {
-        const createBuffer = vi.fn(({ size }: { size: number }) => ({ getMappedRange: () => new ArrayBuffer(size), unmap: vi.fn(), destroy: vi.fn() }));
-        const contents = new Map<object, Float32Array>();
-        const device = {
-            createBuffer,
-            createBindGroup: vi.fn((desc: { entries: { resource: { buffer: object } }[] }) => ({ meshBuffer: desc.entries[0]!.resource.buffer })),
-            createBindGroupLayout: vi.fn(() => ({})),
-            createPipelineLayout: vi.fn(() => ({})),
-            createShaderModule: vi.fn(() => ({})),
-            createRenderPipeline: vi.fn(() => ({})),
-            queue: { writeBuffer: vi.fn((buffer: object, _offset: number, data: Float32Array) => contents.set(buffer, data.slice())) },
-        };
+        const { createBuffer, contents, device, pass, drawnOffset } = setupDebugLineDevice();
         const engine = { _device: device } as unknown as EngineContext;
-        const scene = { surface: { engine }, _disposables: [], _beforeRender: [], _meshDisposables: new Map() } as unknown as SceneContext;
-        const nextFrame = (): void => scene._beforeRender.forEach((cb) => cb(16));
-        const mesh = createTransformNode("line", 100, 0, 0) as unknown as Mesh;
-        (mesh as { _gpu: unknown })._gpu = { positionBuffer: {}, indexBuffer: {}, indexFormat: "uint32", indexCount: 2, _baseVertex: 0 };
-        mesh.material = createPhysicsDebugLineMaterial([1, 0, 0, 1]);
+        const scene = { surface: { engine }, _disposables: [], _meshDisposables: new Map() } as unknown as SceneContext;
+        const nextFrame = (): void => {
+            engine._currentEncoder = {} as GPUCommandEncoder;
+        };
+        nextFrame();
+        const mesh = createDebugLineMesh();
         const resources = { _lifetimeDisposers: [] as (() => void)[] };
         const { rebuildSingle, renderables } = await physicsDebugLineGroupBuilder(scene, owner === "scene" ? [mesh] : []);
         const renderable = owner === "task" ? (rebuildSingle!(scene, mesh, undefined, resources as never) as Renderable) : renderables[0]!;
@@ -236,8 +255,6 @@ describe("physics constraint viewer", () => {
             ({ _useFloatingOrigin: true, worldMatrixVersion: 1, worldMatrix: createTransformNode("camera", x, 0, 0).worldMatrix }) as unknown as DrawUpdateContext["_camera"];
         const cameraA = camera(10);
         const cameraB = camera(40);
-        const pass = { setVertexBuffer: vi.fn(), setIndexBuffer: vi.fn(), setBindGroup: vi.fn(), drawIndexed: vi.fn() };
-        const drawnOffset = (): number => contents.get((pass.setBindGroup.mock.lastCall![1] as { meshBuffer: object }).meshBuffer)![12]!;
 
         // Both views record before either draw executes, as two render tasks do within one frame.
         const viewA = renderable.bind(engine, signature);
@@ -297,6 +314,55 @@ describe("physics constraint viewer", () => {
         for (const { value: buffer } of createBuffer.mock.results) {
             expect(buffer.destroy).toHaveBeenCalledTimes(1);
         }
+    });
+
+    it("reuses debug-line slots when a standalone graph replaces cameras after unregistering the source scene", async () => {
+        const { createBuffer, device, pass, drawnOffset } = setupDebugLineDevice();
+        const engine = {
+            _device: {
+                ...device,
+                createCommandEncoder: () => ({ beginRenderPass: () => ({ ...pass, setPipeline: vi.fn(), executeBundles: vi.fn(), end: vi.fn() }), finish: () => ({}) }),
+                createRenderBundleEncoder: () => ({ setBindGroup: vi.fn(), finish: () => ({}) }),
+            },
+            canvas: { width: 64, height: 64 },
+            format: "bgra8unorm",
+            scRT: { _eager: true, _descriptor: { format: "bgra8unorm", samples: 1 }, _width: 64, _height: 64 },
+            _context: { getCurrentTexture: () => ({ width: 64, height: 64, createView: () => ({}) }) },
+            _cbs: [],
+            _renderingContexts: [],
+        } as unknown as EngineContext;
+        Object.assign(engine, { engine, surfaces: [engine] });
+        const scene = createSceneContext(engine, { defaultRenderTask: false });
+        const mesh = createDebugLineMesh();
+        const { renderables } = await physicsDebugLineGroupBuilder(scene, [mesh]);
+        scene._renderables.push(...renderables);
+        const sceneUpdate = vi.fn();
+        onBeforeRender(scene, sceneUpdate);
+        await registerScene(scene);
+        const graph = createFrameGraphContext(engine);
+        const task = createRenderTask({ name: "borrowed lines", rt: engine.scRT, sharedRt: true }, engine, scene);
+        addTask(graph.frameGraph, task);
+        registerFrameGraphContext(graph);
+
+        const replaceCamera = (x: number): void => {
+            const camera = createFreeCamera({ x, y: 0, z: 0 }, { x, y: 0, z: 1 });
+            camera._useFloatingOrigin = true;
+            task.config.cam = camera;
+        };
+        replaceCamera(10);
+        renderFrame(engine, 16);
+        expect(drawnOffset()).toBe(90);
+        const buffers = createBuffer.mock.calls.length;
+        unregisterScene(scene);
+
+        for (const x of [20, 30, 40]) {
+            replaceCamera(x);
+            renderFrame(engine, 16);
+            expect(drawnOffset()).toBe(100 - x);
+        }
+        expect(sceneUpdate).toHaveBeenCalledTimes(1);
+        expect(device.queue.submit).toHaveBeenCalledTimes(4);
+        expect(createBuffer.mock.calls.length).toBe(buffers);
     });
 
     it("ignores mirroring scale on ordinary bodies, matching the position/rotation Havok simulates", () => {
