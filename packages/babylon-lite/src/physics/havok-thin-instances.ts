@@ -104,22 +104,20 @@ function thinInstanceTransform(
         source = matrixScratch;
         offset = 0;
     }
-    return decomposeThinPose(source, offset, poseRoundoff(matrices, carrier), transform, rotation, scales, index * 3);
-}
-
-function poseRoundoff(matrices: Mat4Storage, carrier: Mat4): number {
-    return matrices instanceof Float32Array || carrier instanceof Float32Array ? 2 ** -23 : Number.EPSILON * 4;
+    return decomposeThinPose(carrier, matrices, transform, rotation, source, offset, scales, index * 3);
 }
 
 function decomposeThinPose(
-    source: Mat4 | Mat4Storage,
-    offset: number,
-    storageUnitRoundoff: number,
+    carrier: Mat4,
+    matrices: Mat4Storage,
     transform: NativeTransform,
     rotation: Quat,
+    source: Mat4 | Mat4Storage = carrier,
+    offset = 0,
     scales?: Float64Array,
     scaleOffset = 0
 ): NativeTransform {
+    const storageUnitRoundoff = matrices instanceof Float32Array || carrier instanceof Float32Array ? 2 ** -23 : Number.EPSILON * 4;
     const sxMagnitude = Math.hypot(source[offset]!, source[offset + 1]!, source[offset + 2]!);
     const rawSyMagnitude = Math.hypot(source[offset + 4]!, source[offset + 5]!, source[offset + 6]!);
     const szMagnitude = Math.hypot(source[offset + 8]!, source[offset + 9]!, source[offset + 10]!);
@@ -161,6 +159,21 @@ function decomposeThinPose(
     rotationOut[1] = rotation.y * invLength;
     rotationOut[2] = rotation.z * invLength;
     rotationOut[3] = rotation.w * invLength;
+    return transform;
+}
+
+function localActionTarget(mesh: Mesh, transform: NativeTransform): NativeTransform {
+    const p = mesh.position;
+    const q = mesh.rotationQuaternion;
+    const position = transform[0];
+    const rotation = transform[1];
+    position[0] = p.x;
+    position[1] = p.y;
+    position[2] = p.z;
+    rotation[0] = q.x;
+    rotation[1] = q.y;
+    rotation[2] = q.z;
+    rotation[3] = q.w;
     return transform;
 }
 
@@ -397,21 +410,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
                 return false;
             }
             const mesh = body.node as Mesh;
-            const transform = state[3];
-            if (world._parent && (mesh.parent || mesh._localMatrix)) {
-                const carrier = mesh.worldMatrix;
-                decomposeThinPose(carrier, 0, poseRoundoff(mesh.thinInstances!.matrices, carrier), transform, state[4]);
-            } else {
-                const p = mesh.position;
-                const q = mesh.rotationQuaternion;
-                transform[0][0] = p.x;
-                transform[0][1] = p.y;
-                transform[0][2] = p.z;
-                transform[1][0] = q.x;
-                transform[1][1] = q.y;
-                transform[1][2] = q.z;
-                transform[1][3] = q.w;
-            }
+            const transform = world._parent?.thinActionTarget(mesh, state[3], state[4], decomposeThinPose) ?? localActionTarget(mesh, state[3]);
             for (const handle of state[1]) {
                 raw.HP_Body_SetTargetQTransform(handle, transform);
             }

@@ -88,6 +88,7 @@ concurrent enable calls share one context:
 ```ts
 interface HavokParentContext {
     read(node): [[x, y, z], [x, y, z, w]] | null; // world pose (ctx scratch) or null for a root TRS node
+    thinActionTarget(mesh, transform, rotation, decomposeThinPose): HavokQTransform | undefined; // supplied scratch or fallback for a root TRS carrier
     validateWritable(node): void; // throws for a locked, sheared raw-matrix node
     shapeParams(world, node, type, options, applyNodeScale, min, max): PhysicsShapeParameters | undefined; // completed sizing, or fallback for root TRS
     write(node, px, py, pz, qx, qy, qz, qw): "written" | "unparented" | "singular";
@@ -105,6 +106,13 @@ otherwise falls back to ordinary inference. The seam prepares reflected bounds
 and supplies the X/Z midpoint for any missing endpoint to the shared primitive
 inference in `havok-primitive-shape-params.ts`. Both paths import this pure
 leaf module; the optional parented module has no runtime dependency on its loader.
+
+For thin-instance ACTION, the parent context checks whether the carrier has a
+parent or a retained local matrix. If so, it passes the carrier's world matrix
+and instance matrix storage to the thin context's pose decomposer, using the
+body's existing scratch. Otherwise, or when no parent context is installed,
+the thin context uses the carrier's local TRS. Passing the decomposer through
+the seam keeps the two optional modules independent at load time.
 
 ### Math
 

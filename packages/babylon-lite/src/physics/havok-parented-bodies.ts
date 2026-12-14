@@ -37,6 +37,13 @@ export interface HavokParentContext {
     /** Node world pose, or `null` when the node's local TRS already is its world pose.
      *  The returned arrays are context-owned scratch, valid until the next call. */
     read(node: SceneNode): HavokQTransform | null;
+    /** Shared thin ACTION target in the supplied scratch, or undefined for a root TRS carrier. */
+    thinActionTarget(
+        mesh: Mesh,
+        transform: HavokQTransform,
+        rotation: Quat,
+        decompose: (carrier: Mat4, matrices: Mat4Storage, transform: HavokQTransform, rotation: Quat) => HavokQTransform
+    ): HavokQTransform | undefined;
     /** Throws before a body may write `node`: a locked sheared local matrix has no TRS equivalent. */
     validateWritable(node: SceneNode): void;
     /** Completed primitive parameters in the inherited rigid frame, or undefined for a root TRS node. */
@@ -116,6 +123,10 @@ export function createHavokParentContext(): HavokParentContext {
                 pose[1][3] = parentRotation.w;
             }
             return pose;
+        },
+
+        thinActionTarget(mesh, transform, rotation, decompose) {
+            return mesh.parent || mesh._localMatrix ? decompose(mesh.worldMatrix, mesh.thinInstances!.matrices, transform, rotation) : undefined;
         },
 
         validateWritable(node) {
