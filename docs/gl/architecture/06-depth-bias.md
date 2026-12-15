@@ -62,6 +62,7 @@ unseen engine (no bias)
 1. `tests/gl/unit/depth-bias.test.ts` asserts that polygon offset is enabled only while a bias is set, that repeats are elided, and that a zero bias disables it.
 2. The same tests assert reapplication after `wipeGLStateCache` and after context restoration, no GL calls while lost, and no-ops after disposal.
 3. `tests/gl/build/bundle-size.test.ts` asserts that a core engine/effect/mesh/state/texture bundle contains no polygon-offset code and caps the module's added bytes.
+4. GL Scene 18 (`gl-depth-bias-anisotropy`) draws decals coplanar with two receding strips (slope + constant bias) and a stripe coplanar with a flat card (constant-only bias) under depth func `LESS`, so they are visible only through the bias. It is compared against a ThinEngine `zOffset` / `zOffsetUnits` golden with the standard full-image MAD gate and also runs in the GL perf suite.
 
 ## File Manifest
 
@@ -69,3 +70,4 @@ unseen engine (no bias)
 - `packages/babylon-lite-gl/src/family.ts` — `GLOps` member.
 - `packages/babylon-lite-gl/src/index.ts` — explicit named export.
 - `tests/gl/unit/depth-bias.test.ts`, `tests/gl/build/bundle-size.test.ts` — tests.
+- `lab/gl/src/{scene18,babylon-ref-scene18}.ts`, `lab/gl/src/_shared/depth-bias-anisotropy-content.ts` plus HTML/config/reference assets — visual parity and perf scene (shared with `setTextureAnisotropy`).

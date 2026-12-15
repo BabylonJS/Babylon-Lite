@@ -2098,7 +2098,9 @@ Not implemented: shader-store / `useShaderStore: true`, `#include` resolution, G
    in its own module so bundles that never call it pay nothing. Like ThinEngine it
    clamps to the device maximum and forces the level to 1 unless the texture's
    sampling is fully linear; it is a no-op without
-   `EXT_texture_filter_anisotropic`.
+   `EXT_texture_filter_anisotropic`. GL Scene 18 (`gl-depth-bias-anisotropy`)
+   covers it against ThinEngine's `anisotropicFilteringLevel` with trilinear
+   checker strips at levels 1 and 16.
 10. No MRT — `gl_FragData[N]` is a converter error (§6.3).
 11. Matrix uniform setters ARE shipped: `setEffectMatrix(effect, name, m)`
     (4×4) and `setEffectMatrix3x3` for fullscreen effects, alongside the sprite
