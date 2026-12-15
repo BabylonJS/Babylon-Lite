@@ -412,6 +412,9 @@ export function createMockGL(): MockGL {
             rec("isEnabled", cap);
             return state.enabled.has(cap);
         },
+        polygonOffset: (factor: number, units: number): void => {
+            rec("polygonOffset", factor, units);
+        },
         blendFuncSeparate: (srcRGB: number, dstRGB: number, srcAlpha: number, dstAlpha: number): void => {
             rec("blendFuncSeparate", srcRGB, dstRGB, srcAlpha, dstAlpha);
         },

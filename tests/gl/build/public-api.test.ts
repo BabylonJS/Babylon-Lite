@@ -312,6 +312,7 @@ describe("babylon-lite-gl build output", () => {
             "generateRenderTargetStencil",
             "setScissor",
             "disableScissor",
+            "setDepthBias",
             // sprites + html-element textures (barrel-only now the sub-entries are gone)
             "createSpriteRenderer",
             "renderSprites",

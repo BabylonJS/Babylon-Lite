@@ -436,6 +436,8 @@ export interface GLOps<F extends GLFamily> {
     /** Portable dimensions are nonnegative integers; a rectangle without area clips everything. */
     readonly setScissor: (engine: F["engine"], x: number, y: number, width: number, height: number) => void;
     readonly disableScissor: (engine: F["engine"]) => void;
+    /** Optional polygon depth offset (`material.zOffset` / `zOffsetUnits`). */
+    readonly setDepthBias: (engine: F["engine"], factor: number, units: number) => void;
 
     // Sprites
     readonly createSpriteRenderer: (engine: F["engine"], options: F["spriteRendererOptions"]) => F["spriteRenderer"];

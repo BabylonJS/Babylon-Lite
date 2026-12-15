@@ -198,6 +198,31 @@ describe("babylon-lite-gl bundle size ceilings", () => {
         expect(all.contents.byteLength, "HTML-in-Canvas textures grew beyond their budget").toBeLessThanOrEqual(9700);
     });
 
+    it("keeps depth bias out of bundles that do not import it", async () => {
+        const bundle = async (exports: string) =>
+            (
+                await build({
+                    stdin: { contents: `export { ${exports} } from "babylon-lite-gl";`, resolveDir: repoRoot, sourcefile: "depth-bias-entry.ts" },
+                    bundle: true,
+                    minify: true,
+                    treeShaking: true,
+                    format: "esm",
+                    target: "esnext",
+                    platform: "browser",
+                    legalComments: "none",
+                    alias: liteGlAlias,
+                    write: false,
+                })
+            ).outputFiles[0]!;
+        const core = "createGLEngine, createEffect, setEffectMatrix, createMeshVao, drawMesh, setDepthState, setCullState, setBlendState, createRawTexture, runRenderLoop";
+        const without = await bundle(core);
+        expect(without.text).not.toMatch(/polygonOffset|POLYGON_OFFSET_FILL/);
+        const withBias = await bundle(`${core}, setDepthBias`);
+        expect(withBias.text).toContain("polygonOffset");
+        // Measured with this esbuild configuration: the module's own bytes on top of the core set.
+        expect(withBias.contents.byteLength - without.contents.byteLength, "depth bias grew beyond its budget").toBeLessThanOrEqual(800);
+    });
+
     for (const scene of scenes) {
         it(`scene${scene.id} (${scene.slug}) ≤ ${scene.maxRawKB} KB raw`, async () => {
             const { rawKB, gzipKB } = await measureSceneBundle(scene.id);

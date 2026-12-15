@@ -179,6 +179,7 @@ const webUberKit: GLKit<Web.WebGLFamily, GLOpName> & Web.WebGLHostOps = {
     generateRenderTargetStencil: Web.generateRenderTargetStencil,
     setScissor: Web.setScissor,
     disableScissor: Web.disableScissor,
+    setDepthBias: Web.setDepthBias,
     // Sprites
     createSpriteRenderer: Web.createSpriteRenderer,
     renderSprites: Web.renderSprites,

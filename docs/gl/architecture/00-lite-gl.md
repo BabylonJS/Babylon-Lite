@@ -17,7 +17,7 @@
 >   `_lite-gl-mock.ts`) — run via the `gl-unit` Vitest project
 >   (`pnpm test:unit:gl`). There is no in-package `test/` folder.
 > - **Lab:** `lab/gl/` (WebGL experience), selected by the lab experience toggle.
-> - **Docs:** this core design and focused optional-module documents in this directory, including `01-alpha-to-coverage.md` and `02-text.md`.
+> - **Docs:** this core design and focused optional-module documents in this directory, including `01-alpha-to-coverage.md`, `02-text.md` and `06-depth-bias.md`.
 
 ---
 
@@ -70,7 +70,7 @@ diagnostic information without exposing the internal resource registry.
 `getCurrentRenderTarget(engine: GLEngineContext): GLRenderTarget | null` exposes
 the current output handle without exposing or duplicating the binding cache.
 
-The sections below exhaustively describe the core surface. Optional, separately tree-shakable modules add explicit root exports documented in adjacent architecture files; see `01-alpha-to-coverage.md` and `02-text.md`.
+The sections below exhaustively describe the core surface. Optional, separately tree-shakable modules add explicit root exports documented in adjacent architecture files; see `01-alpha-to-coverage.md`, `02-text.md` and `06-depth-bias.md`.
 
 ### 3.0 Naming & API-shape conventions
 

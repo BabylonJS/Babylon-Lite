@@ -177,6 +177,9 @@ export type { GLDepthState, GLStencilState, GLStencilOpState } from "./depth-ste
 // ─── Scissor ─────────────────────────────────────────────────────────
 export { setScissor, disableScissor } from "./scissor.js";
 
+// ─── Depth bias (optional) ───────────────────────────────────────────
+export { setDepthBias } from "./depth-bias.js";
+
 // ─── Sprites ─────────────────────────────────────────────────────────
 export { createSpriteRenderer, renderSprites, setSpriteRendererTexture, disposeSpriteRenderer } from "./sprites.js";
 export type { GLSprite, GLSpriteColor, GLSpriteRendererOptions, GLSpriteRenderer } from "./sprites.js";
