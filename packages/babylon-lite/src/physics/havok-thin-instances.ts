@@ -7,7 +7,8 @@ import type { Mesh } from "../mesh/mesh.js";
 import { flushThinInstances } from "../mesh/thin-instance.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import { createHavokBodyState, nativeMotionType } from "./havok-body-state.js";
-import { isFiniteFloat32 } from "./havok-native-pose.js";
+import { isFiniteFloat32, validateNativePose } from "./havok-native-pose.js";
+import { teleportThinInstances } from "./havok-thin-teleport.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import type { HavokThinInstanceContext, PhysicsBody, PhysicsWorld } from "./havok.js";
 import { writeRigidRotation } from "./rigid-pose.js";
@@ -41,11 +42,14 @@ function prepareCarrier(mesh: Mesh, state: CarrierState): Mat4 | null {
 }
 
 /** Stage and validate all effective matrices before extracting or committing any native pose. */
-function prepareInstancePoses(mesh: Mesh, count: number, poses: PoseScratch): Mat4Storage | null {
+function prepareInstancePoses(mesh: Mesh, count: number, poses: PoseScratch, creating = false): Mat4Storage | null {
     const scratch = poses[3];
     const cache = poses[4];
     const carrier = prepareCarrier(mesh, cache);
     if (!carrier) {
+        if (creating) {
+            throw new Error("Thin-instance physics requires a nonsingular carrier world transform.");
+        }
         return null;
     }
     const matrices = mesh.thinInstances!.matrices;
@@ -142,6 +146,12 @@ function stageInstanceMatrices(state: ThinBodyState, raw: any, transform?: Nativ
         stageInstanceMatrix(poses, i, transform ?? raw.HP_Body_GetQTransform(handles[i])[1]);
     }
     return scratch.every(usesFloat32Basis(matrices) ? isFiniteFloat32 : Number.isFinite);
+}
+
+function commitInstanceMatrices(state: ThinBodyState): void {
+    const mesh = state[0].node as Mesh;
+    mesh.thinInstances!.matrices.set(state[3][3]);
+    flushThinInstances(mesh);
 }
 
 /** @internal Creates the stateful seam and Havok facade installed by `enableHavokThinInstancePhysics`. */
@@ -281,7 +291,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
                 new Float64Array(thin.count * 16),
                 [new Float64Array(16), undefined, false, false],
             ];
-            const source = prepareInstancePoses(mesh, thin.count, poses);
+            const source = prepareInstancePoses(mesh, thin.count, poses, true);
             if (!source) {
                 throw new Error(invalidCarrierMessage);
             }
@@ -319,9 +329,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
                 }
             } else {
                 if (prestep === undefined) {
-                    const mesh = body.node as Mesh;
-                    mesh.thinInstances!.matrices.set(state[3][3]);
-                    flushThinInstances(mesh);
+                    commitInstanceMatrices(state);
                 }
                 if (!dynamicPrestep) {
                     state[4] = false;
@@ -329,12 +337,34 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
             }
             return true;
         },
-        stageTeleport(body, pose) {
-            const state = states.get(body._hkBody)!;
-            if (!stageInstanceMatrices(state, raw, pose)) {
+        teleport(body, position, rotation) {
+            const state = states.get(body._hkBody);
+            if (!state) {
+                return false;
+            }
+            const pose: NativeTransform = [
+                [position.x, position.y, position.z],
+                [rotation.x, rotation.y, rotation.z, rotation.w],
+            ];
+            let staged: boolean;
+            try {
+                validateNativePose(body, pose);
+                staged = stageInstanceMatrices(state, raw, pose);
+                if (staged) {
+                    teleportThinInstances(raw, body, state[1], pose);
+                }
+            } catch (error) {
+                if (world._parent) {
+                    throw error;
+                }
+                console.warn(error);
+                return true;
+            }
+            if (!staged) {
                 throw new Error(invalidCarrierMessage);
             }
-            return [state[1], state[3][3]];
+            commitInstanceMatrices(state);
+            return true;
         },
         count(body) {
             return states.get(body._hkBody)?.[1].length;

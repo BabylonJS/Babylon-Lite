@@ -30,7 +30,6 @@ import { _rightHanded } from "#coordinate-system";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import { inferPrimitiveShapeParams, PhysicsShapeType } from "./havok-primitive-shape-params.js";
 import { submitActionTarget } from "./havok-native-pose.js";
-import { teleportThinInstances } from "./havok-thin-teleport.js";
 
 // ─── Enums ───────────────────────────────────────────────────────────
 
@@ -259,8 +258,8 @@ export interface HavokThinInstanceContext {
     create(node: SceneNode, motionType: PhysicsMotionType, startsAsleep: boolean): PhysicsBody | undefined;
     /** Synchronizes a thin body from Havok, or toward Havok when a prestep mode is supplied. */
     sync(body: PhysicsBody, prestep?: PhysicsPrestepType): boolean;
-    /** Stages the local matrices without changing either the GPU buffer or any native pose. */
-    stageTeleport(body: PhysicsBody, pose: [number[], number[]]): [handles: any[], matrices: Float64Array];
+    /** Handles explicit teleports for thin bodies, committing local matrices only after native success. */
+    teleport(body: PhysicsBody, position: Vec3, rotation: Quat): boolean;
     count(body: PhysicsBody): number | undefined;
     instance(body: PhysicsBody, index: number): any | undefined;
     resolve(nativeId: unknown): ResolvedPhysicsBodyInstance | null;
@@ -1456,12 +1455,14 @@ export function setPhysicsBodyMotionType(world: PhysicsWorld, body: PhysicsBody,
 
 /**
  * Teleport a body to a world position + orientation (a pure transform set — velocities are left
- * unchanged). For grab-follow, save-restore, and undo. Also updates the bound node so a render that
- * reads the node before the next physics step stays consistent. `position` and `rotation` are world
- * space; with {@link enableHavokParentedPhysics}, a parented node receives the equivalent local pose.
+ * unchanged). For grab-follow, save-restore, and undo. Also updates the bound node or thin-instance
+ * matrices so rendering stays consistent before the next physics step. `position` and `rotation`
+ * are world space; with {@link enableHavokParentedPhysics}, a parented node receives the equivalent
+ * local pose. A rejected native thin-instance teleport warns by default, but throws when parented
+ * physics is enabled.
  */
 export function setPhysicsBodyTransform(world: PhysicsWorld, body: PhysicsBody, position: Vec3, rotation: Quat): void {
-    if (teleportThinInstances(world, body, position, rotation) || world._parent?.teleport(world, body, position, rotation)) {
+    if (world._thin?.teleport(body, position, rotation) || world._parent?.teleport(world, body, position, rotation)) {
         return;
     }
     const { x: px, y: py, z: pz } = position;

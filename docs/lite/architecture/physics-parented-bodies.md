@@ -45,14 +45,17 @@ Behavior once enabled:
   inverse world matrix after its dynamic ancestors have been synchronized.
   `setPhysicsBodyTransform` validates the native pose and the carrier and stages all
   local matrices before moving any native instance. If Havok refuses a transform,
-  the setter restores previously moved instances and throws without committing the
-  instance buffer. The explicit setter owns this transaction so apps that only step
-  thin instances do not bundle it. Write-back stages the same way: if any
+  the setter restores previously moved instances without committing the instance
+  buffer. An invalid native pose (including a non-unit quaternion) or a native
+  rejection warns and returns in a thin-only world, preserving the legacy
+  non-throwing behavior. With parented physics enabled, it throws, like an
+  explicit ordinary-body teleport. Invalid carriers or unrepresentable staged
+  local matrices throw in either configuration. Write-back stages the same way: if any
   matrix would become non-finite at the destination precision, the instance
   buffer is left unchanged. Automatic synchronization skips the rejected update
   and warns once per continuous rejection episode, re-arming on recovery; it does
-  not throw out of the frame loop. Explicit teleports and invalid carrier creation
-  throw instead. A rejected ANIMATED ACTION update targets each body's current
+  not throw out of the frame loop. Invalid carrier creation throws instead.
+  A rejected ANIMATED ACTION update targets each body's current
   native pose to cancel the previous target's linear and angular velocity;
   DYNAMIC bodies keep simulating. Rejected write-back does not roll back Havok's simulation step.
   Thin-instance bodies still cannot use floating-origin worlds.
@@ -141,9 +144,11 @@ For thin-instance ACTION, the thin context passes the carrier's world matrix
 to its pose writer, reusing its own scratch and omitting instance scale output.
 This keeps the target consistent with seeding even for mirrored root carriers
 and does not require the optional parent context.
-The parent context owns explicit ordinary-body teleport preflight as well as
-automatic parent write-back. Core Havok delegates through the optional parent
-hook before taking its ordinary unparented teleport path.
+Core Havok gives the installed thin context the first chance to handle an
+explicit teleport. That context owns the transaction and shares its instance
+matrix staging and commit with dynamic write-back, so a consumer of ordinary
+teleport alone never pulls in thin-instance code. The optional parent context
+handles ordinary-body teleport preflight and automatic parent write-back.
 
 The pure `rigid-pose.ts` leaf is shared by the optional parent, thin-instance
 and constraint-viewer code. **Handedness matches renderer winding:** only
@@ -349,8 +354,10 @@ a cancellation-prone Float64 carrier before native body creation, rejects a
 carrier that passes only in Float64 when the destination is Float32, and prevents
 instance write-back when an already-simulating carrier becomes ill-conditioned.
 Explicit teleports likewise leave every native body and the matrix buffer
-unchanged when the carrier or a staged local matrix is rejected. Write-back
-retains significant world-basis elements under extreme inverse scaling and
+unchanged when the carrier or a staged local matrix is rejected. Thin-only and
+parented tests also check non-unit quaternion rejection and rollback after a later
+native write fails, with warnings in thin-only worlds and exceptions in parented
+worlds. Write-back retains significant world-basis elements under extreme inverse scaling and
 does not touch the buffer when a later local matrix overflows Float32 storage.
 A stationary thin instance keeps its negative parity across write-back even
 when its basis falls below the inverse cutoff.
@@ -396,13 +403,15 @@ Parity scenes:
 
 ## File Manifest
 
-| File                                                                | Role                                                     |
-| ------------------------------------------------------------------- | -------------------------------------------------------- |
-| `packages/babylon-lite/src/physics/havok-parented-bodies.ts`        | Lazy context (math, raw-matrix unlock, ordering)         |
-| `packages/babylon-lite/src/physics/rigid-pose.ts`                   | Shared, side-effect-free rigid basis extraction          |
-| `packages/babylon-lite/src/physics/havok.ts`                        | `_parent` seam, `enableHavokParentedPhysics`, sync hooks |
-| `packages/babylon-lite/src/physics/havok-primitive-shape-params.ts` | Shared primitive parameter inference                     |
-| `packages/babylon-lite/src/physics/havok-floating-origin.ts`        | Region-aware use of the seam, `setTransform` hook        |
-| `packages/babylon-lite/src/physics/havok-native-pose.ts`            | Native Float32 pose validation and teleport errors       |
-| `packages/babylon-lite/src/physics/physics-viewer.ts`               | World-pose debug drawing                                 |
-| `tests/lite/unit/physics-parented-bodies.test.ts`                   | Numerical and floating-origin tests                      |
+| File                                                                | Role                                                      |
+| ------------------------------------------------------------------- | --------------------------------------------------------- |
+| `packages/babylon-lite/src/physics/havok-parented-bodies.ts`        | Lazy context (math, raw-matrix unlock, ordering)          |
+| `packages/babylon-lite/src/physics/rigid-pose.ts`                   | Shared, side-effect-free rigid basis extraction           |
+| `packages/babylon-lite/src/physics/havok.ts`                        | `_parent` seam, `enableHavokParentedPhysics`, sync hooks  |
+| `packages/babylon-lite/src/physics/havok-primitive-shape-params.ts` | Shared primitive parameter inference                      |
+| `packages/babylon-lite/src/physics/havok-floating-origin.ts`        | Region-aware use of the seam, `setTransform` hook         |
+| `packages/babylon-lite/src/physics/havok-native-pose.ts`            | Native Float32 pose validation and teleport errors        |
+| `packages/babylon-lite/src/physics/havok-thin-instances.ts`         | Thin seam, coordinated instance matrix staging and commit |
+| `packages/babylon-lite/src/physics/havok-thin-teleport.ts`          | Native thin-instance batch write and rollback             |
+| `packages/babylon-lite/src/physics/physics-viewer.ts`               | World-pose debug drawing                                  |
+| `tests/lite/unit/physics-parented-bodies.test.ts`                   | Numerical and floating-origin tests                       |

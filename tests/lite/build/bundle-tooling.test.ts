@@ -21,10 +21,12 @@ afterEach(() => {
 });
 
 describe("bundle tooling correctness", () => {
-    it("does not bundle thin-instance matrix composition for the character controller alone", async () => {
+    it.each([
+        ["controller-only", "character-controller", "createPhysicsCharacterController", /\/math\/compose-mat4\.ts$/],
+        ["ordinary-teleport-only", "havok", "setPhysicsBodyTransform", /\/(?:physics\/havok-thin-[^/]+|mesh\/thin-instance)\.ts$/],
+    ])("does not bundle thin-instance code in %s builds", async (entry, module, exportName, thinCode) => {
         const root = resolve("packages/babylon-lite");
-        const entry = "controller-only";
-        const controller = normalizePath(join(root, "src", "physics", "character-controller.ts"));
+        const source = normalizePath(join(root, "src", "physics", `${module}.ts`));
         const moduleIds: string[] = [];
         await build({
             root,
@@ -32,9 +34,9 @@ describe("bundle tooling correctness", () => {
             logLevel: "silent",
             plugins: [
                 {
-                    name: "controller-only-build",
+                    name: "physics-isolation-build",
                     resolveId: (id) => (id === entry ? `\0${entry}` : undefined),
-                    load: (id) => (id === `\0${entry}` ? `export { createPhysicsCharacterController } from ${JSON.stringify(controller)}` : undefined),
+                    load: (id) => (id === `\0${entry}` ? `export { ${exportName} } from ${JSON.stringify(source)}` : undefined),
                     generateBundle(_options, bundle) {
                         for (const output of Object.values(bundle)) {
                             if (output.type === "chunk") {
@@ -46,8 +48,8 @@ describe("bundle tooling correctness", () => {
             ],
             build: { write: false, rollupOptions: { input: entry, preserveEntrySignatures: "strict" } },
         });
-        expect(moduleIds.some((id) => id.endsWith("/physics/character-controller.ts"))).toBe(true);
-        expect(moduleIds.some((id) => id.endsWith("/math/compose-mat4.ts"))).toBe(false);
+        expect(moduleIds).toContain(source);
+        expect(moduleIds.filter((id) => thinCode.test(id))).toEqual([]);
     });
 
     it("appends opt-in diagnostics without renumbering established core or deferred diagnostics", () => {
@@ -82,6 +84,8 @@ describe("bundle tooling correctness", () => {
         const withReadback = snapshot();
         add("physics/havok-native-pose.ts", "native pose");
         const withNativePose = snapshot();
+        add("physics/havok-thin-teleport.ts", "thin teleport rollback");
+        const withThinTeleport = snapshot();
 
         expect(before.table).toHaveLength(3);
         expect(withNeural.table).toEqual([...before.table, '/*3*/ () => "neural",']);
@@ -90,6 +94,8 @@ describe("bundle tooling correctness", () => {
         expect(withReadback.rewrites.slice(0, 4)).toEqual(withNeural.rewrites);
         expect(withNativePose.table).toEqual([...withReadback.table, '/*5*/ () => "native pose",']);
         expect(withNativePose.rewrites.slice(0, 5)).toEqual(withReadback.rewrites);
+        expect(withThinTeleport.table).toEqual([...withNativePose.table, '/*6*/ () => "thin teleport rollback",']);
+        expect(withThinTeleport.rewrites.slice(0, 6)).toEqual(withNativePose.rewrites);
     });
 
     it("keeps short ESM export names without aliases or binding collisions", async () => {

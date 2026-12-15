@@ -416,6 +416,42 @@ describe("thin-instance physics bodies", () => {
         expect(effective[5]).toBeCloseTo(Math.SQRT1_2, 6);
     });
 
+    it("warns without committing a rejected thin-only teleport", async () => {
+        const hknp = makeMockHknp();
+        const world = createBaseHavokWorld(makeScene(), hknp);
+        await enableHavokThinInstancePhysics(world);
+        const mesh = makeThinMesh();
+        const body = createPhysicsBody(world, mesh, PhysicsMotionType.STATIC);
+        const thin = mesh.thinInstances!;
+        const before = thin.matrices.slice();
+        const version = thin._version;
+        const previous = [...hknp.transforms];
+        const write = hknp.HP_Body_SetQTransform;
+        const position = { x: 7, y: 5, z: 3 };
+        const rotation = { x: 0, y: 0, z: 0, w: 1 };
+        write.mockClear();
+
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            expect(() => setPhysicsBodyTransform(world, body, position, { ...rotation, w: 0.9 })).not.toThrow();
+            expect(warn).toHaveBeenLastCalledWith(expect.objectContaining({ message: expect.stringContaining("unit quaternion") }));
+            expect(write).not.toHaveBeenCalled();
+            expect([...hknp.transforms]).toEqual(previous);
+            expect(thin.matrices).toEqual(before);
+            expect(thin._version).toBe(version);
+
+            write.mockImplementationOnce(write.getMockImplementation()!).mockReturnValueOnce(-2147024809);
+            expect(() => setPhysicsBodyTransform(world, body, position, rotation)).not.toThrow();
+            expect(warn).toHaveBeenLastCalledWith(expect.objectContaining({ message: expect.stringMatching(/Havok rejected.*-2147024809/) }));
+            expect(write.mock.calls.map(([handle]) => handle)).toEqual([[1], [2], [1]]);
+            expect([...hknp.transforms]).toEqual(previous);
+            expect(thin.matrices).toEqual(before);
+            expect(thin._version).toBe(version);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
     it("leaves all native poses and matrices unchanged when an explicit teleport rejects the carrier", async () => {
         const hknp = makeMockHknp();
         const mesh = makeThinMesh();
