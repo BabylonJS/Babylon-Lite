@@ -112,7 +112,7 @@ With `Sz = diag(1, 1, -1)`:
   reflections (`REFLECTIONMAP_OPPOSITEZ`, spherical mapping), the PBR cubemap skybox (including the
   IBL skybox mode, `IBL_SKYBOX_CALCULATION`) and background ground, shader-material system uniforms
   (`view`, `viewProjection`, … are handed to user shaders as Babylon.js's right-handed matrices), the derivative normal view, node-material `View`/`Projection`
-  inputs and PBR helpers, billboard and billboard-picking texture U, camera inputs, gizmos, the
+  inputs and PBR helpers, billboard and billboard-picking texture U (Babylon.js mirrors it for sprites; particle billboards keep it, as Babylon.js particles have no right-handed branch), camera inputs, gizmos, the
   geospatial camera, `.babylon` cameras, glTF cameras, interactivity
   camera paths, the procedural sky, CSG2, Havok mesh shapes, USD roots and normal maps, the
   screen-space raymarch normal reconstruction behind contact shadows and SSGI (its `cross` operands
