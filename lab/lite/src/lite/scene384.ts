@@ -1,7 +1,9 @@
 // Scene 384: Node Particle Editor - stretched billboard modes with zero and camera-aligned directions.
 //
-// Per stretched mode (8 left, 9 right), a moving control system, a still one, and one moving straight at the camera.
-// The last two leave the stretched right axis undefined, and like Babylon.js, Lite draws none of those particles.
+// Per stretched mode (8 left, 9 right), five systems: a moving control, a still one, one moving straight at the camera
+// along the Z axis, one parked on an off-axis eye ray with its direction along that ray, and a low-power control. The
+// still and aligned ones leave the stretched right axis undefined, and like Babylon.js, Lite draws none of their
+// particles.
 
 import {
     addBillboardSystemToScene,

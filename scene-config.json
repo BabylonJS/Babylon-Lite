@@ -3541,8 +3541,8 @@
         "slug": "scene384-npe-stretched-degenerate",
         "name": "Scene 384 — NPE Stretched Degenerate Directions",
         "maxMad": 0.02,
-        "maxRawKB": 42.9,
-        "description": "Stretched and stretched local NPE systems seen from a camera on the Z axis, each with a moving control, a zero-emit-power system, and one moving straight at the camera. Babylon.js draws no quad for a zero direction or one parallel to the eye-to-particle direction, so Lite must draw only the controls.",
+        "maxRawKB": 43.5,
+        "description": "Stretched and stretched local NPE systems seen from a camera on the Z axis, each mode with a moving control, a zero-emit-power system, one moving straight at the camera on the Z axis, one parked on an off-axis eye ray with its direction along it, and a low-power control. Babylon.js draws no quad for a zero direction or one whose normalized cross product with the eye-to-particle direction is zero, so Lite must draw only the controls, including the low-power ones.",
         "tags": ["npe", "particles", "billboards"],
         "skipPerf": true
     }
