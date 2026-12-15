@@ -1621,9 +1621,12 @@ transparent sort path entirely and upload dirty ranges directly from
 `system._instanceData` in logical insertion order, matching the direct
 depth-write bucket semantics used by depth-hosted sprite layers. A transparent
 system with the internal `_unsorted` flag also takes that index-order path
-while keeping its blend state and transparent-bucket placement. Particle
-billboards set it because Babylon.js draws particles in buffer order, never
-depth-sorted. Such a system uploads its whole live range whenever an
+and reports no world center, so the render task's transparent sort places it
+after every renderable that reports one, in `order` and then registration
+order. Particle billboards set it because Babylon.js draws particles in buffer
+order, never depth-sorted, and particle systems in list order. A system's
+internal `_depthCompare` overrides the render target's depth test; particle
+billboards in a Babylon.js rendering group above 0 set `"always"`. Such a system uploads its whole live range whenever an
 attachment's copy is stale instead of reading the dirty range: the range lives
 on the shared system, so when one system is attached to several scenes the
 first upload consumes it, and a particle sync rewrites every live instance

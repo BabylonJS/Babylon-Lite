@@ -65,7 +65,7 @@ export function buildParticleBlendBillboardRenderable(
             addSystem,
             target._depthStencilFormat,
             getSceneBindGroupLayout(bindEngine),
-            target._depthCompare ?? "greater-equal"
+            system._depthCompare ?? target._depthCompare ?? "greater-equal"
         );
         let addBindGroup = bindGroups.get(addPipeline);
         if (!addBindGroup) {

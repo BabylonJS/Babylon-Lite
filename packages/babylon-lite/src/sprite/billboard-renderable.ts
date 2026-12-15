@@ -102,7 +102,8 @@ export function buildBillboardRenderable(engine: EngineContext, system: Billboar
         _scratchUbo: new F32(BILLBOARD_SYSTEM_UBO_BYTES / 4),
         _fx: fx,
         _disposed: false,
-        _worldCenter: [0, 0, 0],
+        // A particle system draws in list order, so it reports no center to the transparent sort (see `_unsorted`).
+        _worldCenter: system._unsorted ? undefined : [0, 0, 0],
         bind(engine, target) {
             return bindSystem(renderable, engine, target);
         },
@@ -129,7 +130,7 @@ function bindSystem(renderable: BillboardRenderableInternal, engine: EngineConte
         renderable._system,
         target._depthStencilFormat,
         getSceneBindGroupLayout(engine),
-        target._depthCompare ?? "greater-equal"
+        renderable._system._depthCompare ?? target._depthCompare ?? "greater-equal"
     );
     let bindGroup = renderable._bindGroups.get(pipeline);
     if (!bindGroup) {
@@ -257,15 +258,6 @@ function refreshBillboardWorldCenter(renderable: BillboardRenderableInternal): v
     if (renderable._centerVersion === system._version) {
         return;
     }
-    const center = renderable._worldCenter!;
-    if (system.count === 0) {
-        center[0] = 0;
-        center[1] = 0;
-        center[2] = 0;
-        renderable._drawableCount = 0;
-        renderable._centerVersion = system._version;
-        return;
-    }
     const data = system._instanceData;
     const stride = system._instanceFloatsPerSprite;
     let minX = Infinity;
@@ -305,14 +297,11 @@ function refreshBillboardWorldCenter(renderable: BillboardRenderableInternal): v
         }
         drawableCount++;
     }
-    if (drawableCount === 0) {
-        center[0] = 0;
-        center[1] = 0;
-        center[2] = 0;
-    } else {
-        center[0] = (minX + maxX) * 0.5;
-        center[1] = (minY + maxY) * 0.5;
-        center[2] = (minZ + maxZ) * 0.5;
+    const center = renderable._worldCenter;
+    if (center) {
+        center[0] = drawableCount ? (minX + maxX) * 0.5 : 0;
+        center[1] = drawableCount ? (minY + maxY) * 0.5 : 0;
+        center[2] = drawableCount ? (minZ + maxZ) * 0.5 : 0;
     }
     renderable._drawableCount = drawableCount;
     renderable._centerVersion = system._version;

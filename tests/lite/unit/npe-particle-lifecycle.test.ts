@@ -262,6 +262,42 @@ describe("NPE SystemBlock lifecycle", () => {
         disposeScene(scene);
     });
 
+    it("neither animates nor draws a system without a texture, like a Babylon.js system that is not ready, until it has one", () => {
+        const scene = sceneFixture();
+        const system = lifecycleSystem({}, { emitRate: 4 });
+        system.texture = null;
+
+        expect(() => registerNodeParticleSet(scene, { systems: [system] } as NodeParticleSet)).not.toThrow();
+        scene._update();
+
+        expect(getSceneBillboardSystems(scene)).toEqual([]);
+        expect(system.buffer.alive).toBe(0);
+
+        system.texture = { width: 1, height: 1 } as Texture2D;
+        scene._update();
+
+        const [billboard] = getSceneBillboardSystems(scene);
+        expect(system.buffer.alive).toBe(1);
+        expect(billboard!.count).toBe(1);
+        disposeScene(scene);
+    });
+
+    it("stops registering a set once a listener disposes the scene while a system's billboard joins it", () => {
+        const scene = sceneFixture();
+        const systems = [lifecycleSystem({}), lifecycleSystem({})];
+        onSceneBillboardSystemsChanged(scene, (change) => {
+            if (change.type === "added") {
+                disposeScene(scene);
+            }
+        });
+
+        registerNodeParticleSet(scene, { systems } as NodeParticleSet);
+
+        expect(systems.map(isParticleSystemStarted)).toEqual([false, false]);
+        expect(getParticleSystems(scene)).toEqual([]);
+        expect(scene._beforeRender).toEqual([]);
+    });
+
     it("releases each tick and system list entry before its billboard, so a throwing billboard listener abandons no registration", () => {
         const scene = sceneFixture();
         const systems = [lifecycleSystem({}), lifecycleSystem({})];

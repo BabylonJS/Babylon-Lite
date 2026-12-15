@@ -117,6 +117,12 @@ export interface ParticleSystem {
     /** @internal Babylon.js `isBillboardBased`, read when a billboard is created; `false` draws each particle across its
      *  direction and ignores the billboard mode. */
     _isBillboardBased: boolean;
+    /** @internal Babylon.js `renderingGroupId`, read when a billboard is created: groups draw in ascending order, after
+     *  every other transparent renderable, and groups above 0 over everything drawn before them. */
+    _renderingGroupId: number;
+    /** @internal Creation sequence, increasing with every system created. Babylon.js draws a group's particle systems
+     *  in `scene.particleSystems` order, which is the order they were created in; billboards order by it. */
+    _creationOrder: number;
     /** @internal The emitter matrix a local non-billboard system's directions are drawn through. */
     _localRenderMatrix?: Mat4;
     /** @internal Babylon.js `translationPivot`, read when a billboard is created: the quads' rotation and scaling origin. */
@@ -129,6 +135,8 @@ export interface ParticleSystem {
      */
     _disposed?: boolean;
 }
+
+let _systemsCreated = 0;
 
 /** Create a data-oriented particle system with an empty buffer of the given capacity. */
 export function createParticleSystem(capacity: number): ParticleSystem {
@@ -163,6 +171,8 @@ export function createParticleSystem(capacity: number): ParticleSystem {
         _doNoStart: false,
         _billboardMode: 7,
         _isBillboardBased: true,
+        _renderingGroupId: 0,
+        _creationOrder: _systemsCreated++,
         _translationPivot: { x: 0, y: 0 },
         _textureMask: { r: 1, g: 1, b: 1, a: 1 },
     };

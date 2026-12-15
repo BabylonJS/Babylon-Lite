@@ -34,7 +34,22 @@ export function createParticleBillboard(system: ParticleSystem): FacingBillboard
         cellWidthPx: sheet && sheet.cellWidth > 0 ? sheet.cellWidth : texture.width,
         cellHeightPx: sheet && sheet.cellHeight > 0 ? sheet.cellHeight : texture.height,
     });
-    const billboard = createFacingBillboardSystem(atlas, { capacity: system.buffer.capacity, blendMode: blendForMode(system.blendMode) });
+    // Babylon.js draws rendering groups 0 to 3 in order, never a system in another group, and clears depth before every
+    // non-empty group above 0. Particle billboards draw after every other transparent renderable (see `_unsorted`) and
+    // `order` sorts them by group, then by creation, as Babylon.js draws a group's systems in list order. Renderables
+    // join the scene as their pipelines resolve, so registration cannot order them. The creation term stays below 1
+    // and exact for 2^32 systems. A group above 0 tests no depth, which is what the cleared buffer gives particles,
+    // since they write none.
+    const group = system._renderingGroupId;
+    const billboard = createFacingBillboardSystem(atlas, {
+        capacity: system.buffer.capacity,
+        blendMode: blendForMode(system.blendMode),
+        order: 200 + group + system._creationOrder * 2 ** -32,
+        visible: group >= 0 && group < 4,
+    });
+    if (group > 0) {
+        billboard._depthCompare = "always";
+    }
     // Babylon.js never depth-sorts particles; alpha blending shows the difference wherever particles overlap.
     billboard._unsorted = true;
     attachParticleShader(billboard, system);
