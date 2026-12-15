@@ -1,5 +1,5 @@
 import { basisCofactor } from "../math/basis-cofactor.js";
-import { basisPowerOfTwoScale, conditionedBasisSign, usesFloat32Basis } from "../math/conditioned-basis.js";
+import { basisPowerOfTwoScale, isMirroredBasis, usesFloat32Basis } from "../math/conditioned-basis.js";
 import type { Quat } from "../math/types.js";
 
 let polarScratch: Float64Array | undefined;
@@ -15,7 +15,7 @@ function rigidColumnLength(x: number, y: number, z: number): number {
 
 /** Writes a unit rotation and returns whether the basis is mirrored, optionally recording its signed scales. */
 export function writeRigidRotation(source: ArrayLike<number>, offset: number, out: Quat, scales?: Float64Array, scaleOffset = 0, float32 = usesFloat32Basis(source)): boolean {
-    const mirrored = conditionedBasisSign(source, offset, float32) < 0;
+    const mirrored = isMirroredBasis(source, offset);
     // Two packed 3×3 matrices: the iterate and its cofactor.
     const q = (polarScratch ??= new Float64Array(18));
     const scaleRoundoff = float32 ? 2 ** -23 : 4 * Number.EPSILON;

@@ -1481,16 +1481,25 @@ export function setPhysicsBodyTransform(world: PhysicsWorld, body: PhysicsBody, 
         // Reject before Havok moves: the node write below must not fail after the native pose changed.
         world._parent?.validateWritable(node);
     }
-    if (!thin && world._fo) {
-        // The floating-origin runtime selects the destination from the requested world pose.
-        world._fo.setTransform(world, body, px, py, pz, qx, qy, qz, qw);
+    const setNative = (): void => {
+        if (!thin && world._fo) {
+            // The floating-origin runtime selects the destination from the requested world pose.
+            world._fo.setTransform(world, body, px, py, pz, qx, qy, qz, qw);
+        } else {
+            world._hknp.HP_Body_SetQTransform(body._hkBody, [
+                [px, py, pz],
+                [qx, qy, qz, qw],
+            ]);
+        }
+    };
+    if (!thin && world._parent) {
+        if (world._parent.write(node, px, py, pz, qx, qy, qz, qw, setNative) === "written") {
+            return;
+        }
     } else {
-        world._hknp.HP_Body_SetQTransform(body._hkBody, [
-            [px, py, pz],
-            [qx, qy, qz, qw],
-        ]);
+        setNative();
     }
-    if (!thin && (world._parent?.write(node, px, py, pz, qx, qy, qz, qw) ?? "unparented") === "unparented") {
+    if (!thin) {
         node.position.set(px, py, pz);
         node.rotationQuaternion.set(qx, qy, qz, qw);
     }

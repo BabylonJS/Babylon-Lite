@@ -24,7 +24,7 @@ import type { SceneNode } from "../scene/scene-node.js";
 import type { PhysicsAggregateOptions, PhysicsBody, PhysicsShapeParameters, PhysicsWorld } from "./havok.js";
 import { inferPrimitiveShapeParams, type PhysicsShapeType } from "./havok-primitive-shape-params.js";
 import { decomposeMat4 } from "../math/decompose-mat4.js";
-import { conditionedBasisSign, tryInvertConditionedBasis, usesFloat32Basis } from "../math/conditioned-basis.js";
+import { isMirroredBasis, tryInvertConditionedBasis, usesFloat32Basis } from "../math/conditioned-basis.js";
 import { PhysicsMotionType } from "./physics-motion-types.js";
 import { writeRigidRotation } from "./rigid-pose.js";
 
@@ -48,8 +48,8 @@ export interface HavokParentContext {
         min: readonly [number, number, number],
         max: readonly [number, number, number]
     ): PhysicsShapeParameters | undefined;
-    /** Writes a world pose to local TRS, or reports an unparented or singular-parent node. */
-    write(node: SceneNode, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number): "written" | "unparented" | "singular";
+    /** Stages the local pose, optionally commits the native pose, then applies the local write. */
+    write(node: SceneNode, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number, beforeWrite?: () => void): "written" | "unparented" | "singular";
     /** Handles post-step sync of dynamic bodies in ancestors-first order. */
     syncDynamicBodies<T>(bodies: PhysicsBody[], sync: (context: T, body: PhysicsBody) => void, context: T): true;
     /** Bodies ordered ancestors-first, so a node's parent pose is final before the node is written. */
@@ -70,6 +70,19 @@ export function createHavokParentContext(): HavokParentContext {
     const sorted: PhysicsBody[] = [];
     const depths: number[] = [];
     const offsets: number[] = [];
+    const warned = new WeakSet<SceneNode>();
+
+    function rejectWrite(node: SceneNode, explicit: boolean): "singular" {
+        const message = `Cannot write a Havok pose to "${node.name}": the parent transform is singular or the local pose is not representable.`;
+        if (explicit) {
+            throw new Error(message);
+        }
+        if (!warned.has(node)) {
+            warned.add(node);
+            console.warn(message);
+        }
+        return "singular";
+    }
 
     return {
         read(node) {
@@ -137,9 +150,8 @@ export function createHavokParentContext(): HavokParentContext {
                 const m = node.worldMatrix;
                 if (!parent || (world._thin && node.thinInstances)) {
                     // Thin-instance poses use a canonical signed-Y scale, not the ordinary carrier pose.
-                    const float32 = usesFloat32Basis(m, world._thin ? node.thinInstances?.matrices : undefined);
                     sx = Math.hypot(m[0]!, m[1]!, m[2]!);
-                    sy = Math.hypot(m[4]!, m[5]!, m[6]!) * (conditionedBasisSign(m, 0, float32) < 0 ? -1 : 1);
+                    sy = Math.hypot(m[4]!, m[5]!, m[6]!) * (isMirroredBasis(m) ? -1 : 1);
                     sz = Math.hypot(m[8]!, m[9]!, m[10]!);
                 } else {
                     // Sign each basis length in the ordinary body's rigid frame, even when two mirrors cancel the determinant.
@@ -161,19 +173,29 @@ export function createHavokParentContext(): HavokParentContext {
             return inferPrimitiveShapeParams(type, options, min, max, sx, sy, sz, endpointX, endpointZ);
         },
 
-        write(node, px, py, pz, qx, qy, qz, qw) {
+        write(node, px, py, pz, qx, qy, qz, qw, beforeWrite) {
+            if (node._localMatrixLocked && hasShear(node._localMatrix as Mat4)) {
+                return rejectWrite(node, Boolean(beforeWrite));
+            }
             const parent = node.parent;
             if (!parent) {
+                beforeWrite?.();
                 unlockMatrixNode(node);
+                warned.delete(node);
                 return "unparented";
             }
             const parentMatrix = parent.worldMatrix;
             if (!tryInvertConditionedBasis(parentMatrix, inverseParent)) {
-                return "singular";
+                return rejectWrite(node, Boolean(beforeWrite));
             }
-            unlockMatrixNode(node);
             const m = inverseParent;
-            node.position.set(m[0]! * px + m[4]! * py + m[8]! * pz + m[12]!, m[1]! * px + m[5]! * py + m[9]! * pz + m[13]!, m[2]! * px + m[6]! * py + m[10]! * pz + m[14]!);
+            const x = m[0]! * px + m[4]! * py + m[8]! * pz + m[12]!;
+            const y = m[1]! * px + m[5]! * py + m[9]! * pz + m[13]!;
+            const z = m[2]! * px + m[6]! * py + m[10]! * pz + m[14]!;
+            const toStorage = usesFloat32Basis(node.worldMatrix) ? Math.fround : Number;
+            if (!Number.isFinite(toStorage(x)) || !Number.isFinite(toStorage(y)) || !Number.isFinite(toStorage(z))) {
+                return rejectWrite(node, Boolean(beforeWrite));
+            }
             const mirrored = writeRigidRotation(parentMatrix, 0, parentRotation);
             const r = parentRotation;
             // Conjugate in place: the next rotation extraction rewrites the scratch.
@@ -184,7 +206,18 @@ export function createHavokParentContext(): HavokParentContext {
             multiplyQuat(r, qx, qy, qz, qw, local);
             const s = mirrored ? -1 : 1;
             const inv = 1 / Math.hypot(local[0]!, local[1]!, local[2]!, local[3]!);
-            node.rotationQuaternion.set(s * local[0]! * inv, local[1]! * inv, s * local[2]! * inv, local[3]! * inv);
+            if (!(inv > 0 && inv < Infinity)) {
+                return rejectWrite(node, Boolean(beforeWrite));
+            }
+            const lx = s * local[0]! * inv;
+            const ly = local[1]! * inv;
+            const lz = s * local[2]! * inv;
+            const lw = local[3]! * inv;
+            beforeWrite?.();
+            unlockMatrixNode(node);
+            node.position.set(x, y, z);
+            node.rotationQuaternion.set(lx, ly, lz, lw);
+            warned.delete(node);
             return "written";
         },
 
@@ -278,16 +311,12 @@ function signedScale(matrix: Mat4, column: number, x: number, y: number, z: numb
 }
 
 /** A raw-matrix node ignores (locked) or is overridden by (unlocked) its TRS. Seed its TRS from the
- *  matrix once so physics can drive it, mirroring what `setParent` does for the same nodes. Body APIs
- *  call `validateWritable` before mutating Havok; the shear check here is the backstop for any other
- *  writer. An unlocked matrix already accepts TRS writes, which drop any shear it carried. */
+ *  validated matrix once so physics can drive it, mirroring what `setParent` does for the same nodes.
+ *  An unlocked matrix already accepts TRS writes, which drop any shear it carried. */
 function unlockMatrixNode(node: SceneNode): void {
     const matrix = node._localMatrix as Mat4 | undefined;
     if (!matrix) {
         return;
-    }
-    if (node._localMatrixLocked && hasShear(matrix)) {
-        throw new Error(`Cannot write a Havok pose to matrix-backed node "${node.name}" because its local matrix contains shear.`);
     }
     const { translation: t, rotation: r, scale: s } = decomposeMat4(matrix);
     node._localMatrix = undefined;
