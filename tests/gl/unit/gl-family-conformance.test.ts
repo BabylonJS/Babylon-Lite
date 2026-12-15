@@ -114,6 +114,7 @@ const webUberKit: GLKit<Web.WebGLFamily, GLOpName> & Web.WebGLHostOps = {
     updateTextureSamplingMode: Web.updateTextureSamplingMode,
     updateTextureSamplingPreset: Web.updateTextureSamplingPreset,
     updateTextureWrapMode: Web.updateTextureWrapMode,
+    setTextureAnisotropy: Web.setTextureAnisotropy,
     createTextureFromHandle: Web.createTextureFromHandle,
     getSamplingModeFilters: Web.getSamplingModeFilters,
     isTextureReady: Web.isTextureReady,

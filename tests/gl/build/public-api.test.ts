@@ -268,6 +268,7 @@ describe("babylon-lite-gl build output", () => {
             "updateTextureSamplingMode",
             "updateTextureSamplingPreset",
             "updateTextureWrapMode",
+            "setTextureAnisotropy",
             "createTextureFromHandle",
             "getSamplingModeFilters",
             "isTextureReady",

@@ -178,7 +178,7 @@ that native raw uploads take RGBA8 bytes.
 
 ### 2.5 `GLOps<F extends GLFamily>`
 
-`GLOps` has one `readonly` function-typed property for each of the 138
+`GLOps` has one `readonly` function-typed property for each of the 139
 backend-neutral operations of the web barrel (§3 of `00-lite-gl.md`). Each
 member has the semantics of the identically named export and the exact web
 signature with these substitutions, applied wherever the web type appears:
@@ -198,7 +198,7 @@ signature with these substitutions, applied wherever the web type appears:
 
 `GLOpName` is `keyof GLOps<GLFamily>`.
 
-The 138 members, grouped as in the web barrel:
+The 139 members, grouped as in the web barrel:
 
 - **Engine (23)** — `resizeGLEngine`, `setGLEngineSize`, `wipeGLStateCache`,
   `getRenderWidth`, `getRenderHeight`, `getTextureCount`,
@@ -217,10 +217,10 @@ The 138 members, grouped as in the web barrel:
   `setEffectFloatArray2`, `setEffectFloatArray3`, `setEffectFloatArray4`,
   `setEffectIntArray`, `waitForEffect`, `createEffectWrapper`,
   `applyEffectWrapper`, `drawEffect`, `setViewport`, `disposeEffectWrapper`.
-- **Textures (22)** — `createRawTexture`, `createFloatTexture`,
+- **Textures (23)** — `createRawTexture`, `createFloatTexture`,
   `generateTextureMipMaps`, `loadTexture2D`, `bindTexture`, `unbindTexture`,
   `disposeTexture`, `updateRawTexture`, `updateTextureSamplingMode`,
-  `updateTextureSamplingPreset`, `updateTextureWrapMode`,
+  `updateTextureSamplingPreset`, `updateTextureWrapMode`, `setTextureAnisotropy`,
   `getSamplingModeFilters`, `isTextureReady`, `createTexture3DFromPixels`,
   `bindTexture3D`, `unbindTexture3D`, `setEffectTexture3D`,
   `generateTexture3DMipMaps`, `updateTexture3DSamplingMode`,
@@ -279,7 +279,7 @@ elements and drive browser `paint` events, so all eight are host operations.
 
 Every callable export of a backend entry is exactly one of: a `GLOps` member
 implemented with the family signature, or a host-ops member. The web barrel
-implements all 138 `GLOps` members; the native entry implements the 39 members
+implements all 139 `GLOps` members; the native entry implements the 39 members
 it exports. A backend that does not implement an operation does not export it.
 
 ### 2.7 Kits and the family marker
@@ -378,7 +378,7 @@ The emitted `dist/family.js` is an empty module.
 
 `tests/gl/unit/gl-family-conformance.test.ts` holds one test-only uber-kit per
 backend entry: an object literal of direct references to every callable export,
-typed `GLKit<WebGLFamily, GLOpName> & WebGLHostOps` (153 members) and
+typed `GLKit<WebGLFamily, GLOpName> & WebGLHostOps` (154 members) and
 `GLKit<NativeGLFamily, NativeOpName> & NativeGLHostOps` (43 members), where
 `NativeOpName` is derived as the native callable export names that are also
 `GLOpName`s. Compile-time assertions, run by the mandatory

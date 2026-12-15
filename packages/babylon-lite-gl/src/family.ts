@@ -377,6 +377,7 @@ export interface GLOps<F extends GLFamily> {
     readonly updateTextureSamplingMode: (tex: F["texture"], minFilter: number, magFilter: number) => void;
     readonly updateTextureSamplingPreset: (tex: F["texture"], samplingMode: F["samplingMode"], generateMipMaps?: boolean) => void;
     readonly updateTextureWrapMode: (tex: F["texture"], wrapS: number, wrapT: number) => void;
+    readonly setTextureAnisotropy: (tex: F["texture"], level: number) => number;
     readonly getSamplingModeFilters: (samplingMode: F["samplingMode"], useMipMaps?: boolean) => F["samplingFilters"];
     readonly isTextureReady: (tex: F["texture"]) => boolean;
     readonly createTexture3DFromPixels: (engine: F["engine"], data: Uint8Array, width: number, height: number, depth: number, options?: F["texture3DOptions"]) => F["texture3D"];

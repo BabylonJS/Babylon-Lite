@@ -2094,7 +2094,11 @@ Not implemented: shader-store / `useShaderStore: true`, `#include` resolution, G
    `setBlendState` (§3.5.1) whose presets match `Constants.ALPHA_*`. `drawEffect`
    still does not touch blend, so fullscreen-effect parity is unchanged.
 8. No texture compression, no KTX, no DDS, no Basis.
-9. No anisotropic filtering knobs.
+9. Anisotropic filtering IS shipped as the opt-in `setTextureAnisotropy(tex, level)`,
+   in its own module so bundles that never call it pay nothing. Like ThinEngine it
+   clamps to the device maximum and forces the level to 1 unless the texture's
+   sampling is fully linear; it is a no-op without
+   `EXT_texture_filter_anisotropic`.
 10. No MRT — `gl_FragData[N]` is a converter error (§6.3).
 11. Matrix uniform setters ARE shipped: `setEffectMatrix(effect, name, m)`
     (4×4) and `setEffectMatrix3x3` for fullscreen effects, alongside the sprite

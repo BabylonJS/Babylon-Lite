@@ -105,6 +105,7 @@ export {
     GLSamplingMode,
 } from "./texture.js";
 export type { GLTextureOptions, GLTextureUpdateOptions, GLRawTextureOptions, GLFloatTextureOptions, GLTexture, GLSamplingFilters } from "./texture.js";
+export { setTextureAnisotropy } from "./texture-anisotropy.js";
 export { createTextureFromSource } from "./texture-source.js";
 export type { GLTextureSourceOptions } from "./texture-source.js";
 export {

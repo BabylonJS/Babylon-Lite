@@ -11,6 +11,7 @@ import {
     loadTexture2D,
     type GLTexture,
 } from "../../../packages/babylon-lite-gl/src/texture";
+import { setTextureAnisotropy } from "../../../packages/babylon-lite-gl/src/texture-anisotropy";
 import { createMockCanvas, createMockGL, fireLost, fireRestored, type MockCall, type MockGL } from "./_lite-gl-mock";
 
 function makeEngine() {
@@ -116,6 +117,47 @@ describe("lite-gl texture: raw update + sampling/wrap", () => {
         const tp = callsNamed(mock, "texParameteri");
         expect(tp.some((c) => c.args[1] === engine.gl.TEXTURE_WRAP_S && c.args[2] === engine.gl.MIRRORED_REPEAT)).toBe(true);
         expect(tp.some((c) => c.args[1] === engine.gl.TEXTURE_WRAP_T && c.args[2] === engine.gl.REPEAT)).toBe(true);
+    });
+
+    it("setTextureAnisotropy clamps to the device maximum and needs the extension", () => {
+        const { mock, engine } = makeEngine();
+        const tex = createRawTexture(engine, null, 1, 1);
+        mock.setExtensionAvailable("EXT_texture_filter_anisotropic", false);
+        expect(setTextureAnisotropy(tex, 4)).toBe(0);
+        expect(callsNamed(mock, "texParameterf")).toHaveLength(0);
+
+        mock.setExtensionAvailable("EXT_texture_filter_anisotropic", true);
+        const getParameter = mock.gl.getParameter.bind(mock.gl);
+        vi.spyOn(mock.gl, "getParameter").mockImplementation((p: number) => (p === 0x84ff ? 8 : getParameter(p)));
+        expect(setTextureAnisotropy(tex, 16)).toBe(8);
+        expect(setTextureAnisotropy(tex, 4)).toBe(4);
+        expect(callsNamed(mock, "texParameterf").map((c) => [c.args[1], c.args[2]])).toEqual([
+            [0x84fe, 8],
+            [0x84fe, 4],
+        ]);
+    });
+
+    it("setTextureAnisotropy forces 1 unless sampling is fully linear, like ThinEngine", () => {
+        const { mock, engine } = makeEngine();
+        const gl = engine.gl;
+        mock.setExtensionAvailable("EXT_texture_filter_anisotropic", true);
+        const getParameter = mock.gl.getParameter.bind(mock.gl);
+        vi.spyOn(mock.gl, "getParameter").mockImplementation((p: number) => (p === 0x84ff ? 16 : getParameter(p)));
+        const tex = createRawTexture(engine, null, 1, 1, { minFilter: gl.NEAREST, magFilter: gl.NEAREST });
+        const other = createRawTexture(engine, null, 1, 1);
+        expect(setTextureAnisotropy(tex, 8)).toBe(1);
+
+        updateTextureSamplingMode(tex, gl.LINEAR_MIPMAP_LINEAR, gl.NEAREST);
+        expect(setTextureAnisotropy(tex, 8)).toBe(1);
+        updateTextureSamplingMode(tex, gl.NEAREST_MIPMAP_LINEAR, gl.LINEAR);
+        expect(setTextureAnisotropy(tex, 8)).toBe(1);
+
+        for (const minFilter of [gl.LINEAR, gl.LINEAR_MIPMAP_NEAREST, gl.LINEAR_MIPMAP_LINEAR]) {
+            updateTextureSamplingMode(tex, minFilter, gl.LINEAR);
+            // Binding another texture in between must not change which filters are read.
+            setTextureAnisotropy(other, 1);
+            expect(setTextureAnisotropy(tex, 8)).toBe(8);
+        }
     });
 });
 
