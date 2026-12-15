@@ -185,5 +185,16 @@
         "maxRawKB": 18,
         "skipParity": false,
         "skipPerf": true
+    },
+    {
+        "id": 18,
+        "slug": "gl-depth-bias-anisotropy",
+        "name": "Scene 18 — Depth Bias + Anisotropy",
+        "description": "Two receding trilinear checker strips at anisotropy 1 (left) and 16 (right), each with a coplanar decal lifted by a slope + constant depth bias, plus a flat card whose coplanar stripe is lifted by a constant-only bias. Exercises setTextureAnisotropy and setDepthBias against ThinEngine's anisotropicFilteringLevel and zOffset/zOffsetUnits.",
+        "tags": ["mesh", "depth", "texture", "depth-bias", "anisotropy"],
+        "maxMad": 1,
+        "maxRawKB": 22,
+        "skipParity": false,
+        "skipPerf": false
     }
 ]

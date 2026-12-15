@@ -17,7 +17,7 @@
 >   `_lite-gl-mock.ts`) — run via the `gl-unit` Vitest project
 >   (`pnpm test:unit:gl`). There is no in-package `test/` folder.
 > - **Lab:** `lab/gl/` (WebGL experience), selected by the lab experience toggle.
-> - **Docs:** this core design and focused optional-module documents in this directory, including `01-alpha-to-coverage.md` and `02-text.md`.
+> - **Docs:** this core design and focused optional-module documents in this directory, including `01-alpha-to-coverage.md`, `02-text.md` and `06-depth-bias.md`.
 
 ---
 
@@ -70,7 +70,7 @@ diagnostic information without exposing the internal resource registry.
 `getCurrentRenderTarget(engine: GLEngineContext): GLRenderTarget | null` exposes
 the current output handle without exposing or duplicating the binding cache.
 
-The sections below exhaustively describe the core surface. Optional, separately tree-shakable modules add explicit root exports documented in adjacent architecture files; see `01-alpha-to-coverage.md` and `02-text.md`.
+The sections below exhaustively describe the core surface. Optional, separately tree-shakable modules add explicit root exports documented in adjacent architecture files; see `01-alpha-to-coverage.md`, `02-text.md` and `06-depth-bias.md`.
 
 ### 3.0 Naming & API-shape conventions
 
@@ -2094,7 +2094,16 @@ Not implemented: shader-store / `useShaderStore: true`, `#include` resolution, G
    `setBlendState` (§3.5.1) whose presets match `Constants.ALPHA_*`. `drawEffect`
    still does not touch blend, so fullscreen-effect parity is unchanged.
 8. No texture compression, no KTX, no DDS, no Basis.
-9. No anisotropic filtering knobs.
+9. Anisotropic filtering IS shipped as the opt-in `setTextureAnisotropy(tex, level)`,
+   in its own module so bundles that never call it pay nothing. Like ThinEngine it
+   clamps to the device maximum and forces the level to 1 unless the texture's
+   sampling is fully linear; it is a no-op without
+   `EXT_texture_filter_anisotropic` or for a non-`TEXTURE_2D` target (checked
+   before binding), and treats a `NaN` level as 1. It binds for upload (unit 0)
+   and leaves the texture bound there, like `updateTextureSamplingMode`, so set
+   it before binding draw textures. GL Scene 18 (`gl-depth-bias-anisotropy`)
+   covers it against ThinEngine's `anisotropicFilteringLevel` with trilinear
+   checker strips at levels 1 and 16.
 10. No MRT — `gl_FragData[N]` is a converter error (§6.3).
 11. Matrix uniform setters ARE shipped: `setEffectMatrix(effect, name, m)`
     (4×4) and `setEffectMatrix3x3` for fullscreen effects, alongside the sprite

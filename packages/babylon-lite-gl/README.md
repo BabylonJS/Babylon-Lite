@@ -164,7 +164,7 @@ so code can be written once for either backend
   `loadTexture2D` (async URL upload with a 1×1 placeholder), `bindTexture`,
   `disposeTexture`, `isTextureReady`, plus `updateRawTexture`,
   `updateTextureSamplingMode` (raw filters), `updateTextureSamplingPreset`
-  (Babylon preset + `generateMipMaps`), `updateTextureWrapMode`, `createTextureFromHandle`. Every texture creator
+  (Babylon preset + `generateMipMaps`), `updateTextureWrapMode`, `setTextureAnisotropy` (opt-in anisotropic filtering), `createTextureFromHandle`. Every texture creator
   takes the same `GLTextureOptions` (`invertY`, `premultiplyAlpha`, filters /
   wraps). Babylon-style `GLSamplingMode` presets resolve to filters via the
   opt-in `getSamplingModeFilters`; `generateTextureMipMaps` builds the chain
@@ -196,7 +196,9 @@ so code can be written once for either backend
   pointers and divisors when rebinding every draw), `drawIndexed` (instanced), `disposeBuffer`.
 - **Depth / stencil / scissor** — `setDepthState`, `setStencilState`,
   `setStencilOpSeparate` (independent front/back operations), `setCullState`,
-  `setColorMask`, `clearEngine`; `setScissor`, `disableScissor`.
+  `setColorMask`, `clearEngine`; `setScissor`, `disableScissor`; opt-in
+  `setDepthBias` (polygon offset, Babylon's `material.zOffset` / `zOffsetUnits`;
+  `docs/gl/architecture/06-depth-bias.md`).
 - **Blend** — `setBlendMode` + `GLBlendMode` (`DISABLE` / `ADD` / `ALPHA` /
   `PREMULTIPLIED`), matching Babylon's `setAlphaMode` parameters.
 - **Text (Slug)** — analytic, resolution-independent glyph rendering, the WebGL2

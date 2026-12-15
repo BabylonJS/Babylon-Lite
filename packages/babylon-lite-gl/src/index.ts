@@ -105,6 +105,7 @@ export {
     GLSamplingMode,
 } from "./texture.js";
 export type { GLTextureOptions, GLTextureUpdateOptions, GLRawTextureOptions, GLFloatTextureOptions, GLTexture, GLSamplingFilters } from "./texture.js";
+export { setTextureAnisotropy } from "./texture-anisotropy.js";
 export { createTextureFromSource } from "./texture-source.js";
 export type { GLTextureSourceOptions } from "./texture-source.js";
 export {
@@ -176,6 +177,9 @@ export type { GLDepthState, GLStencilState, GLStencilOpState } from "./depth-ste
 
 // ─── Scissor ─────────────────────────────────────────────────────────
 export { setScissor, disableScissor } from "./scissor.js";
+
+// ─── Depth bias (optional) ───────────────────────────────────────────
+export { setDepthBias } from "./depth-bias.js";
 
 // ─── Sprites ─────────────────────────────────────────────────────────
 export { createSpriteRenderer, renderSprites, setSpriteRendererTexture, disposeSpriteRenderer } from "./sprites.js";

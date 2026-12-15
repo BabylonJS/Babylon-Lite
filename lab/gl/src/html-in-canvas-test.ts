@@ -170,9 +170,11 @@ const api = {
         if (!ext) {
             return null;
         }
+        const lost = new Promise<void>((resolve) => canvas.addEventListener("webglcontextlost", () => resolve(), { once: true }));
         const restored = new Promise<void>((resolve) => canvas.addEventListener("webglcontextrestored", () => resolve(), { once: true }));
         ext.loseContext();
-        await frame();
+        // `webglcontextlost` is dispatched as a queued task, which a frame callback can precede.
+        await lost;
         const tex = state.single!;
         let settled = false;
         const ready = whenHtmlInCanvasTextureReady(tex).then(() => void (settled = true));

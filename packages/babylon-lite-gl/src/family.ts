@@ -377,6 +377,7 @@ export interface GLOps<F extends GLFamily> {
     readonly updateTextureSamplingMode: (tex: F["texture"], minFilter: number, magFilter: number) => void;
     readonly updateTextureSamplingPreset: (tex: F["texture"], samplingMode: F["samplingMode"], generateMipMaps?: boolean) => void;
     readonly updateTextureWrapMode: (tex: F["texture"], wrapS: number, wrapT: number) => void;
+    readonly setTextureAnisotropy: (tex: F["texture"], level: number) => number;
     readonly getSamplingModeFilters: (samplingMode: F["samplingMode"], useMipMaps?: boolean) => F["samplingFilters"];
     readonly isTextureReady: (tex: F["texture"]) => boolean;
     readonly createTexture3DFromPixels: (engine: F["engine"], data: Uint8Array, width: number, height: number, depth: number, options?: F["texture3DOptions"]) => F["texture3D"];
@@ -436,6 +437,8 @@ export interface GLOps<F extends GLFamily> {
     /** Portable dimensions are nonnegative integers; a rectangle without area clips everything. */
     readonly setScissor: (engine: F["engine"], x: number, y: number, width: number, height: number) => void;
     readonly disableScissor: (engine: F["engine"]) => void;
+    /** Optional polygon depth offset (`material.zOffset` / `zOffsetUnits`). */
+    readonly setDepthBias: (engine: F["engine"], factor: number, units: number) => void;
 
     // Sprites
     readonly createSpriteRenderer: (engine: F["engine"], options: F["spriteRendererOptions"]) => F["spriteRenderer"];

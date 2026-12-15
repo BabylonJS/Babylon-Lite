@@ -11,6 +11,8 @@ import {
     loadTexture2D,
     type GLTexture,
 } from "../../../packages/babylon-lite-gl/src/texture";
+import { setTextureAnisotropy } from "../../../packages/babylon-lite-gl/src/texture-anisotropy";
+import { createTexture3DFromPixels } from "../../../packages/babylon-lite-gl/src/texture-3d";
 import { createMockCanvas, createMockGL, fireLost, fireRestored, type MockCall, type MockGL } from "./_lite-gl-mock";
 
 function makeEngine() {
@@ -19,6 +21,10 @@ function makeEngine() {
     const engine = createGLEngine(canvas);
     return { mock, canvas, engine };
 }
+
+// EXT_texture_filter_anisotropic enums.
+const MAX_TEXTURE_MAX_ANISOTROPY_EXT = 0x84ff;
+const TEXTURE_MAX_ANISOTROPY_EXT = 0x84fe;
 
 function callsNamed(mock: MockGL, name: string): MockCall[] {
     return mock.log.filter((c) => c.name === name);
@@ -116,6 +122,76 @@ describe("lite-gl texture: raw update + sampling/wrap", () => {
         const tp = callsNamed(mock, "texParameteri");
         expect(tp.some((c) => c.args[1] === engine.gl.TEXTURE_WRAP_S && c.args[2] === engine.gl.MIRRORED_REPEAT)).toBe(true);
         expect(tp.some((c) => c.args[1] === engine.gl.TEXTURE_WRAP_T && c.args[2] === engine.gl.REPEAT)).toBe(true);
+    });
+
+    it("setTextureAnisotropy clamps to the device maximum and needs the extension", () => {
+        const { mock, engine } = makeEngine();
+        const tex = createRawTexture(engine, null, 1, 1);
+        mock.setExtensionAvailable("EXT_texture_filter_anisotropic", false);
+        expect(setTextureAnisotropy(tex, 4)).toBe(0);
+        expect(callsNamed(mock, "texParameterf")).toHaveLength(0);
+
+        mock.setExtensionAvailable("EXT_texture_filter_anisotropic", true);
+        const getParameter = mock.gl.getParameter.bind(mock.gl);
+        vi.spyOn(mock.gl, "getParameter").mockImplementation((p: number) => (p === MAX_TEXTURE_MAX_ANISOTROPY_EXT ? 8 : getParameter(p)));
+        expect(setTextureAnisotropy(tex, 16)).toBe(8);
+        expect(setTextureAnisotropy(tex, 4)).toBe(4);
+        expect(callsNamed(mock, "texParameterf").map((c) => [c.args[1], c.args[2]])).toEqual([
+            [TEXTURE_MAX_ANISOTROPY_EXT, 8],
+            [TEXTURE_MAX_ANISOTROPY_EXT, 4],
+        ]);
+    });
+
+    it("setTextureAnisotropy treats NaN as 1 and clamps infinities", () => {
+        const { mock, engine } = makeEngine();
+        mock.setExtensionAvailable("EXT_texture_filter_anisotropic", true);
+        const getParameter = mock.gl.getParameter.bind(mock.gl);
+        vi.spyOn(mock.gl, "getParameter").mockImplementation((p: number) => (p === MAX_TEXTURE_MAX_ANISOTROPY_EXT ? 8 : getParameter(p)));
+        const tex = createRawTexture(engine, null, 1, 1, { minFilter: engine.gl.LINEAR, magFilter: engine.gl.LINEAR });
+        mock.clear();
+        expect(setTextureAnisotropy(tex, NaN)).toBe(1);
+        expect(setTextureAnisotropy(tex, Infinity)).toBe(8);
+        expect(setTextureAnisotropy(tex, -Infinity)).toBe(1);
+        expect(callsNamed(mock, "texParameterf").map((c) => [c.args[1], c.args[2]])).toEqual([
+            [TEXTURE_MAX_ANISOTROPY_EXT, 1],
+            [TEXTURE_MAX_ANISOTROPY_EXT, 8],
+            [TEXTURE_MAX_ANISOTROPY_EXT, 1],
+        ]);
+    });
+
+    it("setTextureAnisotropy rejects a 3D texture without touching the bound 2D texture", () => {
+        const { mock, engine } = makeEngine();
+        mock.setExtensionAvailable("EXT_texture_filter_anisotropic", true);
+        const tex2d = createRawTexture(engine, null, 1, 1, { minFilter: engine.gl.LINEAR, magFilter: engine.gl.LINEAR });
+        const volume = createTexture3DFromPixels(engine, new Uint8Array(4), 1, 1, 1);
+        // Leave the 2D texture bound on unit 0, as a draw-texture setup would.
+        updateTextureSamplingMode(tex2d, engine.gl.LINEAR, engine.gl.LINEAR);
+        mock.clear();
+        expect(setTextureAnisotropy(volume, 8)).toBe(0);
+        expect(mock.log).toEqual([]);
+        expect(mock.gl.getTexParameter(engine.gl.TEXTURE_2D, TEXTURE_MAX_ANISOTROPY_EXT)).toBeNull();
+    });
+    it("setTextureAnisotropy forces 1 unless sampling is fully linear, like ThinEngine", () => {
+        const { mock, engine } = makeEngine();
+        const gl = engine.gl;
+        mock.setExtensionAvailable("EXT_texture_filter_anisotropic", true);
+        const getParameter = mock.gl.getParameter.bind(mock.gl);
+        vi.spyOn(mock.gl, "getParameter").mockImplementation((p: number) => (p === MAX_TEXTURE_MAX_ANISOTROPY_EXT ? 16 : getParameter(p)));
+        const tex = createRawTexture(engine, null, 1, 1, { minFilter: gl.NEAREST, magFilter: gl.NEAREST });
+        const other = createRawTexture(engine, null, 1, 1);
+        expect(setTextureAnisotropy(tex, 8)).toBe(1);
+
+        updateTextureSamplingMode(tex, gl.LINEAR_MIPMAP_LINEAR, gl.NEAREST);
+        expect(setTextureAnisotropy(tex, 8)).toBe(1);
+        updateTextureSamplingMode(tex, gl.NEAREST_MIPMAP_LINEAR, gl.LINEAR);
+        expect(setTextureAnisotropy(tex, 8)).toBe(1);
+
+        for (const minFilter of [gl.LINEAR, gl.LINEAR_MIPMAP_NEAREST, gl.LINEAR_MIPMAP_LINEAR]) {
+            updateTextureSamplingMode(tex, minFilter, gl.LINEAR);
+            // Binding another texture in between must not change which filters are read.
+            setTextureAnisotropy(other, 1);
+            expect(setTextureAnisotropy(tex, 8)).toBe(8);
+        }
     });
 });
 

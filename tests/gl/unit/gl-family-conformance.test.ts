@@ -114,6 +114,7 @@ const webUberKit: GLKit<Web.WebGLFamily, GLOpName> & Web.WebGLHostOps = {
     updateTextureSamplingMode: Web.updateTextureSamplingMode,
     updateTextureSamplingPreset: Web.updateTextureSamplingPreset,
     updateTextureWrapMode: Web.updateTextureWrapMode,
+    setTextureAnisotropy: Web.setTextureAnisotropy,
     createTextureFromHandle: Web.createTextureFromHandle,
     getSamplingModeFilters: Web.getSamplingModeFilters,
     isTextureReady: Web.isTextureReady,
@@ -179,6 +180,7 @@ const webUberKit: GLKit<Web.WebGLFamily, GLOpName> & Web.WebGLHostOps = {
     generateRenderTargetStencil: Web.generateRenderTargetStencil,
     setScissor: Web.setScissor,
     disableScissor: Web.disableScissor,
+    setDepthBias: Web.setDepthBias,
     // Sprites
     createSpriteRenderer: Web.createSpriteRenderer,
     renderSprites: Web.renderSprites,
