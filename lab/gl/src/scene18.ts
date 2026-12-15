@@ -121,6 +121,9 @@ const indexBuffer = createIndexBuffer(engine, INDICES);
 const seekTime = parseSeekTime();
 let firstFrameDrawn = false;
 let vao: GLMeshVao | null = null;
+// Fixed per-frame options, allocated once.
+const DEPTH_STATE = { test: true, write: true, func: gl.LESS };
+const CLEAR_OPTIONS = { color: CLEAR_COLOR, depth: true };
 
 function drawQuad(quad: number, texture: GLTexture, tint: readonly number[], factor: number, units: number): void {
     setDepthBias(engine, factor, units);
@@ -152,8 +155,8 @@ runRenderLoop(engine, () => {
     setViewport(engine);
 
     setCullState(engine, false);
-    setDepthState(engine, { test: true, write: true, func: gl.LESS });
-    clearEngine(engine, { color: CLEAR_COLOR, depth: true });
+    setDepthState(engine, DEPTH_STATE);
+    clearEngine(engine, CLEAR_OPTIONS);
     useEffect(effect);
 
     drawQuad(QUAD.leftStrip, leftTexture, TINT.strip, 0, 0);

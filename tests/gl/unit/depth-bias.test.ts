@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createGLEngine, disposeGLEngine, setDepthBias, wipeGLStateCache } from "../../../packages/babylon-lite-gl/src/index";
+import { createGLEngine, disposeGLEngine, onContextRestored, setDepthBias, wipeGLStateCache } from "../../../packages/babylon-lite-gl/src/index";
 import { createMockCanvas, createMockGL, fireLost, fireRestored, type MockGL } from "./_lite-gl-mock";
 
 function makeEngine() {
@@ -49,6 +49,25 @@ describe("lite-gl depth bias", () => {
         expect(calls(mock, "polygonOffset").map((call) => call.args)).toEqual([[0, -3]]);
     });
 
+    it("reaches GL when an earlier restore listener reapplies the same bias", () => {
+        const { mock, canvas, engine } = makeEngine();
+        const fill = engine.gl.POLYGON_OFFSET_FILL;
+        let seen: { enables: number; offsets: unknown[][] } | undefined;
+        // Registered before the first setDepthBias, so it runs before the module's own restore callback.
+        onContextRestored(engine, () => {
+            const start = mock.log.length;
+            setDepthBias(engine, 0, -2);
+            const issued = mock.log.slice(start);
+            seen = {
+                enables: issued.filter((call) => call.name === "enable" && call.args[0] === fill).length,
+                offsets: issued.filter((call) => call.name === "polygonOffset").map((call) => call.args),
+            };
+        });
+        setDepthBias(engine, 0, -2);
+        fireLost(canvas);
+        fireRestored(canvas);
+        expect(seen).toEqual({ enables: 1, offsets: [[0, -2]] });
+    });
     it("does nothing after disposal", () => {
         const { mock, engine } = makeEngine();
         disposeGLEngine(engine);

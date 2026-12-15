@@ -87,6 +87,19 @@ export function createMockGL(): MockGL {
     let activeUnit = 0x84c0;
     const unitTextures = new Map<number, object | null>();
     const texParameters = new WeakMap<object, Map<number, number>>();
+    // Store a texture parameter on whichever texture is bound to the active unit.
+    const storeTexParameter = (p: number, v: number): void => {
+        const t = unitTextures.get(activeUnit);
+        if (!t) {
+            return;
+        }
+        let params = texParameters.get(t);
+        if (!params) {
+            params = new Map();
+            texParameters.set(t, params);
+        }
+        params.set(p, v);
+    };
 
     const handle = (tag: string): object => ({ __tag: tag });
 
@@ -368,13 +381,11 @@ export function createMockGL(): MockGL {
         },
         texParameteri: (target: number, p: number, v: number): void => {
             rec("texParameteri", target, p, v);
-            const t = unitTextures.get(activeUnit);
-            if (t) {
-                (texParameters.get(t) ?? texParameters.set(t, new Map()).get(t)!).set(p, v);
-            }
+            storeTexParameter(p, v);
         },
         texParameterf: (target: number, p: number, v: number): void => {
             rec("texParameterf", target, p, v);
+            storeTexParameter(p, v);
         },
         generateMipmap: (target: number): void => {
             rec("generateMipmap", target);

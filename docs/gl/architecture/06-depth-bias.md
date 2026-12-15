@@ -24,7 +24,7 @@ The module follows the alpha-to-coverage optional-state pattern ([01-alpha-to-co
 - `POLYGON_OFFSET_FILL` is enabled when either value is non-zero and disabled when both are zero; an unchanged capability state issues no call.
 - `gl.polygonOffset(factor, units)` is issued only while enabled and only when the values differ from the applied ones.
 
-Lost/disposed contexts receive no GL call. A lost context retains the request; a callback registered once with `onContextRestored` invalidates the applied state and reapplies the request. The first state allocation also appends a callback to the engine's lazily allocated `_stateCacheInvalidators`, so `wipeGLStateCache` makes the next setter reissue the capability and offset instead of trusting stale state.
+Lost/disposed contexts receive no GL call. A lost context retains the request. The first state allocation appends an invalidator to the engine's `webglcontextlost` callbacks (state is created once per engine, so it skips `onContextLost`'s duplicate check) and registers an `onContextRestored` callback that reapplies the request. Invalidating on loss rather than on restore matters for app restore listeners registered before the first `setDepthBias`: they run first, and a call that reapplies the same values there must still reach GL. The first state allocation also appends a callback to the engine's lazily allocated `_stateCacheInvalidators`, so `wipeGLStateCache` makes the next setter reissue the capability and offset instead of trusting stale state.
 
 The state is independent of the deferred blend / depth / stencil state in `GLState`: no other Lite-GL module touches polygon offset, so it stays in the optional module rather than the always-present state dispatcher. Apps reset it with `setDepthBias(engine, 0, 0)` after the biased draws.
 
@@ -35,8 +35,8 @@ unseen engine (no bias)
     -> set(0, -2)   -> gl.enable(POLYGON_OFFSET_FILL), gl.polygonOffset(0, -2)
     -> set(0, -2)   -> no-op
     -> set(0, -1)   -> gl.polygonOffset(0, -1)
-    -> context lost -> no GL calls, request retained
-    -> context restored -> capability and offset reapplied
+    -> context lost -> applied state unknown, no GL calls, request retained
+    -> context restored -> capability and offset reapplied (by the first setter in an earlier app listener, or by the module's own callback)
     -> host wipeGLStateCache -> applied state unknown; next setter reapplies
     -> set(0, 0)    -> gl.disable(POLYGON_OFFSET_FILL)
     -> dispose      -> subsequent setters are no-ops
@@ -54,13 +54,13 @@ unseen engine (no bias)
 ## Dependencies
 
 - `GLEngineContext` (type).
-- `onContextRestored` from the core context module.
+- `onContextRestored` from the core context module, and the engine's internal `_onLost` callback list.
 - WebGL2 core; no extension and no external dependency.
 
 ## Test Specification
 
 1. `tests/gl/unit/depth-bias.test.ts` asserts that polygon offset is enabled only while a bias is set, that repeats are elided, and that a zero bias disables it.
-2. The same tests assert reapplication after `wipeGLStateCache` and after context restoration, no GL calls while lost, and no-ops after disposal.
+2. The same tests assert reapplication after `wipeGLStateCache` and after context restoration, no GL calls while lost, no-ops after disposal, and that an app restore listener registered before the first `setDepthBias` reaches GL when it reapplies the same values.
 3. `tests/gl/build/bundle-size.test.ts` asserts that a core engine/effect/mesh/state/texture bundle contains no polygon-offset code and caps the module's added bytes.
 4. GL Scene 18 (`gl-depth-bias-anisotropy`) draws decals coplanar with two receding strips (slope + constant bias) and a stripe coplanar with a flat card (constant-only bias) under depth func `LESS`, so they are visible only through the bias. It is compared against a ThinEngine `zOffset` / `zOffsetUnits` golden with the standard full-image MAD gate and also runs in the GL perf suite.
 

@@ -2098,7 +2098,10 @@ Not implemented: shader-store / `useShaderStore: true`, `#include` resolution, G
    in its own module so bundles that never call it pay nothing. Like ThinEngine it
    clamps to the device maximum and forces the level to 1 unless the texture's
    sampling is fully linear; it is a no-op without
-   `EXT_texture_filter_anisotropic`. GL Scene 18 (`gl-depth-bias-anisotropy`)
+   `EXT_texture_filter_anisotropic` or for a non-`TEXTURE_2D` target (checked
+   before binding), and treats a `NaN` level as 1. It binds for upload (unit 0)
+   and leaves the texture bound there, like `updateTextureSamplingMode`, so set
+   it before binding draw textures. GL Scene 18 (`gl-depth-bias-anisotropy`)
    covers it against ThinEngine's `anisotropicFilteringLevel` with trilinear
    checker strips at levels 1 and 16.
 10. No MRT — `gl_FragData[N]` is a converter error (§6.3).

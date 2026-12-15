@@ -50,10 +50,11 @@ function getOrCreateState(engine: GLEngineContext): DepthBiasState {
         created.appliedEnabled = -1;
     };
     (engine._stateCacheInvalidators ??= []).push(invalidate);
-    onContextRestored(engine, () => {
-        invalidate();
-        applyState(engine, created);
-    });
+    // Invalidate on loss, not on restore: an app restore listener registered
+    // before this one must reach GL even when it reapplies the same values.
+    // State is created once per engine, so no duplicate-registration check.
+    engine._onLost.push(invalidate);
+    onContextRestored(engine, () => applyState(engine, created));
     return created;
 }
 

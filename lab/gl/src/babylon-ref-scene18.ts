@@ -97,13 +97,16 @@ function parseSeekTime(): number | null {
 
     const seekTime = parseSeekTime();
     let firstFrameDrawn = false;
+    // Per-draw vertex layout and per-frame viewport, allocated once.
+    const VERTEX_LAYOUT = [4, 2];
+    const FULL_VIEWPORT = { x: 0, y: 0, width: 1, height: 1 };
 
     const drawQuad = (quad: number, texture: RawTexture, tint: readonly number[], factor: number, units: number): void => {
         engine.depthCullingState.zOffset = factor;
         engine.depthCullingState.zOffsetUnits = units;
         effect.setFloat4("uTint", tint[0]!, tint[1]!, tint[2]!, tint[3]!);
         effect.setTexture("uTexture", texture);
-        engine.bindBuffersDirectly(vertexBuffer, indexBuffer, [4, 2], STRIDE_BYTES, effect);
+        engine.bindBuffersDirectly(vertexBuffer, indexBuffer, VERTEX_LAYOUT, STRIDE_BYTES, effect);
         engine.drawElementsType(Constants.MATERIAL_TriangleFillMode, quad * QUAD_INDEX_COUNT, QUAD_INDEX_COUNT);
     };
 
@@ -112,7 +115,7 @@ function parseSeekTime(): number | null {
             return;
         }
         engine.resize();
-        engine.setViewport({ x: 0, y: 0, width: 1, height: 1 });
+        engine.setViewport(FULL_VIEWPORT);
 
         // Set directly on depthCullingState (not setState) so the front face stays GL-default CCW.
         engine.depthCullingState.cull = false;
