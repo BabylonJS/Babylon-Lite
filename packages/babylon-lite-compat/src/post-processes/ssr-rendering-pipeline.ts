@@ -549,15 +549,14 @@ export class SSRRenderingPipeline {
 
     private async _initializeBeforeFirstFrame(): Promise<void> {
         if (!this._isEnabled) {
-            const initialization = this._initialize(true);
+            const initialization = this._initialize(true, true);
             void initialization.catch(() => {});
-            this._scene.getEngine()._registerLateWork(() => initialization);
             return;
         }
         await this._initialize(true);
     }
 
-    private async _initialize(liveGraph: boolean): Promise<void> {
+    private async _initialize(liveGraph: boolean, installAfterStartup = false): Promise<void> {
         if (this._disposed || !this.isSupported) {
             return;
         }
@@ -632,7 +631,7 @@ export class SSRRenderingPipeline {
             if (this._disposed || environmentRevision !== this._environmentRevision) {
                 disposePending();
                 if (!this._disposed) {
-                    await this._initialize(liveGraph);
+                    await this._initialize(liveGraph, installAfterStartup);
                 }
                 return;
             }
@@ -683,43 +682,55 @@ export class SSRRenderingPipeline {
             }
             if (environmentRevision !== this._environmentRevision) {
                 disposePending();
-                await this._initialize(liveGraph);
+                await this._initialize(liveGraph, installAfterStartup);
                 return;
             }
 
-            engineWrapper._pauseForSceneMutation();
-            try {
+            const install = async (): Promise<void> => {
+                engineWrapper._pauseForSceneMutation();
                 try {
-                    if (this._disposed) {
-                        disposePending();
-                        return;
-                    }
-                    this._validateInstallState(original, camera);
-                    this._applyNativeControls(reflections, composite);
-                    for (const task of pendingTasks) {
-                        addTask(scene, task);
-                        if (liveGraph) {
-                            buildFrameGraphTask(getFrameGraph(scene), task);
+                    try {
+                        if (this._disposed) {
+                            disposePending();
+                            return;
                         }
+                        if (environmentRevision !== this._environmentRevision) {
+                            disposePending();
+                            await this._initialize(liveGraph);
+                            return;
+                        }
+                        this._validateInstallState(original, camera);
+                        this._applyNativeControls(reflections, composite);
+                        for (const task of pendingTasks) {
+                            addTask(scene, task);
+                            if (liveGraph) {
+                                buildFrameGraphTask(getFrameGraph(scene), task);
+                            }
+                        }
+                        this._tasks.push(...pendingTasks);
+                        this._colorTarget = colorTarget;
+                        this._ownedEnvironment = ownedEnvironment;
+                        this._installedEnvironmentTexture = environmentTexture;
+                        this._reflections = reflections;
+                        this._composite = composite;
+                        this._recordedCamera = camera;
+                        this._initialized = true;
+                        this._syncExecution();
+                    } catch (error) {
+                        disposePending();
+                        original.executionEnabled = true;
+                        this.dispose();
+                        throw error;
                     }
-                    this._tasks.push(...pendingTasks);
-                    this._colorTarget = colorTarget;
-                    this._ownedEnvironment = ownedEnvironment;
-                    this._installedEnvironmentTexture = environmentTexture;
-                    this._reflections = reflections;
-                    this._composite = composite;
-                    this._recordedCamera = camera;
-                    this._initialized = true;
-                    this._syncExecution();
-                } catch (error) {
-                    disposePending();
-                    original.executionEnabled = true;
-                    this.dispose();
-                    throw error;
+                } finally {
+                    await engineWrapper._resumeAfterSceneMutation();
                 }
-            } finally {
-                await engineWrapper._resumeAfterSceneMutation();
+            };
+            if (installAfterStartup && !engineWrapper._startupComplete) {
+                engineWrapper._registerLateWork(install);
+                return;
             }
+            await install();
         } catch (error) {
             disposePending();
             original.executionEnabled = true;

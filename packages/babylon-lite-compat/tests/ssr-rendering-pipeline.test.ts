@@ -71,6 +71,7 @@ const lite = vi.hoisted(() => {
         ),
         registerScene: vi.fn(async (_scene: unknown) => {}),
         startEngine: vi.fn(async () => {}),
+        stopEngine: vi.fn(),
         addTaskAfter: vi.fn((_scene: unknown, added: (typeof tasks)[number], anchor: (typeof tasks)[number]) => {
             const index = tasks.indexOf(anchor);
             tasks.splice(index + 1, 0, added);
@@ -103,6 +104,7 @@ vi.mock("babylon-lite", async (importOriginal) => ({
     createGlowPostProcessTask: lite.createGlowPostProcessTask,
     registerScene: lite.registerScene,
     startEngine: lite.startEngine,
+    stopEngine: lite.stopEngine,
     addTaskAfter: lite.addTaskAfter,
 }));
 
@@ -323,7 +325,7 @@ describe("SSRRenderingPipeline", () => {
         expect(lite.buildFrameGraphTask).toHaveBeenCalledTimes(5);
     });
 
-    it("defers disabled fallback preparation until after the first frame", async () => {
+    it("defers a prepared disabled pipeline install until startup completes", async () => {
         const nativeEngineState = {
             canvas: { width: 4, height: 4 },
             format: "bgra8unorm",
@@ -338,7 +340,7 @@ describe("SSRRenderingPipeline", () => {
                 _width: 4,
                 _height: 4,
             },
-            _animFrameId: null,
+            _animFrameId: null as number | null,
         };
         const nativeEngine = Object.assign(nativeEngineState, { engine: nativeEngineState }) as unknown as EngineContext & SurfaceContext;
         const engine = Object.create(WebGPUEngine.prototype) as WebGPUEngine;
@@ -378,17 +380,41 @@ describe("SSRRenderingPipeline", () => {
                     release = () => resolve({});
                 })
         );
-        lite.startEngine.mockImplementationOnce(async () => submitFrame());
+        let submitFirstFrame!: () => void;
+        lite.startEngine.mockImplementationOnce(
+            () =>
+                new Promise<void>((resolve) => {
+                    nativeEngineState._animFrameId = 1;
+                    submitFirstFrame = () => {
+                        submitFrame();
+                        resolve();
+                    };
+                })
+        );
 
         const starting = (engine as unknown as { _start(): Promise<void> })._start();
         await vi.waitFor(() => expect(lite.startEngine).toHaveBeenCalledWith(nativeEngine));
-
-        expect(lite.original.executionEnabled).toBe(true);
-        expect(lite.original.execute).toHaveBeenCalledOnce();
-        expect(lite.geometry.execute).not.toHaveBeenCalled();
         await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+        const lateWork = vi.fn(async () => {});
+        engine._registerLateWork(lateWork);
         release();
+        await vi.waitFor(() => expect((engine as unknown as { _lateWork: unknown[] })._lateWork).toHaveLength(2));
+
+        expect(engine._startupComplete).toBe(false);
+        expect(lite.original.executionEnabled).toBe(true);
+        expect(lite.addTask).not.toHaveBeenCalled();
+        expect(lite.stopEngine).not.toHaveBeenCalled();
+        expect(lite.geometry.execute).not.toHaveBeenCalled();
+
+        submitFirstFrame();
         await starting;
+
+        expect(engine._startupComplete).toBe(true);
+        expect(lateWork).toHaveBeenCalledOnce();
+        expect(lite.original.execute).toHaveBeenCalledOnce();
+        expect(lite.addTask).toHaveBeenCalledTimes(5);
+        expect(lite.stopEngine).toHaveBeenCalledOnce();
+        expect(lite.original.executionEnabled).toBe(true);
     });
 
     it("starts a supported scene with the SSR producer owning the first submitted frame", async () => {
