@@ -718,9 +718,10 @@ The pass is opened once and ended once. It uses `engine._currentEncoder`; it nev
 
 Storage-buffer clear and timestamp tasks are ordinary `ComputeTask`s created by `createComputeTask`. Their
 `record()` wraps the default one and replaces the pass's preflight (`setComputePassExecuteEnabled`). The new
-preflight records the clears, or the timestamp pass and an optional resolve, into `engine._currentEncoder`. It
-returns false, so the pass never opens its own compute pass. No task, pass, engine or submission code
-changes for them.
+preflight records the clears, or the timestamp pass and an optional resolve, into `engine._currentEncoder`, then
+reports the recording to one-shot scheduling (`_oneShotRecorded`), as the default preflight does, so
+`createComputeOneShot` completes and disables them. It returns false, so the pass never opens its own compute pass.
+No task, pass, engine or submission code changes for them.
 
 The shared low-level recorder may also serve internal thin-instance culling, but the public resource abstraction must not add allocations or general binding scans to culling's hot path. A compact group-zero direct-dispatch fast path is retained if measurements show it is smaller or faster.
 
@@ -884,8 +885,8 @@ Focused unit coverage must prove:
 15. immediate-data capability, size, full-initialization, pipeline-layout, and dispatch recording validation;
 16. aligned ranged storage readback, staging growth/reuse, same-range coalescing, and different-range serialization.
 17. compute submission with readback: tasks and copy in one submission, staging reuse shared with `readStorageBuffer`, disabled-task copy, empty range, and rejection of invalid, pending, or cross-engine requests before submission; the mapped variant returns the uncopied range, unmaps once on release, rejects later submissions and delays `readStorageBuffer` until release, settles a waiting read with a rejection when released after disposal, releases after a failed mapping, and handles invalid and empty ranges (`tests/lite/unit/compute-task-readback.test.ts`).
-18. storage-buffer clear tasks: clears recorded at the task's position in a direct submission without a compute pass, in a frame encoder, after range updates and re-recording, nothing when disabled or empty, and validation of ranges, read-only storage, foreign buffers, non-clear tasks, and disposed tasks (`tests/lite/unit/storage-buffer-clear-task.test.ts`).
-19. timestamp tasks: empty timestamp passes around tasks, resolve and copy in the same submission before a readback copy, marks and `null` after consumption, capacity overflow counted as dropped, a new set per encoder, mappable-copy reuse, measurement inside a frame, disposal writing nothing and releasing the hook, `null` without `timestamp-query`, and capacity validation (`tests/lite/unit/compute-timestamp-task.test.ts`).
+18. storage-buffer clear tasks: clears recorded at the task's position in a direct submission without a compute pass, in a frame encoder, after range updates and re-recording, nothing when disabled or empty, one-shot completion with and without ranges, and validation of ranges, read-only storage, foreign buffers, non-clear tasks, and disposed tasks (`tests/lite/unit/storage-buffer-clear-task.test.ts`).
+19. timestamp tasks: empty timestamp passes around tasks, resolve and copy in the same submission before a readback copy, marks and `null` after consumption, capacity overflow counted as dropped, a new set per encoder, mappable-copy reuse, measurement inside a frame, one-shot completion, disposal writing nothing and releasing the hook, `null` without `timestamp-query`, and capacity validation (`tests/lite/unit/compute-timestamp-task.test.ts`).
 
 Integration coverage:
 

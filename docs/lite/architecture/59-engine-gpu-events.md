@@ -70,7 +70,8 @@ set; repeated removal is harmless. Callback identity follows normal `Set` semant
 and `"internal"` scopes, runs the callback, and pops the three scopes in reverse order before awaiting
 them together. A throwing callback still pops all three scopes, waits for them to settle, and
 rethrows. A thenable return value cannot be covered by scopes that close synchronously, so it is
-rejected after the scopes are popped; its own rejection is observed to avoid an unhandled rejection.
+rejected like a throwing callback: it is observed as soon as the callback returns, before the scopes are
+awaited, so its own rejection never goes unhandled, then the scopes are popped and settle.
 No state is retained.
 
 ## Pipeline Configuration
@@ -112,7 +113,7 @@ callback types, and `EngineGpuErrorCapture`; no package subpath export is added.
 intentional device destruction, one attachment per device, replacement-device delivery,
 obsolete-device loss suppression, current-device adapter identity/limits/features, opt-in state, and error capture
 (first error per kind, clean work, scope closure when the callback throws, and rejection of
-asynchronous callbacks).
+asynchronous callbacks, whose promise is observed before the scopes close).
 The replacement-device regression awaits manual recovery, then disables automatic recovery before
 resolving either device's loss promise. A `finally` block disables recovery even if an assertion
 fails, preventing additional asynchronous recovery from outliving the test's global stubs.

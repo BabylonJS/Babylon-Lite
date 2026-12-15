@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
+import { createComputeOneShot } from "../../../packages/babylon-lite/src/compute/compute-one-shot";
 import { createComputeBindingSet } from "../../../packages/babylon-lite/src/compute/compute-bindings";
 import { createComputeDispatch } from "../../../packages/babylon-lite/src/compute/compute-dispatch";
 import { addComputeDispatch, createComputeTask, submitComputeTasks } from "../../../packages/babylon-lite/src/compute/compute-task";
@@ -130,6 +131,23 @@ describe("storage-buffer clear task", () => {
 
         expect(encoder.commands).toEqual([["clear", "bins", 0, 32]]);
         expect(submits).toEqual([[["clear", "bins", 4, 4]], []]);
+    });
+
+    it("completes one-shot scheduling once its clears are submitted, also with no ranges", async () => {
+        const { engine, submits } = makeEngine();
+        (engine._device.queue as { onSubmittedWorkDone?: () => Promise<undefined> }).onSubmittedWorkDone = vi.fn(async () => undefined);
+        const bins = createStorageBuffer(engine, 32, { writable: true, label: "bins" });
+        for (const clears of [[{ buffer: bins }], []]) {
+            const clear = createStorageBufferClearTask(engine, clears);
+            clear.record();
+            const oneShot = createComputeOneShot(clear);
+            submitComputeTasks([clear]);
+            await oneShot.completion;
+            expect(clear.executionEnabled).toBe(false);
+            submitComputeTasks([clear]);
+        }
+
+        expect(submits).toEqual([[["clear", "bins", 0, 32]], []]);
     });
 
     it("rejects invalid ranges, read-only storage, foreign buffers, other tasks and disposed tasks", () => {

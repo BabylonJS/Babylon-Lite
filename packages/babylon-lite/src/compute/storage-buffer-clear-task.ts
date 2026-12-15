@@ -38,12 +38,14 @@ export function createStorageBufferClearTask(engine: EngineContext, clears: read
     task.record = () => {
         record();
         // The pass preflight records the clears and reports nothing to dispatch, so no compute pass is opened.
+        // It replaces the default preflight, so it reports the recording to one-shot scheduling itself.
         setComputePassExecuteEnabled(task._pass!, () => {
             const encoder = engine._currentEncoder;
             const { buffers, ranges } = state;
             for (let i = 0; i < buffers.length; i++) {
                 encoder.clearBuffer(_getStorageBufferHandle(engine, buffers[i]!), ranges[i * 2]!, ranges[i * 2 + 1]!);
             }
+            task._oneShotRecorded?.(encoder);
             return false;
         });
     };

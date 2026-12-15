@@ -4,6 +4,7 @@ import type { EngineContext } from "../../../packages/babylon-lite/src/engine/en
 import { createComputeBindingSet } from "../../../packages/babylon-lite/src/compute/compute-bindings";
 import { createComputeDispatch } from "../../../packages/babylon-lite/src/compute/compute-dispatch";
 import { addComputeDispatch, createComputeTask, submitComputeTasks } from "../../../packages/babylon-lite/src/compute/compute-task";
+import { createComputeOneShot } from "../../../packages/babylon-lite/src/compute/compute-one-shot";
 import { submitComputeTasksWithReadback } from "../../../packages/babylon-lite/src/compute/compute-task-readback";
 import {
     createComputeTimestampQuery,
@@ -184,6 +185,21 @@ describe("compute timestamp tasks", () => {
             ],
             dropped: 0,
         });
+    });
+
+    it("complete one-shot scheduling once their timestamp is submitted", async () => {
+        const { engine, submits } = makeEngine([0n]);
+        (engine._device.queue as { onSubmittedWorkDone?: () => Promise<undefined> }).onSubmittedWorkDone = vi.fn(async () => undefined);
+        const query = createComputeTimestampQuery(engine)!;
+        const task = timestampTask(query, "begin");
+        const oneShot = createComputeOneShot(task);
+
+        submitComputeTasks([task]);
+        await oneShot.completion;
+        expect(task.executionEnabled).toBe(false);
+        submitComputeTasks([task]);
+
+        expect(submits).toEqual([[["pass", "undefined", 0]]]);
     });
 
     it("write nothing after disposal and release the post-submit hook", () => {

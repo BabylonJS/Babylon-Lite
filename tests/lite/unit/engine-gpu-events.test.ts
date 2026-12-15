@@ -220,5 +220,24 @@ describe("engine GPU events", () => {
             await expect(captureEngineGpuErrors(engine, () => Promise.reject(new Error("late")))).rejects.toThrow("must be synchronous");
             expect(gpu.depth()).toBe(0);
         });
+
+        it("observes an asynchronous callback's promise before its scopes close", async () => {
+            const gpu = makeScopedDevice();
+            let openScopes!: () => void;
+            const scopesClosed = new Promise<void>((resolve) => (openScopes = resolve));
+            const popErrorScope = gpu.device.popErrorScope.bind(gpu.device);
+            (gpu.device as unknown as { popErrorScope: () => Promise<GPUError | null> }).popErrorScope = () => scopesClosed.then(popErrorScope);
+            const engine = makeEngine(gpu.device as FakeDevice);
+            const then = vi.fn();
+
+            const capture = captureEngineGpuErrors(engine, () => ({ then }));
+            await Promise.resolve();
+            await Promise.resolve();
+
+            expect(then).toHaveBeenCalledOnce();
+            openScopes();
+            await expect(capture).rejects.toThrow("must be synchronous");
+            expect(gpu.depth()).toBe(0);
+        });
     });
 });

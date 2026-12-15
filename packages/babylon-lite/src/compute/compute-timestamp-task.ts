@@ -187,8 +187,10 @@ export function createComputeTimestampTask(query: ComputeTimestampQuery, name = 
     const record = task.record;
     task.record = () => {
         record();
+        // Replaces the default preflight, so it reports the recording to one-shot scheduling itself.
         setComputePassExecuteEnabled(task._pass!, () => {
             writeTimestamp(query, task.name, resolve);
+            task._oneShotRecorded?.(task.engine._currentEncoder);
             return false;
         });
     };

@@ -117,15 +117,16 @@ export async function captureEngineGpuErrors<T>(engine: EngineContext, callback:
     let value: T;
     try {
         value = callback();
+        if (isThenable(value)) {
+            // Observe the promise now: a rejection must not go unhandled while the scopes close.
+            void Promise.resolve(value).catch(() => undefined);
+            throw new Error("captureEngineGpuErrors: the callback must be synchronous; GPU work issued after it returns cannot be captured.");
+        }
     } catch (error) {
         await Promise.allSettled([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]);
         throw error;
     }
     const [internalError, validationError, outOfMemoryError] = await Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]);
-    if (isThenable(value)) {
-        void Promise.resolve(value).catch(() => undefined);
-        throw new Error("captureEngineGpuErrors: the callback must be synchronous; GPU work issued after it returns cannot be captured.");
-    }
     return { value, validationError, outOfMemoryError, internalError };
 }
 
