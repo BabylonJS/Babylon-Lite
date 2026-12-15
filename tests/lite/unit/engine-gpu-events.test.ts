@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
-import { getEngineLimits, hasEngineFeature, onEngineDeviceLost, onEngineGpuError } from "../../../packages/babylon-lite/src/engine/engine-gpu-events";
+import {
+    captureEngineGpuErrors,
+    getEngineAdapterInfo,
+    getEngineLimits,
+    hasEngineFeature,
+    onEngineDeviceLost,
+    onEngineGpuError,
+} from "../../../packages/babylon-lite/src/engine/engine-gpu-events";
 import { enableDeviceLostSpriteRecovery } from "../../../packages/babylon-lite/src/engine/device-lost-sprite-recovery";
 import { runDeviceLostRecovery } from "../../../packages/babylon-lite/src/engine/device-lost-recovery-run";
 
@@ -128,5 +135,90 @@ describe("engine GPU events", () => {
         expect(engine._gpuEvents).toBeUndefined();
         expect(engine._attachGpuEvents).toBeUndefined();
         expect(replacement.listenerCount()).toBe(0);
+    });
+
+    it("reports the adapter identity of the current device", () => {
+        const info = { vendor: "vendor", architecture: "arch", isFallbackAdapter: false } as unknown as GPUAdapterInfo;
+        const engine = makeEngine(Object.assign(makeDevice(), { adapterInfo: info }));
+
+        expect(getEngineAdapterInfo(engine)).toBe(info);
+        expect(engine._gpuEvents).toBeUndefined();
+    });
+
+    describe("captureEngineGpuErrors", () => {
+        type Scope = { filter: GPUErrorFilter; errors: GPUError[] };
+
+        function makeScopedDevice(): { device: GPUDevice; raise(filter: GPUErrorFilter, message: string): void; depth(): number } {
+            const scopes: Scope[] = [];
+            const device = {
+                pushErrorScope: (filter: GPUErrorFilter) => {
+                    scopes.push({ filter, errors: [] });
+                },
+                popErrorScope: () => {
+                    const scope = scopes.pop();
+                    return scope ? Promise.resolve(scope.errors[0] ?? null) : Promise.reject(new Error("empty error scope stack"));
+                },
+            } as unknown as GPUDevice;
+            return {
+                device,
+                raise(filter, message) {
+                    for (let index = scopes.length - 1; index >= 0; index--) {
+                        if (scopes[index]!.filter === filter) {
+                            scopes[index]!.errors.push({ message } as GPUError);
+                            return;
+                        }
+                    }
+                },
+                depth: () => scopes.length,
+            };
+        }
+
+        it("returns the callback value and the first error of each kind", async () => {
+            const gpu = makeScopedDevice();
+            const engine = makeEngine(gpu.device as FakeDevice);
+
+            const capture = await captureEngineGpuErrors(engine, () => {
+                gpu.raise("out-of-memory", "allocation failed");
+                gpu.raise("validation", "bad binding");
+                gpu.raise("validation", "second");
+                return 42;
+            });
+
+            expect(capture.value).toBe(42);
+            expect(capture.outOfMemoryError?.message).toBe("allocation failed");
+            expect(capture.validationError?.message).toBe("bad binding");
+            expect(capture.internalError).toBeNull();
+            expect(gpu.depth()).toBe(0);
+        });
+
+        it("reports no errors for clean work", async () => {
+            const gpu = makeScopedDevice();
+            const engine = makeEngine(gpu.device as FakeDevice);
+
+            const capture = await captureEngineGpuErrors(engine, () => "ok");
+
+            expect(capture).toEqual({ value: "ok", validationError: null, outOfMemoryError: null, internalError: null });
+            expect(gpu.depth()).toBe(0);
+        });
+
+        it("closes its scopes and rethrows when the callback throws", async () => {
+            const gpu = makeScopedDevice();
+            const engine = makeEngine(gpu.device as FakeDevice);
+
+            await expect(
+                captureEngineGpuErrors(engine, () => {
+                    throw new Error("callback failed");
+                })
+            ).rejects.toThrow("callback failed");
+            expect(gpu.depth()).toBe(0);
+        });
+
+        it("rejects asynchronous callbacks after closing its scopes", async () => {
+            const gpu = makeScopedDevice();
+            const engine = makeEngine(gpu.device as FakeDevice);
+
+            await expect(captureEngineGpuErrors(engine, () => Promise.reject(new Error("late")))).rejects.toThrow("must be synchronous");
+            expect(gpu.depth()).toBe(0);
+        });
     });
 });

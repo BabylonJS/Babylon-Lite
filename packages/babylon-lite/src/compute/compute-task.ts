@@ -186,7 +186,12 @@ export function submitComputeTasks(tasks: readonly ComputeTask[]): void {
     if (tasks.length === 0) {
         return;
     }
-    const engine = tasks[0]!.engine;
+    _submitComputeTasks(tasks[0]!.engine, tasks);
+}
+
+/** @internal Record enabled tasks, then optional trailing commands, into one command buffer and submit it.
+ *  Without trailing commands, nothing is submitted when no task is enabled. */
+export function _submitComputeTasks(engine: EngineContext, tasks: readonly ComputeTask[], recordAfter?: (encoder: GPUCommandEncoder) => void): void {
     let hasEnabledTask = false;
     for (const task of tasks) {
         if (task.engine !== engine) {
@@ -200,7 +205,7 @@ export function submitComputeTasks(tasks: readonly ComputeTask[]): void {
     if (engine._currentEncoder) {
         throw new Error("submitComputeTasks cannot run while a frame is being recorded.");
     }
-    if (!hasEnabledTask) {
+    if (!hasEnabledTask && !recordAfter) {
         return;
     }
     const encoder = engine._device.createCommandEncoder({ label: "direct-compute-tasks" });
@@ -214,6 +219,7 @@ export function submitComputeTasks(tasks: readonly ComputeTask[]): void {
     } finally {
         engine._currentEncoder = undefined!;
     }
+    recordAfter?.(encoder);
     engine._device.queue.submit([encoder.finish()]);
     engine._gpuTaskTimerResolve?.(encoder);
 }

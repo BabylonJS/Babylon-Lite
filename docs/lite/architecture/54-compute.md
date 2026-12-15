@@ -452,6 +452,41 @@ export function addComputeDispatch(task: ComputeTask, dispatch: ComputeDispatch)
 export function removeComputeDispatch(task: ComputeTask, dispatch: ComputeDispatch): void;
 export function prepareComputeTask(task: ComputeTask): Promise<void>;
 export function submitComputeTasks(tasks: readonly ComputeTask[]): void;
+export function submitComputeTasksWithReadback(tasks: readonly ComputeTask[], buffer: StorageBuffer, byteOffset?: number, byteLength?: number): Promise<ArrayBuffer>;
+export interface MappedComputeReadback {
+    readonly data: ArrayBuffer;
+    release(): void;
+}
+export function submitComputeTasksWithMappedReadback(
+    tasks: readonly ComputeTask[],
+    buffer: StorageBuffer,
+    byteOffset?: number,
+    byteLength?: number
+): Promise<MappedComputeReadback>;
+
+export interface StorageBufferClear {
+    readonly buffer: StorageBuffer;
+    readonly byteOffset?: number;
+    readonly byteLength?: number;
+}
+export function createStorageBufferClearTask(engine: EngineContext, clears?: readonly StorageBufferClear[], name?: string): ComputeTask;
+export function setStorageBufferClearTaskRanges(task: ComputeTask, clears: readonly StorageBufferClear[]): void;
+
+export interface ComputeTimestamp {
+    readonly name: string;
+    readonly ms: number;
+}
+export interface ComputeTimestamps {
+    readonly marks: readonly ComputeTimestamp[];
+    readonly dropped: number;
+}
+export interface ComputeTimestampQuery {
+    readonly capacity: number;
+}
+export function createComputeTimestampQuery(engine: EngineContext, capacity?: number): ComputeTimestampQuery | null;
+export function createComputeTimestampTask(query: ComputeTimestampQuery, name?: string, resolve?: boolean): ComputeTask;
+export function readComputeTimestamps(query: ComputeTimestampQuery): Promise<ComputeTimestamps | null>;
+export function disposeComputeTimestampQuery(query: ComputeTimestampQuery): void;
 ```
 
 `addComputeDispatch` preserves insertion order. Existing dispatches can change dimensions, offsets, enabled state, uniform contents, and storage contents without rebuilding the frame graph.
@@ -464,6 +499,57 @@ warmup and explicit compute-only work between registered frames; task order is p
 from a frame callback while the engine is recording that frame throws, because a separate immediate
 submission could otherwise execute ahead of commands already encoded into the unfinished frame.
 When every supplied task has `executionEnabled === false`, no command encoder or submission is created.
+
+`submitComputeTasksWithReadback` is the opt-in variant for compute-only work whose result the
+application reads every time: it records the same tasks, then a copy of an aligned range of a writable
+storage buffer into that buffer's lazily reused readback staging allocation, in one command buffer and
+one submission, and resolves with the mapped bytes. It shares the staging allocation and pending-read
+state with `readStorageBuffer`, so a later `readStorageBuffer` of the same buffer waits for or coalesces
+with it. Validation errors, a task that cannot be submitted, and a still-pending readback of the buffer
+reject before anything is submitted. The copy is recorded even when no task is enabled; an empty range
+submits the tasks without a copy and resolves with an empty `ArrayBuffer`. Like
+`readStorageBuffer`, it cannot observe WebGPU's asynchronous validation of the
+submission: a rejected submission still maps and returns the staging
+allocation's previous contents, so callers that must detect it wrap the call in
+`captureEngineGpuErrors` and discard the bytes when an error is captured. It lives in
+`compute/compute-task-readback.ts`, sharing `compute-task.ts`'s internal `_submitComputeTasks`, so
+scenes that only call `submitComputeTasks` retain none of its code.
+
+`submitComputeTasksWithMappedReadback` has the same validation, submission, and error semantics but
+resolves with the mapped staging range itself instead of a copy, for results large enough that the copy
+costs measurable time. The range stays mapped until its `release` is called: until then, the storage
+buffer's next submission with readback rejects as pending and its `readStorageBuffer` waits for the
+release (it never coalesces with a mapped range). `release` unmaps and detaches `data`, so views over it
+must not outlive it; callers release it after consuming the bytes and also when discarding them, for
+example after a captured GPU error. Repeated `release` calls are no-ops, a failed mapping releases the
+buffer before rejecting, and an empty range resolves with an empty `data` and a no-op `release`. Disposing
+the storage buffer unmaps the range but does not release it (the core disposal path has no hook for this
+opt-in module): callers still call `release`, which then settles any `readStorageBuffer` waiting on it by
+rejecting for the disposed buffer.
+
+`createStorageBufferClearTask` returns a task that zeroes writable storage-buffer ranges at its position in the task
+order, the buffer counterpart of `ClearTextureTask`. In a frame graph or a direct submission, its `clearBuffer`
+commands are recorded into the current encoder after earlier tasks and before later ones, without a compute pass,
+a separate submission or a clearing dispatch. It is the standard way to reset atomic counters, histogram bins, or
+indirect-argument counts before the task that accumulates into them. `setStorageBufferClearTaskRanges` replaces
+the ranges, and an empty list records nothing. Offsets and lengths must be multiples of four within the buffer;
+zero-length ranges are skipped. Read-only storage is rejected because its CPU copy for device-loss recovery would
+diverge from a GPU-side clear. A disabled task (`executionEnabled === false`) records nothing, and dispatches
+added to a clear task never run.
+
+`createComputeTimestampQuery` returns timestamp storage, or `null` when the device lacks `timestamp-query`.
+Each `createComputeTimestampTask` writes one GPU timestamp as an empty compute pass
+(`timestampWrites.beginningOfPassWriteIndex`) at its position in the task order, in a frame graph or a direct
+submission. A task created with `resolve` writes its timestamp, then resolves every timestamp written into the
+same encoder since the previous resolve and copies them into a pooled mappable buffer in that encoder. A
+persistent post-submit hook starts mapping once that encoder is submitted. `readComputeTimestamps` resolves the
+latest submitted set in execution order, each mark relative to the set's first timestamp, then forgets it. It
+resolves `null` when no set was submitted since the previous read and rejects if the readback fails.
+Timestamps beyond `capacity` (1–4096 per set) are counted in `dropped`. A write into a different encoder abandons
+the unresolved timestamps of the previous one, and a set resolved into an encoder that was never submitted returns
+its copy to the pool at the next resolve. Disposal releases the GPU resources and the hook; tasks of a disposed
+query write nothing. Placing timestamp tasks between measured tasks gives per-task intervals that include the
+marker passes themselves.
 
 One-shot completion is command-encoder scoped. Recording associates the armed generation with the
 current encoder, and only successful submission of that same encoder can disable and resolve it.
@@ -630,6 +716,12 @@ No map lookup, descriptor normalization, array creation, or resource-name search
 
 The pass is opened once and ended once. It uses `engine._currentEncoder`; it never creates or submits a command encoder.
 
+Storage-buffer clear and timestamp tasks are ordinary `ComputeTask`s created by `createComputeTask`. Their
+`record()` wraps the default one and replaces the pass's preflight (`setComputePassExecuteEnabled`). The new
+preflight records the clears, or the timestamp pass and an optional resolve, into `engine._currentEncoder`. It
+returns false, so the pass never opens its own compute pass. No task, pass, engine or submission code
+changes for them.
+
 The shared low-level recorder may also serve internal thin-instance culling, but the public resource abstraction must not add allocations or general binding scans to culling's hot path. A compact group-zero direct-dispatch fast path is retained if measurements show it is smaller or faster.
 
 ## Pipeline Configuration
@@ -743,6 +835,12 @@ The shared core changes are the concrete `ComputePass` support already anticipat
 
 All caches are object-owned or lazily initialized. There are no module-level `Map`, `Set`, or `WeakMap` allocations.
 
+`submitComputeTasksWithReadback` and `submitComputeTasksWithMappedReadback` are a separate module; `submitComputeTasks` callers retain only the shared internal submission helper.
+
+Storage-buffer clear tasks (`storage-buffer-clear-task.ts`) and timestamp tasks (`compute-timestamp-task.ts`) are
+separate modules that use only the existing task and pass functions; scenes that do not import them retain none of
+their code and no extra bytes in shared modules.
+
 The immediate-data hooks are installed only when `createComputeImmediateShader` or `setComputeDispatchImmediates` is called. Compute scenes that do not import that opt-in module retain no immediate-data implementation.
 
 ## Error Handling
@@ -785,6 +883,9 @@ Focused unit coverage must prove:
 14. texture sample-type, multisampling, sampler-type, format, dimension, ownership, and disposal validation;
 15. immediate-data capability, size, full-initialization, pipeline-layout, and dispatch recording validation;
 16. aligned ranged storage readback, staging growth/reuse, same-range coalescing, and different-range serialization.
+17. compute submission with readback: tasks and copy in one submission, staging reuse shared with `readStorageBuffer`, disabled-task copy, empty range, and rejection of invalid, pending, or cross-engine requests before submission; the mapped variant returns the uncopied range, unmaps once on release, rejects later submissions and delays `readStorageBuffer` until release, settles a waiting read with a rejection when released after disposal, releases after a failed mapping, and handles invalid and empty ranges (`tests/lite/unit/compute-task-readback.test.ts`).
+18. storage-buffer clear tasks: clears recorded at the task's position in a direct submission without a compute pass, in a frame encoder, after range updates and re-recording, nothing when disabled or empty, and validation of ranges, read-only storage, foreign buffers, non-clear tasks, and disposed tasks (`tests/lite/unit/storage-buffer-clear-task.test.ts`).
+19. timestamp tasks: empty timestamp passes around tasks, resolve and copy in the same submission before a readback copy, marks and `null` after consumption, capacity overflow counted as dropped, a new set per encoder, mappable-copy reuse, measurement inside a frame, disposal writing nothing and releasing the hook, `null` without `timestamp-query`, and capacity validation (`tests/lite/unit/compute-timestamp-task.test.ts`).
 
 Integration coverage:
 
@@ -812,6 +913,9 @@ Integration coverage:
 - `packages/babylon-lite/src/compute/compute-storage-texture-binding.ts`
 - `packages/babylon-lite/src/compute/compute-storage-texture-view-binding.ts`
 - `packages/babylon-lite/src/compute/compute-task.ts`
+- `packages/babylon-lite/src/compute/compute-task-readback.ts`
+- `packages/babylon-lite/src/compute/storage-buffer-clear-task.ts`
+- `packages/babylon-lite/src/compute/compute-timestamp-task.ts`
 - `packages/babylon-lite/src/compute/compute-texture-binding.ts`
 - `packages/babylon-lite/src/compute/compute-texture-resource.ts`
 - `packages/babylon-lite/src/compute/compute-texture-view-binding.ts`

@@ -85,6 +85,55 @@ export function onEngineDeviceLost(engine: EngineContext, callback: EngineDevice
     };
 }
 
+/** Errors raised by the GPU commands that {@link captureEngineGpuErrors} issued, plus the callback's result. */
+export interface EngineGpuErrorCapture<T> {
+    /** Value returned by the captured callback. */
+    readonly value: T;
+    /** First validation error, or null. */
+    readonly validationError: GPUError | null;
+    /** First out-of-memory error, e.g. a failed buffer allocation, or null. */
+    readonly outOfMemoryError: GPUError | null;
+    /** First internal error, or null. */
+    readonly internalError: GPUError | null;
+}
+
+function isThenable(value: unknown): boolean {
+    return (typeof value === "object" || typeof value === "function") && value !== null && typeof (value as { then?: unknown }).then === "function";
+}
+
+/**
+ * Run a synchronous callback inside validation, out-of-memory and internal error scopes on the engine's
+ * current device and report what its GPU commands raised. Allocation and validation failures surface
+ * asynchronously in WebGPU, so this is how a caller detects that resources it just created are unusable.
+ * Captured errors are not delivered to {@link onEngineGpuError}. Work that the callback leaves pending
+ * after it returns is not captured, so a callback returning a promise is rejected. If the callback throws,
+ * the scopes are closed and the exception propagates.
+ */
+export async function captureEngineGpuErrors<T>(engine: EngineContext, callback: () => T): Promise<EngineGpuErrorCapture<T>> {
+    const device = engine._device;
+    device.pushErrorScope("out-of-memory");
+    device.pushErrorScope("validation");
+    device.pushErrorScope("internal");
+    let value: T;
+    try {
+        value = callback();
+    } catch (error) {
+        await Promise.allSettled([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]);
+        throw error;
+    }
+    const [internalError, validationError, outOfMemoryError] = await Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]);
+    if (isThenable(value)) {
+        void Promise.resolve(value).catch(() => undefined);
+        throw new Error("captureEngineGpuErrors: the callback must be synchronous; GPU work issued after it returns cannot be captured.");
+    }
+    return { value, validationError, outOfMemoryError, internalError };
+}
+
+/** Identity of the adapter behind the engine's current device (vendor, architecture, fallback status), for diagnostics and capability reports. Read-only information. */
+export function getEngineAdapterInfo(engine: EngineContext): GPUAdapterInfo {
+    return engine._device.adapterInfo;
+}
+
 /** The limits of the engine's current device, for sizing buffers, arrays and dispatches. Read-only information. */
 export function getEngineLimits(engine: EngineContext): GPUSupportedLimits {
     return engine._device.limits;
