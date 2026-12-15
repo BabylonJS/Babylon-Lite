@@ -170,7 +170,9 @@ export function composeMat4IntoBuffer(
     sz: number
 ): void;
 
-/** Inverse into `result` (may alias `input`). Returns false on relative singularity or a non-finite inverse; `result` is then unspecified. */
+/** Inverse into `result` (may alias `input`). Returns false on relative singularity or a non-finite inverse; `result` is then unspecified.
+ *  Success is judged in double precision before storing: extreme scales can underflow/overflow F32 `result` storage, and an unscaled
+ *  determinant underflows for very small matrices (e.g. `1e-100 * I`). Use F64 `result` storage when such scales matter. */
 export function tryInvertMat4ToRef(input: Mat4 | Float32Array | Float64Array, result: Float32Array | Float64Array): boolean;
 
 /** Write the same view matrix as `createLookAtMat4LH` into `out`, overwriting all 16 elements (identity on degenerate input). */
@@ -307,7 +309,7 @@ New matrices are allocated via `allocateMat4()` from `_matrix-allocator.ts`, whi
 
 ### multiplyMat4(a, b)
 
-Standard column-major 4×4 matrix multiplication:
+Standard column-major 4×4 matrix multiplication, `out = a * b`. Transforming a point by the result applies `b` first, then `a`, so the Babylon.js equivalent is `b.multiply(a)` (or `b.multiplyToRef(a, out)`).
 
 ```
 for col in 0..3:
@@ -430,36 +432,36 @@ result[15] = 1
 
 ## Babylon.js Equivalence Map
 
-| Babylon Lite                            | Babylon.js                                            |
-| --------------------------------------- | ----------------------------------------------------- |
-| `Vec3` interface                        | `BABYLON.Vector3` class                               |
-| `Vec4` interface                        | `BABYLON.Vector4` class                               |
-| `Color3` interface                      | `BABYLON.Color3` class                                |
-| `Color4` interface                      | `BABYLON.Color4` class                                |
-| `Mat4` (Float32Array)                   | `BABYLON.Matrix` (Float32Array `_m`)                  |
-| `Quat` interface                        | `BABYLON.Quaternion` class                            |
-| `vec3(x,y,z)`                           | `new BABYLON.Vector3(x,y,z)`                          |
-| `addVec3(a,b)`                          | `a.add(b)`                                            |
-| `subtractVec3(a,b)`                     | `a.subtract(b)`                                       |
-| `crossVec3(a,b)`                        | `BABYLON.Vector3.Cross(a,b)`                          |
-| `normalizeVec3(v)`                      | `BABYLON.Vector3.Normalize(v)`                        |
-| `createIdentityMat4()`                  | `BABYLON.Matrix.Identity()`                           |
-| `multiplyMat4(a,b)`                     | `a.multiply(b)`                                       |
-| `createLookAtMat4LH(eye,target,up)`     | `BABYLON.Matrix.LookAtLH(eye,target,up)`              |
-| `createPerspectiveMat4LH(fov,ar,n,f)`   | `BABYLON.Matrix.PerspectiveFovLH(fov,ar,n,f)`         |
-| `invertMat4(m)`                         | `m.invert()` / `BABYLON.Matrix.Invert(m)`             |
-| `createMat4FromQuat(qx,qy,qz,qw)`       | `BABYLON.Matrix.FromQuaternion(q)`                    |
-| `writeMat4FromQuatIntoBuffer(out,...)`  | `BABYLON.Matrix.FromQuaternionToRef(q,out)`           |
-| `multiplyMat4IntoBuffer(dst,0,a,0,b,0)` | `a.multiplyToRef(b, dst)`                             |
-| `composeMat4IntoBuffer(dst,0,t,r,s)`    | `BABYLON.Matrix.ComposeToRef(s,r,t,dst)`              |
-| `tryInvertMat4ToRef(m,out)`             | `m.invertToRef(out)`                                  |
-| `writeLookAtMat4LHIntoBuffer(out,...)`  | `BABYLON.Matrix.LookAtLHToRef(eye,target,up,out)`     |
-| `transformCoordinatesToRef(x,y,z,m,o)`  | `BABYLON.Vector3.TransformCoordinatesFromFloatsToRef` |
-| `transformNormalToRef(x,y,z,m,o)`       | `BABYLON.Vector3.TransformNormalFromFloatsToRef`      |
-| `composeMat4(t,r,s)`                    | `BABYLON.Matrix.Compose(scale,rotation,translation)`  |
-| Column-major layout                     | Column-major layout (same)                            |
-| Left-handed                             | Left-handed (same)                                    |
-| Depth [0,1]                             | Depth [0,1] for WebGPU                                |
+| Babylon Lite                                                 | Babylon.js                                            |
+| ------------------------------------------------------------ | ----------------------------------------------------- |
+| `Vec3` interface                                             | `BABYLON.Vector3` class                               |
+| `Vec4` interface                                             | `BABYLON.Vector4` class                               |
+| `Color3` interface                                           | `BABYLON.Color3` class                                |
+| `Color4` interface                                           | `BABYLON.Color4` class                                |
+| `Mat4` (Float32Array)                                        | `BABYLON.Matrix` (Float32Array `_m`)                  |
+| `Quat` interface                                             | `BABYLON.Quaternion` class                            |
+| `vec3(x,y,z)`                                                | `new BABYLON.Vector3(x,y,z)`                          |
+| `addVec3(a,b)`                                               | `a.add(b)`                                            |
+| `subtractVec3(a,b)`                                          | `a.subtract(b)`                                       |
+| `crossVec3(a,b)`                                             | `BABYLON.Vector3.Cross(a,b)`                          |
+| `normalizeVec3(v)`                                           | `BABYLON.Vector3.Normalize(v)`                        |
+| `createIdentityMat4()`                                       | `BABYLON.Matrix.Identity()`                           |
+| `multiplyMat4(a,b)`                                          | `b.multiply(a)`                                       |
+| `createLookAtMat4LH(eye,target,up)`                          | `BABYLON.Matrix.LookAtLH(eye,target,up)`              |
+| `createPerspectiveMat4LH(fov,ar,n,f)`                        | `BABYLON.Matrix.PerspectiveFovLH(fov,ar,n,f)`         |
+| `invertMat4(m)`                                              | `m.invert()` / `BABYLON.Matrix.Invert(m)`             |
+| `createMat4FromQuat(qx,qy,qz,qw)`                            | `BABYLON.Matrix.FromQuaternion(q)`                    |
+| `writeMat4FromQuatIntoBuffer(out,...)`                       | `BABYLON.Matrix.FromQuaternionToRef(q,out)`           |
+| `multiplyMat4IntoBuffer(dst,0,a,0,b,0)`                      | `b.multiplyToRef(a, dst)`                             |
+| `composeMat4IntoBuffer(dst,0,tx,ty,tz,qx,qy,qz,qw,sx,sy,sz)` | `BABYLON.Matrix.ComposeToRef(s,r,t,dst)`              |
+| `tryInvertMat4ToRef(m,out)`                                  | `m.invertToRef(out)`                                  |
+| `writeLookAtMat4LHIntoBuffer(out,...)`                       | `BABYLON.Matrix.LookAtLHToRef(eye,target,up,out)`     |
+| `transformCoordinatesToRef(x,y,z,m,o)`                       | `BABYLON.Vector3.TransformCoordinatesFromFloatsToRef` |
+| `transformNormalToRef(x,y,z,m,o)`                            | `BABYLON.Vector3.TransformNormalFromFloatsToRef`      |
+| `composeMat4(t,r,s)`                                         | `BABYLON.Matrix.Compose(scale,rotation,translation)`  |
+| Column-major layout                                          | Column-major layout (same)                            |
+| Left-handed                                                  | Left-handed (same)                                    |
+| Depth [0,1]                                                  | Depth [0,1] for WebGPU                                |
 
 ## Dependencies
 
