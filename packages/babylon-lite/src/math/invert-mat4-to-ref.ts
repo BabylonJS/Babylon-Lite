@@ -1,7 +1,14 @@
-import type { Mat4Storage } from "./types.js";
+import type { Mat4 } from "./types.js";
 
-/** @internal Write an inverse without allocation; reject relative singularity or unrepresentable output. */
-export function tryInvertMat4ToRef(input: Mat4Storage, result: Mat4Storage): boolean {
+/**
+ * Write the inverse of `input` into `result` without allocating, and return whether it succeeded.
+ *
+ * Returns `false` when `input` is singular relative to its own magnitude (so uniformly tiny but
+ * well-conditioned matrices still invert) or when the inverse is not finite. On `false`, the
+ * contents of `result` are unspecified; keep a copy if you need a fallback. `result` may alias
+ * `input` for an in-place inverse.
+ */
+export function tryInvertMat4ToRef(input: Mat4 | Float32Array | Float64Array, result: Float32Array | Float64Array): boolean {
     const a00 = input[0]!,
         a01 = input[1]!,
         a02 = input[2]!,

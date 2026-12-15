@@ -1,8 +1,22 @@
-import type { Mat4Storage } from "./types.js";
+import type { Mat4 } from "./types.js";
 
-/** Multiply a[aOff..+16] * b[bOff..+16] into dst[dOff..+16] (fully unrolled, zero allocation).
- *  Parameters accept either F32- or F64-backed storage (`Mat4Storage`). */
-export function multiplyMat4IntoBuffer(dst: Mat4Storage, d: number, a: Mat4Storage, i: number, b: Mat4Storage, j: number): void {
+/**
+ * Multiply `a[i..i+16] * b[j..j+16]` (column-major, same order as `multiplyMat4(a, b)`) into
+ * `dst[d..d+16]` without allocating. Every source and the destination may be F32- or F64-backed,
+ * and the offsets let all three matrices live inside larger packed buffers.
+ *
+ * `dst` may alias `a` or `b` when the matching offsets are equal (for example `dst === a, d === i`),
+ * so `multiplyMat4IntoBuffer(m, 0, m, 0, other, 0)` updates `m` in place. Partially overlapping
+ * ranges are not supported.
+ */
+export function multiplyMat4IntoBuffer(
+    dst: Float32Array | Float64Array,
+    d: number,
+    a: Mat4 | Float32Array | Float64Array,
+    i: number,
+    b: Mat4 | Float32Array | Float64Array,
+    j: number
+): void {
     const a0 = a[i]!,
         a1 = a[i + 1]!,
         a2 = a[i + 2]!,

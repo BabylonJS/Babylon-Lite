@@ -8,7 +8,7 @@ import type { Mat4Storage, Vec3 } from "./types.js";
  *  identity-fallback behaviour. This writer fully overwrites all 16 elements
  *  on every path — see the "writers fully overwrite" convention noted in
  *  `write-ortho-off-center-mat4-lh-into-buffer.ts`. */
-export function writeLookAtMat4LHIntoBuffer(out: Mat4Storage, eye: Vec3, target: Vec3, up: Vec3): void {
+export function writeLookAtMat4LHIntoBuffer(out: Float32Array | Float64Array, eye: Vec3, target: Vec3, up: Vec3): void {
     // Babylon.js uses LEFT-HANDED coordinate system
     const zAxis = { x: target.x - eye.x, y: target.y - eye.y, z: target.z - eye.z };
     const zLen = Math.sqrt(zAxis.x * zAxis.x + zAxis.y * zAxis.y + zAxis.z * zAxis.z);
