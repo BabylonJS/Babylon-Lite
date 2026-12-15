@@ -74,21 +74,22 @@ u: vec3f,
 `;
     if (mode === BILLBOARD_MODE_STRETCHED || mode === BILLBOARD_MODE_STRETCHED_LOCAL) {
         // Babylon.js BILLBOARDSTRETCHED: the quad's X is across the direction as seen from the eye; its Y is the
-        // direction itself (stretched local) or perpendicular to X and to the eye-to-particle direction. A zero
-        // direction, or one whose normalized cross product with the eye-to-particle direction is exactly zero, leaves
-        // X undefined: Babylon.js normalizes a zero vector there and draws nothing, so Lite returns a zero basis, which
-        // collapses the quad onto its center, before normalizing either vector.
+        // direction itself (stretched local) or perpendicular to X and to the eye-to-particle direction. Babylon.js
+        // normalizes the direction and that cross product unguarded, and draws nothing when either one's squared length
+        // is zero (a zero direction, one parallel to the eye-to-particle direction, or one so short it underflows).
+        // Lite tests the squared length `normalize` divides by and returns a zero basis, which collapses the quad onto
+        // its center, before normalizing either vector.
         const up = mode === BILLBOARD_MODE_STRETCHED_LOCAL ? "n" : "normalize(cross(t, r))";
         return (
             head +
             wgsl`fn basis(p: vec3f, d: vec3f) -> B {
-if (all(d == vec3f())) {
+if (dot(d, d) == 0.0) {
 return B(vec3f(), vec3f());
 }
 let t = normalize(p - scene.vEyePosition.xyz);
 let n = normalize(d);
 let c = cross(n, t);
-if (all(c == vec3f())) {
+if (dot(c, c) == 0.0) {
 return B(vec3f(), vec3f());
 }
 let r = normalize(c);
