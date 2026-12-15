@@ -128,6 +128,9 @@ For thin-instance ACTION, the thin context passes the carrier's world matrix
 to its pose writer, reusing its own scratch and omitting instance scale output.
 This keeps the target consistent with seeding even for mirrored root carriers
 and does not require the optional parent context.
+The parent context owns explicit ordinary-body teleport preflight as well as
+automatic parent write-back. Core Havok delegates through the optional parent
+hook before taking its ordinary unparented teleport path.
 
 The pure `rigid-pose.ts` leaf is shared by the optional parent, thin-instance
 and constraint-viewer code. **Handedness is geometric:** only a negative raw
@@ -150,6 +153,11 @@ carrier. This also applies when the carrier itself is Float64. The check uses
 element width, including for Float32 buffers from another realm. The cofactors
 undo the power-of-two column scales on the inverse rows; staged thin matrices
 must remain finite after conversion into the destination buffer.
+Creation and TELEPORT use the same staged validation and pose submission. The
+carrier preparation caches its inverse and coarser precision together. Character
+controller queries and point-free impulse policy live in their respective
+callers, using the existing native instance handle lookup rather than retaining
+consumer-specific implementations on every thin-instance context.
 
 The rigid frame is the proper polar factor of the resulting raw 3×3 basis:
 the rotation closest in Frobenius norm. This weights all three columns

@@ -5,7 +5,7 @@ import { composeMat4IntoBuffer } from "../../../packages/babylon-lite/src/math/c
 import { createSceneContext, onBeforeRender, registerScene, unregisterScene, type SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import type { PhysicsBody, PhysicsConstraint } from "../../../packages/babylon-lite/src/physics/havok";
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh";
-import { PhysicsMotionType } from "../../../packages/babylon-lite/src/physics/physics-motion-types";
+import { PhysicsMotionType, PhysicsPrestepType } from "../../../packages/babylon-lite/src/physics/physics-motion-types";
 import { renderFrame, type EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import type { RenderTargetSignature } from "../../../packages/babylon-lite/src/engine/render-target";
 import { createFreeCamera } from "../../../packages/babylon-lite/src/camera/free-camera";
@@ -450,7 +450,7 @@ describe("physics constraint viewer", () => {
         const q = seedTransform.mock.lastCall![1][1].slice();
         expect(q[2]).toBeGreaterThan(0.38);
 
-        world._thin!.target(thin);
+        world._thin!.sync(thin, PhysicsPrestepType.ACTION);
         expect(targetTransform.mock.lastCall![1][1]).toEqual(q);
         showPhysicsConstraint(viewer, getPhysicsConstraintDebug(constraint(thin, { pivotA: { x: 1, y: 0, z: 0 } })));
         const [x, y, z] = anchorA(viewer);

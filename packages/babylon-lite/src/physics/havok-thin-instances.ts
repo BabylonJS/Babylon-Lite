@@ -1,4 +1,3 @@
-import { composeMat4 } from "../math/compose-mat4.js";
 import { composeMat4IntoBuffer } from "../math/compose-mat4-into-buffer.js";
 import { tryInvertConditionedBasis, usesFloat32Basis } from "../math/conditioned-basis.js";
 import { multiplyMat4IntoBuffer } from "../math/multiply-mat4-into-buffer.js";
@@ -6,78 +5,59 @@ import type { Mat4, Mat4Storage, Quat } from "../math/types.js";
 import type { Mesh } from "../mesh/mesh.js";
 import { flushThinInstances } from "../mesh/thin-instance.js";
 import type { SceneNode } from "../scene/scene-node.js";
+import { createHavokBodyState, nativeMotionType } from "./havok-body-state.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import type { HavokThinInstanceContext, PhysicsBody, PhysicsWorld } from "./havok.js";
 import { writeRigidRotation } from "./rigid-pose.js";
 
 type NativeTransform = [number[], number[]];
-type ThinBodyState = [
-    body: PhysicsBody,
-    handles: any[],
-    instanceHandles: any[],
-    transform: NativeTransform,
-    rotation: Quat,
-    scales: Float64Array,
-    matrixScratch: Float64Array,
-    carrierInverse: Float64Array,
-    carrierVersion: number,
-    carrierIdentity: boolean,
-    carrierFloat32: boolean,
-    warned: boolean,
-    rejectedPrestep: boolean,
-];
+type CarrierState = [inverse: Float64Array, version: number | undefined, float32: boolean, identity: boolean];
+type PoseScratch = [transform: NativeTransform, rotation: Quat, scales: Float64Array, matrixScratch: Float64Array, carrier: CarrierState];
+type ThinBodyState = [body: PhysicsBody, handles: any[], instanceHandles: any[], poses: PoseScratch, warned: boolean, rejectedPrestep: boolean];
 
 const invalidCarrierMessage = "Thin-instance physics requires a nonsingular carrier world transform and a representable pose.";
 
-function reportRejectedSync(state: ThinBodyState): void {
-    if (!state[11]) {
-        state[11] = true;
-        console.warn(`Physics sync for "${state[0].node.name}" was skipped. ${invalidCarrierMessage}`);
-    }
-}
-
-/** Returns whether the carrier is identity, or null if its affine inverse is unsafe. */
-function prepareCarrier(carrier: Mat4, inverseStorage: Float64Array, float32: boolean): boolean | null {
-    let index = 0;
-    while (index < 16 && carrier[index] === (index % 5 === 0 ? 1 : 0)) {
-        index++;
-    }
-    const identity = index === 16;
-    return identity || tryInvertConditionedBasis(carrier, inverseStorage, float32) ? identity : null;
-}
-
-function updateCarrier(state: ThinBodyState): Mat4 | null {
-    const mesh = state[0].node as Mesh;
+/** Prepares the carrier inverse and coarser precision together. */
+function prepareCarrier(mesh: Mesh, state: CarrierState): Mat4 | null {
     const carrier = mesh.worldMatrix;
     const version = mesh.worldMatrixVersion;
     const float32 = usesFloat32Basis(carrier, mesh.thinInstances!.matrices);
-    if (version !== state[8] || float32 !== state[10]) {
-        const identity = prepareCarrier(carrier, state[7], float32);
-        if (identity === null) {
+    if (version !== state[1] || float32 !== state[2]) {
+        let index = 0;
+        while (index < 16 && carrier[index] === (index % 5 === 0 ? 1 : 0)) {
+            index++;
+        }
+        const identity = index === 16;
+        if (!identity && !tryInvertConditionedBasis(carrier, state[0], float32)) {
             return null;
         }
-        state[9] = identity;
-        state[8] = version;
-        state[10] = float32;
+        state[1] = version;
+        state[2] = float32;
+        state[3] = identity;
     }
     return carrier;
 }
 
 /** Stage and validate all effective matrices before extracting or committing any native pose. */
-function prepareInstancePoses(matrices: Mat4Storage, count: number, carrier: Mat4, carrierIdentity: boolean, scratch: Float64Array): Mat4Storage | null {
-    const source = carrierIdentity ? matrices : scratch;
+function prepareInstancePoses(mesh: Mesh, count: number, poses: PoseScratch): Mat4Storage | null {
+    const scratch = poses[3];
+    const cache = poses[4];
+    const carrier = prepareCarrier(mesh, cache);
+    if (!carrier) {
+        return null;
+    }
+    const matrices = mesh.thinInstances!.matrices;
+    const identity = cache[3];
+    const source = identity ? matrices : scratch;
     for (let i = 0; i < count; i++) {
         const offset = i * 16;
-        if (!carrierIdentity) {
+        if (!identity) {
             multiplyMat4IntoBuffer(scratch, offset, carrier as unknown as Mat4Storage, 0, matrices, offset);
         }
-        for (let j = offset; j < offset + 12; j++) {
-            if (!Number.isFinite(source[j]!)) {
-                return null;
-            }
-        }
-        for (let j = offset + 12; j < offset + 15; j++) {
-            if (!isFiniteFloat32(source[j]!)) {
+        // Only translation is passed to native storage as-is; the basis produces a unit quaternion.
+        for (let j = 0; j < 15; j++) {
+            const value = source[offset + j]!;
+            if (!Number.isFinite(j < 12 ? value : Math.fround(value))) {
                 return null;
             }
         }
@@ -89,20 +69,14 @@ function isFiniteFloat32(value: number): boolean {
     return Number.isFinite(Math.fround(value));
 }
 
-function writeThinPose(
-    source: ArrayLike<number>,
-    offset: number,
-    rotation: Quat,
-    transform: NativeTransform,
-    scales?: Float64Array,
-    scaleOffset?: number,
-    float32?: boolean
-): NativeTransform {
+function writeThinPose(source: ArrayLike<number>, index: number, poses: PoseScratch, scales?: Float64Array): NativeTransform {
+    const [transform, rotation] = poses;
+    const offset = index * 16;
     const positionOut = transform[0];
     for (let i = 0; i < 3; i++) {
         positionOut[i] = source[offset + 12 + i]!;
     }
-    writeRigidRotation(source, offset, rotation, scales, scaleOffset, float32);
+    writeRigidRotation(source, offset, rotation, scales, index * 3, poses[4][2]);
     const rotationOut = transform[1];
     rotationOut[0] = rotation.x;
     rotationOut[1] = rotation.y;
@@ -111,11 +85,20 @@ function writeThinPose(
     return transform;
 }
 
-function stageInstanceMatrix(state: ThinBodyState, index: number, transform: NativeTransform): void {
+function setInstancePoses(raw: any, handles: any[], source: Mat4Storage, poses: PoseScratch, createHandle?: () => any): void {
+    for (let i = 0; i < handles.length; i++) {
+        if (createHandle) {
+            handles[i] = createHandle();
+        }
+        raw.HP_Body_SetQTransform(handles[i], writeThinPose(source, i, poses, poses[2]));
+    }
+}
+
+function stageInstanceMatrix(poses: PoseScratch, index: number, transform: NativeTransform): void {
     const position = transform[0];
     const rotation = transform[1];
-    const scratch = state[6];
-    const scales = state[5];
+    const scales = poses[2];
+    const scratch = poses[3];
     const offset = index * 16;
     const scaleOffset = index * 3;
     composeMat4IntoBuffer(
@@ -142,8 +125,9 @@ function stageInstanceMatrix(state: ThinBodyState, index: number, transform: Nat
             }
         }
     }
-    if (!state[9]) {
-        multiplyMat4IntoBuffer(scratch, offset, state[7], 0, scratch, offset);
+    const carrier = poses[4];
+    if (!carrier[3]) {
+        multiplyMat4IntoBuffer(scratch, offset, carrier[0], 0, scratch, offset);
     }
 }
 
@@ -151,18 +135,16 @@ function syncInstanceMatrices(state: ThinBodyState, raw: any, transform?: Native
     const mesh = state[0].node as Mesh;
     const matrices = mesh.thinInstances!.matrices;
     const handles = state[1];
-    const scratch = state[6];
-    if (!updateCarrier(state) || (transform && (!transform[0].every(isFiniteFloat32) || !transform[1].every(isFiniteFloat32)))) {
+    const poses = state[3];
+    const scratch = poses[3];
+    if (!prepareCarrier(mesh, poses[4]) || (transform && (!transform[0].every(isFiniteFloat32) || !transform[1].every(isFiniteFloat32)))) {
         return false;
     }
     for (let i = 0; i < handles.length; i++) {
-        stageInstanceMatrix(state, i, transform ?? raw.HP_Body_GetQTransform(handles[i])[1]);
+        stageInstanceMatrix(poses, i, transform ?? raw.HP_Body_GetQTransform(handles[i])[1]);
     }
-    const float32 = usesFloat32Basis(matrices);
-    for (let i = 0; i < scratch.length; i++) {
-        if (!Number.isFinite(float32 ? Math.fround(scratch[i]!) : scratch[i]!)) {
-            return false;
-        }
+    if (!scratch.every(usesFloat32Basis(matrices) ? isFiniteFloat32 : Number.isFinite)) {
+        return false;
     }
     if (transform) {
         for (const handle of handles) {
@@ -181,38 +163,28 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
     const states = new Map<any, ThinBodyState>();
     const facade = Object.create(raw);
 
-    function syncPrestep(body: PhysicsBody, action: boolean): boolean {
-        const state = states.get(body._hkBody);
-        if (!state) {
-            return false;
-        }
-        const carrier = updateCarrier(state);
-        const { matrices } = (body.node as Mesh).thinInstances!;
+    function syncToNative(state: ThinBodyState, action: boolean): boolean {
+        const mesh = state[0].node as Mesh;
         const handles = state[1];
-        const transform = state[3];
-        const rotation = state[4];
-        const source = carrier && (action ? carrier : prepareInstancePoses(matrices, handles.length, carrier, state[9], state[6]));
-        if (source && action) {
-            writeThinPose(source, 0, rotation, transform);
-        }
-        const valid = source && (!action || transform[0].every(isFiniteFloat32));
-        const dynamic = body.motionType === PhysicsMotionType.DYNAMIC;
-        state[12] = !valid && dynamic;
-        if (!valid) {
-            reportRejectedSync(state);
+        const poses = state[3];
+        if (action) {
+            const carrier = prepareCarrier(mesh, poses[4]);
+            if (!carrier) {
+                return false;
+            }
+            const transform = writeThinPose(carrier, 0, poses);
+            if (!transform[0].every(isFiniteFloat32)) {
+                return false;
+            }
+            for (const handle of handles) {
+                raw.HP_Body_SetTargetQTransform(handle, transform);
+            }
         } else {
-            if (action) {
-                for (const handle of handles) {
-                    raw.HP_Body_SetTargetQTransform(handle, transform);
-                }
-            } else {
-                for (let i = 0; i < handles.length; i++) {
-                    raw.HP_Body_SetQTransform(handles[i], writeThinPose(source, i * 16, rotation, transform, state[5], i * 3, state[10]));
-                }
+            const source = prepareInstancePoses(mesh, handles.length, poses);
+            if (!source) {
+                return false;
             }
-            if (!dynamic) {
-                state[11] = false;
-            }
+            setInstancePoses(raw, handles, source, poses);
         }
         return true;
     }
@@ -246,7 +218,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
         }
         const advanced = world._thinAdvanced;
         if (advanced) {
-            return advanced.setShapes(raw, state[1], state[5], shape);
+            return advanced.setShapes(raw, state[1], state[3][2], shape);
         }
         let result;
         for (const nativeHandle of state[1]) {
@@ -319,76 +291,54 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
                 return undefined;
             }
             validate(node);
-            const hkMotion =
-                motionType === PhysicsMotionType.STATIC ? raw.MotionType.STATIC : motionType === PhysicsMotionType.ANIMATED ? raw.MotionType.KINEMATIC : raw.MotionType.DYNAMIC;
+            const hkMotion = nativeMotionType(raw, motionType);
             const handles = new Array<any>(thin.count);
-            const transform: NativeTransform = [
-                [0, 0, 0],
-                [0, 0, 0, 1],
+            const poses: PoseScratch = [
+                [
+                    [0, 0, 0],
+                    [0, 0, 0, 1],
+                ],
+                { x: 0, y: 0, z: 0, w: 1 },
+                new Float64Array(thin.count * 3),
+                new Float64Array(thin.count * 16),
+                [new Float64Array(16), undefined, false, false],
             ];
-            const rotation: Quat = { x: 0, y: 0, z: 0, w: 1 };
-
-            const scales = new Float64Array(thin.count * 3);
-            const matrixScratch = new Float64Array(thin.count * 16);
-            const carrier = mesh.worldMatrix;
-            const inverseStorage = new Float64Array(16);
-            const float32 = usesFloat32Basis(carrier, thin.matrices);
-            const carrierIdentity = prepareCarrier(carrier, inverseStorage, float32);
-            const source = carrierIdentity !== null && prepareInstancePoses(thin.matrices, thin.count, carrier, carrierIdentity, matrixScratch);
-            if (carrierIdentity === null || !source) {
+            const source = prepareInstancePoses(mesh, thin.count, poses);
+            if (!source) {
                 throw new Error(invalidCarrierMessage);
             }
-            for (let i = 0; i < handles.length; i++) {
+            setInstancePoses(raw, handles, source, poses, () => {
                 const handle = raw.HP_Body_Create()[1];
-                handles[i] = handle;
                 raw.HP_Body_SetMotionType(handle, hkMotion);
                 raw.HP_World_AddBody(hkWorld, handle, startsAsleep);
-                raw.HP_Body_SetQTransform(handle, writeThinPose(source, i * 16, rotation, transform, scales, i * 3, float32));
-            }
-            const body: PhysicsBody = {
-                _hkBody: handles[0],
-                _shape: null,
-                _preStep: false,
-                _prestepType: PhysicsPrestepType.TELEPORT,
-                _world: world,
-                node,
-                motionType,
-            };
-            states.set(handles[0], [
-                body,
-                handles,
-                new Array<any>(handles.length),
-                transform,
-                rotation,
-                scales,
-                matrixScratch,
-                inverseStorage,
-                mesh.worldMatrixVersion,
-                carrierIdentity,
-                float32,
-                false,
-                false,
-            ]);
+                return handle;
+            });
+            const body = createHavokBodyState(world, node, motionType, handles[0]);
+            states.set(handles[0], [body, handles, new Array<any>(handles.length), poses, false, false]);
             return body;
         },
-        from(body) {
+        sync(body, prestep) {
             const state = states.get(body._hkBody);
             if (!state) {
                 return false;
             }
-            if (state[12]) {
-                state[12] = false;
+            if (prestep === undefined && state[5]) {
+                state[5] = false;
                 return true;
             }
-            if (syncInstanceMatrices(state, raw)) {
-                state[11] = false;
-            } else {
-                reportRejectedSync(state);
+            const valid = prestep === undefined ? syncInstanceMatrices(state, raw) : syncToNative(state, prestep === PhysicsPrestepType.ACTION);
+            const dynamicPrestep = prestep !== undefined && body.motionType === PhysicsMotionType.DYNAMIC;
+            state[5] = !valid && dynamicPrestep;
+            if (!valid) {
+                if (!state[4]) {
+                    state[4] = true;
+                    console.warn(`Physics sync for "${body.node.name}" was skipped. ${invalidCarrierMessage}`);
+                }
+            } else if (!dynamicPrestep) {
+                state[4] = false;
             }
             return true;
         },
-        to: (body) => syncPrestep(body, false),
-        target: (body) => syncPrestep(body, true),
         count(body) {
             return states.get(body._hkBody)?.[1].length;
         },
@@ -411,43 +361,6 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
                 }
             }
             return null;
-        },
-        com(body, nativeBody, localCenter) {
-            if (!states.has(body._hkBody)) {
-                return undefined;
-            }
-            const transform = raw.HP_Body_GetQTransform(nativeBody)[1];
-            const p = transform[0];
-            const q = transform[1];
-            const tx = 2 * (q[1] * localCenter[2] - q[2] * localCenter[1]);
-            const ty = 2 * (q[2] * localCenter[0] - q[0] * localCenter[2]);
-            const tz = 2 * (q[0] * localCenter[1] - q[1] * localCenter[0]);
-            return {
-                x: p[0] + localCenter[0] + q[3] * tx + q[1] * tz - q[2] * ty,
-                y: p[1] + localCenter[1] + q[3] * ty + q[2] * tx - q[0] * tz,
-                z: p[2] + localCenter[2] + q[3] * tz + q[0] * ty - q[1] * tx,
-            };
-        },
-        matrix(body, nativeBody) {
-            if (!states.has(body._hkBody)) {
-                return undefined;
-            }
-            const transform = raw.HP_Body_GetQTransform(nativeBody)[1];
-            const p = transform[0];
-            const q = transform[1];
-            return composeMat4(p[0], p[1], p[2], q[0], q[1], q[2], q[3], 1, 1, 1);
-        },
-        impulse(body, impulse) {
-            const state = states.get(body._hkBody);
-            if (!state) {
-                return false;
-            }
-            const value = [impulse.x, impulse.y, impulse.z];
-            for (const handle of state[1]) {
-                const position = raw.HP_Body_GetQTransform(handle)[1][0];
-                raw.HP_Body_ApplyImpulse(handle, position, value);
-            }
-            return true;
         },
         mass(body, properties, fallbackInertia) {
             const state = states.get(body._hkBody);

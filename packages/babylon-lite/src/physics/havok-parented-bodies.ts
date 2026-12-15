@@ -17,7 +17,7 @@
  *   `decomposeMat4`. Conjugating a rotation by that reflection negates its quaternion X and Z.
  */
 
-import type { Mat4, Quat } from "../math/types.js";
+import type { Mat4, Quat, Vec3 } from "../math/types.js";
 import type { Mesh } from "../mesh/mesh.js";
 import type { IWorldMatrixProvider } from "../scene/parentable.js";
 import type { SceneNode } from "../scene/scene-node.js";
@@ -30,6 +30,7 @@ import { writeRigidRotation } from "./rigid-pose.js";
 
 /** Havok `[[x, y, z], [x, y, z, w]]` pose. */
 export type HavokQTransform = [number[], number[]];
+type CommitNativePose = (world: PhysicsWorld, body: PhysicsBody, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number) => void;
 
 /** @internal Parent-aware node ⇄ body pose conversion installed on `PhysicsWorld._parent`. */
 export interface HavokParentContext {
@@ -50,6 +51,8 @@ export interface HavokParentContext {
     ): PhysicsShapeParameters | undefined;
     /** Stages the local pose, optionally commits the native pose, then applies the local write. */
     write(node: SceneNode, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number, beforeWrite?: () => void): "written" | "unparented" | "singular";
+    /** Preflights and commits an explicit ordinary-body teleport. */
+    teleport(world: PhysicsWorld, body: PhysicsBody, position: Vec3, rotation: Quat, commit: CommitNativePose): true;
     /** Handles post-step sync of dynamic bodies in ancestors-first order. */
     syncDynamicBodies<T>(bodies: PhysicsBody[], sync: (context: T, body: PhysicsBody) => void, context: T): true;
     /** Bodies ordered ancestors-first, so a node's parent pose is final before the node is written. */
@@ -136,6 +139,19 @@ export function createHavokParentContext(): HavokParentContext {
             if (node._localMatrixLocked && hasShear(node._localMatrix as Mat4)) {
                 throw new Error(`Cannot drive matrix-backed node "${node.name}" with a Havok body because its local matrix contains shear.`);
             }
+        },
+
+        teleport(world, body, position, rotation, commit) {
+            const node = body.node;
+            // The arguments can alias the node's TRS, which unlocking a matrix-backed node overwrites.
+            const { x: px, y: py, z: pz } = position;
+            const { x: qx, y: qy, z: qz, w: qw } = rotation;
+            this.validateWritable(node);
+            if (this.write(node, px, py, pz, qx, qy, qz, qw, () => commit(world, body, px, py, pz, qx, qy, qz, qw)) === "unparented") {
+                node.position.set(px, py, pz);
+                node.rotationQuaternion.set(qx, qy, qz, qw);
+            }
+            return true;
         },
 
         shapeParams(world, node, type, options, applyNodeScale, min, max) {

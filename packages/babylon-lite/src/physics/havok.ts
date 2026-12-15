@@ -17,6 +17,7 @@ import type { SceneContext } from "../scene/scene-core.js";
 import type { Mesh } from "../mesh/mesh.js";
 import type { HavokFloatingOriginContext, WorldRegion } from "./havok-floating-origin.js";
 import type { HavokParentContext } from "./havok-parented-bodies.js";
+import { createHavokBodyState, nativeMotionType } from "./havok-body-state.js";
 import type { PhysicsCollisionInfo } from "./havok-collision.js";
 import { invertMat4 } from "../math/invert-mat4.js";
 import { multiplyMat4 } from "../math/multiply-mat4.js";
@@ -252,15 +253,11 @@ export interface HavokCollisionContext {
 export interface HavokThinInstanceContext {
     validate(node: SceneNode): void;
     create(node: SceneNode, motionType: PhysicsMotionType, startsAsleep: boolean): PhysicsBody | undefined;
-    from(body: PhysicsBody): boolean;
-    to(body: PhysicsBody): boolean;
-    target(body: PhysicsBody): boolean;
+    /** Synchronizes a thin body from Havok, or toward Havok when a prestep mode is supplied. */
+    sync(body: PhysicsBody, prestep?: PhysicsPrestepType): boolean;
     count(body: PhysicsBody): number | undefined;
     instance(body: PhysicsBody, index: number): any | undefined;
     resolve(nativeId: unknown): ResolvedPhysicsBodyInstance | null;
-    com(body: PhysicsBody, nativeBody: any, localCenter: readonly [number, number, number]): Vec3 | undefined;
-    matrix(body: PhysicsBody, nativeBody: any): Mat4 | undefined;
-    impulse(body: PhysicsBody, impulse: Vec3): boolean;
     mass(body: PhysicsBody, properties: PhysicsMassProperties, fallbackInertia?: number): boolean;
     dispose(): void;
 }
@@ -596,11 +593,7 @@ function _stepWorld(world: PhysicsWorld, deltaMs: number): void {
         for (let i = 0; i < bodies.length; i++) {
             const b = bodies[i]!;
             if (b._prestepType !== PhysicsPrestepType.DISABLED && (b.motionType === (PhysicsMotionType.ANIMATED as number) || b._preStep)) {
-                if (b._prestepType === PhysicsPrestepType.ACTION) {
-                    _syncNodeToBodyTarget(hknp, b);
-                } else {
-                    _syncNodeToBody(hknp, b);
-                }
+                _syncNodeToBody(hknp, b);
             }
         }
 
@@ -650,7 +643,7 @@ export function onPhysicsAfterStep(world: PhysicsWorld, cb: (timestep: number) =
 }
 
 function _syncBodyToNode(hknp: any, body: PhysicsBody): void {
-    if (body._world._thin?.from(body)) {
+    if (body._world._thin?.sync(body)) {
         return;
     }
     const t = hknp.HP_Body_GetQTransform(body._hkBody)[1];
@@ -679,20 +672,16 @@ export function _nodeWorldQTransform(world: PhysicsWorld, node: SceneNode): numb
 }
 
 function _syncNodeToBody(hknp: any, body: PhysicsBody): void {
-    if (body._world._thin?.to(body)) {
+    if (body._world._thin?.sync(body, body._prestepType)) {
         return;
     }
-    hknp.HP_Body_SetQTransform(body._hkBody, _nodeWorldQTransform(body._world, body.node));
-}
-
-// ACTION prestep: instead of snapping the body, set its target transform so Havok derives a
-// velocity that carries the body to the node over the step. Resting bodies stacked on top are then
-// dragged along by friction rather than tunneled through.
-function _syncNodeToBodyTarget(hknp: any, body: PhysicsBody): void {
-    if (body._world._thin?.target(body)) {
-        return;
+    const pose = _nodeWorldQTransform(body._world, body.node);
+    if (body._prestepType === PhysicsPrestepType.ACTION) {
+        // Havok derives a velocity, dragging resting bodies along by friction.
+        hknp.HP_Body_SetTargetQTransform(body._hkBody, pose);
+    } else {
+        hknp.HP_Body_SetQTransform(body._hkBody, pose);
     }
-    hknp.HP_Body_SetTargetQTransform(body._hkBody, _nodeWorldQTransform(body._world, body.node));
 }
 
 // ─── Gravity ─────────────────────────────────────────────────────────
@@ -835,23 +824,14 @@ export function createPhysicsBody(world: PhysicsWorld, node: SceneNode, motionTy
         world._events?.add(thinBody);
         return thinBody;
     }
-    const hkMotion =
-        motionType === PhysicsMotionType.STATIC ? hknp.MotionType.STATIC : motionType === PhysicsMotionType.ANIMATED ? hknp.MotionType.KINEMATIC : hknp.MotionType.DYNAMIC;
+    const hkMotion = nativeMotionType(hknp, motionType);
     // Only DYNAMIC bodies write their pose back to the node; ANIMATED/STATIC bodies just read it.
     if (motionType === PhysicsMotionType.DYNAMIC) {
         world._parent?.validateWritable(node);
     }
     const hkBody = hknp.HP_Body_Create()[1];
 
-    const body: PhysicsBody = {
-        _hkBody: hkBody,
-        _shape: null,
-        _preStep: false,
-        _prestepType: PhysicsPrestepType.TELEPORT,
-        _world: world,
-        node,
-        motionType,
-    };
+    const body = createHavokBodyState(world, node, motionType, hkBody);
 
     hknp.HP_Body_SetMotionType(hkBody, hkMotion);
     if (world._fo) {
@@ -1408,15 +1388,17 @@ export function setPhysicsBodyMass(world: PhysicsWorld, body: PhysicsBody, mass:
  */
 export function applyPhysicsImpulse(world: PhysicsWorld, body: PhysicsBody, impulse: Vec3, point?: Vec3): void {
     const hknp = world._hknp;
-    if (!point && world._thin?.impulse(body, impulse)) {
-        return;
+    const value = [impulse.x, impulse.y, impulse.z];
+    if (point) {
+        hknp.HP_Body_ApplyImpulse(body._hkBody, [point.x, point.y, point.z], value);
+    } else {
+        const thin = world._thin;
+        const count = thin?.count(body) ?? 1;
+        for (let i = 0; i < count; i++) {
+            const handle = thin?.instance(body, i) ?? body._hkBody;
+            hknp.HP_Body_ApplyImpulse(handle, hknp.HP_Body_GetQTransform(handle)[1][0], value);
+        }
     }
-    let loc = point;
-    if (!loc) {
-        const t = hknp.HP_Body_GetQTransform(body._hkBody)[1];
-        loc = { x: t[0][0], y: t[0][1], z: t[0][2] };
-    }
-    hknp.HP_Body_ApplyImpulse(body._hkBody, [loc.x, loc.y, loc.z], [impulse.x, impulse.y, impulse.z]);
 }
 
 /**
@@ -1456,8 +1438,7 @@ export function setPhysicsBodyAngularVelocity(world: PhysicsWorld, body: Physics
  */
 export function setPhysicsBodyMotionType(world: PhysicsWorld, body: PhysicsBody, motionType: PhysicsMotionType): void {
     const hknp = world._hknp;
-    const hkMotion =
-        motionType === PhysicsMotionType.STATIC ? hknp.MotionType.STATIC : motionType === PhysicsMotionType.ANIMATED ? hknp.MotionType.KINEMATIC : hknp.MotionType.DYNAMIC;
+    const hkMotion = nativeMotionType(hknp, motionType);
     if (motionType === PhysicsMotionType.DYNAMIC && world._thin?.count(body) === undefined) {
         world._parent?.validateWritable(body.node);
     }
@@ -1472,36 +1453,31 @@ export function setPhysicsBodyMotionType(world: PhysicsWorld, body: PhysicsBody,
  * space; with {@link enableHavokParentedPhysics}, a parented node receives the equivalent local pose.
  */
 export function setPhysicsBodyTransform(world: PhysicsWorld, body: PhysicsBody, position: Vec3, rotation: Quat): void {
-    // The arguments can alias the node's TRS, which unlocking a matrix-backed node overwrites.
+    if (world._thin?.count(body) !== undefined) {
+        world._hknp.HP_Body_SetQTransform(body._hkBody, [
+            [position.x, position.y, position.z],
+            [rotation.x, rotation.y, rotation.z, rotation.w],
+        ]);
+        return;
+    }
+    if (world._parent?.teleport(world, body, position, rotation, _setNativeBodyTransform)) {
+        return;
+    }
     const { x: px, y: py, z: pz } = position;
     const { x: qx, y: qy, z: qz, w: qw } = rotation;
-    const thin = world._thin?.count(body) !== undefined;
-    const node = body.node;
-    if (!thin) {
-        // Reject before Havok moves: the node write below must not fail after the native pose changed.
-        world._parent?.validateWritable(node);
-    }
-    const setNative = (): void => {
-        if (!thin && world._fo) {
-            // The floating-origin runtime selects the destination from the requested world pose.
-            world._fo.setTransform(world, body, px, py, pz, qx, qy, qz, qw);
-        } else {
-            world._hknp.HP_Body_SetQTransform(body._hkBody, [
-                [px, py, pz],
-                [qx, qy, qz, qw],
-            ]);
-        }
-    };
-    if (!thin && world._parent) {
-        if (world._parent.write(node, px, py, pz, qx, qy, qz, qw, setNative) === "written") {
-            return;
-        }
+    _setNativeBodyTransform(world, body, px, py, pz, qx, qy, qz, qw);
+    body.node.position.set(px, py, pz);
+    body.node.rotationQuaternion.set(qx, qy, qz, qw);
+}
+
+function _setNativeBodyTransform(world: PhysicsWorld, body: PhysicsBody, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number): void {
+    if (world._fo) {
+        world._fo.setTransform(world, body, px, py, pz, qx, qy, qz, qw);
     } else {
-        setNative();
-    }
-    if (!thin) {
-        node.position.set(px, py, pz);
-        node.rotationQuaternion.set(qx, qy, qz, qw);
+        world._hknp.HP_Body_SetQTransform(body._hkBody, [
+            [px, py, pz],
+            [qx, qy, qz, qw],
+        ]);
     }
 }
 
