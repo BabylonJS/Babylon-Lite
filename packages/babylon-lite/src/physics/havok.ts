@@ -258,6 +258,9 @@ export interface HavokThinInstanceContext {
     count(body: PhysicsBody): number | undefined;
     instance(body: PhysicsBody, index: number): any | undefined;
     resolve(nativeId: unknown): ResolvedPhysicsBodyInstance | null;
+    com(body: PhysicsBody, nativeBody: any, localCenter: readonly [number, number, number]): Vec3 | undefined;
+    matrix(body: PhysicsBody, nativeBody: any): Mat4 | undefined;
+    impulse(body: PhysicsBody, impulse: Vec3): boolean;
     mass(body: PhysicsBody, properties: PhysicsMassProperties, fallbackInertia?: number): boolean;
     dispose(): void;
 }
@@ -1388,17 +1391,15 @@ export function setPhysicsBodyMass(world: PhysicsWorld, body: PhysicsBody, mass:
  */
 export function applyPhysicsImpulse(world: PhysicsWorld, body: PhysicsBody, impulse: Vec3, point?: Vec3): void {
     const hknp = world._hknp;
-    const value = [impulse.x, impulse.y, impulse.z];
-    if (point) {
-        hknp.HP_Body_ApplyImpulse(body._hkBody, [point.x, point.y, point.z], value);
-    } else {
-        const thin = world._thin;
-        const count = thin?.count(body) ?? 1;
-        for (let i = 0; i < count; i++) {
-            const handle = thin?.instance(body, i) ?? body._hkBody;
-            hknp.HP_Body_ApplyImpulse(handle, hknp.HP_Body_GetQTransform(handle)[1][0], value);
-        }
+    if (!point && world._thin?.impulse(body, impulse)) {
+        return;
     }
+    let loc = point;
+    if (!loc) {
+        const t = hknp.HP_Body_GetQTransform(body._hkBody)[1];
+        loc = { x: t[0][0], y: t[0][1], z: t[0][2] };
+    }
+    hknp.HP_Body_ApplyImpulse(body._hkBody, [loc.x, loc.y, loc.z], [impulse.x, impulse.y, impulse.z]);
 }
 
 /**
@@ -1460,17 +1461,11 @@ export function setPhysicsBodyTransform(world: PhysicsWorld, body: PhysicsBody, 
         ]);
         return;
     }
-    if (world._parent?.teleport(world, body, position, rotation, _setNativeBodyTransform)) {
+    if (world._parent?.teleport(world, body, position, rotation)) {
         return;
     }
     const { x: px, y: py, z: pz } = position;
     const { x: qx, y: qy, z: qz, w: qw } = rotation;
-    _setNativeBodyTransform(world, body, px, py, pz, qx, qy, qz, qw);
-    body.node.position.set(px, py, pz);
-    body.node.rotationQuaternion.set(qx, qy, qz, qw);
-}
-
-function _setNativeBodyTransform(world: PhysicsWorld, body: PhysicsBody, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number): void {
     if (world._fo) {
         world._fo.setTransform(world, body, px, py, pz, qx, qy, qz, qw);
     } else {
@@ -1479,6 +1474,8 @@ function _setNativeBodyTransform(world: PhysicsWorld, body: PhysicsBody, px: num
             [qx, qy, qz, qw],
         ]);
     }
+    body.node.position.set(px, py, pz);
+    body.node.rotationQuaternion.set(qx, qy, qz, qw);
 }
 
 // ─── Removal ─────────────────────────────────────────────────────────

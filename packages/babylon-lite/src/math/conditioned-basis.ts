@@ -13,10 +13,10 @@ export function basisPowerOfTwoScale(largest: number): number {
     return 2 ** -Math.max(-1023, Math.min(1023, Math.floor(Math.log2(largest))));
 }
 
-function scaleBasis(source: ArrayLike<number>, offset: number): Float64Array {
+function scaleBasis(source: ArrayLike<number>): Float64Array {
     const basis = (conditionedScratch ??= new Float64Array(12));
     for (let column = 0; column < 3; column++) {
-        const i = offset + 4 * column;
+        const i = 4 * column;
         const x = source[i]!,
             y = source[i + 1]!,
             z = source[i + 2]!;
@@ -30,37 +30,13 @@ function scaleBasis(source: ArrayLike<number>, offset: number): Float64Array {
     return basis;
 }
 
-function scaledDeterminant(basis: Float64Array): number {
-    // Choose the scalar triple product with the least cancellation in its sum.
-    // In particular an exactly parallel column pair contributes three exact zeros.
-    let determinant = 0;
-    let magnitude = Infinity;
-    for (let column = 0; column < 3; column++) {
-        const i = column * 3;
-        const x = basis[i]! * basisCofactor(basis, column, 0, 3);
-        const y = basis[i + 1]! * basisCofactor(basis, column, 1, 3);
-        const z = basis[i + 2]! * basisCofactor(basis, column, 2, 3);
-        const sum = Math.abs(x) + Math.abs(y) + Math.abs(z);
-        if (sum < magnitude) {
-            magnitude = sum;
-            determinant = x + y + z;
-        }
-    }
-    return determinant;
-}
-
-/** Geometric handedness from the stored columns, independent of inverse safety. */
-export function isMirroredBasis(source: ArrayLike<number>, offset = 0): boolean {
-    return scaledDeterminant(scaleBasis(source, offset)) < 0;
-}
-
 /** Writes the affine inverse if the basis is sufficiently independent and the result is finite. */
 export function tryInvertConditionedBasis(source: ArrayLike<number>, inverse: Float64Array, float32 = false): boolean {
     if (source[3] !== 0 || source[7] !== 0 || source[11] !== 0 || source[15] !== 1) {
         return false;
     }
-    const basis = scaleBasis(source, 0);
-    const determinant = scaledDeterminant(basis);
+    const basis = scaleBasis(source);
+    const determinant = basis[0]! * basisCofactor(basis, 0, 0, 3) + basis[1]! * basisCofactor(basis, 0, 1, 3) + basis[2]! * basisCofactor(basis, 0, 2, 3);
     let lengthProductSq = 1;
     for (let i = 0; i < 9; i += 3) {
         const x = basis[i]!;

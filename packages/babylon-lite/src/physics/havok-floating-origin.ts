@@ -17,6 +17,7 @@
 import type { Vec3 } from "../math/types.js";
 import type { PhysicsBody, PhysicsWorld } from "./havok.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
+import { checkNativeTeleport, validateNativePose } from "./havok-native-pose.js";
 
 /**
  * A simulation region: a native Havok world whose bodies are simulated relative to a fixed
@@ -48,7 +49,7 @@ export interface HavokFloatingOriginContext {
     getRegionGravity(world: PhysicsWorld, worldPosition: Vec3): number[];
     setVelocityLimits(world: PhysicsWorld, maxLinear: number, maxAngular: number): void;
     /** Teleports a body to a world pose, moving it to the region that contains `position` when needed. */
-    setTransform(world: PhysicsWorld, body: PhysicsBody, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number): void;
+    setTransform(world: PhysicsWorld, body: PhysicsBody, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number, checked?: boolean): void;
     dispose(world: PhysicsWorld): void;
 }
 
@@ -93,11 +94,11 @@ function _findRegion(fo: HavokFloatingOriginContext, pos: Vec3): WorldRegion | n
 
 /** Returns an existing region containing `pos`, or creates a new one centred at `pos`. */
 function _getOrCreateRegion(world: PhysicsWorld, pos: Vec3): WorldRegion {
+    return _findRegion(world._fo!, pos) ?? _createRegion(world, pos);
+}
+
+function _createRegion(world: PhysicsWorld, pos: Vec3): WorldRegion {
     const fo = world._fo!;
-    const found = _findRegion(fo, pos);
-    if (found) {
-        return found;
-    }
     const hknp = world._hknp;
     const newWorld = hknp.HP_World_Create()[1];
     hknp.HP_World_SetGravity(newWorld, fo.gravity);
@@ -125,7 +126,7 @@ function _placeBody(world: PhysicsWorld, body: PhysicsBody, startsAsleep: boolea
     body._region = region;
 }
 
-function _setTransform(world: PhysicsWorld, body: PhysicsBody, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number): void {
+function _setTransform(world: PhysicsWorld, body: PhysicsBody, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number, checked = false): void {
     const hknp = world._hknp;
     const fo = world._fo!;
     const current = body._region!;
@@ -134,21 +135,53 @@ function _setTransform(world: PhysicsWorld, body: PhysicsBody, px: number, py: n
     const dy = py - current.origin.y;
     const dz = pz - current.origin.z;
     // Select the destination from the requested world pose, never from the pre-teleport position.
-    const next = dx * dx + dy * dy + dz * dz <= margin * margin ? current : _getOrCreateRegion(world, { x: px, y: py, z: pz });
-    if (next !== current) {
-        const linVel = hknp.HP_Body_GetLinearVelocity(body._hkBody)[1];
-        const angVel = hknp.HP_Body_GetAngularVelocity(body._hkBody)[1];
-        hknp.HP_World_RemoveBody(current._world, body._hkBody);
-        hknp.HP_World_AddBody(next._world, body._hkBody, false);
-        hknp.HP_Body_SetLinearVelocity(body._hkBody, linVel);
-        hknp.HP_Body_SetAngularVelocity(body._hkBody, angVel);
-        body._region = next;
-    }
-    const o = next.origin;
-    hknp.HP_Body_SetQTransform(body._hkBody, [
+    const position = dx * dx + dy * dy + dz * dz <= margin * margin ? null : { x: px, y: py, z: pz };
+    const destination = position ? _findRegion(fo, position) : current;
+    const o = destination?.origin ?? position!;
+    const pose = [
         [px - o.x, py - o.y, pz - o.z],
         [qx, qy, qz, qw],
-    ]);
+    ];
+    if (checked) {
+        validateNativePose(body, pose);
+    }
+    const next = destination ?? _createRegion(world, position!);
+    const handle = body._hkBody;
+    if (next !== current) {
+        const linVel = hknp.HP_Body_GetLinearVelocity(handle)[1];
+        const angVel = hknp.HP_Body_GetAngularVelocity(handle)[1];
+        const previousPose = checked ? hknp.HP_Body_GetQTransform(handle)[1] : undefined;
+        const activation = checked ? hknp.HP_Body_GetActivationState?.(handle)[1] : undefined;
+        hknp.HP_World_RemoveBody(current._world, handle);
+        hknp.HP_World_AddBody(next._world, handle, false);
+        const result = hknp.HP_Body_SetQTransform(handle, pose);
+        const rejected = checked && result !== (hknp.Result?.RESULT_OK ?? 0);
+        if (rejected) {
+            // Adding a body resets its native pose; undo the migration before reporting failure.
+            hknp.HP_World_RemoveBody(next._world, handle);
+            hknp.HP_World_AddBody(current._world, handle, false);
+            hknp.HP_Body_SetQTransform(handle, previousPose);
+            if (!destination) {
+                hknp.HP_World_Release(next._world);
+                fo.regions.pop();
+            }
+        } else {
+            body._region = next;
+        }
+        hknp.HP_Body_SetLinearVelocity(handle, linVel);
+        hknp.HP_Body_SetAngularVelocity(handle, angVel);
+        if (rejected) {
+            if (activation !== undefined) {
+                hknp.HP_Body_SetActivationState(handle, activation);
+            }
+            checkNativeTeleport(hknp, body, result);
+        }
+    } else {
+        const result = hknp.HP_Body_SetQTransform(handle, pose);
+        if (checked) {
+            checkNativeTeleport(hknp, body, result);
+        }
+    }
 }
 
 function _step(world: PhysicsWorld, dt: number, regionPose: number[][]): void {
@@ -335,6 +368,9 @@ function _syncNodeToBody(hknp: any, body: PhysicsBody, target: boolean, regionPo
     // another region cannot be reached by velocity, so skip it (keeping the frame alive) and point
     // at an explicit teleport instead.
     if (lp[0]! * lp[0]! + lp[1]! * lp[1]! + lp[2]! * lp[2]! > margin * margin) {
+        if (body.motionType === PhysicsMotionType.ANIMATED) {
+            hknp.HP_Body_SetTargetQTransform(body._hkBody, hknp.HP_Body_GetQTransform(body._hkBody)[1]);
+        }
         // Warn once per continuous rejection episode; a later valid target rearms the warning.
         const warned = (_rejectedActionBodies ??= new WeakSet());
         if (!warned.has(body)) {

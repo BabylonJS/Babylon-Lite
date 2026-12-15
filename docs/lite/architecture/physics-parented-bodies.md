@@ -32,7 +32,9 @@ Behavior once enabled:
 - `setPhysicsBodyTransform(world, body, position, rotation)` takes a **world** pose
   and writes the equivalent local pose to the node. It snapshots all pose
   components before unlocking a matrix-backed node, so callers may pass its TRS objects.
-  It rejects an unwritable local pose before changing either the collider or the node.
+  It rejects an unwritable local pose or a pose that cannot be represented in native
+  Float32 storage (region-relative under floating origin) before changing either the
+  collider or the node. A native transform error also prevents the node write.
 - With thin-instance physics also enabled, TELEPORT uses each instance's
   effective world transform. ACTION sends the carrier's world pose as a shared
   target for every instance. For a parented or raw-matrix carrier, that target
@@ -47,7 +49,9 @@ Behavior once enabled:
   buffer is left unchanged. Automatic synchronization skips the rejected update
   and warns once per continuous rejection episode, re-arming on recovery; it does
   not throw out of the frame loop. Explicit teleports and invalid carrier creation
-  throw instead. Rejected write-back does not roll back Havok's simulation step.
+  throw instead. A rejected ANIMATED ACTION update targets each body's current
+  native pose to cancel the previous target's linear and angular velocity;
+  DYNAMIC bodies keep simulating. Rejected write-back does not roll back Havok's simulation step.
   Thin-instance bodies still cannot use floating-origin worlds.
 - The physics viewer draws parented bodies at the simulated world pose. Constraint
   lines store float32 vertices relative to the first endpoint, held in the line
@@ -89,6 +93,8 @@ Behavior once enabled:
   region is skipped (use TELEPORT or `setPhysicsBodyTransform` to cross
   regions); the rest of the frame continues. It warns once per continuous
   rejection episode for that body, and a later valid target rearms the warning.
+  ANIMATED bodies target their current native pose on each rejected step, as
+  with thin-instance ACTION; DYNAMIC bodies keep simulating.
 
 ## Internal Architecture
 
@@ -101,6 +107,7 @@ interface HavokParentContext {
     validateWritable(node): void; // throws for a locked, sheared raw-matrix node
     shapeParams(world, node, type, options, applyNodeScale, min, max): PhysicsShapeParameters | undefined; // completed sizing, or fallback for root TRS
     write(node, px, py, pz, qx, qy, qz, qw, beforeWrite?): "written" | "unparented" | "singular";
+    teleport(world, body, position, rotation): true; // validates and commits native pose before writing the node
     syncDynamicBodies(bodies, sync, hk): true; // handles post-step sync in ancestors-first order
     order(bodies): PhysicsBody[]; // ancestors-first order (ctx scratch)
     releaseOrder(): void;
@@ -109,9 +116,10 @@ interface HavokParentContext {
 
 The core keeps its existing code for root nodes: `read` returning `null` and
 `write` returning `"unparented"` select the original `node.position` / `rotationQuaternion`
-path. For an explicit teleport, `beforeWrite` commits the native world pose only
-after staging and validating the local pose, and before unlocking or updating
-the node. A rejected automatic parent write warns once and keeps the previous
+path. For an explicit teleport, `beforeWrite` commits the native pose only
+after staging and validating the local pose and checking the native-space
+position and rotation at Float32 precision. The native set must succeed before
+unlocking or updating the node. A rejected automatic parent write warns once and keeps the previous
 local pose; a successful write re-arms the warning.
 All storage (pose arrays, parent quaternion, inverse matrix, sort arrays)
 is owned by the context and reused, so steady-state stepping allocates nothing
@@ -133,12 +141,12 @@ automatic parent write-back. Core Havok delegates through the optional parent
 hook before taking its ordinary unparented teleport path.
 
 The pure `rigid-pose.ts` leaf is shared by the optional parent, thin-instance
-and constraint-viewer code. **Handedness is geometric:** only a negative raw
-determinant of the stored entries negates the Y column. There is no inverse
-cutoff in this decision. Power-of-two column scaling keeps the sign evaluation
-in range without altering it. Basic thin collider scale follows the same sign;
-opt-in mesh winding independently uses the geometry determinant and has no
-physics dependency.
+and constraint-viewer code. **Handedness matches renderer winding:** only
+`mat4Determinant3(matrix) < 0` negates the Y column. This evaluates the same
+world matrix, or the effective instance matrix composed in double from the
+stored carrier and instance entries, as the renderer. Exactly zero (including
+underflow to zero) is non-mirrored. Basic thin collider scale follows the same
+sign. The inverse conditioning check does not participate in handedness.
 
 **Inverse safety is a write-back policy.** Ordinary parent inversion computes
 cofactors from the stored entries in double and requires
@@ -281,7 +289,9 @@ parented teleports depend on:
 - `physics/rigid-pose.ts` (shared signed-Y polar decomposition and quaternion extraction)
 - `math/conditioned-basis.ts` (relative determinant guard and optional carrier inverse)
 - `math/basis-cofactor.ts` (minors for the polar step and carrier inverse)
+- `math/mat4-determinant3.ts` (renderer winding rule shared by rigid pose extraction)
 - `math/decompose-mat4.ts` (raw-matrix unlock and canonical scale)
+- `physics/havok-native-pose.ts` (native Float32 preflight and result validation)
 - `physics/havok-primitive-shape-params.ts` (shared primitive inference)
 - Type-only: `physics/havok.ts`, `mesh/mesh.ts`, `scene/scene-node.ts`, `scene/parentable.ts`
 
@@ -321,7 +331,7 @@ parented teleports depend on:
   recovers and re-arms the diagnostic. A small rescale of a rank-two basis never
   introduces a reflection, including nearly rank-one input with adjacent
   Float32 Z scales. A quarter turn with subnormal cofactors keeps its signed-Y
-  convention even when its determinant is too small to represent in Float64.
+  convention; a determinant that rounds to zero is non-mirrored.
 
 `tests/lite/unit/physics-thin-instances.test.ts` checks that the guard rejects
 a cancellation-prone Float64 carrier before native body creation, rejects a
@@ -382,5 +392,6 @@ Parity scenes:
 | `packages/babylon-lite/src/physics/havok.ts`                        | `_parent` seam, `enableHavokParentedPhysics`, sync hooks |
 | `packages/babylon-lite/src/physics/havok-primitive-shape-params.ts` | Shared primitive parameter inference                     |
 | `packages/babylon-lite/src/physics/havok-floating-origin.ts`        | Region-aware use of the seam, `setTransform` hook        |
+| `packages/babylon-lite/src/physics/havok-native-pose.ts`            | Native Float32 pose validation and teleport errors       |
 | `packages/babylon-lite/src/physics/physics-viewer.ts`               | World-pose debug drawing                                 |
 | `tests/lite/unit/physics-parented-bodies.test.ts`                   | Numerical and floating-origin tests                      |

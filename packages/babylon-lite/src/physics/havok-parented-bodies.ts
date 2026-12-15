@@ -24,13 +24,14 @@ import type { SceneNode } from "../scene/scene-node.js";
 import type { PhysicsAggregateOptions, PhysicsBody, PhysicsShapeParameters, PhysicsWorld } from "./havok.js";
 import { inferPrimitiveShapeParams, type PhysicsShapeType } from "./havok-primitive-shape-params.js";
 import { decomposeMat4 } from "../math/decompose-mat4.js";
-import { isMirroredBasis, tryInvertConditionedBasis, usesFloat32Basis } from "../math/conditioned-basis.js";
+import { tryInvertConditionedBasis, usesFloat32Basis } from "../math/conditioned-basis.js";
+import { mat4Determinant3 } from "../math/mat4-determinant3.js";
 import { PhysicsMotionType } from "./physics-motion-types.js";
 import { writeRigidRotation } from "./rigid-pose.js";
+import { checkNativeTeleport, validateNativePose } from "./havok-native-pose.js";
 
 /** Havok `[[x, y, z], [x, y, z, w]]` pose. */
 export type HavokQTransform = [number[], number[]];
-type CommitNativePose = (world: PhysicsWorld, body: PhysicsBody, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number) => void;
 
 /** @internal Parent-aware node ⇄ body pose conversion installed on `PhysicsWorld._parent`. */
 export interface HavokParentContext {
@@ -52,7 +53,7 @@ export interface HavokParentContext {
     /** Stages the local pose, optionally commits the native pose, then applies the local write. */
     write(node: SceneNode, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number, beforeWrite?: () => void): "written" | "unparented" | "singular";
     /** Preflights and commits an explicit ordinary-body teleport. */
-    teleport(world: PhysicsWorld, body: PhysicsBody, position: Vec3, rotation: Quat, commit: CommitNativePose): true;
+    teleport(world: PhysicsWorld, body: PhysicsBody, position: Vec3, rotation: Quat): true;
     /** Handles post-step sync of dynamic bodies in ancestors-first order. */
     syncDynamicBodies<T>(bodies: PhysicsBody[], sync: (context: T, body: PhysicsBody) => void, context: T): true;
     /** Bodies ordered ancestors-first, so a node's parent pose is final before the node is written. */
@@ -141,13 +142,26 @@ export function createHavokParentContext(): HavokParentContext {
             }
         },
 
-        teleport(world, body, position, rotation, commit) {
+        teleport(world, body, position, rotation) {
             const node = body.node;
             // The arguments can alias the node's TRS, which unlocking a matrix-backed node overwrites.
             const { x: px, y: py, z: pz } = position;
             const { x: qx, y: qy, z: qz, w: qw } = rotation;
             this.validateWritable(node);
-            if (this.write(node, px, py, pz, qx, qy, qz, qw, () => commit(world, body, px, py, pz, qx, qy, qz, qw)) === "unparented") {
+            const commit = () => {
+                if (world._fo) {
+                    world._fo.setTransform(world, body, px, py, pz, qx, qy, qz, qw, true);
+                } else {
+                    const hknp = world._hknp;
+                    const nativePose = [
+                        [px, py, pz],
+                        [qx, qy, qz, qw],
+                    ];
+                    validateNativePose(body, nativePose);
+                    checkNativeTeleport(hknp, body, hknp.HP_Body_SetQTransform(body._hkBody, nativePose));
+                }
+            };
+            if (this.write(node, px, py, pz, qx, qy, qz, qw, commit) === "unparented") {
                 node.position.set(px, py, pz);
                 node.rotationQuaternion.set(qx, qy, qz, qw);
             }
@@ -167,7 +181,7 @@ export function createHavokParentContext(): HavokParentContext {
                 if (!parent || (world._thin && node.thinInstances)) {
                     // Thin-instance poses use a canonical signed-Y scale, not the ordinary carrier pose.
                     sx = Math.hypot(m[0]!, m[1]!, m[2]!);
-                    sy = Math.hypot(m[4]!, m[5]!, m[6]!) * (isMirroredBasis(m) ? -1 : 1);
+                    sy = Math.hypot(m[4]!, m[5]!, m[6]!) * (mat4Determinant3(m) < 0 ? -1 : 1);
                     sz = Math.hypot(m[8]!, m[9]!, m[10]!);
                 } else {
                     // Sign each basis length in the ordinary body's rigid frame, even when two mirrors cancel the determinant.

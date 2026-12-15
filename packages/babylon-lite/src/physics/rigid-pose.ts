@@ -1,5 +1,6 @@
 import { basisCofactor } from "../math/basis-cofactor.js";
-import { basisPowerOfTwoScale, isMirroredBasis, usesFloat32Basis } from "../math/conditioned-basis.js";
+import { basisPowerOfTwoScale, usesFloat32Basis } from "../math/conditioned-basis.js";
+import { mat4Determinant3 } from "../math/mat4-determinant3.js";
 import type { Quat } from "../math/types.js";
 
 let polarScratch: Float64Array | undefined;
@@ -15,9 +16,15 @@ function rigidColumnLength(x: number, y: number, z: number): number {
 
 /** Writes a unit rotation and returns whether the basis is mirrored, optionally recording its signed scales. */
 export function writeRigidRotation(source: ArrayLike<number>, offset: number, out: Quat, scales?: Float64Array, scaleOffset = 0, float32 = usesFloat32Basis(source)): boolean {
-    const mirrored = isMirroredBasis(source, offset);
     // Two packed 3×3 matrices: the iterate and its cofactor.
     const q = (polarScratch ??= new Float64Array(18));
+    if (offset) {
+        // Present the selected instance's strided basis to the renderer's determinant helper.
+        for (let i = 0; i < 11; i++) {
+            q[i] = source[offset + i]!;
+        }
+    }
+    const mirrored = mat4Determinant3(offset ? q : source) < 0;
     const scaleRoundoff = float32 ? 2 ** -23 : 4 * Number.EPSILON;
     let largest = 0;
     for (let column = 0; column < 3; column++) {

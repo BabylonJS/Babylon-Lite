@@ -21,9 +21,9 @@
  * Lite's plain-data `Vec3` math and free-function physics API. Left-handed, +Y up.
  */
 
-import { composeMat4 } from "../math/compose-mat4.js";
-import type { Mat4, Quat, Vec3 } from "../math/types.js";
+import type { Quat, Vec3 } from "../math/types.js";
 import { invertMat4 } from "../math/invert-mat4.js";
+import type { Mat4 } from "../math/types.js";
 import { createTransformNode } from "../scene/transform-node.js";
 import type { TransformNode } from "../scene/transform-node.js";
 import {
@@ -814,26 +814,15 @@ export class PhysicsCharacterController {
 
     private _getComWorld(body: PhysicsBody, nativeBody = body._hkBody): Vec3 {
         const com = this._getMassProperties(body, nativeBody)[0];
-        if (this._world._thin?.count(body) !== undefined) {
-            const [p, q] = this._world._hknp.HP_Body_GetQTransform(nativeBody)[1];
-            const tx = 2 * (q[1] * com[2] - q[2] * com[1]);
-            const ty = 2 * (q[2] * com[0] - q[0] * com[2]);
-            const tz = 2 * (q[0] * com[1] - q[1] * com[0]);
-            return {
-                x: p[0] + com[0] + q[3] * tx + q[1] * tz - q[2] * ty,
-                y: p[1] + com[1] + q[3] * ty + q[2] * tx - q[0] * tz,
-                z: p[2] + com[2] + q[3] * tz + q[0] * ty - q[1] * tx,
-            };
+        const thinCom = this._world._thin?.com(body, nativeBody, com);
+        if (thinCom) {
+            return thinCom;
         }
         return transformCoord(body.node.worldMatrix, v(com[0], com[1], com[2]));
     }
 
     private _getBodyWorldMatrix(body: PhysicsBody, nativeBody: any): Mat4 | undefined {
-        if (this._world._thin?.count(body) !== undefined) {
-            const [p, q] = this._world._hknp.HP_Body_GetQTransform(nativeBody)[1];
-            return composeMat4(p[0], p[1], p[2], q[0], q[1], q[2], q[3], 1, 1, 1);
-        }
-        return undefined;
+        return this._world._thin?.matrix(body, nativeBody);
     }
 
     private _getPointVelocity(body: PhysicsBody | null, pointWorld: Vec3, nativeBody?: any): Vec3 {

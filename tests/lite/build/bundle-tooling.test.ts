@@ -21,7 +21,36 @@ afterEach(() => {
 });
 
 describe("bundle tooling correctness", () => {
-    it("appends neural and readback diagnostics without renumbering established core or deferred diagnostics", () => {
+    it("does not bundle thin-instance matrix composition for the character controller alone", async () => {
+        const root = resolve("packages/babylon-lite");
+        const entry = "controller-only";
+        const controller = normalizePath(join(root, "src", "physics", "character-controller.ts"));
+        const moduleIds: string[] = [];
+        await build({
+            root,
+            configFile: false,
+            logLevel: "silent",
+            plugins: [
+                {
+                    name: "controller-only-build",
+                    resolveId: (id) => (id === entry ? `\0${entry}` : undefined),
+                    load: (id) => (id === `\0${entry}` ? `export { createPhysicsCharacterController } from ${JSON.stringify(controller)}` : undefined),
+                    generateBundle(_options, bundle) {
+                        for (const output of Object.values(bundle)) {
+                            if (output.type === "chunk") {
+                                moduleIds.push(...Object.keys(output.modules));
+                            }
+                        }
+                    },
+                },
+            ],
+            build: { write: false, rollupOptions: { input: entry, preserveEntrySignatures: "strict" } },
+        });
+        expect(moduleIds.some((id) => id.endsWith("/physics/character-controller.ts"))).toBe(true);
+        expect(moduleIds.some((id) => id.endsWith("/math/compose-mat4.ts"))).toBe(false);
+    });
+
+    it("appends opt-in diagnostics without renumbering established core or deferred diagnostics", () => {
         const root = resolve(`.lite-error-order-${randomUUID()}`);
         tempDirs.push(root);
         const plugin = liteErrorPlugin(root);
@@ -51,12 +80,16 @@ describe("bundle tooling correctness", () => {
         const withNeural = snapshot();
         add("texture/read-texture-pixels.ts", "readback");
         const withReadback = snapshot();
+        add("physics/havok-native-pose.ts", "native pose");
+        const withNativePose = snapshot();
 
         expect(before.table).toHaveLength(3);
         expect(withNeural.table).toEqual([...before.table, '/*3*/ () => "neural",']);
         expect(withNeural.rewrites.slice(0, 3)).toEqual(before.rewrites);
         expect(withReadback.table).toEqual([...withNeural.table, '/*4*/ () => "readback",']);
         expect(withReadback.rewrites.slice(0, 4)).toEqual(withNeural.rewrites);
+        expect(withNativePose.table).toEqual([...withReadback.table, '/*5*/ () => "native pose",']);
+        expect(withNativePose.rewrites.slice(0, 5)).toEqual(withReadback.rewrites);
     });
 
     it("keeps short ESM export names without aliases or binding collisions", async () => {

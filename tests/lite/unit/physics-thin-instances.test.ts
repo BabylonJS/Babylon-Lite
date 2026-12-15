@@ -1,6 +1,7 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
+import { mat4Determinant3 } from "../../../packages/babylon-lite/src/math/mat4-determinant3";
 import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core";
 import { CharacterCollisionObservable, PhysicsCharacterController } from "../../../packages/babylon-lite/src/physics/character-controller";
@@ -213,6 +214,22 @@ describe("thin-instance physics bodies", () => {
         createPhysicsBody(world, mesh, PhysicsMotionType.DYNAMIC);
         stepFrame(scene);
         expect(Math.sign(determinant3(matrices))).toBe(before);
+    });
+
+    it("preserves renderer mirroring on stationary write-back for both adjacent Float32 bases", async () => {
+        const scene = makeScene();
+        const world = createHavokWorld(scene, makeMockHknp());
+        await enableHavokThinInstancePhysics(world);
+        const mesh = makeThinMesh();
+        const { matrices } = mesh.thinInstances!;
+        for (const [i, t] of [2.7755573961267688e-17, 2.7755575615628914e-17].entries()) {
+            matrices.set([1, 1, t, 0, 1, 2, 1, 0, 5, 6, 1, 0, 0, 0, 0, 1], i * 16);
+            expect(mat4Determinant3(matrices.subarray(i * 16))).toBeLessThan(0);
+        }
+        createPhysicsBody(world, mesh, PhysicsMotionType.DYNAMIC);
+        stepFrame(scene);
+        expect(mat4Determinant3(matrices)).toBeLessThan(0);
+        expect(mat4Determinant3(matrices.subarray(16))).toBeLessThan(0);
     });
 
     it("does not partially send a TELEPORT when a later thin instance has a non-finite target", async () => {
@@ -718,6 +735,20 @@ describe("thin-instance physics bodies", () => {
             [-2, 5, 0],
             [3, 8, 0],
         ]);
+    });
+
+    it("delegates the implicit-point impulse to the optional thin seam without enumerating instances in core", async () => {
+        const world = createHavokWorld(makeScene(), makeMockHknp());
+        await enableHavokThinInstancePhysics(world);
+        const body = createPhysicsBody(world, makeThinMesh(), PhysicsMotionType.DYNAMIC);
+        const count = vi.spyOn(world._thin!, "count");
+        const instance = vi.spyOn(world._thin!, "instance");
+        const impulse = vi.spyOn(world._thin!, "impulse");
+        const value = { x: 1, y: 2, z: 3 };
+        applyPhysicsImpulse(world, body, value);
+        expect(impulse).toHaveBeenCalledWith(body, value);
+        expect(count).not.toHaveBeenCalled();
+        expect(instance).not.toHaveBeenCalled();
     });
 
     it("fans a public transform through the facade and flushes every thin matrix", async () => {

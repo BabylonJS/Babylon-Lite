@@ -1,3 +1,4 @@
+import { composeMat4 } from "../math/compose-mat4.js";
 import { composeMat4IntoBuffer } from "../math/compose-mat4-into-buffer.js";
 import { tryInvertConditionedBasis, usesFloat32Basis } from "../math/conditioned-basis.js";
 import { multiplyMat4IntoBuffer } from "../math/multiply-mat4-into-buffer.js";
@@ -6,6 +7,7 @@ import type { Mesh } from "../mesh/mesh.js";
 import { flushThinInstances } from "../mesh/thin-instance.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import { createHavokBodyState, nativeMotionType } from "./havok-body-state.js";
+import { isFiniteFloat32 } from "./havok-native-pose.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import type { HavokThinInstanceContext, PhysicsBody, PhysicsWorld } from "./havok.js";
 import { writeRigidRotation } from "./rigid-pose.js";
@@ -63,10 +65,6 @@ function prepareInstancePoses(mesh: Mesh, count: number, poses: PoseScratch): Ma
         }
     }
     return source;
-}
-
-function isFiniteFloat32(value: number): boolean {
-    return Number.isFinite(Math.fround(value));
 }
 
 function writeThinPose(source: ArrayLike<number>, index: number, poses: PoseScratch, scales?: Float64Array): NativeTransform {
@@ -330,6 +328,11 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
             const dynamicPrestep = prestep !== undefined && body.motionType === PhysicsMotionType.DYNAMIC;
             state[5] = !valid && dynamicPrestep;
             if (!valid) {
+                if (prestep === PhysicsPrestepType.ACTION && body.motionType === PhysicsMotionType.ANIMATED) {
+                    for (const handle of state[1]) {
+                        raw.HP_Body_SetTargetQTransform(handle, raw.HP_Body_GetQTransform(handle)[1]);
+                    }
+                }
                 if (!state[4]) {
                     state[4] = true;
                     console.warn(`Physics sync for "${body.node.name}" was skipped. ${invalidCarrierMessage}`);
@@ -361,6 +364,43 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
                 }
             }
             return null;
+        },
+        com(body, nativeBody, localCenter) {
+            if (!states.has(body._hkBody)) {
+                return undefined;
+            }
+            const transform = raw.HP_Body_GetQTransform(nativeBody)[1];
+            const p = transform[0];
+            const q = transform[1];
+            const tx = 2 * (q[1] * localCenter[2] - q[2] * localCenter[1]);
+            const ty = 2 * (q[2] * localCenter[0] - q[0] * localCenter[2]);
+            const tz = 2 * (q[0] * localCenter[1] - q[1] * localCenter[0]);
+            return {
+                x: p[0] + localCenter[0] + q[3] * tx + q[1] * tz - q[2] * ty,
+                y: p[1] + localCenter[1] + q[3] * ty + q[2] * tx - q[0] * tz,
+                z: p[2] + localCenter[2] + q[3] * tz + q[0] * ty - q[1] * tx,
+            };
+        },
+        matrix(body, nativeBody) {
+            if (!states.has(body._hkBody)) {
+                return undefined;
+            }
+            const transform = raw.HP_Body_GetQTransform(nativeBody)[1];
+            const p = transform[0];
+            const q = transform[1];
+            return composeMat4(p[0], p[1], p[2], q[0], q[1], q[2], q[3], 1, 1, 1);
+        },
+        impulse(body, impulse) {
+            const state = states.get(body._hkBody);
+            if (!state) {
+                return false;
+            }
+            const value = [impulse.x, impulse.y, impulse.z];
+            for (const handle of state[1]) {
+                const position = raw.HP_Body_GetQTransform(handle)[1][0];
+                raw.HP_Body_ApplyImpulse(handle, position, value);
+            }
+            return true;
         },
         mass(body, properties, fallbackInertia) {
             const state = states.get(body._hkBody);
