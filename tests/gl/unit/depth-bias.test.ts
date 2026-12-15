@@ -68,6 +68,34 @@ describe("lite-gl depth bias", () => {
         fireRestored(canvas);
         expect(seen).toEqual({ enables: 1, offsets: [[0, -2]] });
     });
+
+    it("reissues the offset when re-enabling after a restore applied the disabled state", () => {
+        const { mock, canvas, engine } = makeEngine();
+        const fill = engine.gl.POLYGON_OFFSET_FILL;
+        setDepthBias(engine, 0, -2);
+        setDepthBias(engine, 0, 0);
+        fireLost(canvas);
+        fireRestored(canvas);
+        expect(calls(mock, "disable", fill).length).toBeGreaterThan(0);
+        mock.clear();
+        setDepthBias(engine, 0, -2);
+        expect(calls(mock, "enable", fill)).toHaveLength(1);
+        expect(calls(mock, "polygonOffset").map((call) => call.args)).toEqual([[0, -2]]);
+    });
+
+    it("reissues the offset when re-enabling after a cache wipe and a disabled apply", () => {
+        const { mock, engine } = makeEngine();
+        const fill = engine.gl.POLYGON_OFFSET_FILL;
+        setDepthBias(engine, 0, -2);
+        setDepthBias(engine, 0, 0);
+        wipeGLStateCache(engine);
+        setDepthBias(engine, 0, 0);
+        mock.clear();
+        setDepthBias(engine, 0, -2);
+        expect(calls(mock, "enable", fill)).toHaveLength(1);
+        expect(calls(mock, "polygonOffset").map((call) => call.args)).toEqual([[0, -2]]);
+    });
+
     it("does nothing after disposal", () => {
         const { mock, engine } = makeEngine();
         disposeGLEngine(engine);

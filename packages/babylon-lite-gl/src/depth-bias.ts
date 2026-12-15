@@ -44,10 +44,13 @@ function getOrCreateState(engine: GLEngineContext): DepthBiasState {
     if (state) {
         return state;
     }
-    const created: DepthBiasState = { factor: 0, units: 0, appliedFactor: 0, appliedUnits: 0, appliedEnabled: -1 };
+    const created: DepthBiasState = { factor: 0, units: 0, appliedFactor: NaN, appliedUnits: NaN, appliedEnabled: -1 };
     states.set(engine, created);
+    // NaN never equals a requested value, so the next enabled apply always
+    // reissues polygonOffset even if a disabled apply has made the state known.
     const invalidate = (): void => {
         created.appliedEnabled = -1;
+        created.appliedFactor = created.appliedUnits = NaN;
     };
     (engine._stateCacheInvalidators ??= []).push(invalidate);
     // Invalidate on loss, not on restore: an app restore listener registered
@@ -64,8 +67,7 @@ function applyState(engine: GLEngineContext, state: DepthBiasState): void {
     }
     const gl = engine.gl;
     const enabled = state.factor !== 0 || state.units !== 0 ? 1 : 0;
-    const known = state.appliedEnabled !== -1;
-    if (!known || state.appliedEnabled !== enabled) {
+    if (state.appliedEnabled !== enabled) {
         if (enabled) {
             gl.enable(gl.POLYGON_OFFSET_FILL);
         } else {
@@ -73,7 +75,7 @@ function applyState(engine: GLEngineContext, state: DepthBiasState): void {
         }
         state.appliedEnabled = enabled;
     }
-    if (enabled && (!known || state.appliedFactor !== state.factor || state.appliedUnits !== state.units)) {
+    if (enabled && (state.appliedFactor !== state.factor || state.appliedUnits !== state.units)) {
         gl.polygonOffset(state.factor, state.units);
         state.appliedFactor = state.factor;
         state.appliedUnits = state.units;
