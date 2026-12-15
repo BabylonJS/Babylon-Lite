@@ -32,9 +32,9 @@ Behavior once enabled:
 - `setPhysicsBodyTransform(world, body, position, rotation)` takes a **world** pose
   and writes the equivalent local pose to the node. It snapshots all pose
   components before unlocking a matrix-backed node, so callers may pass its TRS objects.
-  It rejects an unwritable local pose or a pose that cannot be represented in native
-  Float32 storage (region-relative under floating origin) before changing either the
-  collider or the node. A native transform error also prevents the node write.
+  It rejects an unwritable local pose, a position outside native Float32 storage
+  (region-relative under floating origin), or a non-unit quaternion before changing
+  either the collider or the node. A native transform error also prevents the node write.
 - With thin-instance physics also enabled, TELEPORT uses each instance's
   effective world transform. ACTION sends the carrier's world pose as a shared
   target for every instance. For a parented or raw-matrix carrier, that target
@@ -43,8 +43,11 @@ Behavior once enabled:
   before sending a native transform, and TELEPORT validates the full batch of
   effective matrices before sending any of it. Dynamic instance write-back uses the carrier's
   inverse world matrix after its dynamic ancestors have been synchronized.
-  `setPhysicsBodyTransform` validates the carrier and stages all local matrices
-  before moving any native instance. Write-back stages the same way: if any
+  `setPhysicsBodyTransform` validates the native pose and the carrier and stages all
+  local matrices before moving any native instance. If Havok refuses a transform,
+  the setter restores previously moved instances and throws without committing the
+  instance buffer. The explicit setter owns this transaction so apps that only step
+  thin instances do not bundle it. Write-back stages the same way: if any
   matrix would become non-finite at the destination precision, the instance
   buffer is left unchanged. Automatic synchronization skips the rejected update
   and warns once per continuous rejection episode, re-arming on recovery; it does
@@ -89,12 +92,14 @@ Behavior once enabled:
       rejects such a node for any ordinary body, whatever its motion type. To
       move an ANIMATED body on a locked sheared node, move the authored node (or
       its parent) and use the TELEPORT pre-step instead of the explicit setter.
-- Under floating origin, an ACTION target that lies outside the body's current
-  region is skipped (use TELEPORT or `setPhysicsBodyTransform` to cross
-  regions); the rest of the frame continues. It warns once per continuous
-  rejection episode for that body, and a later valid target rearms the warning.
-  ANIMATED bodies target their current native pose on each rejected step, as
-  with thin-instance ACTION; DYNAMIC bodies keep simulating.
+- Ordinary-body ACTION pre-steps validate the native position and quaternion
+  before submission and check Havok's result. Floating origin also rejects targets
+  outside the body's current region (use TELEPORT or `setPhysicsBodyTransform` to
+  cross regions). These failures share one warning per continuous rejection
+  episode per body, rearmed only on a successful submission. ANIMATED bodies
+  target their current native pose to clear the previous target's velocity;
+  DYNAMIC bodies keep simulating. The ACTION prestep setter installs the shared
+  submission handler, so apps that never set a prestep mode do not bundle it.
 
 ## Internal Architecture
 
@@ -258,11 +263,17 @@ parented teleports depend on:
   `HP_Body_SetQTransform`, because Havok resets the transform on add.
 - The floating-origin pre-step has the same TELEPORT/ACTION/DISABLED and
   `_preStep` semantics as the single-world step.
-- `setTransform(world, body, position, rotation)` backs `setPhysicsBodyTransform`:
+- `setTransform(world, body, worldPose)` is the generic region-relative TELEPORT:
     - The destination region is chosen from the **requested** world position.
       The current region is kept when the position is within `radius × 1.2`.
     - Velocities are preserved across the move.
     - The body stores `requested − destination.origin`, computed in float64.
+      Automatic same-region submissions reuse the context's nested pose scratch.
+- The parent-enabled explicit setter uses the generic region lookup and body move
+  operations. It validates before creating any destination world; a native failure
+  after migration restores the original region, pose and activation state (and
+  releases a newly created destination). None of this explicit parent-teleport
+  handling is bundled by enabling floating origin alone.
 - ACTION targets cannot cross regions. Havok's target velocity is computed
   inside the body's current region, so an ACTION target farther than
   `radius × 1.2` from that region's origin is skipped with a warning that

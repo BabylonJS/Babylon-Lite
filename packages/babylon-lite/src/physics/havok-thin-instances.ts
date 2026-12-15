@@ -129,29 +129,19 @@ function stageInstanceMatrix(poses: PoseScratch, index: number, transform: Nativ
     }
 }
 
-function syncInstanceMatrices(state: ThinBodyState, raw: any, transform?: NativeTransform): boolean {
+function stageInstanceMatrices(state: ThinBodyState, raw: any, transform?: NativeTransform): boolean {
     const mesh = state[0].node as Mesh;
     const matrices = mesh.thinInstances!.matrices;
     const handles = state[1];
     const poses = state[3];
     const scratch = poses[3];
-    if (!prepareCarrier(mesh, poses[4]) || (transform && (!transform[0].every(isFiniteFloat32) || !transform[1].every(isFiniteFloat32)))) {
+    if (!prepareCarrier(mesh, poses[4])) {
         return false;
     }
     for (let i = 0; i < handles.length; i++) {
         stageInstanceMatrix(poses, i, transform ?? raw.HP_Body_GetQTransform(handles[i])[1]);
     }
-    if (!scratch.every(usesFloat32Basis(matrices) ? isFiniteFloat32 : Number.isFinite)) {
-        return false;
-    }
-    if (transform) {
-        for (const handle of handles) {
-            raw.HP_Body_SetQTransform(handle, transform);
-        }
-    }
-    matrices.set(scratch);
-    flushThinInstances(mesh);
-    return true;
+    return scratch.every(usesFloat32Basis(matrices) ? isFiniteFloat32 : Number.isFinite);
 }
 
 /** @internal Creates the stateful seam and Havok facade installed by `enableHavokThinInstancePhysics`. */
@@ -223,16 +213,6 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
             result = raw.HP_Body_SetShape(nativeHandle, shape);
         }
         return result;
-    };
-
-    facade.HP_Body_SetQTransform = (handle: any, transform: NativeTransform): any => {
-        const state = states.get(handle);
-        if (!state) {
-            return raw.HP_Body_SetQTransform(handle, transform);
-        }
-        if (!syncInstanceMatrices(state, raw, transform)) {
-            throw new Error(invalidCarrierMessage);
-        }
     };
 
     facade.HP_World_RemoveBody = (nativeWorld: any, handle: any): any => {
@@ -324,7 +304,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
                 state[5] = false;
                 return true;
             }
-            const valid = prestep === undefined ? syncInstanceMatrices(state, raw) : syncToNative(state, prestep === PhysicsPrestepType.ACTION);
+            const valid = prestep === undefined ? stageInstanceMatrices(state, raw) : syncToNative(state, prestep === PhysicsPrestepType.ACTION);
             const dynamicPrestep = prestep !== undefined && body.motionType === PhysicsMotionType.DYNAMIC;
             state[5] = !valid && dynamicPrestep;
             if (!valid) {
@@ -337,10 +317,24 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
                     state[4] = true;
                     console.warn(`Physics sync for "${body.node.name}" was skipped. ${invalidCarrierMessage}`);
                 }
-            } else if (!dynamicPrestep) {
-                state[4] = false;
+            } else {
+                if (prestep === undefined) {
+                    const mesh = body.node as Mesh;
+                    mesh.thinInstances!.matrices.set(state[3][3]);
+                    flushThinInstances(mesh);
+                }
+                if (!dynamicPrestep) {
+                    state[4] = false;
+                }
             }
             return true;
+        },
+        stageTeleport(body, pose) {
+            const state = states.get(body._hkBody)!;
+            if (!stageInstanceMatrices(state, raw, pose)) {
+                throw new Error(invalidCarrierMessage);
+            }
+            return [state[1], state[3][3]];
         },
         count(body) {
             return states.get(body._hkBody)?.[1].length;

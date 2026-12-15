@@ -17,7 +17,6 @@
 import type { Vec3 } from "../math/types.js";
 import type { PhysicsBody, PhysicsWorld } from "./havok.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
-import { checkNativeTeleport, validateNativePose } from "./havok-native-pose.js";
 
 /**
  * A simulation region: a native Havok world whose bodies are simulated relative to a fixed
@@ -49,7 +48,12 @@ export interface HavokFloatingOriginContext {
     getRegionGravity(world: PhysicsWorld, worldPosition: Vec3): number[];
     setVelocityLimits(world: PhysicsWorld, maxLinear: number, maxAngular: number): void;
     /** Teleports a body to a world pose, moving it to the region that contains `position` when needed. */
-    setTransform(world: PhysicsWorld, body: PhysicsBody, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number, checked?: boolean): void;
+    setTransform(world: PhysicsWorld, body: PhysicsBody, pose: number[][]): void;
+    /** Finds the region for a requested world position without creating one. */
+    findTransformRegion(body: PhysicsBody, px: number, py: number, pz: number): WorldRegion | null;
+    createRegion(world: PhysicsWorld, position: Vec3): WorldRegion;
+    /** Writes a region-local pose, migrating first if necessary and preserving velocity. */
+    setRegionTransform(world: PhysicsWorld, body: PhysicsBody, next: WorldRegion, localPose: number[][]): unknown;
     dispose(world: PhysicsWorld): void;
 }
 
@@ -71,7 +75,10 @@ export function createHavokFloatingOriginContext(hkWorld: any, gravity: number[]
         setGravity: _setGravity,
         getRegionGravity: _getRegionGravity,
         setVelocityLimits: _setVelocityLimits,
-        setTransform: _setTransform,
+        setTransform: (world, body, pose) => _setTransform(world, body, pose, regionPose),
+        findTransformRegion: _findTransformRegion,
+        createRegion: _createRegion,
+        setRegionTransform: _setRegionTransform,
         dispose: _dispose,
     };
 }
@@ -117,7 +124,7 @@ function _createRegion(world: PhysicsWorld, pos: Vec3): WorldRegion {
 
 function _placeBody(world: PhysicsWorld, body: PhysicsBody, startsAsleep: boolean, regionPose: number[][]): void {
     const hknp = world._hknp;
-    const pose = _nodeWorldQTransform(world, body.node);
+    const pose = _nodeWorldQTransform(world, body.node, regionPose);
     const p = pose[0]!;
     const region = _getOrCreateRegion(world, { x: p[0]!, y: p[1]!, z: p[2]! });
     // Add first, then set the transform: Havok resets a body's transform when it is added.
@@ -126,62 +133,39 @@ function _placeBody(world: PhysicsWorld, body: PhysicsBody, startsAsleep: boolea
     body._region = region;
 }
 
-function _setTransform(world: PhysicsWorld, body: PhysicsBody, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number, checked = false): void {
-    const hknp = world._hknp;
-    const fo = world._fo!;
+function _findTransformRegion(body: PhysicsBody, px: number, py: number, pz: number): WorldRegion | null {
+    const fo = body._world._fo!;
     const current = body._region!;
-    const margin = fo.radius * 1.2;
-    const dx = px - current.origin.x;
-    const dy = py - current.origin.y;
-    const dz = pz - current.origin.z;
-    // Select the destination from the requested world pose, never from the pre-teleport position.
-    const position = dx * dx + dy * dy + dz * dz <= margin * margin ? null : { x: px, y: py, z: pz };
-    const destination = position ? _findRegion(fo, position) : current;
-    const o = destination?.origin ?? position!;
-    const pose = [
-        [px - o.x, py - o.y, pz - o.z],
-        [qx, qy, qz, qw],
-    ];
-    if (checked) {
-        validateNativePose(body, pose);
-    }
-    const next = destination ?? _createRegion(world, position!);
+    const { x, y, z } = current.origin;
+    return _inRange(px - x, py - y, pz - z, fo.radius * 1.2) ? current : _findRegion(fo, { x: px, y: py, z: pz });
+}
+
+function _inRange(x: number, y: number, z: number, radius: number): boolean {
+    return x * x + y * y + z * z <= radius * radius;
+}
+
+function _setTransform(world: PhysicsWorld, body: PhysicsBody, pose: number[][], regionPose: number[][]): void {
+    const [x, y, z] = pose[0]! as [number, number, number];
+    const next = _findTransformRegion(body, x, y, z) ?? _createRegion(world, { x, y, z });
+    _setRegionTransform(world, body, next, _toRegion(pose, next, regionPose));
+}
+
+function _setRegionTransform(world: PhysicsWorld, body: PhysicsBody, next: WorldRegion, localPose: number[][], linearVelocity?: number[]): unknown {
+    const hknp = world._hknp;
+    const current = body._region!;
     const handle = body._hkBody;
-    if (next !== current) {
-        const linVel = hknp.HP_Body_GetLinearVelocity(handle)[1];
-        const angVel = hknp.HP_Body_GetAngularVelocity(handle)[1];
-        const previousPose = checked ? hknp.HP_Body_GetQTransform(handle)[1] : undefined;
-        const activation = checked ? hknp.HP_Body_GetActivationState?.(handle)[1] : undefined;
-        hknp.HP_World_RemoveBody(current._world, handle);
-        hknp.HP_World_AddBody(next._world, handle, false);
-        const result = hknp.HP_Body_SetQTransform(handle, pose);
-        const rejected = checked && result !== (hknp.Result?.RESULT_OK ?? 0);
-        if (rejected) {
-            // Adding a body resets its native pose; undo the migration before reporting failure.
-            hknp.HP_World_RemoveBody(next._world, handle);
-            hknp.HP_World_AddBody(current._world, handle, false);
-            hknp.HP_Body_SetQTransform(handle, previousPose);
-            if (!destination) {
-                hknp.HP_World_Release(next._world);
-                fo.regions.pop();
-            }
-        } else {
-            body._region = next;
-        }
-        hknp.HP_Body_SetLinearVelocity(handle, linVel);
-        hknp.HP_Body_SetAngularVelocity(handle, angVel);
-        if (rejected) {
-            if (activation !== undefined) {
-                hknp.HP_Body_SetActivationState(handle, activation);
-            }
-            checkNativeTeleport(hknp, body, result);
-        }
-    } else {
-        const result = hknp.HP_Body_SetQTransform(handle, pose);
-        if (checked) {
-            checkNativeTeleport(hknp, body, result);
-        }
+    if (next === current) {
+        return hknp.HP_Body_SetQTransform(handle, localPose);
     }
+    const linVel = linearVelocity ?? hknp.HP_Body_GetLinearVelocity(handle)[1];
+    const angVel = hknp.HP_Body_GetAngularVelocity(handle)[1];
+    hknp.HP_World_RemoveBody(current._world, handle);
+    hknp.HP_World_AddBody(next._world, handle, false);
+    const result = hknp.HP_Body_SetQTransform(handle, localPose);
+    hknp.HP_Body_SetLinearVelocity(handle, linVel);
+    hknp.HP_Body_SetAngularVelocity(handle, angVel);
+    body._region = next;
+    return result;
 }
 
 function _step(world: PhysicsWorld, dt: number, regionPose: number[][]): void {
@@ -275,30 +259,19 @@ function _reRegionBody(world: PhysicsWorld, body: PhysicsBody): void {
     const fo = world._fo!;
     const current = body._region!;
 
-    const t = hknp.HP_Body_GetQTransform(body._hkBody)[1];
-    const localPos = t[0];
-    const orientation = t[1];
+    const pose = hknp.HP_Body_GetQTransform(body._hkBody)[1] as number[][];
+    const [x, y, z] = pose[0]! as [number, number, number];
 
     // Distance from region origin == magnitude of the local position.
-    const margin = fo.radius * 1.2;
-    if (localPos[0] * localPos[0] + localPos[1] * localPos[1] + localPos[2] * localPos[2] <= margin * margin) {
+    if (_inRange(x, y, z, fo.radius * 1.2)) {
         return;
     }
 
-    const wx = localPos[0] + current.origin.x;
-    const wy = localPos[1] + current.origin.y;
-    const wz = localPos[2] + current.origin.z;
-
     const linVel = hknp.HP_Body_GetLinearVelocity(body._hkBody)[1];
-    const angVel = hknp.HP_Body_GetAngularVelocity(body._hkBody)[1];
-
-    const worldPos: Vec3 = { x: wx, y: wy, z: wz };
-    const lookAhead: Vec3 = { x: wx + linVel[0], y: wy + linVel[1], z: wz + linVel[2] };
+    const worldPos: Vec3 = { x: x + current.origin.x, y: y + current.origin.y, z: z + current.origin.z };
+    const lookAhead: Vec3 = { x: worldPos.x + linVel[0], y: worldPos.y + linVel[1], z: worldPos.z + linVel[2] };
 
     let next = _findRegion(fo, lookAhead);
-    if (!next || next === current) {
-        next = _findRegion(fo, worldPos);
-    }
     if (!next || next === current) {
         next = _getOrCreateRegion(world, worldPos);
     }
@@ -306,14 +279,8 @@ function _reRegionBody(world: PhysicsWorld, body: PhysicsBody): void {
         return;
     }
 
-    hknp.HP_World_RemoveBody(current._world, body._hkBody);
     const o = next.origin;
-    // Add first, then set the transform: Havok resets a body's transform when it is added.
-    hknp.HP_World_AddBody(next._world, body._hkBody, false);
-    hknp.HP_Body_SetQTransform(body._hkBody, [[wx - o.x, wy - o.y, wz - o.z], orientation]);
-    hknp.HP_Body_SetLinearVelocity(body._hkBody, linVel);
-    hknp.HP_Body_SetAngularVelocity(body._hkBody, angVel);
-    body._region = next;
+    _setRegionTransform(world, body, next, [[worldPos.x - o.x, worldPos.y - o.y, worldPos.z - o.z], pose[1]!], linVel);
 }
 
 /** Releases any non-default region that no longer holds any bodies. */
@@ -354,51 +321,42 @@ function _syncBodyToNode(hknp: any, body: PhysicsBody): void {
 }
 
 function _syncNodeToBody(hknp: any, body: PhysicsBody, target: boolean, regionPose: number[][]): void {
-    const pose = _nodeWorldQTransform(body._world, body.node);
+    const world = body._world;
+    const pose = _nodeWorldQTransform(world, body.node, regionPose);
     if (!target) {
-        const p = pose[0]!;
-        const q = pose[1]!;
-        body._world._fo!.setTransform(body._world, body, p[0]!, p[1]!, p[2]!, q[0]!, q[1]!, q[2]!, q[3]!);
+        _setTransform(world, body, pose, regionPose);
         return;
     }
     const localPose = _toRegion(pose, body._region!, regionPose);
-    const lp = localPose[0]!;
-    const margin = body._world._fo!.radius * 1.2;
-    // ACTION drives the body toward the target through its current region's world; a target in
-    // another region cannot be reached by velocity, so skip it (keeping the frame alive) and point
-    // at an explicit teleport instead.
-    if (lp[0]! * lp[0]! + lp[1]! * lp[1]! + lp[2]! * lp[2]! > margin * margin) {
-        if (body.motionType === PhysicsMotionType.ANIMATED) {
-            hknp.HP_Body_SetTargetQTransform(body._hkBody, hknp.HP_Body_GetQTransform(body._hkBody)[1]);
-        }
-        // Warn once per continuous rejection episode; a later valid target rearms the warning.
-        const warned = (_rejectedActionBodies ??= new WeakSet());
-        if (!warned.has(body)) {
-            warned.add(body);
-            console.warn(
-                `ACTION target for "${body.node.name}" lies outside its floating-origin region and was ignored; use PhysicsPrestepType.TELEPORT or setPhysicsBodyTransform to move it across regions.`
-            );
-        }
-        return;
-    }
-    _rejectedActionBodies?.delete(body);
-    hknp.HP_Body_SetTargetQTransform(body._hkBody, localPose);
+    const [x, y, z] = localPose[0]! as [number, number, number];
+    body._submitActionTarget?.(
+        hknp,
+        body,
+        localPose,
+        _inRange(x, y, z, world._fo!.radius * 1.2)
+            ? undefined
+            : "lies outside its floating-origin region and was ignored; use PhysicsPrestepType.TELEPORT or setPhysicsBodyTransform to move it across regions"
+    );
 }
 
-let _rejectedActionBodies: WeakSet<PhysicsBody> | null = null;
-
 /** Node world pose; the node's local TRS unless parented physics is enabled. */
-function _nodeWorldQTransform(world: PhysicsWorld, node: PhysicsBody["node"]): number[][] {
+function _nodeWorldQTransform(world: PhysicsWorld, node: PhysicsBody["node"], out: number[][]): number[][] {
     const pose = world._parent?.read(node);
     if (pose) {
         return pose;
     }
     const p = node.position;
     const q = node.rotationQuaternion;
-    return [
-        [p.x, p.y, p.z],
-        [q.x, q.y, q.z, q.w],
-    ];
+    const outPosition = out[0]!;
+    const outRotation = out[1]!;
+    outPosition[0] = p.x;
+    outPosition[1] = p.y;
+    outPosition[2] = p.z;
+    outRotation[0] = q.x;
+    outRotation[1] = q.y;
+    outRotation[2] = q.z;
+    outRotation[3] = q.w;
+    return out;
 }
 
 /** Rewrites a world pose (in place) into the region's local coordinates. */

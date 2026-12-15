@@ -410,6 +410,7 @@ function makeFloat32Hknp(integrateAction = false) {
             } else {
                 b.t = [f(t[0]!), f(t[1]!)];
             }
+            return 0;
         },
         HP_Body_GetQTransform: (b: any) => [0, b.t],
         HP_Body_GetLinearVelocity: (b: any) => [0, b.lin],
@@ -673,12 +674,45 @@ describe("parented bodies in a Havok world", () => {
         const rotation = { x: 0, y: 0, z: 0, w: 1 };
         expect(() => setPhysicsBodyTransform(world, body, { x: 1e39, y: 0, z: 0 }, rotation)).toThrow("native pose is not representable");
         expect(() => setPhysicsBodyTransform(world, body, { x: 10, y: 0, z: 0 }, { ...rotation, y: 1e39 })).toThrow("native pose is not representable");
+        expect(() => setPhysicsBodyTransform(world, body, { x: 10, y: 0, z: 0 }, { x: 0, y: 0.35355339, z: 0, w: 0.85355339 })).toThrow("unit quaternion");
         expect(write).not.toHaveBeenCalled();
 
         write.mockReturnValueOnce(-2147024809);
         expect(() => setPhysicsBodyTransform(world, body, { x: 10, y: 0, z: 0 }, rotation)).toThrow("Havok rejected the teleport");
         expect(hknp.HP_Body_GetQTransform(body._hkBody)[1]).toEqual(native);
         expect(Array.from(child.worldMatrix)).toEqual(before);
+    });
+
+    it("rejects non-unit thin teleports and rolls back earlier instances if a later native write fails", async () => {
+        const hknp = makeFloat32Hknp();
+        const world = createHavokWorld(makeScene(), hknp);
+        await enableHavokParentedPhysics(world);
+        await enableHavokThinInstancePhysics(world);
+        const mesh = thinCarrier(node("parent"), 0, 0, 1, 2);
+        const body = createPhysicsBody(world, mesh, PhysicsMotionType.STATIC);
+        const handles = world._hkWorld.bodies;
+        const nativePoses = () => handles.map((handle: unknown) => hknp.HP_Body_GetQTransform(handle)[1]);
+        const matrices = mesh.thinInstances!.matrices;
+        const before = matrices.slice();
+        const previous = nativePoses();
+        const setTransform = hknp.HP_Body_SetQTransform;
+        const write = vi.spyOn(hknp, "HP_Body_SetQTransform");
+        const position = { x: 5, y: 0, z: 0 };
+        expect(() => setPhysicsBodyTransform(world, body, position, { x: 0, y: 0.35355339, z: 0, w: 0.85355339 })).toThrow("unit quaternion");
+        expect(write).not.toHaveBeenCalled();
+        expect(nativePoses()).toEqual(previous);
+        expect(matrices).toEqual(before);
+
+        write.mockImplementationOnce(setTransform).mockReturnValueOnce(-2147024809);
+        const rotation = { x: 0, y: 0, z: 0, w: 1 };
+        expect(() => setPhysicsBodyTransform(world, body, position, rotation)).toThrow(/Havok rejected the teleport.*-2147024809/);
+        expect(write.mock.calls.map(([handle]) => handle)).toEqual([handles[0], handles[1], handles[0]]);
+        expect(nativePoses()).toEqual(previous);
+        expect(matrices).toEqual(before);
+
+        setPhysicsBodyTransform(world, body, position, rotation);
+        expect(nativePoses().map((pose: number[][]) => pose[0]![0])).toEqual([5, 5, 5]);
+        expect([matrices[12], matrices[28], matrices[44]]).toEqual([5, 5, 5]);
     });
 
     it("rejects cancellation-prone Float32 thin carriers and keeps ordinary reads continuous", async () => {
@@ -962,6 +996,37 @@ describe("parented bodies in a Havok world", () => {
             [0.125, 0, 0],
             [0, 0, 0, 1],
         ]);
+    });
+
+    it.each([false, true])("reuses the nested native pose for same-region automatic TELEPORT (parented: %s)", async (parented) => {
+        const hknp = makeFloat32Hknp();
+        const scene = makeScene();
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokFloatingOrigin(world, 1000);
+        if (parented) {
+            await enableHavokParentedPhysics(world);
+        }
+        const child = node("child", 0, 0, 0, yaw(0), 1, 1, 1, parented ? node("parent", 5000) : undefined);
+        const body = createPhysicsBody(world, child, PhysicsMotionType.ANIMATED);
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.TELEPORT);
+        const submit = hknp.HP_Body_SetQTransform;
+        const arrays: (number[][] | number[] | undefined)[][] = [];
+        vi.spyOn(hknp, "HP_Body_SetQTransform").mockImplementation((handle, pose) => {
+            arrays.push([pose, pose[0], pose[1]]);
+            return submit(handle, pose);
+        });
+        for (let x = 1; x <= 3; x++) {
+            child.position.x = x;
+            scene._beforeRender[0]!(1000 / 60);
+            expect(hknp.HP_Body_GetQTransform(body._hkBody)[1][0][0]).toBe(x);
+        }
+        expect(arrays).toHaveLength(3);
+        const [firstPose, firstPosition, firstRotation] = arrays[0]!;
+        for (const [pose, position, rotation] of arrays.slice(1)) {
+            expect(pose).toBe(firstPose);
+            expect(position).toBe(firstPosition);
+            expect(rotation).toBe(firstRotation);
+        }
     });
 
     it("places a parented sub-unit offset precisely in a far floating-origin region", async () => {
@@ -1333,6 +1398,79 @@ describe("parented bodies in a Havok world", () => {
             step();
             expect(hknp.stepSnapshots.slice(1).map(({ transforms }) => transforms[0])).toEqual([lastValid, lastValid, lastValid]);
             expect(Math.hypot(...body._hkBody.actionRate.flat())).toBe(0);
+            expect(warn).toHaveBeenCalledOnce();
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it.each([false, true])("holds only animated ACTION targets on native rejection (floating origin: %s)", async (floatingOrigin) => {
+        const hknp = makeFloat32Hknp(true);
+        const scene = makeScene();
+        const world = createHavokWorld(scene, hknp);
+        if (floatingOrigin) {
+            await enableHavokFloatingOrigin(world, 1000);
+        }
+        await enableHavokParentedPhysics(world);
+        const parent = node("parent");
+        const animated = node("animated", 0, 0, 0, yaw(0), 1, 1, 1, parent);
+        const dynamic = node("dynamic", 0, 0, 0, yaw(0), 1, 1, 1, parent);
+        setPhysicsBodyPrestepType(createPhysicsBody(world, animated, PhysicsMotionType.ANIMATED), PhysicsPrestepType.ACTION);
+        const dynamicBody = createPhysicsBody(world, dynamic, PhysicsMotionType.DYNAMIC);
+        setPhysicsBodyPreStep(dynamicBody, true);
+        setPhysicsBodyPrestepType(dynamicBody, PhysicsPrestepType.ACTION);
+        const submit = hknp.HP_Body_SetTargetQTransform;
+        vi.spyOn(hknp, "HP_Body_SetTargetQTransform").mockImplementation((handle, pose) => (pose[0]![0] === 2 ? -2147024809 : submit(handle, pose)));
+        const step = (x: number) => {
+            animated.position.x = dynamic.position.x = x;
+            scene._beforeRender[0]!(1000 / 60);
+            return hknp.stepSnapshots.at(-1)!.transforms.map(([position]) => position![0]);
+        };
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            expect(step(1)).toEqual([1, 1]);
+            expect(step(2)).toEqual([1, 2]);
+            expect(step(2)).toEqual([1, 3]);
+            expect(warn).toHaveBeenCalledTimes(2);
+            expect(step(4)).toEqual([4, 4]);
+            expect(step(2)).toEqual([4, 5]);
+            expect(warn).toHaveBeenCalledTimes(4);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it.each([false, true])("preflights invalid native ACTION poses and cancels stale animated velocity (floating origin: %s)", async (floatingOrigin) => {
+        const hknp = makeFloat32Hknp(true);
+        const scene = makeScene();
+        const world = createHavokWorld(scene, hknp);
+        if (floatingOrigin) {
+            await enableHavokFloatingOrigin(world, 1000);
+        }
+        await enableHavokParentedPhysics(world);
+        const parent = node("scaled parent", 0, 0, 0, yaw(0), 10);
+        const child = node("child", 0, 0, 0, yaw(0), 1, 1, 1, parent);
+        const body = createPhysicsBody(world, child, PhysicsMotionType.ANIMATED);
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+        child.position.x = 0.01;
+        scene._beforeRender[0]!(1000 / 60);
+        const previous = hknp.HP_Body_GetQTransform(body._hkBody)[1];
+        expect(previous[0][0]).toBeCloseTo(0.1);
+        if (floatingOrigin) {
+            child.rotationQuaternion.set(0, 0.35355339, 0, 0.85355339);
+        } else {
+            child.position.x = 1e38;
+        }
+        const target = vi.spyOn(hknp, "HP_Body_SetTargetQTransform");
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            scene._beforeRender[0]!(1000 / 60);
+            scene._beforeRender[0]!(1000 / 60);
+            expect(target.mock.calls).toEqual([
+                [body._hkBody, previous],
+                [body._hkBody, previous],
+            ]);
+            expect(hknp.HP_Body_GetQTransform(body._hkBody)[1]).toEqual(previous);
             expect(warn).toHaveBeenCalledOnce();
         } finally {
             warn.mockRestore();

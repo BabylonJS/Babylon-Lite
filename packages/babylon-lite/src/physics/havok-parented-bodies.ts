@@ -28,7 +28,7 @@ import { tryInvertConditionedBasis, usesFloat32Basis } from "../math/conditioned
 import { mat4Determinant3 } from "../math/mat4-determinant3.js";
 import { PhysicsMotionType } from "./physics-motion-types.js";
 import { writeRigidRotation } from "./rigid-pose.js";
-import { checkNativeTeleport, validateNativePose } from "./havok-native-pose.js";
+import { nativeSucceeded, throwNativeTeleportError, validateNativePose } from "./havok-native-pose.js";
 
 /** Havok `[[x, y, z], [x, y, z, w]]` pose. */
 export type HavokQTransform = [number[], number[]];
@@ -148,19 +148,7 @@ export function createHavokParentContext(): HavokParentContext {
             const { x: px, y: py, z: pz } = position;
             const { x: qx, y: qy, z: qz, w: qw } = rotation;
             this.validateWritable(node);
-            const commit = () => {
-                if (world._fo) {
-                    world._fo.setTransform(world, body, px, py, pz, qx, qy, qz, qw, true);
-                } else {
-                    const hknp = world._hknp;
-                    const nativePose = [
-                        [px, py, pz],
-                        [qx, qy, qz, qw],
-                    ];
-                    validateNativePose(body, nativePose);
-                    checkNativeTeleport(hknp, body, hknp.HP_Body_SetQTransform(body._hkBody, nativePose));
-                }
-            };
+            const commit = () => teleportNativeBody(world, body, px, py, pz, qx, qy, qz, qw);
             if (this.write(node, px, py, pz, qx, qy, qz, qw, commit) === "unparented") {
                 node.position.set(px, py, pz);
                 node.rotationQuaternion.set(qx, qy, qz, qw);
@@ -330,6 +318,46 @@ export function createHavokParentContext(): HavokParentContext {
             offsets.length = 0;
         },
     };
+}
+
+function teleportNativeBody(world: PhysicsWorld, body: PhysicsBody, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number): void {
+    const hknp = world._hknp;
+    const handle = body._hkBody;
+    const fo = world._fo;
+    const position = { x: px, y: py, z: pz };
+    const destination = fo?.findTransformRegion(body, px, py, pz);
+    const origin = destination?.origin ?? (fo ? position : { x: 0, y: 0, z: 0 });
+    const pose = [
+        [px - origin.x, py - origin.y, pz - origin.z],
+        [qx, qy, qz, qw],
+    ];
+    validateNativePose(body, pose);
+
+    let result;
+    if (fo && destination !== body._region) {
+        const current = body._region!;
+        const previousPose = hknp.HP_Body_GetQTransform(handle)[1];
+        const activation = hknp.HP_Body_GetActivationState?.(handle)[1];
+        const next = destination ?? fo.createRegion(world, position);
+        result = fo.setRegionTransform(world, body, next, pose);
+        if (!nativeSucceeded(hknp, result)) {
+            // Re-adding the body resets its native pose; repair it before reporting failure.
+            fo.setRegionTransform(world, body, current, previousPose);
+            if (activation !== undefined) {
+                hknp.HP_Body_SetActivationState(handle, activation);
+            }
+            if (!destination) {
+                hknp.HP_World_Release(next._world);
+                fo.regions.pop();
+            }
+            throwNativeTeleportError(body, result);
+        }
+    } else {
+        result = hknp.HP_Body_SetQTransform(handle, pose);
+        if (!nativeSucceeded(hknp, result)) {
+            throwNativeTeleportError(body, result);
+        }
+    }
 }
 
 function signedScale(matrix: Mat4, column: number, x: number, y: number, z: number): number {

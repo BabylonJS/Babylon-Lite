@@ -29,6 +29,8 @@ import type { PhysicsConstraintDebug } from "./physics-viewer.js";
 import { _rightHanded } from "#coordinate-system";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import { inferPrimitiveShapeParams, PhysicsShapeType } from "./havok-primitive-shape-params.js";
+import { submitActionTarget } from "./havok-native-pose.js";
+import { teleportThinInstances } from "./havok-thin-teleport.js";
 
 // ─── Enums ───────────────────────────────────────────────────────────
 
@@ -155,6 +157,8 @@ export interface PhysicsBody {
     /** @internal */ _preStep: boolean;
     /** @internal How a moved node is propagated to the body pre-step (TELEPORT by default). */
     _prestepType: PhysicsPrestepType;
+    /** @internal Native ACTION submission is installed only by the explicit prestep setter. */
+    _submitActionTarget?: typeof submitActionTarget;
     readonly node: SceneNode;
     readonly motionType: PhysicsMotionType;
     /** @internal The floating-origin region this body lives in; set only under floating origin. */
@@ -255,6 +259,8 @@ export interface HavokThinInstanceContext {
     create(node: SceneNode, motionType: PhysicsMotionType, startsAsleep: boolean): PhysicsBody | undefined;
     /** Synchronizes a thin body from Havok, or toward Havok when a prestep mode is supplied. */
     sync(body: PhysicsBody, prestep?: PhysicsPrestepType): boolean;
+    /** Stages the local matrices without changing either the GPU buffer or any native pose. */
+    stageTeleport(body: PhysicsBody, pose: [number[], number[]]): [handles: any[], matrices: Float64Array];
     count(body: PhysicsBody): number | undefined;
     instance(body: PhysicsBody, index: number): any | undefined;
     resolve(nativeId: unknown): ResolvedPhysicsBodyInstance | null;
@@ -681,7 +687,7 @@ function _syncNodeToBody(hknp: any, body: PhysicsBody): void {
     const pose = _nodeWorldQTransform(body._world, body.node);
     if (body._prestepType === PhysicsPrestepType.ACTION) {
         // Havok derives a velocity, dragging resting bodies along by friction.
-        hknp.HP_Body_SetTargetQTransform(body._hkBody, pose);
+        body._submitActionTarget?.(hknp, body, pose);
     } else {
         hknp.HP_Body_SetQTransform(body._hkBody, pose);
     }
@@ -876,6 +882,7 @@ export function setPhysicsBodyPreStep(body: PhysicsBody, enabled: boolean): void
  */
 export function setPhysicsBodyPrestepType(body: PhysicsBody, type: PhysicsPrestepType): void {
     body._prestepType = type;
+    body._submitActionTarget = type === PhysicsPrestepType.ACTION ? submitActionTarget : undefined;
     if (type !== PhysicsPrestepType.DISABLED) {
         body._preStep = true;
     }
@@ -1454,25 +1461,19 @@ export function setPhysicsBodyMotionType(world: PhysicsWorld, body: PhysicsBody,
  * space; with {@link enableHavokParentedPhysics}, a parented node receives the equivalent local pose.
  */
 export function setPhysicsBodyTransform(world: PhysicsWorld, body: PhysicsBody, position: Vec3, rotation: Quat): void {
-    if (world._thin?.count(body) !== undefined) {
-        world._hknp.HP_Body_SetQTransform(body._hkBody, [
-            [position.x, position.y, position.z],
-            [rotation.x, rotation.y, rotation.z, rotation.w],
-        ]);
-        return;
-    }
-    if (world._parent?.teleport(world, body, position, rotation)) {
+    if (teleportThinInstances(world, body, position, rotation) || world._parent?.teleport(world, body, position, rotation)) {
         return;
     }
     const { x: px, y: py, z: pz } = position;
     const { x: qx, y: qy, z: qz, w: qw } = rotation;
+    const pose = [
+        [px, py, pz],
+        [qx, qy, qz, qw],
+    ];
     if (world._fo) {
-        world._fo.setTransform(world, body, px, py, pz, qx, qy, qz, qw);
+        world._fo.setTransform(world, body, pose);
     } else {
-        world._hknp.HP_Body_SetQTransform(body._hkBody, [
-            [px, py, pz],
-            [qx, qy, qz, qw],
-        ]);
+        world._hknp.HP_Body_SetQTransform(body._hkBody, pose);
     }
     body.node.position.set(px, py, pz);
     body.node.rotationQuaternion.set(qx, qy, qz, qw);

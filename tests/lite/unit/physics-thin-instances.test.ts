@@ -71,6 +71,7 @@ function makeMockHknp() {
         HP_Body_ApplyImpulse: vi.fn(),
         HP_Body_SetQTransform: vi.fn((body: number[], transform: [number[], number[]]) => {
             transforms.set(body[0]!, [transform[0].slice(), transform[1].slice()]);
+            return 0;
         }),
         HP_Body_SetTargetQTransform: vi.fn(),
         HP_Body_GetQTransform: vi.fn((body: number[]) => [0, transforms.get(body[0]!)!]),
