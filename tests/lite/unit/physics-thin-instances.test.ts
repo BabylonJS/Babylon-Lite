@@ -106,6 +106,7 @@ function makeThinMesh(): Mesh {
     matrices[28] = 3;
     matrices[29] = 8;
     return {
+        name: "thin carrier",
         _gpu: {},
         _cpuPositions: new Float32Array(),
         worldMatrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
@@ -168,6 +169,7 @@ describe("thin-instance physics bodies", () => {
         const illConditioned = new Float64Array([1, 0, 0, 0, 0, n, n - 1, 0, 0, n + 1, n, 0, 0, 0, 0, 1]);
         const mesh = makeThinMesh();
         const invalid = Object.assign(makeThinMesh(), { worldMatrix: illConditioned });
+        invalid.thinInstances!.matrices = new Float64Array(invalid.thinInstances!.matrices);
         expect(() => createPhysicsBody(world, invalid, PhysicsMotionType.DYNAMIC)).toThrow("nonsingular carrier world transform");
         expect(hknp.HP_Body_Create).not.toHaveBeenCalled();
 
@@ -179,8 +181,64 @@ describe("thin-instance physics bodies", () => {
             [0, 0, 0, 1],
         ]);
         Object.assign(mesh, { worldMatrix: illConditioned, worldMatrixVersion: 1 });
-        expect(() => stepFrame(scene)).toThrow("nonsingular carrier world transform");
+        stepFrame(scene);
         expect(matrices).toEqual(before);
+    });
+
+    it("preflights a Float64 carrier at Float32 instance precision before creating native bodies", async () => {
+        const hknp = makeMockHknp();
+        const world = createHavokWorld(makeScene(), hknp);
+        await enableHavokThinInstancePhysics(world);
+        const carrier = new Float64Array([1, 0, 0, 0, 1, -1e-7, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+        const mesh = Object.assign(makeThinMesh(), { worldMatrix: carrier });
+        expect(() => createPhysicsBody(world, mesh, PhysicsMotionType.ANIMATED)).toThrow("nonsingular carrier world transform");
+        expect(hknp.HP_Body_Create).not.toHaveBeenCalled();
+        expect(hknp.HP_Body_SetQTransform).not.toHaveBeenCalled();
+
+        mesh.thinInstances!.matrices = new Float64Array(mesh.thinInstances!.matrices);
+        createPhysicsBody(world, mesh, PhysicsMotionType.ANIMATED);
+        expect(hknp.HP_Body_SetQTransform).toHaveBeenCalledTimes(2);
+        expect(hknp.transforms.get(1)![1][2]).toBeGreaterThan(0.38);
+    });
+
+    it("keeps a nearly dependent mirrored instance mirrored on the first stationary write-back", async () => {
+        const scene = makeScene();
+        const world = createHavokWorld(scene, makeMockHknp());
+        await enableHavokThinInstancePhysics(world);
+        const mesh = makeThinMesh();
+        const { matrices } = mesh.thinInstances!;
+        matrices.set([1, -1e-7, 0], 4);
+        const before = Math.sign(determinant3(matrices));
+        expect(before).toBe(-1);
+        createPhysicsBody(world, mesh, PhysicsMotionType.DYNAMIC);
+        stepFrame(scene);
+        expect(Math.sign(determinant3(matrices))).toBe(before);
+    });
+
+    it("does not partially send a TELEPORT when a later thin instance has a non-finite target", async () => {
+        const scene = makeScene();
+        const hknp = makeMockHknp();
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokThinInstancePhysics(world);
+        const mesh = makeThinMesh();
+        createPhysicsBody(world, mesh, PhysicsMotionType.ANIMATED);
+        hknp.HP_Body_SetQTransform.mockClear();
+        const { matrices } = mesh.thinInstances!;
+        matrices[12] = 45;
+        matrices[28] = Infinity;
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        try {
+            stepFrame(scene);
+            expect(warn).toHaveBeenCalledOnce();
+            expect(hknp.HP_Body_SetQTransform).not.toHaveBeenCalled();
+            expect(hknp.transforms.get(1)![0][0]).toBe(-2);
+            matrices[28] = 7;
+            stepFrame(scene);
+            expect(hknp.transforms.get(1)![0][0]).toBe(45);
+            expect(hknp.transforms.get(2)![0][0]).toBe(7);
+        } finally {
+            warn.mockRestore();
+        }
     });
 
     it("creates one native body per matrix and ignores the carrier mesh transform", async () => {
@@ -377,7 +435,7 @@ describe("thin-instance physics bodies", () => {
             [0, 0, 0, 1],
         ]);
 
-        expect(() => stepFrame(scene)).toThrow("nonsingular carrier world transform");
+        stepFrame(scene);
         expect(thin.matrices).toEqual(before);
         hknp.HP_Body_SetQTransform.mockClear();
         expect(() => setPhysicsBodyTransform(world, body, { x: 20, y: 5, z: 6 }, { x: 0, y: 0, z: 0, w: 1 })).toThrow("nonsingular carrier world transform");
@@ -411,7 +469,7 @@ describe("thin-instance physics bodies", () => {
                 [20, 0, 0],
                 [0, 0, 0, 1],
             ]);
-            expect(() => stepFrame(scene)).toThrow("nonsingular carrier world transform");
+            stepFrame(scene);
         } else {
             expect(() => setPhysicsBodyTransform(world, body, { x: 20, y: 0, z: 0 }, { x: 0, y: 0, z: 0, w: 1 })).toThrow("nonsingular carrier world transform");
         }
