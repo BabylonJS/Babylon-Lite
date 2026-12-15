@@ -75,8 +75,9 @@ describe("lite-gl depth bias", () => {
         setDepthBias(engine, 0, -2);
         setDepthBias(engine, 0, 0);
         fireLost(canvas);
+        mock.clear();
         fireRestored(canvas);
-        expect(calls(mock, "disable", fill).length).toBeGreaterThan(0);
+        expect(calls(mock, "disable", fill)).toHaveLength(1);
         mock.clear();
         setDepthBias(engine, 0, -2);
         expect(calls(mock, "enable", fill)).toHaveLength(1);
