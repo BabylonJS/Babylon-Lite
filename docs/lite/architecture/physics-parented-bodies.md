@@ -32,17 +32,22 @@ Behavior once enabled:
 - `setPhysicsBodyTransform(world, body, position, rotation)` takes a **world** pose
   and writes the equivalent local pose to the node. It snapshots all pose
   components before unlocking a matrix-backed node, so callers may pass its TRS objects.
+  It rejects an unwritable local pose before changing either the collider or the node.
 - With thin-instance physics also enabled, TELEPORT uses each instance's
   effective world transform. ACTION sends the carrier's world pose as a shared
   target for every instance. For a parented or raw-matrix carrier, that target
   uses the same signed-Y scale convention as an identity instance at seeding time,
   not the ordinary parented body reader. Both pre-steps validate a changed carrier
-  before sending a native transform. Dynamic instance write-back uses the carrier's
+  before sending a native transform, and TELEPORT validates the full batch of
+  effective matrices before sending any of it. Dynamic instance write-back uses the carrier's
   inverse world matrix after its dynamic ancestors have been synchronized.
   `setPhysicsBodyTransform` validates the carrier and stages all local matrices
   before moving any native instance. Write-back stages the same way: if any
   matrix would become non-finite at the destination precision, the instance
-  buffer is left unchanged and the singular-carrier diagnostic is reported.
+  buffer is left unchanged. Automatic synchronization skips the rejected update
+  and warns once per continuous rejection episode, re-arming on recovery; it does
+  not throw out of the frame loop. Explicit teleports and invalid carrier creation
+  throw instead. Rejected write-back does not roll back Havok's simulation step.
   Thin-instance bodies still cannot use floating-origin worlds.
 - The physics viewer draws parented bodies at the simulated world pose. Constraint
   lines store float32 vertices relative to the first endpoint, held in the line
@@ -95,7 +100,7 @@ interface HavokParentContext {
     read(node): [[x, y, z], [x, y, z, w]] | null; // world pose (ctx scratch) or null for a root TRS node
     validateWritable(node): void; // throws for a locked, sheared raw-matrix node
     shapeParams(world, node, type, options, applyNodeScale, min, max): PhysicsShapeParameters | undefined; // completed sizing, or fallback for root TRS
-    write(node, px, py, pz, qx, qy, qz, qw): "written" | "unparented" | "singular";
+    write(node, px, py, pz, qx, qy, qz, qw, beforeWrite?): "written" | "unparented" | "singular";
     syncDynamicBodies(bodies, sync, hk): true; // handles post-step sync in ancestors-first order
     order(bodies): PhysicsBody[]; // ancestors-first order (ctx scratch)
     releaseOrder(): void;
@@ -104,7 +109,11 @@ interface HavokParentContext {
 
 The core keeps its existing code for root nodes: `read` returning `null` and
 `write` returning `"unparented"` select the original `node.position` / `rotationQuaternion`
-path. All storage (pose arrays, parent quaternion, inverse matrix, sort arrays)
+path. For an explicit teleport, `beforeWrite` commits the native world pose only
+after staging and validating the local pose, and before unlocking or updating
+the node. A rejected automatic parent write warns once and keeps the previous
+local pose; a successful write re-arms the warning.
+All storage (pose arrays, parent quaternion, inverse matrix, sort arrays)
 is owned by the context and reused, so steady-state stepping allocates nothing
 beyond the Havok binding's own return values.
 The parent context owns ordering and scratch cleanup for the post-step loop;
@@ -121,27 +130,26 @@ This keeps the target consistent with seeding even for mirrored root carriers
 and does not require the optional parent context.
 
 The pure `rigid-pose.ts` leaf is shared by the optional parent, thin-instance
-and constraint-viewer code. A basis with columns `c0`, `c1`, `c2` is considered
-nonsingular only when `|det| > 64 × ε × ‖c0‖ × ‖c1‖ × ‖c2‖`, with ε = `2^-23`
-for Float32 storage and `2^-52` for Float64. Precision detection uses the element
-width of the storage, so Float32 matrices from other realms use the same guards.
-For effective instance matrices, use the larger epsilon of the carrier and
-instance buffer even when their product is stored in Float64 scratch. This
-relative test detects cancellation from nearly dependent columns without
-rejecting a short but independent axis.
-It evaluates the determinant and lengths in double precision from the original
-entries, rescaling each column by an exact power of two to keep products in
-range. The factor 64 leaves room for both product/sum roundoff and rounding at
-the input precision.
+and constraint-viewer code. **Handedness is geometric:** only a negative raw
+determinant of the stored entries negates the Y column. There is no inverse
+cutoff in this decision. Power-of-two column scaling keeps the sign evaluation
+in range without altering it. Basic thin collider scale follows the same sign;
+opt-in mesh winding independently uses the geometry determinant and has no
+physics dependency.
 
-Thin carrier creation and re-preparation reject a basis that fails this test
-with the same diagnostic as a singular carrier. Thin carrier inverses and
-ordinary parent write-back use the same rescaled cofactors and undo the column
-scaling on the inverse rows; an inverse that cannot be represented finitely is
-also rejected. Ordinary pose readers treat a basis that fails the test as
-non-mirrored and use the singular polar fallback. Only a negative determinant
-that passes the test negates the Y column. Basic thin collider scale and the
-opt-in mesh winding check use the same sign.
+**Inverse safety is a write-back policy.** Ordinary parent inversion computes
+cofactors from the stored entries in double and requires
+`|det| > 64 × 2^-52 × ‖c0‖ × ‖c1‖ × ‖c2‖`. The margin protects the double
+cofactor products and determinant sum against cancellation without excluding
+independently flattened axes or valid Float32 parents. The inverse entries and
+local pose must also be finite; local positions must fit the node's matrix storage.
+Thin carrier preflight uses the coarser of carrier and instance buffer precision for the
+relative test (`2^-23` for Float32, `2^-52` for Float64), since rounded instance
+matrices must reconstruct the rigid world pose after multiplication by the
+carrier. This also applies when the carrier itself is Float64. The check uses
+element width, including for Float32 buffers from another realm. The cofactors
+undo the power-of-two column scales on the inverse rows; staged thin matrices
+must remain finite after conversion into the destination buffer.
 
 The rigid frame is the proper polar factor of the resulting raw 3×3 basis:
 the rotation closest in Frobenius norm. This weights all three columns
@@ -185,7 +193,7 @@ For a node `N` with parent world matrix `P` (column-major):
   with the authored local rotation, rather than fitting the child's world
   matrix. A 55° parent with scale `(3, 0.5, 0.5)` and a 15° child therefore
   give 70° of world rotation.
-- **Mirrored parent** (negative determinant passing the relative guard): the reflection is folded into a negative Y
+- **Mirrored parent** (negative determinant): the reflection is folded into a negative Y
   axis, matching `decomposeMat4`. The polar fit uses `P · F` and the local
   rotation is conjugated by `F = diag(1, −1, 1)`; for a quaternion that negates
   X and Z.
@@ -296,21 +304,30 @@ parented teleports depend on:
 - Ill-conditioned Float32 carriers with a fixed positive determinant are
   rejected for thin physics, but ordinary parent reads keep a continuous
   non-mirrored orientation. Ordinary write-back preserves local TRS under a
-  parent that fails the shared guard and accepts a near-parallel Float64 basis
-  that still has a finite conditioned inverse. Shrinking a mirrored thin
-  carrier's parent scale after seeding rejects both ACTION and TELEPORT without
-  sending native transforms. A small rescale of a rank-two basis never
+  parent that fails the shared guard and accepts near-parallel Float32 and Float64
+  bases that still have finite conditioned inverses. The public setter tests
+  accepted and rejected poses on a static body, including a Float32 local-position
+  overflow. Crossing the former Float32 cutoff does not flip an ordinary ACTION
+  target. The engine frame-loop test verifies that rejecting thin ACTION, TELEPORT
+  and dynamic write-back keeps frames scheduled and other bodies stepping, then
+  recovers and re-arms the diagnostic. A small rescale of a rank-two basis never
   introduces a reflection, including nearly rank-one input with adjacent
   Float32 Z scales. A quarter turn with subnormal cofactors keeps its signed-Y
   convention even when its determinant is too small to represent in Float64.
 
 `tests/lite/unit/physics-thin-instances.test.ts` checks that the guard rejects
-a cancellation-prone Float64 carrier before native body creation and prevents
+a cancellation-prone Float64 carrier before native body creation, rejects a
+carrier that passes only in Float64 when the destination is Float32, and prevents
 instance write-back when an already-simulating carrier becomes ill-conditioned.
 Explicit teleports likewise leave every native body and the matrix buffer
 unchanged when the carrier or a staged local matrix is rejected. Write-back
 retains significant world-basis elements under extreme inverse scaling and
 does not touch the buffer when a later local matrix overflows Float32 storage.
+A stationary thin instance keeps its negative parity across write-back even
+when its basis falls below the inverse cutoff.
+
+`tests/lite/unit/right-handed-pairs.test.ts` checks Standard's back-face culling
+winding for a nearly dependent mirrored YZ quad, without enabling physics.
 
 - Floating origin with a float32-emulating Havok mock: teleporting from origin
   X=0 to X=5,000,000.125 with a region at X=5,000,000 stores local X=0.125,
@@ -329,9 +346,8 @@ does not touch the buffer when a later local matrix overflows Float32 storage.
   collision/trigger subscriptions
   throw under floating origin.
 
-`tests/lite/unit/physics-viewer.test.ts` checks that a Float64 carrier with a
-Float32 identity instance agrees across seed, ACTION target and viewer, even
-when the basis is singular only at Float32 precision. It also checks that
+`tests/lite/unit/physics-viewer.test.ts` checks that a mirrored Float64 carrier with a
+Float32 identity instance agrees across seed, ACTION target and viewer. It also checks that
 views recorded in one submission keep their own offsets and that a standalone
 graph reuses slots as it replaces cameras after unregistering the source scene.
 
