@@ -158,8 +158,40 @@ test("the compat SSR pipeline preserves nonblack clear and alpha-blended PBR cov
             let frames = 0;
             let ssrFrames = 0;
             let imageTaskWrapped = false;
+            let firstSubmittedTasks: string[] | null = null;
+            const executedTasks: string[] = [];
+            const queuePrototype = Object.getPrototypeOf(engine._lite._device.queue) as { submit: GPUQueue["submit"] };
+            const submit = queuePrototype.submit;
+            let trackingFirstFrame = false;
+            queuePrototype.submit = function (commandBuffers): undefined {
+                if (trackingFirstFrame && firstSubmittedTasks === null) {
+                    firstSubmittedTasks = executedTasks.slice();
+                    queuePrototype.submit = submit;
+                }
+                submit.call(this, commandBuffers);
+            };
             scene.onAfterRenderObservable.add(() => frames++);
             engine.runRenderLoop(() => {
+                if (!trackingFirstFrame) {
+                    trackingFirstFrame = true;
+                    for (const task of scene._lite._frameGraph._tasks) {
+                        if (task.execute) {
+                            const execute = task.execute;
+                            task.execute = () => {
+                                executedTasks.push(task.name);
+                                return execute();
+                            };
+                        } else {
+                            for (const pass of task._passes) {
+                                const execute = pass._execute;
+                                pass._execute = () => {
+                                    executedTasks.push(task.name);
+                                    return execute();
+                                };
+                            }
+                        }
+                    }
+                }
                 if (!imageTaskWrapped) {
                     const imageTask = scene._lite._frameGraph._tasks.find((task) => task.name === "ssr-image-processing");
                     if (imageTask?.execute) {
@@ -173,10 +205,12 @@ test("the compat SSR pipeline preserves nonblack clear and alpha-blended PBR cov
                 }
                 scene.render();
             });
-            while (!ssr.isReady() || frames < 2 || ssrFrames === 0) {
+            while (!ssr.isReady() || frames < 2 || ssrFrames === 0 || firstSubmittedTasks === null) {
                 await new Promise((resolve) => requestAnimationFrame(resolve));
             }
             canvas.dataset.ready = "ssr";
+            (window as unknown as { firstSubmittedTasks: string[]; originalProducer: string }).firstSubmittedTasks = firstSubmittedTasks;
+            (window as unknown as { firstSubmittedTasks: string[]; originalProducer: string }).originalProducer = scene._lite.defaultRenderTask!.name;
             (window as unknown as { disableSsr: () => Promise<number> }).disableSsr = async () => {
                 const target = frames + 2;
                 const enabledFrames = ssrFrames;
@@ -194,6 +228,13 @@ test("the compat SSR pipeline preserves nonblack clear and alpha-blended PBR cov
 
     const canvas = page.locator("#compat");
     await expect(canvas).toHaveAttribute("data-ready", "ssr", { timeout: 30_000 });
+    const firstFrame = await page.evaluate(() => {
+        const state = window as unknown as { firstSubmittedTasks: string[]; originalProducer: string };
+        return { tasks: state.firstSubmittedTasks, originalProducer: state.originalProducer };
+    });
+    expect(firstFrame.tasks).toContain("ssr-geometry");
+    expect(firstFrame.tasks).toContain("ssr-image-processing");
+    expect(firstFrame.tasks).not.toContain(firstFrame.originalProducer);
     const ssrPng = PNG.sync.read(await canvas.screenshot());
     const disabledSsrFrames = await page.evaluate(() => (window as unknown as { disableSsr: () => Promise<number> }).disableSsr());
     await expect(canvas).toHaveAttribute("data-ready", "direct");
@@ -217,4 +258,85 @@ test("the compat SSR pipeline preserves nonblack clear and alpha-blended PBR cov
     expect(direct[1]).not.toEqual(direct[0]);
     expect(ssr[1]).not.toEqual(ssr[0]);
     expect(disabledSsrFrames).toBe(0);
+});
+
+test("disabled compat SSR submits the ordinary first frame while its fallback cube is pending", async ({ page }) => {
+    let releaseFallback!: () => void;
+    const fallbackHeld = new Promise<void>((resolve) => (releaseFallback = resolve));
+    let notifyRequestStarted!: () => void;
+    const requestStarted = new Promise<void>((resolve) => (notifyRequestStarted = resolve));
+    await page.route("**/held/fallback_*.jpg", async (route) => {
+        notifyRequestStarted();
+        await fallbackHeld;
+        await route.fulfill({
+            contentType: "image/png",
+            body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+X2NDWQAAAABJRU5ErkJggg==", "base64"),
+        });
+    });
+    await page.goto(`http://localhost:${process.env.LAB_TEST_PORT ?? 5179}/`);
+
+    const firstFrame = await page.evaluate(
+        async ({ compatEntry }) => {
+            const compat = (await import(compatEntry)) as typeof import("../../../packages/babylon-lite-compat/src/index.js");
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = 32;
+            document.body.append(canvas);
+            const engine = new compat.WebGPUEngine(canvas, { antialias: false });
+            await engine.initAsync();
+            const scene = new compat.Scene(engine);
+            const camera = new compat.FreeCamera("camera", compat.Vector3.Zero(), scene);
+            camera.setTarget(new compat.Vector3(0, 0, 1));
+            const box = compat.MeshBuilder.CreateBox("box", { size: 1 }, scene);
+            box.position.z = 3;
+            const ssr = new compat.SSRRenderingPipeline("ssr", scene, [camera]);
+            ssr.environmentTexture = new compat.CubeTexture("/held/fallback");
+            ssr.isEnabled = false;
+
+            const executedTasks: string[] = [];
+            let firstSubmittedTasks: string[] | null = null;
+            const queuePrototype = Object.getPrototypeOf(engine._lite._device.queue) as { submit: GPUQueue["submit"] };
+            const submit = queuePrototype.submit;
+            let trackingFirstFrame = false;
+            queuePrototype.submit = function (commandBuffers): undefined {
+                if (trackingFirstFrame && firstSubmittedTasks === null) {
+                    firstSubmittedTasks = executedTasks.slice();
+                    queuePrototype.submit = submit;
+                }
+                submit.call(this, commandBuffers);
+            };
+            engine.runRenderLoop(() => {
+                if (!trackingFirstFrame) {
+                    trackingFirstFrame = true;
+                    for (const task of scene._lite._frameGraph._tasks) {
+                        if (task.execute) {
+                            const execute = task.execute;
+                            task.execute = () => {
+                                executedTasks.push(task.name);
+                                return execute();
+                            };
+                        } else {
+                            for (const pass of task._passes) {
+                                const execute = pass._execute;
+                                pass._execute = () => {
+                                    executedTasks.push(task.name);
+                                    return execute();
+                                };
+                            }
+                        }
+                    }
+                }
+                scene.render();
+            });
+            while (firstSubmittedTasks === null) {
+                await new Promise((resolve) => requestAnimationFrame(resolve));
+            }
+            return { tasks: firstSubmittedTasks as unknown as string[], originalProducer: scene._lite.defaultRenderTask!.name };
+        },
+        { compatEntry: COMPAT_ENTRY }
+    );
+
+    await requestStarted;
+    expect(firstFrame.tasks).toContain(firstFrame.originalProducer);
+    expect(firstFrame.tasks).not.toContain("ssr-geometry");
+    releaseFallback();
 });
