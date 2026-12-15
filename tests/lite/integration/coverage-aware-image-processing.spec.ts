@@ -278,6 +278,20 @@ test("disabled compat SSR submits the ordinary first frame while its fallback cu
     const firstFrame = await page.evaluate(
         async ({ compatEntry }) => {
             const compat = (await import(compatEntry)) as typeof import("../../../packages/babylon-lite-compat/src/index.js");
+            const nativeFetch = window.fetch.bind(window);
+            let pendingFallbackRequests = 0;
+            window.fetch = async (...args): Promise<Response> => {
+                const url = String(args[0]);
+                if (!url.includes("/held/fallback_")) {
+                    return nativeFetch(...args);
+                }
+                pendingFallbackRequests++;
+                try {
+                    return await nativeFetch(...args);
+                } finally {
+                    pendingFallbackRequests--;
+                }
+            };
             const canvas = document.createElement("canvas");
             canvas.width = canvas.height = 32;
             document.body.append(canvas);
@@ -294,12 +308,14 @@ test("disabled compat SSR submits the ordinary first frame while its fallback cu
 
             const executedTasks: string[] = [];
             let firstSubmittedTasks: string[] | null = null;
+            let fallbackPendingAtFirstSubmit = false;
             const queuePrototype = Object.getPrototypeOf(engine._lite._device.queue) as { submit: GPUQueue["submit"] };
             const submit = queuePrototype.submit;
             let trackingFirstFrame = false;
             queuePrototype.submit = function (commandBuffers): undefined {
                 if (trackingFirstFrame && firstSubmittedTasks === null) {
                     firstSubmittedTasks = executedTasks.slice();
+                    fallbackPendingAtFirstSubmit = pendingFallbackRequests > 0;
                     queuePrototype.submit = submit;
                 }
                 submit.call(this, commandBuffers);
@@ -330,13 +346,83 @@ test("disabled compat SSR submits the ordinary first frame while its fallback cu
             while (firstSubmittedTasks === null) {
                 await new Promise((resolve) => requestAnimationFrame(resolve));
             }
-            return { tasks: firstSubmittedTasks as unknown as string[], originalProducer: scene._lite.defaultRenderTask!.name };
+            return { tasks: firstSubmittedTasks as unknown as string[], originalProducer: scene._lite.defaultRenderTask!.name, fallbackPendingAtFirstSubmit };
         },
         { compatEntry: COMPAT_ENTRY }
     );
 
     await requestStarted;
+    expect(firstFrame.fallbackPendingAtFirstSubmit).toBe(true);
     expect(firstFrame.tasks).toContain(firstFrame.originalProducer);
     expect(firstFrame.tasks).not.toContain("ssr-geometry");
     releaseFallback();
+});
+
+test("pre-start compat SSR preserves a natively registered transmission graph", async ({ page }) => {
+    await page.goto(`http://localhost:${process.env.LAB_TEST_PORT ?? 5179}/`);
+
+    const result = await page.evaluate(
+        async ({ compatEntry, liteEntry }) => {
+            const compat = (await import(compatEntry)) as typeof import("../../../packages/babylon-lite-compat/src/index.js");
+            const lite = (await import(liteEntry)) as typeof import("../../../packages/babylon-lite/src/index.js");
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = 32;
+            document.body.append(canvas);
+            const engine = new compat.WebGPUEngine(canvas, { antialias: false });
+            await engine.initAsync();
+            const scene = new compat.Scene(engine);
+            const device = engine._lite._device;
+            const specularCube = device.createTexture({
+                size: [1, 1, 6],
+                dimension: "2d",
+                format: "rgba8unorm",
+                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+            });
+            const brdfLut = device.createTexture({
+                size: [1, 1],
+                format: "rgba8unorm",
+                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+            });
+            scene._lite._envTextures = {
+                specularCube,
+                specularCubeView: specularCube.createView({ dimension: "cube" }),
+                brdfLut,
+                brdfLutView: brdfLut.createView(),
+                cubeSampler: device.createSampler(),
+                brdfSampler: device.createSampler(),
+                irradianceSH: new Float32Array(27),
+                sphericalHarmonics: new Float32Array(36),
+                lodGenerationScale: 0.8,
+            };
+            const camera = new compat.FreeCamera("camera", compat.Vector3.Zero(), scene);
+            camera.setTarget(new compat.Vector3(0, 0, 1));
+            const glass = compat.MeshBuilder.CreateBox("glass", { size: 1 }, scene);
+            glass.position.z = 3;
+            const material = new compat.PBRMaterial("glass", scene);
+            lite.setPbrTransmission(material._lite, { intensity: 1 });
+            glass.material = material;
+            const pipeline = new compat.SSRRenderingPipeline("ssr", scene, [camera]);
+            let startupError = "";
+            try {
+                await (engine as unknown as { _start(): Promise<void> })._start();
+            } catch (reason) {
+                startupError = reason instanceof Error ? `${reason.name}: ${reason.message}` : String(reason);
+            }
+            const original = scene._lite.defaultRenderTask!;
+            const taskNames = scene._lite._frameGraph._tasks.map((task) => task.name);
+            const transmissionInstalled = typeof (original as typeof original & { _executeWithTransmission?: unknown })._executeWithTransmission === "function";
+            const originalEnabled = original.executionEnabled !== false;
+            const pipelineDeclined = !pipeline.isReady() && scene.postProcessRenderPipelineManager._getPipeline("ssr") === undefined;
+            engine.dispose();
+            return { taskNames, originalName: original.name, transmissionInstalled, originalEnabled, pipelineDeclined, startupError };
+        },
+        { compatEntry: COMPAT_ENTRY, liteEntry: LITE_ENTRY }
+    );
+
+    expect(result.startupError).toBe("");
+    expect(result.transmissionInstalled).toBe(true);
+    expect(result.pipelineDeclined).toBe(true);
+    expect(result.taskNames).toContain(result.originalName);
+    expect(result.taskNames).toContain("transmission-image-processing");
+    expect(result.originalEnabled).toBe(true);
 });

@@ -549,7 +549,9 @@ export class SSRRenderingPipeline {
 
     private async _initializeBeforeFirstFrame(): Promise<void> {
         if (!this._isEnabled) {
-            this._scene.getEngine()._registerLateWork(() => this._initialize(true));
+            const initialization = this._initialize(true);
+            void initialization.catch(() => {});
+            this._scene.getEngine()._registerLateWork(() => initialization);
             return;
         }
         await this._initialize(true);
