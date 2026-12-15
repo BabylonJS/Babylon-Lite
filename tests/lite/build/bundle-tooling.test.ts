@@ -63,7 +63,9 @@ describe("bundle tooling correctness", () => {
             const source = `throw new Error(${JSON.stringify(message)});`;
             mkdirSync(dirname(file), { recursive: true });
             writeFileSync(file, source);
-            entries.push([file, source]);
+            const entry: [string, string] = [file, source];
+            entries.push(entry);
+            return entry;
         };
         const snapshot = () => {
             (plugin.buildStart as () => void)();
@@ -84,8 +86,11 @@ describe("bundle tooling correctness", () => {
         const withReadback = snapshot();
         add("physics/havok-native-pose.ts", "native pose");
         const withNativePose = snapshot();
-        add("physics/havok-thin-teleport.ts", "thin teleport rollback");
+        const thinTeleport = add("physics/havok-thin-teleport.ts", "thin teleport rollback");
         const withThinTeleport = snapshot();
+        thinTeleport[1] += '\nthrow new Error("recoverable thin teleport rejection");';
+        writeFileSync(...thinTeleport);
+        const withRecoverableRejection = snapshot();
 
         expect(before.table).toHaveLength(3);
         expect(withNeural.table).toEqual([...before.table, '/*3*/ () => "neural",']);
@@ -96,6 +101,9 @@ describe("bundle tooling correctness", () => {
         expect(withNativePose.rewrites.slice(0, 5)).toEqual(withReadback.rewrites);
         expect(withThinTeleport.table).toEqual([...withNativePose.table, '/*6*/ () => "thin teleport rollback",']);
         expect(withThinTeleport.rewrites.slice(0, 6)).toEqual(withNativePose.rewrites);
+        expect(withRecoverableRejection.table).toEqual([...withThinTeleport.table, '/*7*/ () => "recoverable thin teleport rejection",']);
+        expect(withRecoverableRejection.rewrites.slice(0, 6)).toEqual(withThinTeleport.rewrites.slice(0, 6));
+        expect(withRecoverableRejection.rewrites[6]).toContain(withThinTeleport.rewrites[6]);
     });
 
     it("keeps short ESM export names without aliases or binding collisions", async () => {

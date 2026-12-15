@@ -5,7 +5,7 @@ export function isFiniteFloat32(value: number): boolean {
     return Number.isFinite(Math.fround(value));
 }
 
-function isUnitQuaternion(q: number[]): boolean {
+export function isUnitQuaternion(q: number[]): boolean {
     const [x, y, z, w] = q as [number, number, number, number];
     return Math.abs(x * x + y * y + z * z + w * w - 1) <= 1e-3;
 }

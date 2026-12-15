@@ -16,6 +16,7 @@ import {
     createPhysicsAggregate,
     createPhysicsBody,
     disposePhysics,
+    enableHavokParentedPhysics,
     enableHavokThinInstancePhysics,
     getPhysicsBodyInstanceCount,
     getPhysicsBodyWorld,
@@ -435,6 +436,8 @@ describe("thin-instance physics bodies", () => {
         try {
             expect(() => setPhysicsBodyTransform(world, body, position, { ...rotation, w: 0.9 })).not.toThrow();
             expect(warn).toHaveBeenLastCalledWith(expect.objectContaining({ message: expect.stringContaining("unit quaternion") }));
+            expect(() => setPhysicsBodyTransform(world, body, { ...position, x: Number.MAX_VALUE }, rotation)).not.toThrow();
+            expect(warn).toHaveBeenLastCalledWith(expect.objectContaining({ message: expect.stringContaining("not representable in Float32") }));
             expect(write).not.toHaveBeenCalled();
             expect([...hknp.transforms]).toEqual(previous);
             expect(thin.matrices).toEqual(before);
@@ -443,9 +446,62 @@ describe("thin-instance physics bodies", () => {
             write.mockImplementationOnce(write.getMockImplementation()!).mockReturnValueOnce(-2147024809);
             expect(() => setPhysicsBodyTransform(world, body, position, rotation)).not.toThrow();
             expect(warn).toHaveBeenLastCalledWith(expect.objectContaining({ message: expect.stringMatching(/Havok rejected.*-2147024809/) }));
+            expect(warn).toHaveBeenCalledTimes(3);
             expect(write.mock.calls.map(([handle]) => handle)).toEqual([[1], [2], [1]]);
             expect([...hknp.transforms]).toEqual(previous);
             expect(thin.matrices).toEqual(before);
+            expect(thin._version).toBe(version);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it.each([false, true])("throws when thin teleport rollback fails (parented physics: %s)", async (parented) => {
+        const hknp = makeMockHknp();
+        const world = createBaseHavokWorld(makeScene(), hknp);
+        if (parented) {
+            await enableHavokParentedPhysics(world);
+        }
+        await enableHavokThinInstancePhysics(world);
+        const mesh = makeThinMesh();
+        const body = createPhysicsBody(world, mesh, PhysicsMotionType.STATIC);
+        const thin = mesh.thinInstances!;
+        const before = thin.matrices.slice();
+        const version = thin._version;
+        const write = hknp.HP_Body_SetQTransform;
+        write.mockClear().mockImplementationOnce(write.getMockImplementation()!).mockReturnValueOnce(-2147024809).mockReturnValueOnce(-2147024809);
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            expect(() => setPhysicsBodyTransform(world, body, { x: 7, y: 5, z: 3 }, { x: 0, y: 0, z: 0, w: 1 })).toThrow("could not restore all instances");
+            expect(warn).not.toHaveBeenCalled();
+            expect(write.mock.calls.map(([handle]) => handle)).toEqual([[1], [2], [1]]);
+            expect([...hknp.transforms.values()].map(([position]) => position[0])).toEqual([7, 3]);
+            expect(thin.matrices).toEqual(before);
+            expect(thin._version).toBe(version);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it.each([false, true])("propagates unexpected thin teleport exceptions (parented physics: %s)", async (parented) => {
+        const hknp = makeMockHknp();
+        const world = createBaseHavokWorld(makeScene(), hknp);
+        if (parented) {
+            await enableHavokParentedPhysics(world);
+        }
+        await enableHavokThinInstancePhysics(world);
+        const mesh = makeThinMesh();
+        const body = createPhysicsBody(world, mesh, PhysicsMotionType.STATIC);
+        const thin = mesh.thinInstances!;
+        const version = thin._version;
+        const failure = new Error("unexpected native transform failure");
+        hknp.HP_Body_SetQTransform.mockImplementationOnce(() => {
+            throw failure;
+        });
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            expect(() => setPhysicsBodyTransform(world, body, { x: 7, y: 5, z: 3 }, { x: 0, y: 0, z: 0, w: 1 })).toThrow(failure);
+            expect(warn).not.toHaveBeenCalled();
             expect(thin._version).toBe(version);
         } finally {
             warn.mockRestore();

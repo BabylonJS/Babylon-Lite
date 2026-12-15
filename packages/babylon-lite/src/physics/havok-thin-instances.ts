@@ -7,8 +7,8 @@ import type { Mesh } from "../mesh/mesh.js";
 import { flushThinInstances } from "../mesh/thin-instance.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import { createHavokBodyState, nativeMotionType } from "./havok-body-state.js";
-import { isFiniteFloat32, validateNativePose } from "./havok-native-pose.js";
-import { teleportThinInstances } from "./havok-thin-teleport.js";
+import { isFiniteFloat32 } from "./havok-native-pose.js";
+import { teleportThinInstances, validateThinTeleportPose } from "./havok-thin-teleport.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import type { HavokThinInstanceContext, PhysicsBody, PhysicsWorld } from "./havok.js";
 import { writeRigidRotation } from "./rigid-pose.js";
@@ -346,24 +346,16 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
                 [position.x, position.y, position.z],
                 [rotation.x, rotation.y, rotation.z, rotation.w],
             ];
-            let staged: boolean;
-            try {
-                validateNativePose(body, pose);
-                staged = stageInstanceMatrices(state, raw, pose);
-                if (staged) {
-                    teleportThinInstances(raw, body, state[1], pose);
-                }
-            } catch (error) {
-                if (world._parent) {
-                    throw error;
-                }
-                console.warn(error);
+            const warnOnly = !world._parent;
+            if (!validateThinTeleportPose(body, pose, warnOnly)) {
                 return true;
             }
-            if (!staged) {
+            if (!stageInstanceMatrices(state, raw, pose)) {
                 throw new Error(invalidCarrierMessage);
             }
-            commitInstanceMatrices(state);
+            if (teleportThinInstances(raw, body, state[1], pose, warnOnly)) {
+                commitInstanceMatrices(state);
+            }
             return true;
         },
         count(body) {

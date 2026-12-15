@@ -1458,8 +1458,9 @@ export function setPhysicsBodyMotionType(world: PhysicsWorld, body: PhysicsBody,
  * unchanged). For grab-follow, save-restore, and undo. Also updates the bound node or thin-instance
  * matrices so rendering stays consistent before the next physics step. `position` and `rotation`
  * are world space; with {@link enableHavokParentedPhysics}, a parented node receives the equivalent
- * local pose. A rejected native thin-instance teleport warns by default, but throws when parented
- * physics is enabled.
+ * local pose. An invalid native thin-instance pose or a native rejection that rolls back cleanly
+ * warns by default, but throws when parented physics is enabled. A failed rollback or unexpected
+ * exception always propagates.
  */
 export function setPhysicsBodyTransform(world: PhysicsWorld, body: PhysicsBody, position: Vec3, rotation: Quat): void {
     if (world._thin?.teleport(body, position, rotation) || world._parent?.teleport(world, body, position, rotation)) {

@@ -149,6 +149,10 @@ explicit teleport. That context owns the transaction and shares its instance
 matrix staging and commit with dynamic write-back, so a consumer of ordinary
 teleport alone never pulls in thin-instance code. The optional parent context
 handles ordinary-body teleport preflight and automatic parent write-back.
+Invalid native poses and native write rejections with a successful rollback
+warn in thin-only worlds and throw when parented physics is enabled. If a
+rollback fails or an unexpected exception occurs, the error propagates in
+either world. Staged matrices are published only after all native writes succeed.
 
 The pure `rigid-pose.ts` leaf is shared by the optional parent, thin-instance
 and constraint-viewer code. **Handedness matches renderer winding:** only
@@ -355,9 +359,10 @@ carrier that passes only in Float64 when the destination is Float32, and prevent
 instance write-back when an already-simulating carrier becomes ill-conditioned.
 Explicit teleports likewise leave every native body and the matrix buffer
 unchanged when the carrier or a staged local matrix is rejected. Thin-only and
-parented tests also check non-unit quaternion rejection and rollback after a later
-native write fails, with warnings in thin-only worlds and exceptions in parented
-worlds. Write-back retains significant world-basis elements under extreme inverse scaling and
+parented tests also check non-unit quaternion rejection and both successful and
+failed rollback after a later native write fails. A failed rollback or unexpected
+native exception throws without committing the staged matrices in either world.
+Write-back retains significant world-basis elements under extreme inverse scaling and
 does not touch the buffer when a later local matrix overflows Float32 storage.
 A stationary thin instance keeps its negative parity across write-back even
 when its basis falls below the inverse cutoff.
