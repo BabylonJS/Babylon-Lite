@@ -544,7 +544,8 @@ submission. A task created with `resolve` writes its timestamp, then resolves ev
 same encoder since the previous resolve and copies them into a pooled mappable buffer in that encoder. A
 persistent post-submit hook starts mapping once that encoder is submitted. `readComputeTimestamps` resolves the
 latest submitted set in execution order, each mark relative to the set's first timestamp, then forgets it. It
-resolves `null` when no set was submitted since the previous read and rejects if the readback fails.
+resolves `null` when no set was submitted since the previous read and rejects if the readback fails; a copy that
+failed to map is destroyed rather than returned to the pool, since it may be invalid (for example an out-of-memory allocation).
 Timestamps beyond `capacity` (1–4096 per set) are counted in `dropped`. A write into a different encoder abandons
 the unresolved timestamps of the previous one, and a set resolved into an encoder that was never submitted returns
 its copy to the pool at the next resolve. Disposal releases the GPU resources and the hook; tasks of a disposed
@@ -886,7 +887,7 @@ Focused unit coverage must prove:
 16. aligned ranged storage readback, staging growth/reuse, same-range coalescing, and different-range serialization.
 17. compute submission with readback: tasks and copy in one submission, staging reuse shared with `readStorageBuffer`, disabled-task copy, empty range, and rejection of invalid, pending, or cross-engine requests before submission; the mapped variant returns the uncopied range, unmaps once on release, rejects later submissions and delays `readStorageBuffer` until release, settles a waiting read with a rejection when released after disposal, releases after a failed mapping, and handles invalid and empty ranges (`tests/lite/unit/compute-task-readback.test.ts`).
 18. storage-buffer clear tasks: clears recorded at the task's position in a direct submission without a compute pass, in a frame encoder, after range updates and re-recording, nothing when disabled or empty, one-shot completion with and without ranges, and validation of ranges, read-only storage, foreign buffers, non-clear tasks, and disposed tasks (`tests/lite/unit/storage-buffer-clear-task.test.ts`).
-19. timestamp tasks: empty timestamp passes around tasks, resolve and copy in the same submission before a readback copy, marks and `null` after consumption, capacity overflow counted as dropped, a new set per encoder, mappable-copy reuse, measurement inside a frame, one-shot completion, disposal writing nothing and releasing the hook, `null` without `timestamp-query`, and capacity validation (`tests/lite/unit/compute-timestamp-task.test.ts`).
+19. timestamp tasks: empty timestamp passes around tasks, resolve and copy in the same submission before a readback copy, marks and `null` after consumption, capacity overflow counted as dropped, a new set per encoder, mappable-copy reuse after successful reads and destruction after a failed mapping, measurement inside a frame, one-shot completion, disposal writing nothing and releasing the hook, `null` without `timestamp-query`, and capacity validation (`tests/lite/unit/compute-timestamp-task.test.ts`).
 
 Integration coverage:
 

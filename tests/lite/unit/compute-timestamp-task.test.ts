@@ -168,6 +168,34 @@ describe("compute timestamp tasks", () => {
         expect(buffers.length).toBe(allocated);
     });
 
+    it("destroy a copy that failed to map instead of reusing it", async () => {
+        const { engine, buffers } = makeEngine([0n, 1000n]);
+        const query = createComputeTimestampQuery(engine)!;
+        const begin = timestampTask(query, "begin");
+        const end = timestampTask(query, "end", true);
+
+        const createBuffer = vi.mocked(engine._device.createBuffer);
+        const create = createBuffer.getMockImplementation()!;
+        createBuffer.mockImplementationOnce((descriptor) => {
+            const buffer = create(descriptor);
+            vi.mocked(buffer.mapAsync).mockRejectedValueOnce(new Error("mapping failed"));
+            return buffer;
+        });
+
+        submitComputeTasks([begin, end]);
+        const failed = buffers.at(-1)!;
+        await expect(readComputeTimestamps(query)).rejects.toThrow("mapping failed");
+        submitComputeTasks([begin, end]);
+        const next = await readComputeTimestamps(query);
+
+        expect(failed.destroy).toHaveBeenCalledOnce();
+        expect(buffers.at(-1)).not.toBe(failed);
+        expect(next?.marks).toEqual([
+            { name: "begin", ms: 0 },
+            { name: "end", ms: 0.001 },
+        ]);
+    });
+
     it("measure tasks inside a rendered frame once the frame is submitted", async () => {
         const { engine } = makeEngine([10n, 2010n]);
         const query = createComputeTimestampQuery(engine)!;

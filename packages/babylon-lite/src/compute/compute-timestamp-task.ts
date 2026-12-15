@@ -115,14 +115,18 @@ async function mapTimestamps(query: ComputeTimestampQuery, pending: PendingTimes
     if (!staging) {
         return { marks: [], dropped };
     }
+    let read = false;
     try {
         await staging.mapAsync(GPUMapMode.READ, 0, names.length * 8);
         const ticks = new BigUint64Array(staging.getMappedRange(0, names.length * 8));
         const first = ticks[0]!;
-        return { marks: names.map((name, index) => ({ name, ms: ticks[index]! > first ? Number(ticks[index]! - first) / 1e6 : 0 })), dropped };
+        const marks = names.map((name, index) => ({ name, ms: ticks[index]! > first ? Number(ticks[index]! - first) / 1e6 : 0 }));
+        read = true;
+        return { marks, dropped };
     } finally {
         staging.unmap();
-        if (query._destroyed) {
+        // A copy that failed to map may be invalid (e.g. an out-of-memory allocation): never reuse it.
+        if (query._destroyed || !read) {
             staging.destroy();
         } else {
             query._pool.push(staging);
