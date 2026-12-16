@@ -7,7 +7,7 @@ import type { Mesh } from "../mesh/mesh.js";
 import { flushThinInstances } from "../mesh/thin-instance.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import { createHavokBodyState, nativeMotionType } from "./havok-body-state.js";
-import { holdAnimatedBody, isFiniteFloat32, nativeSucceeded } from "./havok-native-pose.js";
+import { holdAnimatedBody, isFiniteFloat32, nativeSucceeded, readNativePose } from "./havok-native-pose.js";
 import { throwThinCreationError } from "./havok-thin-creation-error.js";
 import { throwThinTeleportDisabled } from "./havok-thin-teleport-disabled.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
@@ -48,24 +48,26 @@ function prepareCarrier(mesh: Mesh, state: CarrierState): Mat4 | null {
 function prepareInstancePoses(mesh: Mesh, count: number, poses: PoseScratch, prestep?: PhysicsPrestepType): ArrayLike<number> | null {
     const cache = poses[4];
     const carrier = prepareCarrier(mesh, cache);
-    if (!carrier && prestep === undefined) {
-        throw new Error("Thin-instance physics requires a nonsingular carrier world transform.");
+    if (!carrier) {
+        if (prestep === undefined) {
+            throw new Error("Thin-instance physics requires a nonsingular carrier world transform.");
+        }
+        return null;
     }
-    if (!carrier || prestep === PhysicsPrestepType.ACTION) {
-        return carrier;
-    }
+    const action = prestep === PhysicsPrestepType.ACTION;
     const matrices = mesh.thinInstances!.matrices;
-    const identity = cache[3];
-    const source = identity ? matrices : poses[3];
-    for (let i = 0; i < count; i++) {
+    const multiply = !action && !cache[3];
+    const source = action ? carrier : multiply ? poses[3] : matrices;
+    const poseCount = action ? 1 : count;
+    for (let i = 0; i < poseCount; i++) {
         const offset = i * 16;
-        if (!identity) {
-            multiplyMat4IntoBuffer(source, offset, carrier as unknown as Mat4Storage, 0, matrices, offset);
+        if (multiply) {
+            multiplyMat4IntoBuffer(poses[3], offset, carrier as unknown as Mat4Storage, 0, matrices, offset);
         }
         // Only translation is passed to native storage as-is; the basis produces a unit quaternion.
-        for (let j = 0; j < 15; j++) {
+        for (let j = action ? 12 : 0; j < 15; j++) {
             const value = source[offset + j]!;
-            if (!Number.isFinite(j < 12 ? value : Math.fround(value))) {
+            if (!(j < 12 ? Number.isFinite(value) : isFiniteFloat32(value))) {
                 return null;
             }
         }
@@ -98,25 +100,24 @@ function setInstancePoses(
 ): PoseRejection | undefined {
     const action = prestep === PhysicsPrestepType.ACTION;
     const animated = body?.motionType === PhysicsMotionType.ANIMATED;
-    const target = action && source && writeThinPose(source, 0, poses);
-    if (!source || (target && !target[0].every(isFiniteFloat32))) {
-        if (animated) {
-            for (const handle of handles) {
-                holdAnimatedBody(raw, handle);
-            }
-        }
+    const clearActionVelocity = animated && !action && body._actionVelocityPending;
+    if (animated && (action || clearActionVelocity)) {
+        body._actionVelocityPending = action && !!source;
+    }
+    if (!source && !animated) {
         return INVALID_PREFLIGHT;
     }
+    const target = action && source && writeThinPose(source, 0, poses);
     const submit = action ? "HP_Body_SetTargetQTransform" : "HP_Body_SetQTransform";
-    let rejection: PoseRejection | undefined;
+    let rejection: PoseRejection | undefined = source ? undefined : INVALID_PREFLIGHT;
     for (let i = 0; i < handles.length; i++) {
         const handle = handles[i];
-        const rejected = !nativeSucceeded(raw, raw[submit](handle, target || writeThinPose(source, i, poses, poses[2])));
-        if (rejected) {
-            rejection = NATIVE_REJECTION;
+        const accepted = source && nativeSucceeded(raw, raw[submit](handle, target || writeThinPose(source, i, poses, poses[2])));
+        if (!accepted) {
+            rejection ??= NATIVE_REJECTION;
         }
         // Hold the real pose on failure, or the newly committed pose to retire a stale ACTION velocity.
-        if (animated && (rejected || (!action && body._submitPrestep))) {
+        if (animated && (!accepted || clearActionVelocity)) {
             holdAnimatedBody(raw, handle);
         }
     }
@@ -170,7 +171,7 @@ function stageInstanceMatrices(state: ThinBodyState, raw: any, transform?: Nativ
         return false;
     }
     for (let i = 0; i < handles.length; i++) {
-        stageInstanceMatrix(poses, i, transform ?? raw.HP_Body_GetQTransform(handles[i])[1]);
+        stageInstanceMatrix(poses, i, transform ?? readNativePose(raw, handles[i]));
     }
     return scratch.every(usesFloat32Basis(matrices) ? isFiniteFloat32 : Number.isFinite);
 }
@@ -319,7 +320,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
                 throwThinCreationError(node.name);
             }
             const body = createHavokBodyState(world, node, motionType, handles[0]);
-            states.set(handles[0], [body, handles, new Array<any>(count), poses, false, undefined]);
+            states.set(handles[0], [body, handles, [], poses, false, undefined]);
             return body;
         },
         sync(body, prestep) {
@@ -398,9 +399,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
             if (!states.has(body._hkBody)) {
                 return undefined;
             }
-            const transform = raw.HP_Body_GetQTransform(nativeBody)[1];
-            const p = transform[0];
-            const q = transform[1];
+            const [p, q] = readNativePose(raw, nativeBody);
             const tx = 2 * (q[1] * localCenter[2] - q[2] * localCenter[1]);
             const ty = 2 * (q[2] * localCenter[0] - q[0] * localCenter[2]);
             const tz = 2 * (q[0] * localCenter[1] - q[1] * localCenter[0]);
@@ -414,9 +413,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
             if (!states.has(body._hkBody)) {
                 return undefined;
             }
-            const transform = raw.HP_Body_GetQTransform(nativeBody)[1];
-            const p = transform[0];
-            const q = transform[1];
+            const [p, q] = readNativePose(raw, nativeBody);
             return composeMat4(p[0], p[1], p[2], q[0], q[1], q[2], q[3], 1, 1, 1);
         },
         impulse(body, impulse) {
@@ -426,7 +423,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
             }
             const value = [impulse.x, impulse.y, impulse.z];
             for (const handle of state[1]) {
-                const position = raw.HP_Body_GetQTransform(handle)[1][0];
+                const [position] = readNativePose(raw, handle);
                 raw.HP_Body_ApplyImpulse(handle, position, value);
             }
             return true;

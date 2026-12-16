@@ -162,6 +162,8 @@ export interface PhysicsBody {
     _prestepType: PhysicsPrestepType;
     /** @internal Checked native submission, installed when ACTION is first selected. */
     _submitPrestep?: typeof submitPrestep;
+    /** @internal An animated ACTION drive whose velocity still needs clearing on TELEPORT. */
+    _actionVelocityPending?: boolean;
     /** @internal Checked region movement, installed when ACTION is first selected in a floating-origin world. */
     _teleportRegion?: RegionTeleport;
     /** @internal Suppresses repeated warnings after a failed automatic region rollback. */

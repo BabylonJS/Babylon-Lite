@@ -812,8 +812,25 @@ describe("thin-instance physics bodies", () => {
             hknp.HP_Body_SetQTransform.mockReturnValueOnce(-1);
             stepFrame(scene);
             expect(positions()).toEqual([1, 5]);
-            stepFrame(scene);
+            expect(hknp.HP_Body_GetQTransform).toHaveBeenCalledTimes(2);
+            hknp.HP_Body_GetQTransform.mockClear();
+            hknp.HP_Body_SetTargetQTransform.mockClear();
+            hknp.HP_Body_SetQTransform.mockClear();
+            for (let frame = 0; frame < 10; frame++) {
+                stepFrame(scene);
+            }
             expect(positions()).toEqual([2, 5]);
+            expect(hknp.HP_Body_GetQTransform).not.toHaveBeenCalled();
+            expect(hknp.HP_Body_SetTargetQTransform).not.toHaveBeenCalled();
+            const calls = hknp.HP_Body_SetQTransform.mock.calls;
+            expect(calls).toHaveLength(20);
+            const pose = calls[0]![1];
+            const [position, rotation] = pose;
+            for (const [, submitted] of calls) {
+                expect(submitted).toBe(pose);
+                expect(submitted[0]).toBe(position);
+                expect(submitted[1]).toBe(rotation);
+            }
             expect(warn).toHaveBeenCalledOnce();
         } finally {
             warn.mockRestore();
@@ -862,19 +879,29 @@ describe("thin-instance physics bodies", () => {
             expect(positions()[0]).toBeCloseTo(2);
             expect(positions()[1]).toBeCloseTo(5);
             expect(velocities()).toEqual([0, 0]);
+
+            setPhysicsBodyLinearVelocity(world, body, { x: 6, y: 0, z: 0 });
+            setPhysicsBodyAngularVelocity(world, body, { x: 0, y: 2, z: 0 });
+            stepFrame(scene);
+            expect(velocities()).toEqual([6, 6]);
+            for (const handle of handles) {
+                expect(hknp.HP_Body_GetAngularVelocity(handle)[1][1]).toBeCloseTo(2);
+            }
         } finally {
             warn.mockRestore();
             disposePhysics(world);
         }
     });
 
-    it("reuses one transform payload across animated thin-instance prestep synchronization", async () => {
+    it("reuses one TELEPORT payload when ACTION was selected but never submitted", async () => {
         const hknp = makeMockHknp();
         const scene = makeScene();
         const mesh = makeThinMesh();
         const world = createHavokWorld(scene, hknp);
         await enableHavokThinInstancePhysics(world);
-        createPhysicsBody(world, mesh, PhysicsMotionType.ANIMATED);
+        const body = createPhysicsBody(world, mesh, PhysicsMotionType.ANIMATED);
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.TELEPORT);
         mesh.thinInstances!.matrices[12] = 4;
         mesh.thinInstances!.matrices[28] = 9;
         for (const offset of [0, 16]) {
@@ -888,6 +915,8 @@ describe("thin-instance physics bodies", () => {
 
         expect(hknp.HP_Body_SetQTransform.mock.calls[2]![1]).toBe(hknp.HP_Body_SetQTransform.mock.calls[3]![1]);
         expect(hknp.HP_Body_SetQTransform.mock.calls[2]![1][1][2]).toBeCloseTo(Math.SQRT1_2);
+        expect(hknp.HP_Body_GetQTransform).not.toHaveBeenCalled();
+        expect(hknp.HP_Body_SetTargetQTransform).not.toHaveBeenCalled();
         expect(hknp.HP_Body_SetQTransform.mock.calls[2]![1][1][3]).toBeCloseTo(Math.SQRT1_2);
         expect(hknp.transforms.get(1)![0][0]).toBe(4);
         expect(hknp.transforms.get(2)![0][0]).toBe(9);

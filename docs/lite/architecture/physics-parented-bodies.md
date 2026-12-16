@@ -61,9 +61,11 @@ Behavior once enabled:
   not throw out of the frame loop. Invalid carrier creation throws instead.
   An invalid prestep preflight holds all ANIMATED instances at their current native poses
   and skips DYNAMIC write-back for the step. After preflight succeeds, each native submission
-  is checked and a rejected ANIMATED instance is held at its actual pose. On
-  TELEPORT after ACTION, each successful ANIMATED instance is held at its newly
-  committed pose instead. Both paths clear the stale linear and angular velocity.
+  is checked and a rejected ANIMATED instance is held at its actual pose. The
+  first TELEPORT after a submitted ACTION drive also holds successful ANIMATED
+  instances at their newly committed poses, clearing stale linear and angular
+  velocity. This consumes the pending drive even on rejection. Later successful
+  TELEPORTs preserve velocity and do not read native poses.
   After a native rejection, DYNAMIC write-back still uses every actual
   simulated pose. Neither automatic prestep nor rejected write-back rolls back Havok's step.
   Thin-instance bodies still cannot use floating-origin worlds.
@@ -109,10 +111,12 @@ Behavior once enabled:
   cross regions). These failures share one warning per continuous rejection
   episode per body, rearmed only on a successful submission. ANIMATED bodies
   target their current native pose to clear the previous target's velocity;
-  DYNAMIC bodies keep simulating. After ACTION has been selected, a rejected
-  TELEPORT also holds the animated collider, including in floating-origin
-  worlds. The prestep setter installs the ordinary-body submission handler; the
-  floating-origin context owns recovery for subsequent region teleports.
+  DYNAMIC bodies keep simulating. The first TELEPORT after a successful ACTION
+  clears the pending drive, whether it commits or holds on rejection, including
+  in floating-origin worlds. Later successful TELEPORTs leave velocity alone;
+  rejected TELEPORTs still hold the collider. The prestep setter installs the
+  ordinary-body submission handler; the floating-origin context owns recovery
+  for subsequent region teleports.
   If a cross-region TELEPORT cannot restore the native pose, it holds the collider
   at its actual pose and warns once per failure episode, re-arming on a successful
   TELEPORT. The frame still steps, and a newly created destination is released.

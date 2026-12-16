@@ -1140,8 +1140,45 @@ describe("parented bodies in a Havok world", () => {
         if (region) {
             expect(world._fo!.regions).toEqual([region]);
         }
+        const target = vi.spyOn(hknp, "HP_Body_SetTargetQTransform");
         scene._beforeRender[0]!(1000 / 60);
+        expect(target).not.toHaveBeenCalled();
         expect(body._region ? body._region.origin.x + hknp.HP_Body_GetQTransform(body._hkBody)[1][0][0] : hknp.HP_Body_GetQTransform(body._hkBody)[1][0][0]).toBe(child.position.x);
+    });
+
+    it.each(["single world", "same region", "different region"])("clears the animated ACTION drive only on the first successful TELEPORT (%s)", async (destination) => {
+        const hknp = makeFloat32Hknp(true);
+        const scene = makeScene();
+        const world = createHavokWorld(scene, hknp);
+        const floatingOrigin = destination !== "single world";
+        if (floatingOrigin) {
+            await enableHavokFloatingOrigin(world, 1000);
+        }
+        await enableHavokParentedPhysics(world);
+        const child = node("child", 0, 0, 0, yaw(0), 1, 1, 1, node("parent"));
+        const body = createPhysicsBody(world, child, PhysicsMotionType.ANIMATED);
+        const step = () => scene._beforeRender[0]!(1000 / 60);
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+        child.position.x = 1;
+        child.rotationQuaternion.set(...yaw(20));
+        step();
+        expect(Math.hypot(...body._hkBody.actionRate.flat())).toBeGreaterThan(0);
+
+        const target = vi.spyOn(hknp, "HP_Body_SetTargetQTransform");
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.TELEPORT);
+        child.position.x = destination === "different region" ? 5000 : 2;
+        step();
+        expect(target).toHaveBeenCalledOnce();
+        expect(Math.hypot(...body._hkBody.actionRate.flat())).toBe(0);
+        expect((body._region?.origin.x ?? 0) + body._hkBody.t[0][0]).toBe(child.position.x);
+
+        const getPose = vi.spyOn(hknp, "HP_Body_GetQTransform");
+        child.position.x++;
+        step();
+        expect(target).toHaveBeenCalledOnce();
+        // Floating origin still reads the pose once for its usual drift/migration check.
+        expect(getPose).toHaveBeenCalledTimes(floatingOrigin ? 1 : 0);
+        expect((body._region?.origin.x ?? 0) + body._hkBody.t[0][0]).toBe(child.position.x);
     });
 
     it("reports failed automatic region rollback once until a successful teleport, without stopping simulation", async () => {

@@ -34,17 +34,31 @@ export function throwNativeTeleportError(body: PhysicsBody, result: unknown): ne
 
 let rejectedActionBodies: WeakSet<PhysicsBody> | undefined;
 
-/** Supersedes the prior target's linear and angular velocity without moving the animated body. */
-export function holdAnimatedBody(hknp: any, handle: any): void {
-    hknp.HP_Body_SetTargetQTransform(handle, hknp.HP_Body_GetQTransform(handle)[1]);
+export function readNativePose(hknp: any, handle: any): [[number, number, number], [number, number, number, number]] {
+    return hknp.HP_Body_GetQTransform(handle)[1];
 }
 
-/** ACTION derives a velocity. If a later TELEPORT is rejected, that velocity must not persist. */
+/** Supersedes the prior target's linear and angular velocity without moving the animated body. */
+export function holdAnimatedBody(hknp: any, handle: any): void {
+    hknp.HP_Body_SetTargetQTransform(handle, readNativePose(hknp, handle));
+}
+
+/** Holds on rejection or on the TELEPORT that retires a pending ACTION drive. */
+export function settleAnimatedPrestep(body: PhysicsBody, accepted: boolean): void {
+    if (!accepted || body._actionVelocityPending) {
+        body._actionVelocityPending = false;
+        holdAnimatedBody(body._world._hknp, body._hkBody);
+    }
+}
+
+/** Submits a checked ACTION and retires its velocity on the next TELEPORT. */
 export function submitPrestep(hknp: any, body: PhysicsBody, pose: number[][], regionLimit?: number): void {
     const handle = body._hkBody;
+    const animated = body.motionType === PhysicsMotionType.ANIMATED;
     if (body._prestepType === PhysicsPrestepType.TELEPORT) {
-        if (!nativeSucceeded(hknp, hknp.HP_Body_SetQTransform(handle, pose)) && body.motionType === PhysicsMotionType.ANIMATED) {
-            holdAnimatedBody(hknp, handle);
+        const accepted = nativeSucceeded(hknp, hknp.HP_Body_SetQTransform(handle, pose));
+        if (animated) {
+            settleAnimatedPrestep(body, accepted);
         }
         return;
     }
@@ -54,11 +68,12 @@ export function submitPrestep(hknp: any, body: PhysicsBody, pose: number[][], re
     const z = p[2]!;
     const outsideRegion = regionLimit !== undefined && x * x + y * y + z * z > regionLimit * regionLimit;
     if (!outsideRegion && isNativePose(pose) && nativeSucceeded(hknp, hknp.HP_Body_SetTargetQTransform(handle, pose))) {
+        body._actionVelocityPending = animated;
         rejectedActionBodies?.delete(body);
         return;
     }
-    if (body.motionType === PhysicsMotionType.ANIMATED) {
-        holdAnimatedBody(hknp, handle);
+    if (animated) {
+        settleAnimatedPrestep(body, false);
     }
     const warned = (rejectedActionBodies ??= new WeakSet());
     if (!warned.has(body)) {

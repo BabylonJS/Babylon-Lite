@@ -1,20 +1,21 @@
 import type { RegionTeleport } from "./havok-floating-origin.js";
-import { holdAnimatedBody, isNativePose, nativeSucceeded, validateNativePose } from "./havok-native-pose.js";
+import { isNativePose, nativeSucceeded, readNativePose, settleAnimatedPrestep, validateNativePose } from "./havok-native-pose.js";
 import { PhysicsMotionType } from "./physics-motion-types.js";
 import type { PhysicsBody } from "./havok.js";
 
 type RegionTeleportRejection = (body: PhysicsBody, result: unknown, restored: boolean) => void;
+type RegionTeleportArgs = Parameters<RegionTeleport>;
 
 /** Checked region moves are only installed by explicit parented teleports and ACTION. */
-export const submitCheckedRegionTeleport: (...args: [...Parameters<RegionTeleport>, reject?: RegionTeleportRejection]) => boolean = (
-    body,
-    destination,
-    origin,
-    pose,
-    createRegion,
-    moveBody,
-    reject
-) => {
+export function submitCheckedRegionTeleport(
+    body: PhysicsBody,
+    destination: RegionTeleportArgs[1],
+    origin: RegionTeleportArgs[2],
+    pose: RegionTeleportArgs[3],
+    createRegion: RegionTeleportArgs[4],
+    moveBody: RegionTeleportArgs[5],
+    reject?: RegionTeleportRejection
+): boolean {
     const world = body._world;
     const hknp = world._hknp;
     const handle = body._hkBody;
@@ -25,25 +26,18 @@ export const submitCheckedRegionTeleport: (...args: [...Parameters<RegionTelepor
             return false;
         }
         if (!isNativePose(pose)) {
-            holdAnimatedBody(hknp, handle);
+            settleAnimatedPrestep(body, false);
             return true;
         }
     }
     const current = body._region!;
-    const migrate = destination !== current;
-    const previousPose = migrate ? hknp.HP_Body_GetQTransform(handle)[1] : undefined;
-    const activation = migrate ? hknp.HP_Body_GetActivationState?.(handle)[1] : undefined;
+    const previousPose = destination !== current ? readNativePose(hknp, handle) : undefined;
+    const activation = previousPose && hknp.HP_Body_GetActivationState?.(handle)[1];
     const next = destination ?? createRegion(world, origin);
     const result = moveBody(world, body, next, pose);
-    if (nativeSucceeded(hknp, result)) {
-        if (!reject && body._warnedRegionRollback) {
-            body._warnedRegionRollback = false;
-        }
-        return true;
-    }
-
+    const accepted = nativeSucceeded(hknp, result);
     let restored = true;
-    if (migrate) {
+    if (!accepted && previousPose) {
         // Adding to either region resets the transform even if Havok rejects the write.
         restored = nativeSucceeded(hknp, moveBody(world, body, current, previousPose));
         if (activation !== undefined) {
@@ -54,14 +48,18 @@ export const submitCheckedRegionTeleport: (...args: [...Parameters<RegionTelepor
             world._fo!.regions.pop();
         }
     }
-    (reject ?? holdAfterRejection)(body, result, restored);
-    return true;
-};
-
-function holdAfterRejection(body: PhysicsBody, _result: unknown, restored: boolean): void {
-    holdAnimatedBody(body._world._hknp, body._hkBody);
-    if (!restored && !body._warnedRegionRollback) {
-        body._warnedRegionRollback = true;
-        console.warn(`Floating-origin TELEPORT for "${body.node.name}" could not restore its previous native pose.`);
+    if (reject) {
+        if (!accepted) {
+            reject(body, result, restored);
+        }
+    } else {
+        settleAnimatedPrestep(body, accepted);
+        if (accepted) {
+            body._warnedRegionRollback = false;
+        } else if (!restored && !body._warnedRegionRollback) {
+            body._warnedRegionRollback = true;
+            console.warn(`Floating-origin TELEPORT for "${body.node.name}" could not restore its previous native pose.`);
+        }
     }
+    return true;
 }
