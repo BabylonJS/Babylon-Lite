@@ -79,7 +79,7 @@ Pages are ordered by how commonly Babylon Lite users reach for them — start wi
 | [49-error-handling.md](49-error-handling.md)                       | Error Handling           | Coded errors by default; `enableErrorDecoding` (always-on) vs `decodeError` (on-the-fly, e.g. telemetry)          |
 | [50-device-lost-recovery.md](50-device-lost-recovery.md)           | Device Lost Recovery     | Opt-in Scene, SpriteRenderer, and TextRenderer recovery after WebGPU device loss                                  |
 | [51-flow-graph.md](51-flow-graph.md)                               | Flow Graph               | Pure-state visual scripting, stable glTF `KHR_interactivity`, and editor JSON compatibility                       |
-| [60-gltf-exporter.md](60-gltf-exporter.md)                         | glTF Exporter            | `exportSceneAsGlb`: scene → GLB with LH→RH conversion, PBR/Standard materials, PNG image readback         |
+| [60-gltf-exporter.md](60-gltf-exporter.md)                         | glTF Exporter            | `exportSceneAsGlb`: scene → GLB with LH→RH conversion, PBR/Standard materials, PNG image readback                 |
 | [61-right-handed-system.md](61-right-handed-system.md)             | Right-Handed System      | Build-time `babylon-lite-rh` resolve condition; constant flag folded away, zero cost in both modes                |
 | [62-point-light-shadows.md](62-point-light-shadows.md)             | Point Light Shadows      | Opt-in omnidirectional PCF: six guard-banded cube faces in a depth array, low/medium/high filtering               |
 
@@ -902,16 +902,20 @@ Indices `[col*4+row]` — matches WGSL `mat4x4<f32>` storage.
 
 **Key functions**:
 
-| Function                                          | Signature        | Notes                                         |
-| ------------------------------------------------- | ---------------- | --------------------------------------------- |
-| `createIdentityMat4()`                            | `→ Mat4`         | 16-float identity                             |
-| `multiplyMat4(a, b)`                              | `→ Mat4`         | Column-major `a * b`                          |
-| `createLookAtMat4LH(eye, target, up)`             | `→ Mat4`         | LH look-at, `zAxis = normalize(target - eye)` |
-| `createPerspectiveMat4LH(fov, aspect, near, far)` | `→ Mat4`         | Zero-to-one depth, `tan = 1/tan(fov/2)`       |
-| `invertMat4(m)`                                   | `→ Mat4 \| null` | Full 4x4 inverse via cofactors                |
-| `composeMat4(tx,ty,tz, qx,qy,qz,qw, sx,sy,sz)`    | `→ Mat4`         | TRS composition                               |
-| `createMat4FromQuat(qx,qy,qz,qw)`                 | `→ Mat4`         | Quaternion to rotation matrix                 |
-| `writeMat4FromQuatIntoBuffer(out, qx,qy,qz,qw)`   | `→ out`          | Zero-allocation quaternion to rotation matrix |
+| Function                                            | Signature        | Notes                                         |
+| --------------------------------------------------- | ---------------- | --------------------------------------------- |
+| `createIdentityMat4()`                              | `→ Mat4`         | 16-float identity                             |
+| `multiplyMat4(a, b)`                                | `→ Mat4`         | Column-major `a * b`                          |
+| `createLookAtMat4LH(eye, target, up)`               | `→ Mat4`         | LH look-at, `zAxis = normalize(target - eye)` |
+| `createPerspectiveMat4LH(fov, aspect, near, far)`   | `→ Mat4`         | Zero-to-one depth, `tan = 1/tan(fov/2)`       |
+| `invertMat4(m)`                                     | `→ Mat4 \| null` | Full 4x4 inverse via cofactors                |
+| `composeMat4(tx,ty,tz, qx,qy,qz,qw, sx,sy,sz)`      | `→ Mat4`         | TRS composition                               |
+| `createMat4FromQuat(qx,qy,qz,qw)`                   | `→ Mat4`         | Quaternion to rotation matrix                 |
+| `writeMat4FromQuatIntoBuffer(out, qx,qy,qz,qw)`     | `→ out`          | Zero-allocation quaternion to rotation matrix |
+| `multiplyMat4IntoBuffer(dst,d, a,i, b,j)`           | `→ void`         | Zero-allocation `a * b` at buffer offsets     |
+| `composeMat4IntoBuffer(dst,off, t…, q…, s…)`        | `→ void`         | Zero-allocation TRS composition               |
+| `tryInvertMat4ToRef(m, out)`                        | `→ boolean`      | Zero-allocation inverse, false if singular    |
+| `writeLookAtMat4LHIntoBuffer(out, eye, target, up)` | `→ void`         | Zero-allocation LH look-at                    |
 
 **LookAtLH formula** (matches Babylon.js `Matrix.LookAtLHToRef`):
 
