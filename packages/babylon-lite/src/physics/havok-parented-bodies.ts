@@ -17,7 +17,7 @@
  *   `decomposeMat4`. Conjugating a rotation by that reflection negates its quaternion X and Z.
  */
 
-import type { Mat4, Quat } from "../math/types.js";
+import type { Mat4, Quat, Vec3 } from "../math/types.js";
 import type { Mesh } from "../mesh/mesh.js";
 import type { IWorldMatrixProvider } from "../scene/parentable.js";
 import type { SceneNode } from "../scene/scene-node.js";
@@ -26,7 +26,9 @@ import { inferPrimitiveShapeParams, type PhysicsShapeType } from "./havok-primit
 import { composeMat4IntoBuffer } from "../math/compose-mat4-into-buffer.js";
 import { decomposeMat4 } from "../math/decompose-mat4.js";
 import { tryInvertConditionedBasis, usesFloat32Basis } from "../math/conditioned-basis.js";
+import { allocateMat4 } from "../math/_matrix-allocator.js";
 import { mat4Determinant3 } from "../math/mat4-determinant3.js";
+import { teleportParentedBody } from "./havok-parented-teleport.js";
 import { PhysicsMotionType } from "./physics-motion-types.js";
 import { writeRigidRotation } from "./rigid-pose.js";
 
@@ -52,6 +54,8 @@ export interface HavokParentContext {
     ): PhysicsShapeParameters | undefined;
     /** Stages the local pose, optionally commits the native pose, then applies the local write. */
     write(node: SceneNode, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number, beforeWrite?: () => void): "written" | "unparented" | "singular";
+    /** Handles checked explicit teleports for ordinary bodies. */
+    teleport(world: PhysicsWorld, body: PhysicsBody, position: Vec3, rotation: Quat): true;
     /** Handles post-step sync of dynamic bodies in ancestors-first order. */
     syncDynamicBodies<T>(bodies: PhysicsBody[], sync: (context: T, body: PhysicsBody) => void, context: T): true;
     /** Bodies ordered ancestors-first, so a node's parent pose is final before the node is written. */
@@ -193,19 +197,22 @@ export function createHavokParentContext(): HavokParentContext {
             const x = transformLinear(inverseParent, 0, dx, dy, dz);
             const y = transformLinear(inverseParent, 1, dx, dy, dz);
             const z = transformLinear(inverseParent, 2, dx, dy, dz);
-            const float32 = usesFloat32Basis(node.worldMatrix);
-            const round = float32 ? Math.fround : Number;
-            const rx = round(x);
-            const ry = round(y);
-            const rz = round(z);
-            // Eight storage epsilons leave room for both storage roundings and the three-term products.
+            const localFloat32 = usesFloat32Basis((node._trsMatrix ??= allocateMat4()));
+            const worldFloat32 = usesFloat32Basis(node.worldMatrix);
+            const roundLocal = localFloat32 ? Math.fround : Number;
+            const rx = roundLocal(x);
+            const ry = roundLocal(y);
+            const rz = roundLocal(z);
+            // Use the coarser storage epsilon to cover both roundings and the three-term products.
             // Use the world-space scale: large cancelling local coordinates must not relax the budget.
-            const tolerance = 8 * (float32 ? 2 ** -23 : Number.EPSILON) * Math.max(Math.abs(tx), Math.abs(ty), Math.abs(tz), Math.abs(dx), Math.abs(dy), Math.abs(dz));
+            const epsilon = localFloat32 || worldFloat32 ? 2 ** -23 : Number.EPSILON;
+            const tolerance = 8 * epsilon * Math.max(Math.abs(tx), Math.abs(ty), Math.abs(tz), Math.abs(dx), Math.abs(dy), Math.abs(dz));
             if (!Number.isFinite(tolerance)) {
                 return rejectWrite(node, Boolean(beforeWrite));
             }
             for (let i = 0; i < 3; i++) {
-                const actual = round(transformLinear(parentMatrix, i, rx, ry, rz) + parentMatrix[12 + i]!);
+                const reconstructed = transformLinear(parentMatrix, i, rx, ry, rz) + parentMatrix[12 + i]!;
+                const actual = worldFloat32 ? Math.fround(reconstructed) : reconstructed;
                 if (!(Math.abs(actual - requested[i]!) <= tolerance)) {
                     return rejectWrite(node, Boolean(beforeWrite));
                 }
@@ -232,6 +239,8 @@ export function createHavokParentContext(): HavokParentContext {
             return "written";
         },
 
+        teleport: teleportParentedBody,
+
         syncDynamicBodies(bodies, sync, context) {
             try {
                 const ordered = this.order(bodies);
@@ -249,7 +258,6 @@ export function createHavokParentContext(): HavokParentContext {
 
         order(bodies) {
             let maxDepth = 0;
-            let hasParentedBody = false;
             let hasCyclicBody = false;
             for (let i = 0; i < bodies.length; i++) {
                 const body = bodies[i]!;
@@ -258,31 +266,24 @@ export function createHavokParentContext(): HavokParentContext {
                     continue;
                 }
                 let depth = 0;
-                let cyclic = false;
                 let p = body.node.parent;
-                let slow = p;
                 let fast = p;
+                // The depth walker also serves as Floyd's slow pointer.
                 while (p) {
                     depth++;
                     p = getParent(p);
-                    slow = slow ? getParent(slow) : null;
                     fast = fast ? getParent(fast) : null;
                     fast = fast ? getParent(fast) : null;
-                    if (slow && fast && slow === fast) {
-                        cyclic = true;
+                    if (p && p === fast) {
+                        hasCyclicBody = true;
+                        depth = -1;
                         break;
                     }
                 }
-                if (cyclic) {
-                    depths[i] = -1;
-                    hasCyclicBody = true;
-                    continue;
-                }
                 depths[i] = depth;
                 maxDepth = Math.max(maxDepth, depth);
-                hasParentedBody ||= depth > 0;
             }
-            if (!hasParentedBody && !hasCyclicBody) {
+            if (maxDepth === 0 && !hasCyclicBody) {
                 sorted.length = 0;
                 return bodies;
             }

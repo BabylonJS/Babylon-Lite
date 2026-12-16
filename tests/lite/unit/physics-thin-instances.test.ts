@@ -205,16 +205,17 @@ describe("thin-instance physics bodies", () => {
         expect(hknp.transforms.get(1)![1][2]).toBeGreaterThan(0.38);
     });
 
-    it("rolls back every native body and the implicit shape when Havok rejects the second initial pose", async () => {
+    it.each(["thin carrier", undefined])("rolls back bodies and their implicit shape when Havok rejects the second initial pose (%s)", async (name) => {
         const hknp = makeMockHknp();
         const world = createHavokWorld(makeScene(), hknp);
         await enableHavokThinInstancePhysics(world);
         const mesh = makeThinMesh();
+        Object.defineProperty(mesh, "name", { value: name });
         const create = () => createPhysicsAggregate(world, mesh, PhysicsShapeType.BOX, { mass: 1 });
         const writePose = hknp.HP_Body_SetQTransform.getMockImplementation()!;
         hknp.HP_Body_SetQTransform.mockImplementation((handle, pose) => (handle[0] === 2 ? -1 : writePose(handle, pose)));
 
-        expect(create).toThrow('Cannot create thin-instance physics for "thin carrier": Havok rejected an initial body pose.');
+        expect(create).toThrow(`Cannot create thin-instance physics for "${name ?? "unnamed mesh"}": Havok rejected an initial body pose.`);
         expect(hknp.HP_Body_Create).toHaveBeenCalledTimes(2);
         expect(hknp.HP_World_RemoveBody.mock.calls).toEqual([
             [world._hkWorld, [1]],
@@ -706,6 +707,71 @@ describe("thin-instance physics bodies", () => {
         } else {
             teleport();
             expect(hknp.HP_Body_SetQTransform).toHaveBeenCalledTimes(2);
+        }
+    });
+
+    it.each([PhysicsPrestepType.TELEPORT, PhysicsPrestepType.ACTION])("writes back both dynamic instances after a native prestep %s rejection", async (prestep) => {
+        const hknp = makeMockHknp();
+        const scene = makeScene();
+        const mesh = makeThinMesh();
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokThinInstancePhysics(world);
+        const body = createPhysicsBody(world, mesh, PhysicsMotionType.DYNAMIC);
+        setPhysicsBodyPrestepType(body, prestep);
+        const action = prestep === PhysicsPrestepType.ACTION;
+        const submit = action ? hknp.HP_Body_SetTargetQTransform : hknp.HP_Body_SetQTransform;
+        const writePose = hknp.HP_Body_SetQTransform.getMockImplementation()!;
+        let rejectFirst = true;
+        submit.mockImplementation((handle, pose) => (rejectFirst && handle[0] === 1 ? -1 : writePose(handle, pose)));
+        hknp.HP_World_Step.mockImplementation(() => {
+            for (const [position] of hknp.transforms.values()) {
+                position[0]! += 1;
+            }
+        });
+        const matrices = mesh.thinInstances!.matrices;
+        matrices[12] = 4;
+        matrices[28] = 9;
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            submit.mockClear();
+            stepFrame(scene);
+            expect(submit.mock.calls.map(([handle]) => handle)).toEqual([[1], [2]]);
+            expect([matrices[12], matrices[28]]).toEqual([-1, action ? 1 : 10]);
+            stepFrame(scene);
+            expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Havok rejected an instance pose"));
+            rejectFirst = false;
+            stepFrame(scene);
+            rejectFirst = true;
+            stepFrame(scene);
+            expect(warn).toHaveBeenCalledTimes(2);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it.each([PhysicsPrestepType.TELEPORT, PhysicsPrestepType.ACTION])("holds only the animated instance whose native prestep %s is rejected", async (prestep) => {
+        const hknp = makeMockHknp();
+        const scene = makeScene();
+        const mesh = makeThinMesh();
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokThinInstancePhysics(world);
+        const body = createPhysicsBody(world, mesh, PhysicsMotionType.ANIMATED);
+        setPhysicsBodyPrestepType(body, prestep);
+        const action = prestep === PhysicsPrestepType.ACTION;
+        const target = hknp.HP_Body_SetTargetQTransform;
+        target.mockImplementation(hknp.HP_Body_SetQTransform.getMockImplementation()!);
+        const submit = action ? target : hknp.HP_Body_SetQTransform;
+        submit.mockReturnValueOnce(-1);
+        mesh.thinInstances!.matrices[28] = 9;
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            stepFrame(scene);
+            expect(target.mock.calls.map(([handle]) => handle)).toEqual(action ? [[1], [1], [2]] : [[1]]);
+            expect(hknp.transforms.get(1)![0][0]).toBe(-2);
+            expect(hknp.transforms.get(2)![0][0]).toBe(action ? 0 : 9);
+            expect(warn).toHaveBeenCalledOnce();
+        } finally {
+            warn.mockRestore();
         }
     });
 

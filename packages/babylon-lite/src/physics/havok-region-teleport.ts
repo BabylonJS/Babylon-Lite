@@ -1,26 +1,22 @@
-import type { Vec3 } from "../math/types.js";
-import type { RegionTeleport, WorldRegion } from "./havok-floating-origin.js";
-import { holdAnimatedBody, isNativePose, nativeSucceeded } from "./havok-native-pose.js";
-import { PhysicsMotionType } from "./physics-motion-types.js";
+import type { RegionTeleport } from "./havok-floating-origin.js";
+import { holdAnimatedBody, isNativePose, nativeSucceeded, validateNativePose } from "./havok-native-pose.js";
 import type { PhysicsBody } from "./havok.js";
 
 let failedRestorations: WeakSet<PhysicsBody> | undefined;
 
-type ReportRejection = (body: PhysicsBody, result: unknown, restored: boolean) => void;
+export type RegionTeleportRejection = (body: PhysicsBody, result: unknown, restored: boolean) => void;
 
 /** Checked region moves are only installed by explicit parented teleports and ACTION. */
-export function moveRegionChecked(
-    body: PhysicsBody,
-    destination: WorldRegion | null,
-    origin: Vec3,
-    pose: number[][],
-    createRegion: Parameters<RegionTeleport>[4],
-    moveBody: Parameters<RegionTeleport>[5],
-    reject: ReportRejection
-): boolean {
+export const submitCheckedRegionTeleport: RegionTeleport = (body, destination, origin, pose, createRegion, moveBody, reject) => {
     const world = body._world;
     const hknp = world._hknp;
     const handle = body._hkBody;
+    if (reject) {
+        validateNativePose(body, pose);
+    } else if (!isNativePose(pose)) {
+        holdAnimatedBody(hknp, handle);
+        return;
+    }
     const current = body._region!;
     const migrate = destination !== current;
     const previousPose = migrate ? hknp.HP_Body_GetQTransform(handle)[1] : undefined;
@@ -28,7 +24,10 @@ export function moveRegionChecked(
     const next = destination ?? createRegion(world, origin);
     const result = moveBody(world, body, next, pose);
     if (nativeSucceeded(hknp, result)) {
-        return true;
+        if (!reject) {
+            failedRestorations?.delete(body);
+        }
+        return;
     }
 
     let restored = true;
@@ -43,9 +42,8 @@ export function moveRegionChecked(
             world._fo!.regions.pop();
         }
     }
-    reject(body, result, restored);
-    return false;
-}
+    (reject ?? holdAfterRejection)(body, result, restored);
+};
 
 function holdAfterRejection(body: PhysicsBody, _result: unknown, restored: boolean): void {
     holdAnimatedBody(body._world._hknp, body._hkBody);
@@ -57,15 +55,3 @@ function holdAfterRejection(body: PhysicsBody, _result: unknown, restored: boole
         }
     }
 }
-
-export const submitAnimatedRegionTeleport: RegionTeleport = (body, destination, origin, pose, createRegion, moveBody) => {
-    if (body.motionType !== PhysicsMotionType.ANIMATED) {
-        return false;
-    }
-    if (!isNativePose(pose)) {
-        holdAnimatedBody(body._world._hknp, body._hkBody);
-    } else if (moveRegionChecked(body, destination, origin, pose, createRegion, moveBody, holdAfterRejection)) {
-        failedRestorations?.delete(body);
-    }
-    return true;
-};

@@ -17,9 +17,11 @@ import { writeRigidRotation } from "./rigid-pose.js";
 type NativeTransform = [number[], number[]];
 type CarrierState = [inverse: Float64Array, version: number | undefined, float32: boolean, identity: boolean];
 type PoseScratch = [transform: NativeTransform, rotation: Quat, scales: Float64Array, matrixScratch: Float64Array, carrier: CarrierState];
-type ThinBodyState = [body: PhysicsBody, handles: any[], instanceHandles: any[], poses: PoseScratch, warned: boolean, rejectedPrestep: boolean];
-
 const invalidCarrierMessage = "Thin-instance physics requires a nonsingular carrier world transform and a representable pose.";
+const INVALID_PREFLIGHT = 1;
+const NATIVE_REJECTION = 2;
+type PoseRejection = typeof INVALID_PREFLIGHT | typeof NATIVE_REJECTION;
+type ThinBodyState = [body: PhysicsBody, handles: any[], instanceHandles: any[], poses: PoseScratch, warned: boolean, rejectedPrestep: PoseRejection | undefined];
 
 /** Prepares the carrier inverse and coarser precision together. */
 function prepareCarrier(mesh: Mesh, state: CarrierState): Mat4 | null {
@@ -86,20 +88,28 @@ function writeThinPose(source: ArrayLike<number>, index: number, poses: PoseScra
     return transform;
 }
 
-function setInstancePoses(raw: any, handles: any[], source: ArrayLike<number>, poses: PoseScratch, action?: boolean): boolean {
-    const target = action ? writeThinPose(source, 0, poses) : undefined;
-    if (target && !target[0].every(isFiniteFloat32)) {
-        return false;
+function setInstancePoses(raw: any, handles: any[], source: ArrayLike<number> | null, poses: PoseScratch, action?: boolean, holdOnRejection?: boolean): PoseRejection | undefined {
+    const target = action && source ? writeThinPose(source, 0, poses) : undefined;
+    if (!source || (target && !target[0].every(isFiniteFloat32))) {
+        if (holdOnRejection) {
+            for (const handle of handles) {
+                holdAnimatedBody(raw, handle);
+            }
+        }
+        return INVALID_PREFLIGHT;
     }
     const submit = action ? "HP_Body_SetTargetQTransform" : "HP_Body_SetQTransform";
-    let accepted = true;
+    let rejection: PoseRejection | undefined;
     for (let i = 0; i < handles.length; i++) {
-        accepted = nativeSucceeded(raw, raw[submit](handles[i], target ?? writeThinPose(source, i, poses, poses[2]))) && accepted;
-        if (action && !accepted) {
-            break;
+        const handle = handles[i];
+        if (!nativeSucceeded(raw, raw[submit](handle, target ?? writeThinPose(source, i, poses, poses[2])))) {
+            rejection = NATIVE_REJECTION;
+            if (holdOnRejection) {
+                holdAnimatedBody(raw, handle);
+            }
         }
     }
-    return accepted;
+    return rejection;
 }
 
 function stageInstanceMatrix(poses: PoseScratch, index: number, transform: NativeTransform): void {
@@ -292,13 +302,13 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
                 raw.HP_Body_SetMotionType(handle, hkMotion);
                 raw.HP_World_AddBody(hkWorld, handle, startsAsleep);
             }
-            if (!setInstancePoses(raw, handles, source, poses)) {
+            if (setInstancePoses(raw, handles, source, poses)) {
                 removeBodies(hkWorld, handles);
                 releaseBodies(handles);
                 throwThinCreationError(node.name);
             }
             const body = createHavokBodyState(world, node, motionType, handles[0]);
-            states.set(handles[0], [body, handles, new Array<any>(count), poses, false, false]);
+            states.set(handles[0], [body, handles, new Array<any>(count), poses, false, undefined]);
             return body;
         },
         sync(body, prestep) {
@@ -306,41 +316,37 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
             if (!state) {
                 return false;
             }
-            const writeBack = prestep === undefined;
-            let valid: boolean;
-            if (writeBack) {
-                if (state[5]) {
-                    state[5] = false;
+            let rejection: PoseRejection | undefined;
+            if (prestep === undefined) {
+                rejection = state[5];
+                state[5] = undefined;
+                if (rejection === INVALID_PREFLIGHT) {
                     return true;
                 }
-                valid = stageInstanceMatrices(state, raw);
+                if (stageInstanceMatrices(state, raw)) {
+                    commitInstanceMatrices(state);
+                } else {
+                    rejection ??= INVALID_PREFLIGHT;
+                }
             } else {
                 const mesh = body.node as Mesh;
                 const handles = state[1];
                 const poses = state[3];
                 const source = prepareInstancePoses(mesh, handles.length, poses, prestep);
-                valid = !!source && setInstancePoses(raw, handles, source, poses, prestep === PhysicsPrestepType.ACTION);
-            }
-            const dynamicPrestep = !writeBack && body.motionType === PhysicsMotionType.DYNAMIC;
-            state[5] = !valid && dynamicPrestep;
-            if (!valid) {
-                if (!writeBack && body.motionType === PhysicsMotionType.ANIMATED) {
-                    for (const handle of state[1]) {
-                        holdAnimatedBody(raw, handle);
+                rejection = setInstancePoses(raw, handles, source, poses, prestep === PhysicsPrestepType.ACTION, body.motionType === PhysicsMotionType.ANIMATED);
+                if (body.motionType === PhysicsMotionType.DYNAMIC) {
+                    state[5] = rejection;
+                    if (!rejection) {
+                        // Only re-arm a dynamic body's warning after its write-back succeeds too.
+                        return true;
                     }
                 }
-                if (!state[4]) {
-                    state[4] = true;
-                    console.warn(`Physics sync for "${body.node.name}" failed. ${invalidCarrierMessage}`);
-                }
-            } else {
-                if (writeBack) {
-                    commitInstanceMatrices(state);
-                }
-                if (!dynamicPrestep) {
-                    state[4] = false;
-                }
             }
+            if (rejection && !state[4]) {
+                const reason = rejection === INVALID_PREFLIGHT ? invalidCarrierMessage : "Havok rejected an instance pose.";
+                console.warn(`Physics sync for "${body.node.name}" failed. ${reason}`);
+            }
+            state[4] = !!rejection;
             return true;
         },
         teleport(body, position, rotation) {

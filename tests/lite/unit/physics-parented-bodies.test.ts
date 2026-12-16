@@ -710,6 +710,24 @@ describe("parented bodies in a Havok world", () => {
         expect(worldPosition(child)).toEqual([2, 0, 0]);
     });
 
+    it("accepts a cancelling translation when the lazy local TRS uses Float64 but world storage uses Float32", async () => {
+        const hknp = makeFloat32Hknp();
+        const world = createHavokWorld(makeScene(), hknp);
+        await enableHavokParentedPhysics(world);
+        const parent = createSceneNodeFromMatrix("parent", new Float32Array([1, 0, 0, 0, 1, 2 ** -25, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]) as unknown as SceneNode["worldMatrix"]);
+        const child = node("child", 2, 0, 0, yaw(0), 1, 1, 1, parent);
+        _setHpmAllocator(allocateF64Mat4);
+        try {
+            const body = createPhysicsBody(world, child, PhysicsMotionType.STATIC);
+            expect((child.worldMatrix as unknown as Mat4Storage).BYTES_PER_ELEMENT).toBe(4);
+            setPhysicsBodyTransform(world, body, { x: 1, y: 1, z: 0 }, { x: 0, y: 0, z: 0, w: 1 });
+            expect(hknp.HP_Body_GetQTransform(body._hkBody)[1][0]).toEqual([1, 1, 0]);
+            expect(worldPosition(child)).toEqual([1, 1, 0]);
+        } finally {
+            _resetMatrixAllocatorForTests();
+        }
+    });
+
     it("keeps the previous dynamic write-back through Float32 cancellation and re-arms after recovery", async () => {
         const hknp = makeFloat32Hknp();
         const scene = makeScene();

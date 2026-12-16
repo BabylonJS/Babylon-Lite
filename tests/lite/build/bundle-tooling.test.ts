@@ -23,13 +23,9 @@ afterEach(() => {
 describe("bundle tooling correctness", () => {
     it.each([
         ["controller-only", "character-controller", "createPhysicsCharacterController", /\/math\/compose-mat4\.ts$/],
-        ["ordinary-teleport-only", "havok", "setPhysicsBodyTransform", /\/(?:physics\/havok-thin-[^/]+|mesh\/thin-instance)\.ts$/],
-        [
-            "floating-origin-only",
-            "havok",
-            "createHavokWorld, createPhysicsBody, enableHavokFloatingOrigin",
-            /\/physics\/havok-(?:native-pose|region-teleport|parented-(?:bodies|teleport))\.ts$/,
-        ],
+        ["ordinary-teleport-only", "havok", "setPhysicsBodyTransform", /\/(?:physics\/havok-(?:thin-[^/]+|parented-teleport|region-teleport)|mesh\/thin-instance)\.ts$/],
+        ["ordinary-action", "havok", "createHavokWorld, createPhysicsBody, setPhysicsBodyPrestepType", /\/physics\/havok-(?:parented-teleport|region-teleport)\.ts$/],
+        ["floating-origin-only", "havok", "createHavokWorld, createPhysicsBody, enableHavokFloatingOrigin", /\/physics\/havok-parented-(?:bodies|teleport)\.ts$/],
     ])("tree-shakes unused physics features in %s builds", async (entry, module, exportName, unusedCode) => {
         const root = resolve("packages/babylon-lite");
         const source = normalizePath(join(root, "src", "physics", `${module}.ts`));

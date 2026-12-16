@@ -13,36 +13,33 @@ export function basisPowerOfTwoScale(largest: number): number {
     return 2 ** -Math.max(-1023, Math.min(1023, Math.floor(Math.log2(largest))));
 }
 
-function scaleBasis(source: ArrayLike<number>): Float64Array {
+/** Writes the affine inverse if the basis is sufficiently independent and the result is finite. */
+export function tryInvertConditionedBasis(source: ArrayLike<number>, inverse: Float64Array, float32 = false): boolean {
+    if (source[3] !== 0 || source[7] !== 0 || source[11] !== 0 || source[15] !== 1) {
+        return false;
+    }
+    // Scale each basis column independently before evaluating the relative determinant.
     const basis = (conditionedScratch ??= new Float64Array(12));
+    let lengthProductSq = 1;
     for (let column = 0; column < 3; column++) {
         const i = 4 * column;
         const x = source[i]!,
             y = source[i + 1]!,
             z = source[i + 2]!;
         const scale = basisPowerOfTwoScale(Math.max(Math.abs(x), Math.abs(y), Math.abs(z)));
+        const sx = x * scale;
+        const sy = y * scale;
+        const sz = z * scale;
         const j = 3 * column;
-        basis[j] = x * scale;
-        basis[j + 1] = y * scale;
-        basis[j + 2] = z * scale;
+        basis[j] = sx;
+        basis[j + 1] = sy;
+        basis[j + 2] = sz;
         basis[9 + column] = scale;
+        lengthProductSq *= sx * sx + sy * sy + sz * sz;
     }
-    return basis;
-}
-
-/** Writes the affine inverse if the basis is sufficiently independent and the result is finite. */
-export function tryInvertConditionedBasis(source: ArrayLike<number>, inverse: Float64Array, float32 = false): boolean {
-    if (source[3] !== 0 || source[7] !== 0 || source[11] !== 0 || source[15] !== 1) {
-        return false;
-    }
-    const basis = scaleBasis(source);
-    const determinant = basis[0]! * basisCofactor(basis, 0, 0, 3) + basis[1]! * basisCofactor(basis, 0, 1, 3) + basis[2]! * basisCofactor(basis, 0, 2, 3);
-    let lengthProductSq = 1;
-    for (let i = 0; i < 9; i += 3) {
-        const x = basis[i]!;
-        const y = basis[i + 1]!;
-        const z = basis[i + 2]!;
-        lengthProductSq *= x * x + y * y + z * z;
+    let determinant = 0;
+    for (let row = 0; row < 3; row++) {
+        determinant += basis[row]! * basisCofactor(basis, 0, row);
     }
     if (!(Math.abs(determinant) > 64 * (float32 ? 2 ** -23 : Number.EPSILON) * Math.sqrt(lengthProductSq))) {
         return false;
@@ -50,7 +47,7 @@ export function tryInvertConditionedBasis(source: ArrayLike<number>, inverse: Fl
     for (let row = 0; row < 3; row++) {
         let translation = 0;
         for (let column = 0; column < 3; column++) {
-            const value = (basisCofactor(basis, row, column, 3) / determinant) * basis[9 + row]!;
+            const value = (basisCofactor(basis, row, column) / determinant) * basis[9 + row]!;
             if (!Number.isFinite(value)) {
                 return false;
             }

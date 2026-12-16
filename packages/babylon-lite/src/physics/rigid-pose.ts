@@ -55,7 +55,7 @@ export function writeRigidRotation(source: ArrayLike<number>, offset: number, ou
             cofactorNormSq = 0;
         for (let j = 0; j < 9; j++) {
             const x = q[j]!;
-            const cofactor = basisCofactor(q, Math.floor(j / 3), j % 3, 3);
+            const cofactor = basisCofactor(q, Math.floor(j / 3), j % 3);
             q[j + 9] = cofactor;
             normSq += x * x;
             cofactorNormSq += cofactor * cofactor;
@@ -92,26 +92,29 @@ function writePolarQuaternion(q: Float64Array, out: Quat): void {
         yy = q[4]!,
         zz = q[8]!;
     const trace = xx + yy + zz;
+    const wx = q[5]! - q[7]!;
+    const wy = q[6]! - q[2]!;
+    const wz = q[1]! - q[3]!;
     if (trace > 0) {
-        out.x = q[5]! - q[7]!;
-        out.y = q[6]! - q[2]!;
-        out.z = q[1]! - q[3]!;
+        out.x = wx;
+        out.y = wy;
+        out.z = wz;
         out.w = scale + trace;
     } else if (xx > yy && xx > zz) {
         out.x = scale + xx - yy - zz;
         out.y = q[3]! + q[1]!;
         out.z = q[6]! + q[2]!;
-        out.w = q[5]! - q[7]!;
+        out.w = wx;
     } else if (yy > zz) {
         out.x = q[3]! + q[1]!;
         out.y = scale + yy - xx - zz;
         out.z = q[7]! + q[5]!;
-        out.w = q[6]! - q[2]!;
+        out.w = wy;
     } else {
         out.x = q[6]! + q[2]!;
         out.y = q[7]! + q[5]!;
         out.z = scale + zz - xx - yy;
-        out.w = q[1]! - q[3]!;
+        out.w = wz;
     }
     const invLength = 1 / Math.sqrt(out.x * out.x + out.y * out.y + out.z * out.z + out.w * out.w);
     if (invLength < Infinity) {

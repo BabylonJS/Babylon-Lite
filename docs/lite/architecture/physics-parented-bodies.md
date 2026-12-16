@@ -59,12 +59,12 @@ Behavior once enabled:
   buffer is left unchanged. Automatic synchronization skips the rejected update
   and warns once per continuous rejection episode, re-arming on recovery; it does
   not throw out of the frame loop. Invalid carrier creation throws instead.
-  A rejected ANIMATED ACTION or TELEPORT update targets each body's current
-  native pose to cancel the previous target's linear and angular velocity,
-  even if the first rejected frame switched from ACTION to TELEPORT;
-  Each native prestep submission is checked, including after matrix validation succeeds.
-  Automatic thin prestep does not roll back instances already moved by Havok.
-  DYNAMIC bodies keep simulating. Rejected write-back does not roll back Havok's simulation step.
+  An invalid prestep preflight holds all ANIMATED instances at their current native poses
+  and skips DYNAMIC write-back for the step. After preflight succeeds, each native submission
+  is checked and only a rejected ANIMATED instance is held, clearing its previous target's
+  linear and angular velocity even when switching from ACTION to TELEPORT. The remaining
+  submissions proceed. After a native rejection, DYNAMIC write-back still uses every actual
+  simulated pose. Neither automatic prestep nor rejected write-back rolls back Havok's step.
   Thin-instance bodies still cannot use floating-origin worlds.
 - The physics viewer draws parented bodies at the simulated world pose. Constraint
   lines store float32 vertices relative to the first endpoint, held in the line
@@ -110,7 +110,8 @@ Behavior once enabled:
   target their current native pose to clear the previous target's velocity;
   DYNAMIC bodies keep simulating. After ACTION has been selected, a rejected
   TELEPORT also holds the animated collider, including in floating-origin
-  worlds. The prestep setter installs the ordinary-body submission handler.
+  worlds. The prestep setter installs the ordinary-body submission handler; the
+  floating-origin context owns recovery for subsequent region teleports.
   If a cross-region TELEPORT cannot restore the native pose, it holds the collider
   at its actual pose and warns once per failure episode, re-arming on a successful
   TELEPORT. The frame still steps, and a newly created destination is released.
@@ -126,6 +127,7 @@ interface HavokParentContext {
     validateWritable(node): void; // throws for a locked, sheared raw-matrix node
     shapeParams(world, node, type, options, applyNodeScale, min, max): PhysicsShapeParameters | undefined; // completed sizing, or fallback for root TRS
     write(node, px, py, pz, qx, qy, qz, qw, beforeWrite?): "written" | "unparented" | "singular";
+    teleport(world, body, position, rotation): true; // handles the ordinary-body explicit setter
     syncDynamicBodies(bodies, sync, hk): true; // handles post-step sync in ancestors-first order
     order(bodies): PhysicsBody[]; // ancestors-first order (ctx scratch)
     releaseOrder(): void;
@@ -134,20 +136,30 @@ interface HavokParentContext {
 
 The core keeps its existing code for root nodes: `read` returning `null` and
 `write` returning `"unparented"` select the original `node.position` / `rotationQuaternion`
-path. The explicit setter calls `teleportParentedBody` only when a parent-aware
-context is installed. Its `beforeWrite` commits the native pose only
+path. The explicit setter dispatches through the optional `teleport` seam.
+Its `beforeWrite` commits the native pose only
 after staging and validating the local pose and checking the native-space
 position and rotation at Float32 precision. The native set must succeed before
 unlocking or updating the node. A rejected automatic parent write warns once and keeps the previous
-local pose; a successful write re-arms the warning. Solve local position as
+local pose; a successful write re-arms the warning.
+
+### Translation forward-error budget
+
+Solve local position as
 `A⁻¹ · (world − t)` for parent linear basis `A` and translation `t`, subtracting
-the translation before multiplying by the inverse. Reconstruct in the node's
-matrix precision, including the rounded local position. The forward-error
-budget is eight storage epsilons times the larger of the infinity norms of
+the translation before multiplying by the inverse. Round the staged translation to
+the storage that composes the node's local TRS, and round the reconstructed world
+translation separately to the child world buffer's precision. Detect both widths
+using `BYTES_PER_ELEMENT`. The forward-error budget is eight epsilons of the
+coarser of those two buffers times the larger of the infinity norms of
 `t` and `world − t`, not the potentially
 huge local coordinates produced by nearly cancelling basis columns. This lets
 different world axes contribute roundoff to the same reconstructed coordinate
-without accepting significant drift caused by cancellation.
+without accepting significant drift caused by cancellation. A non-finite result
+also rejects the write.
+
+### Scratch storage and dispatch
+
 All storage (pose arrays, parent quaternion, inverse matrix, sort arrays)
 is owned by the context and reused, so steady-state stepping allocates nothing
 beyond the Havok binding's own return values.
@@ -174,8 +186,9 @@ loads that leaf separately by default; `{ teleport: false }` skips it and
 rejects explicit thin teleports without falling through to ordinary handling.
 The synchronous enabler installs full support by default and accepts the same
 options, but links the teleport implementation statically. The optional parent context
-handles ordinary-body teleport preflight and automatic parent write-back, so an
-ordinary-teleport-only consumer retains neither thin module.
+handles ordinary-body teleport preflight and automatic parent write-back. Ordinary
+teleport-only and ACTION/prestep builds retain neither the parented setter nor the
+checked region recovery; explicit thin teleport stays separate as well.
 Invalid native poses and native write rejections with a successful rollback
 warn in thin-only worlds and throw when parented physics is enabled. If a
 rollback fails or an unexpected exception occurs, the error propagates in
@@ -193,14 +206,8 @@ sign. The inverse conditioning check does not participate in handedness.
 cofactors from the stored entries in double and requires
 `|det| > 64 × 2^-52 × ‖c0‖ × ‖c1‖ × ‖c2‖`. The margin protects the double
 cofactor products and determinant sum against cancellation without excluding
-independently flattened axes or valid Float32 parents. The staged translation
-is rounded to the node's matrix precision and transformed back through the
-parent, including the final world-matrix rounding. On each world axis the
-error must be within eight storage epsilons of the largest of the requested
-coordinate magnitude, the parent translation magnitude, and the magnitudes
-of the three parent basis entries on that axis. This allows ordinary rounding
-but does not let the large temporary local coordinates from an ill-conditioned
-inverse hide cancellation. A non-finite result also rejects the write.
+independently flattened axes or valid Float32 parents. The staged translation must
+also satisfy the [translation forward-error budget](#translation-forward-error-budget).
 Thin carrier preflight uses the coarser of carrier and instance buffer precision for the
 relative test (`2^-23` for Float32, `2^-52` for Float64), since rounded instance
 matrices must reconstruct the rigid world pose after multiplication by the
