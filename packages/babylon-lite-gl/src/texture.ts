@@ -1,4 +1,14 @@
 import type { GLEngineContext } from "./context.js";
+import { CLAMP_TO_EDGE, FLOAT, HALF_FLOAT, LINEAR, RED, RG, RGBA, RGBA8, TEXTURE_2D, UNSIGNED_BYTE } from "./gl-constants.js";
+
+const UNPACK_FLIP_Y_WEBGL: WebGL2RenderingContext["UNPACK_FLIP_Y_WEBGL"] = 0x9240;
+const UNPACK_PREMULTIPLY_ALPHA_WEBGL: WebGL2RenderingContext["UNPACK_PREMULTIPLY_ALPHA_WEBGL"] = 0x9241;
+const UNPACK_ALIGNMENT: WebGL2RenderingContext["UNPACK_ALIGNMENT"] = 0x0cf5;
+const TEXTURE0: WebGL2RenderingContext["TEXTURE0"] = 0x84c0;
+const TEXTURE_MIN_FILTER: WebGL2RenderingContext["TEXTURE_MIN_FILTER"] = 0x2801;
+const TEXTURE_MAG_FILTER: WebGL2RenderingContext["TEXTURE_MAG_FILTER"] = 0x2800;
+const TEXTURE_WRAP_S: WebGL2RenderingContext["TEXTURE_WRAP_S"] = 0x2802;
+const TEXTURE_WRAP_T: WebGL2RenderingContext["TEXTURE_WRAP_T"] = 0x2803;
 
 /** High-level sampling presets, mirroring Babylon's `Texture.*_SAMPLINGMODE`
  *  numeric constants. Resolve one to GL min/mag filters with
@@ -174,27 +184,26 @@ export function setUnpackState(engine: GLEngineContext, flipY: boolean, premulti
     const s = engine._state;
     const fy = +flipY;
     if (s.unpackFlipY !== fy) {
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, fy);
+        gl.pixelStorei(UNPACK_FLIP_Y_WEBGL, fy);
         s.unpackFlipY = fy;
     }
     const pm = +premultiplyAlpha;
     if (s.unpackPremultiplyAlpha !== pm) {
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, pm);
+        gl.pixelStorei(UNPACK_PREMULTIPLY_ALPHA_WEBGL, pm);
         s.unpackPremultiplyAlpha = pm;
     }
     if (s.unpackAlignment !== alignment) {
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, alignment);
+        gl.pixelStorei(UNPACK_ALIGNMENT, alignment);
         s.unpackAlignment = alignment;
     }
 }
 
 /** Apply sampling and wrap state to the texture currently bound for upload. @internal */
 export function setBoundTextureParams(gl: WebGL2RenderingContext, minFilter: GLenum, magFilter: GLenum, wrapS: GLenum, wrapT: GLenum): void {
-    const target = gl.TEXTURE_2D;
-    gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, minFilter);
-    gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, magFilter);
-    gl.texParameteri(target, gl.TEXTURE_WRAP_S, wrapS);
-    gl.texParameteri(target, gl.TEXTURE_WRAP_T, wrapT);
+    gl.texParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, minFilter);
+    gl.texParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, magFilter);
+    gl.texParameteri(TEXTURE_2D, TEXTURE_WRAP_S, wrapS);
+    gl.texParameteri(TEXTURE_2D, TEXTURE_WRAP_T, wrapT);
 }
 
 /** GL min/mag filters resolved from a {@link GLSamplingMode} preset. Spread
@@ -236,7 +245,7 @@ export interface GLSamplingFilters {
  */
 export function getSamplingModeFilters(samplingMode: GLSamplingMode, useMipMaps = false): GLSamplingFilters {
     // WebGL filter enums: NEAREST 0x2600, LINEAR 0x2601, LINEAR_MIPMAP_LINEAR 0x2703.
-    const magFilter = samplingMode === GLSamplingMode.NEAREST ? 0x2600 : 0x2601;
+    const magFilter = samplingMode === GLSamplingMode.NEAREST ? 0x2600 : LINEAR;
     return { minFilter: useMipMaps && samplingMode === GLSamplingMode.TRILINEAR ? 0x2703 : magFilter, magFilter };
 }
 
@@ -296,19 +305,19 @@ export function createRawTexture(engine: GLEngineContext, data: ArrayBufferView 
         throw new Error("lite-gl: gl.createTexture returned null");
     }
     const opts = options ?? {};
-    const format = opts.format ?? gl.RGBA;
-    const type = opts.type ?? gl.UNSIGNED_BYTE;
-    const minFilter = opts.minFilter ?? gl.LINEAR;
-    const magFilter = opts.magFilter ?? gl.LINEAR;
-    const wrapS = opts.wrapS ?? gl.CLAMP_TO_EDGE;
-    const wrapT = opts.wrapT ?? gl.CLAMP_TO_EDGE;
+    const format = opts.format ?? RGBA;
+    const type = opts.type ?? UNSIGNED_BYTE;
+    const minFilter = opts.minFilter ?? LINEAR;
+    const magFilter = opts.magFilter ?? LINEAR;
+    const wrapS = opts.wrapS ?? CLAMP_TO_EDGE;
+    const wrapT = opts.wrapT ?? CLAMP_TO_EDGE;
     const invertY = opts.invertY ?? false;
     const premultiply = opts.premultiplyAlpha ?? false;
     // LDR byte formats are resolved INLINE here; the float-format table in
     // `pickSizedInternalFormat` is deliberately NOT referenced from this path so
     // it tree-shakes out of byte-only bundles. `createFloatTexture` injects its
     // sized float format via `opts.internalFormat`.
-    const internalFormat = opts.internalFormat ?? resolveLdrInternalFormat(gl, format, type);
+    const internalFormat = opts.internalFormat ?? resolveLdrInternalFormat(format, type);
 
     // Mutable upload state — `updateRawTexture` mutates these and re-runs
     // `upload`, so the context-restore replay (which calls the same `upload`)
@@ -330,7 +339,7 @@ export function createRawTexture(engine: GLEngineContext, data: ArrayBufferView 
         const g = target.gl;
         setUnpackState(target, tex._invertY ?? invertY, tex._premultiplyAlpha ?? premultiply, alignment);
         bindTextureForUpload(target, tex.handle);
-        g.texImage2D(g.TEXTURE_2D, 0, internalFormat, w, h, 0, format, type, pixels);
+        g.texImage2D(TEXTURE_2D, 0, internalFormat, w, h, 0, format, type, pixels);
     };
 
     const initializeParameters = (target: GLEngineContext): void => {
@@ -339,7 +348,7 @@ export function createRawTexture(engine: GLEngineContext, data: ArrayBufferView 
 
     const tex: GLTexture = {
         handle,
-        target: gl.TEXTURE_2D,
+        target: TEXTURE_2D,
         width,
         height,
         isReady: true,
@@ -384,14 +393,13 @@ export interface GLFloatTextureOptions extends GLTextureOptions {
  * @returns The new {@link GLTexture}.
  */
 export function createFloatTexture(engine: GLEngineContext, data: ArrayBufferView | null, width: number, height: number, options?: GLFloatTextureOptions): GLTexture {
-    const gl = engine.gl;
     const o = options ?? {};
-    const format = o.format ?? gl.RGBA;
-    const type = o.type ?? gl.HALF_FLOAT;
+    const format = o.format ?? RGBA;
+    const type = o.type ?? HALF_FLOAT;
     // Precompute the sized float internalFormat HERE and pass it through, so
     // `createRawTexture`'s inline LDR resolver is bypassed and the float table
     // stays out of byte-only bundles.
-    const internalFormat = pickSizedInternalFormat(gl, format, type);
+    const internalFormat = pickSizedInternalFormat(format, type);
     return createRawTexture(engine, data, width, height, { ...o, format, type, internalFormat });
 }
 
@@ -417,7 +425,7 @@ export function generateTextureMipMaps(tex: GLTexture): void {
         return;
     }
     bindTextureForUpload(engine, tex.handle);
-    engine.gl.generateMipmap(engine.gl.TEXTURE_2D);
+    engine.gl.generateMipmap(TEXTURE_2D);
     if (!tex._hasMipMaps) {
         tex._hasMipMaps = true;
         // Every `_upload` that runs (update / restore-registry replay) leaves
@@ -425,7 +433,7 @@ export function generateTextureMipMaps(tex: GLTexture): void {
         const upload = tex._upload;
         tex._upload = (target: GLEngineContext): void => {
             upload(target);
-            target.gl.generateMipmap(target.gl.TEXTURE_2D);
+            target.gl.generateMipmap(TEXTURE_2D);
         };
     }
 }
@@ -460,7 +468,7 @@ export function updateRawTexture(
     tex._updateRaw(engine, data, o.width ?? tex.width, o.height ?? tex.height, o.unpackAlignment ?? 4);
     if (tex._hasMipMaps) {
         // `_updateRaw` leaves the texture bound for upload (unit 0).
-        engine.gl.generateMipmap(engine.gl.TEXTURE_2D);
+        engine.gl.generateMipmap(TEXTURE_2D);
     }
 }
 
@@ -484,8 +492,8 @@ export function updateTextureSamplingMode(tex: GLTexture, minFilter: GLenum, mag
     }
     const gl = engine.gl;
     bindTextureForUpload(engine, tex.handle);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, minFilter);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, magFilter);
+    gl.texParameteri(TEXTURE_2D, TEXTURE_MIN_FILTER, minFilter);
+    gl.texParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, magFilter);
 }
 
 /**
@@ -545,8 +553,8 @@ export function updateTextureWrapMode(tex: GLTexture, wrapS: GLenum, wrapT: GLen
     }
     const gl = engine.gl;
     bindTextureForUpload(engine, tex.handle);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrapS);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrapT);
+    gl.texParameteri(TEXTURE_2D, TEXTURE_WRAP_S, wrapS);
+    gl.texParameteri(TEXTURE_2D, TEXTURE_WRAP_T, wrapT);
 }
 
 /**
@@ -573,7 +581,7 @@ export function updateTextureWrapMode(tex: GLTexture, wrapS: GLenum, wrapT: GLen
 export function createTextureFromHandle(engine: GLEngineContext, handle: WebGLTexture, width: number, height: number, options?: GLTextureOptions, ownsHandle = true): GLTexture {
     const tex: GLTexture = {
         handle,
-        target: engine.gl.TEXTURE_2D,
+        target: TEXTURE_2D,
         width,
         height,
         isReady: true,
@@ -590,7 +598,7 @@ export function createTextureFromHandle(engine: GLEngineContext, handle: WebGLTe
     if (options !== undefined) {
         const gl = engine.gl;
         bindTextureForUpload(engine, handle);
-        setBoundTextureParams(gl, options.minFilter ?? gl.LINEAR, options.magFilter ?? gl.LINEAR, options.wrapS ?? gl.CLAMP_TO_EDGE, options.wrapT ?? gl.CLAMP_TO_EDGE);
+        setBoundTextureParams(gl, options.minFilter ?? LINEAR, options.magFilter ?? LINEAR, options.wrapS ?? CLAMP_TO_EDGE, options.wrapT ?? CLAMP_TO_EDGE);
     }
     return tex;
 }
@@ -614,10 +622,10 @@ export function loadTexture2D(engine: GLEngineContext, url: string, options?: GL
         throw new Error("lite-gl: gl.createTexture returned null");
     }
     const opts = options ?? {};
-    const minFilter = opts.minFilter ?? gl.LINEAR;
-    const magFilter = opts.magFilter ?? gl.LINEAR;
-    const wrapS = opts.wrapS ?? gl.CLAMP_TO_EDGE;
-    const wrapT = opts.wrapT ?? gl.CLAMP_TO_EDGE;
+    const minFilter = opts.minFilter ?? LINEAR;
+    const magFilter = opts.magFilter ?? LINEAR;
+    const wrapS = opts.wrapS ?? CLAMP_TO_EDGE;
+    const wrapT = opts.wrapT ?? CLAMP_TO_EDGE;
     const invertY = opts.invertY ?? false;
     const premultiplyAlpha = opts.premultiplyAlpha ?? false;
 
@@ -632,12 +640,12 @@ export function loadTexture2D(engine: GLEngineContext, url: string, options?: GL
         setUnpackState(target, false, false);
         bindTextureForUpload(target, tex.handle);
         if (bitmap !== null) {
-            g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, bitmap);
+            g.texImage2D(TEXTURE_2D, 0, RGBA, RGBA, UNSIGNED_BYTE, bitmap);
             tex.width = bitmap.width;
             tex.height = bitmap.height;
         } else {
             // null leaves WebGL2's zero-initialized texel: transparent black.
-            g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, 1, 1, 0, g.RGBA, g.UNSIGNED_BYTE, null);
+            g.texImage2D(TEXTURE_2D, 0, RGBA, 1, 1, 0, RGBA, UNSIGNED_BYTE, null);
         }
     };
 
@@ -647,7 +655,7 @@ export function loadTexture2D(engine: GLEngineContext, url: string, options?: GL
 
     const tex: GLTexture = {
         handle,
-        target: gl.TEXTURE_2D,
+        target: TEXTURE_2D,
         width: 1,
         height: 1,
         isReady: false,
@@ -744,10 +752,10 @@ export function bindTextureRaw(engine: GLEngineContext, unit: number, handle: We
         return;
     }
     if (s.activeTextureUnit !== unit) {
-        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.activeTexture(TEXTURE0 + unit);
         s.activeTextureUnit = unit;
     }
-    gl.bindTexture(gl.TEXTURE_2D, handle);
+    gl.bindTexture(TEXTURE_2D, handle);
     s.boundTextures[unit] = handle;
 }
 
@@ -762,11 +770,11 @@ export function bindTextureForUpload(engine: GLEngineContext, handle: WebGLTextu
     const s = engine._state;
     const gl = engine.gl;
     if (s.activeTextureUnit !== 0) {
-        gl.activeTexture(gl.TEXTURE0);
+        gl.activeTexture(TEXTURE0);
         s.activeTextureUnit = 0;
     }
     if (s.boundTextures[0] !== handle) {
-        gl.bindTexture(gl.TEXTURE_2D, handle);
+        gl.bindTexture(TEXTURE_2D, handle);
         s.boundTextures[0] = handle;
     }
 }
@@ -804,28 +812,34 @@ export function disposeTexture(tex: GLTexture): void {
     }
 }
 
+const RGB: WebGL2RenderingContext["RGB"] = 0x1907;
+const R8: WebGL2RenderingContext["R8"] = 0x8229;
+const RG8: WebGL2RenderingContext["RG8"] = 0x822b;
+const RGB8: WebGL2RenderingContext["RGB8"] = 0x8051;
+const RGB16F: WebGL2RenderingContext["RGB16F"] = 0x881b;
+const RGBA16F: WebGL2RenderingContext["RGBA16F"] = 0x881a;
+const RGB32F: WebGL2RenderingContext["RGB32F"] = 0x8815;
+const RGBA32F: WebGL2RenderingContext["RGBA32F"] = 0x8814;
+
 /** Internal — resolve the sized internalFormat for the LDR (byte) `texImage2D`
  *  paths ONLY: RGBA→RGBA8, RGB→RGB8, RG→RG8, RED→R8, LUMINANCE passthrough.
  *  Deliberately knows nothing about FLOAT / HALF_FLOAT so the float-format table
  *  in {@link pickSizedInternalFormat} tree-shakes out of byte-only bundles.
  *  Shared with the render-target module (which validates the format first).
  *  @internal */
-export function resolveLdrInternalFormat(gl: WebGL2RenderingContext, format: GLenum, type: GLenum): GLenum {
-    if (type === gl.UNSIGNED_BYTE) {
-        if (format === gl.RGBA) {
-            return gl.RGBA8;
+export function resolveLdrInternalFormat(format: GLenum, type: GLenum): GLenum {
+    if (type === UNSIGNED_BYTE) {
+        if (format === RGBA) {
+            return RGBA8;
         }
-        if (format === gl.RGB) {
-            return gl.RGB8;
+        if (format === RGB) {
+            return RGB8;
         }
-        if (format === gl.RG) {
-            return gl.RG8;
+        if (format === RG) {
+            return RG8;
         }
-        if (format === gl.RED) {
-            return gl.R8;
-        }
-        if (format === gl.LUMINANCE) {
-            return gl.LUMINANCE;
+        if (format === RED) {
+            return R8;
         }
     }
     return format;
@@ -836,32 +850,29 @@ export function resolveLdrInternalFormat(gl: WebGL2RenderingContext, format: GLe
  *  sample-only use cases the unsized format works too, but sized
  *  is more portable. Shared with the render-target module.
  *  @internal */
-export function pickSizedInternalFormat(gl: WebGL2RenderingContext, format: GLenum, type: GLenum): GLenum {
-    if (type === gl.UNSIGNED_BYTE) {
-        if (format === gl.RGBA) {
-            return gl.RGBA8;
+export function pickSizedInternalFormat(format: GLenum, type: GLenum): GLenum {
+    if (type === UNSIGNED_BYTE) {
+        if (format === RGBA) {
+            return RGBA8;
         }
-        if (format === gl.RGB) {
-            return gl.RGB8;
-        }
-        if (format === gl.LUMINANCE) {
-            return gl.LUMINANCE;
+        if (format === RGB) {
+            return RGB8;
         }
     }
-    if (type === gl.FLOAT) {
-        if (format === gl.RGBA) {
-            return gl.RGBA32F;
+    if (type === FLOAT) {
+        if (format === RGBA) {
+            return RGBA32F;
         }
-        if (format === gl.RGB) {
-            return gl.RGB32F;
+        if (format === RGB) {
+            return RGB32F;
         }
     }
-    if (type === gl.HALF_FLOAT) {
-        if (format === gl.RGBA) {
-            return gl.RGBA16F;
+    if (type === HALF_FLOAT) {
+        if (format === RGBA) {
+            return RGBA16F;
         }
-        if (format === gl.RGB) {
-            return gl.RGB16F;
+        if (format === RGB) {
+            return RGB16F;
         }
     }
     return format;

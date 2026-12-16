@@ -55,10 +55,10 @@ Non-goals:
 - **Pure state interfaces.** `GLEngineContext`, `GLEffect`, `GLTexture`, `GLEffectWrapper` are plain data. Behaviour is provided by standalone functions accepting the state as the first argument.
 - **No classes.** No `class` keyword anywhere in the package source.
 - **Tree-shakable.** Every setter, every loader, every helper is its own `export`. Unused symbols disappear from final bundles.
-- **Zero module-level side effects.** No top-level `new Map()`, `new WeakMap()`, `new Set()`. Caches live on `engine._state`; the single per-package lazy resource (fullscreen quad) is created on first `drawEffect` and stored on the context, never as a module-scoped allocation. `sideEffects: false` in `package.json`.
+- **Zero module-level side effects.** No top-level `new Map()`, `new WeakMap()`, `new Set()`. The fullscreen quad's GPU buffers and VAO are created on first `drawEffect` and cached on the context. Its two shared CPU arrays are marked pure so `setViewport` alone retains neither allocation. `sideEffects: false` in `package.json`.
 - **One-way data ownership.** `GLEngineContext` owns `GLState`. `GLEffect`s and `GLTexture`s do not reference the context; functions take both explicitly. Effects do not know about wrappers; wrappers reference effects but only as plain data.
 - **Branchless hot path.** Each cached setter has the shape _(equality check → early return)_ before any GL call. No `if (option) doExtra()` style branches in per-frame code.
-- **No abstraction layers.** WebGL2 directly, no facade pattern, no enums, no constants table — we use `gl.TRIANGLES`, `gl.UNSIGNED_SHORT`, etc. directly.
+- **No abstraction layers.** Call WebGL2 directly. Fixed WebGL2 values can use named numeric constants so minifiers can inline them without retaining property names. No runtime enum object or lookup table. Query capabilities and extensions on the live context, including after restoration.
 
 ---
 
@@ -2494,6 +2494,7 @@ packages/babylon-lite-gl/
         family.ts           type-only backend contract: GLFamily, GLOps, GLKit (04-backend-family.md)
         web-family.ts       WebGLFamily + WebGLHostOps
         context.ts          createGLEngine/disposeGLEngine/resizeGLEngine, lost/restored handlers, registries
+        gl-constants.ts     internal WebGL2 constants checked against the DOM literal types
         framebuffer-validation.ts framebuffer completeness validator + setFramebufferValidation opt-out
         state.ts            GLState types
         render-loop.ts      runRenderLoop (dedupe) / stopRenderLoop

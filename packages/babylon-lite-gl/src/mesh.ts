@@ -22,21 +22,10 @@ import type { GLEngineContext } from "./context.js";
 import { onContextRestored, offContextRestored } from "./context.js";
 import { getEffectAttributeLocation, type GLEffect } from "./effect.js";
 import { applyGLStates } from "./apply-states.js";
+import { ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, FLOAT, STATIC_DRAW, TRIANGLES, UNSIGNED_SHORT } from "./gl-constants.js";
 
-/** GL `gl.ARRAY_BUFFER`. */
-const ARRAY_BUFFER = 0x8892;
-/** GL `gl.ELEMENT_ARRAY_BUFFER`. */
-const ELEMENT_ARRAY_BUFFER = 0x8893;
-/** GL `gl.STATIC_DRAW`. */
-const STATIC_DRAW = 0x88e4;
 /** GL `gl.DYNAMIC_DRAW`. */
 const DYNAMIC_DRAW = 0x88e8;
-/** GL `gl.FLOAT`. */
-const FLOAT = 0x1406;
-/** GL `gl.TRIANGLES`. */
-const TRIANGLES = 0x0004;
-/** GL `gl.UNSIGNED_SHORT`. */
-const UNSIGNED_SHORT = 0x1403;
 /** GL `gl.UNSIGNED_INT`. */
 const UNSIGNED_INT = 0x1405;
 

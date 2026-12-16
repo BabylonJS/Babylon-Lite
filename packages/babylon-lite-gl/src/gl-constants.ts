@@ -1,0 +1,18 @@
+// Shared WebGL2 values, not a runtime enum object. The DOM literal types check
+// the numbers without requiring a context (or a browser global) at import time.
+export const ARRAY_BUFFER: WebGL2RenderingContext["ARRAY_BUFFER"] = 0x8892;
+export const ELEMENT_ARRAY_BUFFER: WebGL2RenderingContext["ELEMENT_ARRAY_BUFFER"] = 0x8893;
+export const STATIC_DRAW: WebGL2RenderingContext["STATIC_DRAW"] = 0x88e4;
+export const FLOAT: WebGL2RenderingContext["FLOAT"] = 0x1406;
+export const TRIANGLES: WebGL2RenderingContext["TRIANGLES"] = 0x0004;
+export const UNSIGNED_SHORT: WebGL2RenderingContext["UNSIGNED_SHORT"] = 0x1403;
+
+export const TEXTURE_2D: WebGL2RenderingContext["TEXTURE_2D"] = 0x0de1;
+export const LINEAR: WebGL2RenderingContext["LINEAR"] = 0x2601;
+export const CLAMP_TO_EDGE: WebGL2RenderingContext["CLAMP_TO_EDGE"] = 0x812f;
+export const RED: WebGL2RenderingContext["RED"] = 0x1903;
+export const RG: WebGL2RenderingContext["RG"] = 0x8227;
+export const RGBA: WebGL2RenderingContext["RGBA"] = 0x1908;
+export const RGBA8: WebGL2RenderingContext["RGBA8"] = 0x8058;
+export const UNSIGNED_BYTE: WebGL2RenderingContext["UNSIGNED_BYTE"] = 0x1401;
+export const HALF_FLOAT: WebGL2RenderingContext["HALF_FLOAT"] = 0x140b;

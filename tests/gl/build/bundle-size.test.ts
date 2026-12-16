@@ -75,26 +75,37 @@ describe("babylon-lite-gl bundle size ceilings", () => {
         });
     }
 
+    async function bundleDrawEntry(name: string): Promise<string> {
+        const result = await build({
+            stdin: { contents: `export { ${name} } from "babylon-lite-gl";`, resolveDir: repoRoot, sourcefile: "draw-entry.ts" },
+            bundle: true,
+            minify: true,
+            treeShaking: true,
+            format: "esm",
+            target: "esnext",
+            platform: "browser",
+            legalComments: "none",
+            alias: liteGlAlias,
+            write: false,
+        });
+        return result.outputFiles[0]!.text;
+    }
+
+    it("keeps fullscreen quad allocations out of viewport-only bundles", async () => {
+        const viewport = await bundleDrawEntry("setViewport");
+        expect(viewport).toContain(".viewport(");
+        expect(viewport).not.toMatch(/Float32Array|Uint16Array|bufferData/);
+        const fullscreen = await bundleDrawEntry("drawEffect");
+        expect(fullscreen).toContain("Float32Array");
+        expect(fullscreen).toContain("Uint16Array");
+        expect(fullscreen).toContain("drawElements");
+    });
+
     it("tree-shakes indexed and non-indexed drawing independently", async () => {
-        const bundle = async (name: string) =>
-            (
-                await build({
-                    stdin: { contents: `export { ${name} } from "babylon-lite-gl";`, resolveDir: repoRoot, sourcefile: "mesh-entry.ts" },
-                    bundle: true,
-                    minify: true,
-                    treeShaking: true,
-                    format: "esm",
-                    target: "esnext",
-                    platform: "browser",
-                    legalComments: "none",
-                    alias: liteGlAlias,
-                    write: false,
-                })
-            ).outputFiles[0]!.text;
-        const indexed = await bundle("drawIndexed");
+        const indexed = await bundleDrawEntry("drawIndexed");
         expect(indexed).toContain("drawElements");
         expect(indexed).not.toContain("drawArrays");
-        const triangles = await bundle("drawTriangles");
+        const triangles = await bundleDrawEntry("drawTriangles");
         expect(triangles).toContain("drawArrays");
         expect(triangles).not.toMatch(/drawElements|createBuffer|bindBuffer/);
     });
