@@ -96,29 +96,29 @@ function setInstancePoses(
     source: ArrayLike<number> | null,
     poses: PoseScratch,
     prestep?: PhysicsPrestepType,
-    body?: PhysicsBody
+    pendingActions?: Uint8Array
 ): PoseRejection | undefined {
     const action = prestep === PhysicsPrestepType.ACTION;
-    const animated = body?.motionType === PhysicsMotionType.ANIMATED;
-    const clearActionVelocity = animated && !action && body._actionVelocityPending;
-    if (animated && (action || clearActionVelocity)) {
-        body._actionVelocityPending = action && !!source;
-    }
-    if (!source && !animated) {
-        return INVALID_PREFLIGHT;
+    let rejection: PoseRejection | undefined = source ? undefined : INVALID_PREFLIGHT;
+    if (rejection && !pendingActions) {
+        return rejection;
     }
     const target = action && source && writeThinPose(source, 0, poses);
     const submit = action ? "HP_Body_SetTargetQTransform" : "HP_Body_SetQTransform";
-    let rejection: PoseRejection | undefined = source ? undefined : INVALID_PREFLIGHT;
     for (let i = 0; i < handles.length; i++) {
         const handle = handles[i];
         const accepted = source && nativeSucceeded(raw, raw[submit](handle, target || writeThinPose(source, i, poses, poses[2])));
         if (!accepted) {
             rejection ??= NATIVE_REJECTION;
         }
-        // Hold the real pose on failure, or the newly committed pose to retire a stale ACTION velocity.
-        if (animated && (!accepted || clearActionVelocity)) {
-            holdAnimatedBody(raw, handle);
+        if (pendingActions) {
+            if (action && accepted) {
+                pendingActions[i] = 1;
+            } else if (!accepted || pendingActions[i]) {
+                // Hold the real pose on failure, or the newly committed pose to retire a stale ACTION velocity.
+                pendingActions[i] = 0;
+                holdAnimatedBody(raw, handle);
+            }
         }
     }
     return rejection;
@@ -320,6 +320,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
                 throwThinCreationError(node.name);
             }
             const body = createHavokBodyState(world, node, motionType, handles[0]);
+            body._thinPendingActions = new Uint8Array(count);
             states.set(handles[0], [body, handles, [], poses, false, undefined]);
             return body;
         },
@@ -345,7 +346,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
                 const handles = state[1];
                 const poses = state[3];
                 const source = prepareInstancePoses(mesh, handles.length, poses, prestep);
-                rejection = setInstancePoses(raw, handles, source, poses, prestep, body);
+                rejection = setInstancePoses(raw, handles, source, poses, prestep, body.motionType === PhysicsMotionType.ANIMATED ? body._thinPendingActions : undefined);
                 if (body.motionType === PhysicsMotionType.DYNAMIC) {
                     state[5] = rejection;
                     if (!rejection) {

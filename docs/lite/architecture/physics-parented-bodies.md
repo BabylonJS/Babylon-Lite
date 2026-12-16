@@ -62,10 +62,12 @@ Behavior once enabled:
   An invalid prestep preflight holds all ANIMATED instances at their current native poses
   and skips DYNAMIC write-back for the step. After preflight succeeds, each native submission
   is checked and a rejected ANIMATED instance is held at its actual pose. The
-  first TELEPORT after a submitted ACTION drive also holds successful ANIMATED
-  instances at their newly committed poses, clearing stale linear and angular
-  velocity. This consumes the pending drive even on rejection. Later successful
-  TELEPORTs preserve velocity and do not read native poses.
+  first TELEPORT after an accepted ACTION drive also holds that ANIMATED
+  instance at its newly committed pose, clearing stale linear and angular
+  velocity. A reusable byte per native instance tracks pending drives for the
+  lifetime of the carrier's body. A rejection hold or the next TELEPORT
+  consumes the pending drive for that instance. Later successful TELEPORTs
+  preserve velocity and do not read native poses to clear a drive.
   After a native rejection, DYNAMIC write-back still uses every actual
   simulated pose. Neither automatic prestep nor rejected write-back rolls back Havok's step.
   Thin-instance bodies still cannot use floating-origin worlds.
@@ -113,8 +115,10 @@ Behavior once enabled:
   target their current native pose to clear the previous target's velocity;
   DYNAMIC bodies keep simulating. The first TELEPORT after a successful ACTION
   clears the pending drive, whether it commits or holds on rejection, including
-  in floating-origin worlds. Later successful TELEPORTs leave velocity alone;
-  rejected TELEPORTs still hold the collider. The prestep setter installs the
+  in floating-origin worlds. Switching away from ANIMATED retires any pending
+  drive (ordinary or thin instance) without explicitly changing native velocity.
+  Later successful TELEPORTs leave velocity alone; rejected TELEPORTs still hold
+  the collider. The prestep setter installs the
   ordinary-body submission handler; the floating-origin context owns recovery
   for subsequent region teleports.
   If a cross-region TELEPORT cannot restore the native pose, it holds the collider

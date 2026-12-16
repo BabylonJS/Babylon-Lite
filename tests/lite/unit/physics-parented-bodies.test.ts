@@ -35,9 +35,13 @@ import {
     enableHavokFloatingOrigin,
     enableHavokParentedPhysics,
     enableHavokThinInstancePhysics,
+    getPhysicsBodyAngularVelocity,
+    getPhysicsBodyLinearVelocity,
     PhysicsShapeType,
     releasePhysicsShape,
     removePhysicsBody,
+    setPhysicsBodyAngularVelocity,
+    setPhysicsBodyLinearVelocity,
     setPhysicsBodyMotionType,
     setPhysicsBodyPreStep,
     setPhysicsBodyPrestepType,
@@ -1179,6 +1183,48 @@ describe("parented bodies in a Havok world", () => {
         // Floating origin still reads the pose once for its usual drift/migration check.
         expect(getPose).toHaveBeenCalledTimes(floatingOrigin ? 1 : 0);
         expect((body._region?.origin.x ?? 0) + body._hkBody.t[0][0]).toBe(child.position.x);
+    });
+
+    it.each(["thin", "ordinary parented", "floating origin"])("retires the ACTION drive when the %s body changes motion type", async (kind) => {
+        const require = createRequire(resolve("lab/package.json"));
+        const HavokPhysics = require("@babylonjs/havok") as (options: { wasmBinary: Uint8Array }) => Promise<any>;
+        const hknp = await HavokPhysics({ wasmBinary: readFileSync(resolve("lab/public/HavokPhysics.wasm")) });
+        const scene = makeScene();
+        const world = createHavokWorld(scene, hknp, { x: 0, y: 0, z: 0 });
+        await enableHavokParentedPhysics(world);
+        if (kind === "floating origin") {
+            await enableHavokFloatingOrigin(world, 1000);
+        } else if (kind === "thin") {
+            await enableHavokThinInstancePhysics(world);
+        }
+        const parent = node("parent");
+        const child = kind === "thin" ? thinCarrier(parent, 0, 0) : node("child", 0, 0, 0, yaw(0), 1, 1, 1, parent);
+        const body = createPhysicsBody(world, child, PhysicsMotionType.ANIMATED);
+        const step = () => scene._beforeRender[0]!(1000 / 60);
+        try {
+            step();
+            setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+            child.position.x = 1;
+            child.rotationQuaternion.set(...yaw(20));
+            step();
+            expect(getPhysicsBodyLinearVelocity(world, body).x).toBeGreaterThan(0);
+            expect(getPhysicsBodyAngularVelocity(world, body).y).toBeGreaterThan(0);
+
+            const target = vi.spyOn(hknp, "HP_Body_SetTargetQTransform");
+            setPhysicsBodyMotionType(world, body, PhysicsMotionType.DYNAMIC);
+            setPhysicsBodyPreStep(body, true);
+            setPhysicsBodyPrestepType(body, PhysicsPrestepType.TELEPORT);
+            step();
+            setPhysicsBodyMotionType(world, body, PhysicsMotionType.ANIMATED);
+            setPhysicsBodyLinearVelocity(world, body, { x: 6, y: 0, z: 0 });
+            setPhysicsBodyAngularVelocity(world, body, { x: 0, y: 2, z: 0 });
+            step();
+            expect(getPhysicsBodyLinearVelocity(world, body).x).toBeCloseTo(6);
+            expect(getPhysicsBodyAngularVelocity(world, body).y).toBeCloseTo(2);
+            expect(target).not.toHaveBeenCalled();
+        } finally {
+            disposePhysics(world);
+        }
     });
 
     it("reports failed automatic region rollback once until a successful teleport, without stopping simulation", async () => {

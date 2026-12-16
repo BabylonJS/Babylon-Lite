@@ -164,6 +164,8 @@ export interface PhysicsBody {
     _submitPrestep?: typeof submitPrestep;
     /** @internal An animated ACTION drive whose velocity still needs clearing on TELEPORT. */
     _actionVelocityPending?: boolean;
+    /** @internal Reusable pending ACTION flags indexed by native thin-instance body. */
+    _thinPendingActions?: Uint8Array;
     /** @internal Checked region movement, installed when ACTION is first selected in a floating-origin world. */
     _teleportRegion?: RegionTeleport;
     /** @internal Suppresses repeated warnings after a failed automatic region rollback. */
@@ -1486,6 +1488,10 @@ export function setPhysicsBodyMotionType(world: PhysicsWorld, body: PhysicsBody,
         world._parent?.validateWritable(body.node);
     }
     hknp.HP_Body_SetMotionType(body._hkBody, hkMotion);
+    if (motionType !== PhysicsMotionType.ANIMATED && body.motionType === PhysicsMotionType.ANIMATED) {
+        body._actionVelocityPending = false;
+        body._thinPendingActions?.fill(0);
+    }
     (body as { motionType: PhysicsMotionType }).motionType = motionType;
 }
 

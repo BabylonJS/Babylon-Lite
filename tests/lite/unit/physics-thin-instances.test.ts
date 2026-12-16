@@ -893,6 +893,51 @@ describe("thin-instance physics bodies", () => {
         }
     });
 
+    it.each([1, 2])("preserves velocity after thin ACTION rejects %i instances", async (rejectedCount) => {
+        const require = createRequire(resolve("lab/package.json"));
+        const HavokPhysics = require("@babylonjs/havok") as (options: { wasmBinary: Uint8Array }) => Promise<any>;
+        const hknp = await HavokPhysics({ wasmBinary: readFileSync(resolve("lab/public/HavokPhysics.wasm")) });
+        const create = vi.spyOn(hknp, "HP_Body_Create");
+        const scene = makeScene();
+        const world = createHavokWorld(scene, hknp, { x: 0, y: 0, z: 0 });
+        const mesh = makeThinMesh();
+        await enableHavokThinInstancePhysics(world);
+        const body = createPhysicsBody(world, mesh, PhysicsMotionType.ANIMATED);
+        const handles = create.mock.results.map(({ value }) => value[1]);
+        const submit = hknp.HP_Body_SetTargetQTransform;
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            stepFrame(scene);
+            setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+            const carrier = mesh.worldMatrix as unknown as Float32Array;
+            carrier[12] = 1;
+            Object.defineProperty(mesh, "worldMatrixVersion", { value: 1 });
+            stepFrame(scene);
+
+            const target = vi.spyOn(hknp, "HP_Body_SetTargetQTransform");
+            for (let i = 0; i < rejectedCount; i++) {
+                target.mockReturnValueOnce(hknp.Result.RESULT_INVALIDARGS).mockImplementationOnce(submit);
+            }
+            carrier[12] = 2;
+            stepFrame(scene);
+            expect(warn).toHaveBeenCalledOnce();
+
+            setPhysicsBodyPrestepType(body, PhysicsPrestepType.TELEPORT);
+            setPhysicsBodyLinearVelocity(world, body, { x: 6, y: 0, z: 0 });
+            setPhysicsBodyAngularVelocity(world, body, { x: 0, y: 2, z: 0 });
+            const readPose = vi.spyOn(hknp, "HP_Body_GetQTransform");
+            stepFrame(scene);
+            expect(readPose.mock.calls.map(([handle]) => handle)).toEqual(handles.slice(rejectedCount));
+            for (const [index, handle] of handles.entries()) {
+                expect(hknp.HP_Body_GetLinearVelocity(handle)[1][0]).toBeCloseTo(index < rejectedCount ? 6 : 0);
+                expect(hknp.HP_Body_GetAngularVelocity(handle)[1][1]).toBeCloseTo(index < rejectedCount ? 2 : 0);
+            }
+        } finally {
+            warn.mockRestore();
+            disposePhysics(world);
+        }
+    });
+
     it("reuses one TELEPORT payload when ACTION was selected but never submitted", async () => {
         const hknp = makeMockHknp();
         const scene = makeScene();
