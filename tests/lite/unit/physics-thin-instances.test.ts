@@ -418,10 +418,14 @@ describe("thin-instance physics bodies", () => {
         expect(effective[5]).toBeCloseTo(Math.SQRT1_2, 6);
     });
 
-    it("rejects thin teleports without touching native poses or instance matrices when teleport support is disabled", async () => {
+    it.each(["async", "sync"])("rejects thin teleports without touching poses or matrices when teleport is disabled (%s enabler)", async (variant) => {
         const hknp = makeMockHknp();
         const world = createBaseHavokWorld(makeScene(), hknp);
-        await enableHavokThinInstancePhysics(world, { teleport: false });
+        if (variant === "sync") {
+            enableHavokThinInstancePhysicsSync(world, { teleport: false });
+        } else {
+            await enableHavokThinInstancePhysics(world, { teleport: false });
+        }
         const mesh = makeThinMesh();
         const body = createPhysicsBody(world, mesh, PhysicsMotionType.STATIC);
         const thin = mesh.thinInstances!;

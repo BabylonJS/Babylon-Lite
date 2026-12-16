@@ -1433,6 +1433,7 @@ export {
     setPhysicsConstraintEnabled,
     enableHavokFloatingOrigin,
     enableHavokThinInstancePhysics,
+    type HavokThinInstancePhysicsOptions,
     enableHavokParentedPhysics,
     createPhysicsBody,
     getPhysicsBodyInstanceCount,

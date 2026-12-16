@@ -540,6 +540,12 @@ export async function enableHavokFloatingOrigin(world: PhysicsWorld, floatingOri
     world._fo = fo.createHavokFloatingOriginContext(world._hkWorld, world._gravity, floatingOriginWorldRadius);
 }
 
+/** Options for enabling Havok thin-instance rigid bodies. */
+export interface HavokThinInstancePhysicsOptions {
+    /** Enable explicit transforms via {@link setPhysicsBodyTransform} on thin bodies. Defaults to `true`. */
+    teleport?: boolean;
+}
+
 /**
  * Enable lazily loaded Havok rigid bodies for meshes with thin-instance matrices.
  * Call before creating those bodies; without this explicit opt-in, a thin-instance mesh creates one ordinary body.
@@ -548,7 +554,7 @@ export async function enableHavokFloatingOrigin(world: PhysicsWorld, floatingOri
  * @param options - `teleport` defaults to `true`. Pass `{ teleport: false }` to skip loading explicit thin-body
  * teleport support; {@link setPhysicsBodyTransform} then throws on thin bodies. Prestep and ordinary-body teleports are unchanged.
  */
-export async function enableHavokThinInstancePhysics(world: PhysicsWorld, options?: { teleport?: boolean }): Promise<void> {
+export async function enableHavokThinInstancePhysics(world: PhysicsWorld, options?: HavokThinInstancePhysicsOptions): Promise<void> {
     if (!world._thin) {
         await (world._thinPending ??= initializeThinInstancePhysics(world, options?.teleport !== false));
     }

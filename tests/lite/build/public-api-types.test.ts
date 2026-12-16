@@ -610,7 +610,7 @@ void [set, get, result, value];
             writeFileSync(
                 probePath,
                 `import {
-    enableHavokThinInstancePhysics, enableHavokThinInstancePhysicsSync,
+    enableHavokThinInstancePhysics, enableHavokThinInstancePhysicsSync, type HavokThinInstancePhysicsOptions,
     getPhysicsWorlds, getPhysicsBodies, getPhysicsConstraints, getPhysicsBodyWorld,
     getPhysicsBodyPrestepType, getPhysicsBodyShape, getPhysicsBodyMassPropertiesToRef,
     getPhysicsBodyLinearDamping, setPhysicsBodyLinearDamping,
@@ -637,9 +637,11 @@ declare const vector: Vec3;
 declare const massOut: Required<PhysicsMassProperties>;
 declare const materialOut: PhysicsShapeMaterial;
 const defaultThinPhysics: Promise<void> = enableHavokThinInstancePhysics(world);
-const noExplicitTeleport: Promise<void> = enableHavokThinInstancePhysics(world, { teleport: false });
+const options: HavokThinInstancePhysicsOptions = { teleport: false };
+const noExplicitTeleport: Promise<void> = enableHavokThinInstancePhysics(world, options);
 enableHavokThinInstancePhysics(world, {});
 enableHavokThinInstancePhysicsSync(world);
+enableHavokThinInstancePhysicsSync(world, options);
 // @ts-expect-error The teleport option is boolean.
 enableHavokThinInstancePhysics(world, { teleport: "off" });
 const worlds: readonly PhysicsWorld[] = getPhysicsWorlds(scene);
