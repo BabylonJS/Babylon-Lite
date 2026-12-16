@@ -3,6 +3,9 @@ import type { GLEffectOptions } from "./family.js";
 import { compileShader, getLinkError, isLinkComplete, linkProgram } from "./shader.js";
 import { bindTextureRaw, type GLTexture } from "./texture.js";
 
+const VERTEX_SHADER: WebGL2RenderingContext["VERTEX_SHADER"] = 0x8b31;
+const FRAGMENT_SHADER: WebGL2RenderingContext["FRAGMENT_SHADER"] = 0x8b30;
+
 /** A compiled + linked shader program with cached uniform, sampler and
  *  attribute locations. Created by `createEffect`; most fields are managed
  *  internally — drive it via `isEffectReady` / `useEffect` / the `setEffect*`
@@ -170,11 +173,11 @@ interface EffectProgram {
  *  context restoration. Returns a diagnostic on allocation failure; compile
  *  and link results are deliberately left to readiness polling. */
 function compileEffectProgram(gl: WebGL2RenderingContext, options: GLEffectOptions, attribs: readonly string[]): EffectProgram | string {
-    const vs = compileShader(gl, applyDefines(options.vertexSource, options.defines), gl.VERTEX_SHADER);
+    const vs = compileShader(gl, applyDefines(options.vertexSource, options.defines), VERTEX_SHADER);
     if (vs === null) {
         return "vertex shader allocation failed";
     }
-    const fs = compileShader(gl, applyDefines(options.fragmentSource, options.defines), gl.FRAGMENT_SHADER);
+    const fs = compileShader(gl, applyDefines(options.fragmentSource, options.defines), FRAGMENT_SHADER);
     if (fs === null) {
         gl.deleteShader(vs);
         return "fragment shader allocation failed";

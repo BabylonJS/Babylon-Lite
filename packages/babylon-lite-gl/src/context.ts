@@ -5,6 +5,9 @@ import type { GLRenderTarget } from "./render-target.js";
 import type { GLPerfCounter } from "./gpu-frame-time.js";
 import { createGLState, resetGLState, resetGLStateCache, type GLState } from "./state.js";
 
+const MAX_TEXTURE_SIZE: WebGL2RenderingContext["MAX_TEXTURE_SIZE"] = 0x0d33;
+const MAX_COMBINED_TEXTURE_IMAGE_UNITS: WebGL2RenderingContext["MAX_COMBINED_TEXTURE_IMAGE_UNITS"] = 0x8b4d;
+
 /**
  * Minimal shape of a context-restorable GL buffer (vertex / index), kept local
  * to this module so the public `GLEngineContext` type carries no dependency on
@@ -710,8 +713,8 @@ function queryCaps(gl: WebGL2RenderingContext): GLEngineCaps {
     const colorBufferHalfFloat = gl.getExtension("EXT_color_buffer_half_float") !== null;
     const floatLinear = gl.getExtension("OES_texture_float_linear") !== null;
     return {
-        maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
-        maxTextureUnits: gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) as number,
+        maxTextureSize: gl.getParameter(MAX_TEXTURE_SIZE) as number,
+        maxTextureUnits: gl.getParameter(MAX_COMBINED_TEXTURE_IMAGE_UNITS) as number,
         parallelShaderCompile: parallelExt,
         textureFloatRender: colorBufferFloat,
         textureFloatLinearFiltering: floatLinear,

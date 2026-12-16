@@ -23,6 +23,7 @@ import {
     type GLTextureUpdateOptions,
 } from "./texture.js";
 import type { GLEngineContext } from "./context.js";
+import { CLAMP_TO_EDGE, LINEAR, RGBA, RGBA8, TEXTURE_2D, UNSIGNED_BYTE } from "./gl-constants.js";
 
 /** Create a texture backed by an empty (blank) `width × height` RGBA8
  *  allocation, whose pixels are pushed on demand with
@@ -52,10 +53,10 @@ export function createDynamicTexture(engine: GLEngineContext, width: number, hei
     const w = Math.max(1, width | 0);
     const h = Math.max(1, height | 0);
     const opts = options ?? {};
-    const minFilter = opts.minFilter ?? gl.LINEAR;
-    const magFilter = opts.magFilter ?? gl.LINEAR;
-    const wrapS = opts.wrapS ?? gl.CLAMP_TO_EDGE;
-    const wrapT = opts.wrapT ?? gl.CLAMP_TO_EDGE;
+    const minFilter = opts.minFilter ?? LINEAR;
+    const magFilter = opts.magFilter ?? LINEAR;
+    const wrapS = opts.wrapS ?? CLAMP_TO_EDGE;
+    const wrapT = opts.wrapT ?? CLAMP_TO_EDGE;
     const invertY = opts.invertY ?? false;
     const premultiplyAlpha = opts.premultiplyAlpha ?? false;
 
@@ -71,12 +72,12 @@ export function createDynamicTexture(engine: GLEngineContext, width: number, hei
         const src = tex._dynSource;
         if (src !== null && src !== undefined) {
             setUnpackState(target, tex._invertY ?? invertY, tex._premultiplyAlpha ?? premultiplyAlpha);
-            g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, src);
+            g.texImage2D(TEXTURE_2D, 0, RGBA, RGBA, UNSIGNED_BYTE, src);
             // `texImage2D(source)` resizes the GL storage to the source size.
             setTexImageSourceSize(tex, src);
         } else {
             setUnpackState(target, false, false);
-            g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8, w, h, 0, g.RGBA, g.UNSIGNED_BYTE, null);
+            g.texImage2D(TEXTURE_2D, 0, RGBA8, w, h, 0, RGBA, UNSIGNED_BYTE, null);
             tex.width = w;
             tex.height = h;
         }
@@ -88,7 +89,7 @@ export function createDynamicTexture(engine: GLEngineContext, width: number, hei
 
     const tex: GLTexture = {
         handle,
-        target: gl.TEXTURE_2D,
+        target: TEXTURE_2D,
         width: w,
         height: h,
         isReady: true,

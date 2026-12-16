@@ -29,6 +29,7 @@
 import { bindTextureForUpload, pickSizedInternalFormat, resolveLdrInternalFormat, setBoundTextureParams, type GLTexture } from "./texture.js";
 import type { GLEngineContext } from "./context.js";
 import { validateFramebuffer } from "./framebuffer-validation.js";
+import { CLAMP_TO_EDGE, FLOAT, HALF_FLOAT, LINEAR, RED, RG, RGBA, TEXTURE_2D, UNSIGNED_BYTE } from "./gl-constants.js";
 
 /**
  * Presents a retained composition target to the whole canvas without disturbing
@@ -64,23 +65,6 @@ export function presentRenderTarget(target: GLRenderTarget): void {
     }
     s.scissorEnabled = scissorEnabled;
 }
-
-/** GL `gl.UNSIGNED_BYTE` — the default (RGBA8) color attachment type. */
-const UNSIGNED_BYTE = 0x1401;
-/** GL `gl.HALF_FLOAT`. */
-const HALF_FLOAT = 0x140b;
-/** GL `gl.FLOAT`. */
-const FLOAT = 0x1406;
-/** GL `gl.RGBA`. */
-const RGBA = 0x1908;
-/** GL `gl.RED`. */
-const RED = 0x1903;
-/** GL `gl.RG`. */
-const RG = 0x8227;
-/** GL `gl.LINEAR`. */
-const LINEAR = 0x2601;
-/** GL `gl.CLAMP_TO_EDGE`. */
-const CLAMP_TO_EDGE = 0x812f;
 
 /** Options for {@link createRenderTarget}. Every field has a Babylon-matching
  *  default: the bare `createRenderTarget(engine, width, height)` makes an RGBA8
@@ -247,7 +231,7 @@ export function createRenderTarget(engine: GLEngineContext, width: number, heigh
     if (format !== RGBA && format !== RG && format !== RED) {
         throw new Error(`lite-gl: unsupported render target format 0x${format.toString(16)}`);
     }
-    return buildRT(engine, width, height, opts, resolveLdrInternalFormat(engine.gl, format, UNSIGNED_BYTE), format, UNSIGNED_BYTE);
+    return buildRT(engine, width, height, opts, resolveLdrInternalFormat(format, UNSIGNED_BYTE), format, UNSIGNED_BYTE);
 }
 
 /**
@@ -270,7 +254,7 @@ export function createRenderTarget(engine: GLEngineContext, width: number, heigh
 export function createFloatRenderTarget(engine: GLEngineContext, width: number, height: number, options?: GLFloatRenderTargetOptions): GLRenderTarget {
     const opts = options ?? {};
     const type = resolveColorType(engine, opts.type ?? HALF_FLOAT);
-    const internalFormat = pickSizedInternalFormat(engine.gl, RGBA, type);
+    const internalFormat = pickSizedInternalFormat(RGBA, type);
     return buildRT(engine, width, height, opts, internalFormat, RGBA, type);
 }
 
@@ -328,7 +312,7 @@ export function generateRenderTargetMipMaps(rt: GLRenderTarget): void {
         return;
     }
     bindTextureForUpload(engine, rt.texture.handle);
-    engine.gl.generateMipmap(engine.gl.TEXTURE_2D);
+    engine.gl.generateMipmap(TEXTURE_2D);
 }
 
 /**
@@ -420,7 +404,7 @@ export function readRenderTargetPixels(rt: GLRenderTarget, options?: GLReadPixel
     let buffer = into;
     if (buffer === undefined) {
         const elements = width * height * (format === RED ? 1 : format === RG ? 2 : 4);
-        buffer = type === gl.FLOAT ? new Float32Array(elements) : type === gl.HALF_FLOAT ? new Uint16Array(elements) : new Uint8Array(elements);
+        buffer = type === FLOAT ? new Float32Array(elements) : type === HALF_FLOAT ? new Uint16Array(elements) : new Uint8Array(elements);
     }
     gl.readPixels(opts.x ?? 0, opts.y ?? 0, width, height, format, type, buffer);
     return buffer;
@@ -538,7 +522,6 @@ export function disposeRenderTarget(rt: GLRenderTarget | null | undefined): void
  *  registers the target. */
 function buildRT(engine: GLEngineContext, width: number, height: number, options: GLRenderTargetOptions, internalFormat: GLenum, format: GLenum, type: GLenum): GLRenderTarget {
     validateSize(engine, width, height);
-    const gl = engine.gl;
     const byo = options.colorTexture;
     const config: ResolvedRTConfig = {
         internalFormat,
@@ -554,7 +537,7 @@ function buildRT(engine: GLEngineContext, width: number, height: number, options
 
     const texture: GLTexture = byo ?? {
         handle: null as unknown as WebGLTexture,
-        target: gl.TEXTURE_2D,
+        target: TEXTURE_2D,
         width,
         height,
         isReady: false,
@@ -636,12 +619,11 @@ function buildRT(engine: GLEngineContext, width: number, height: number, options
 /** Downgrade a requested float/half-float color type to the best renderable
  *  type the engine supports, mirroring Babylon's `getTextureType`. */
 function resolveColorType(engine: GLEngineContext, type: GLenum): GLenum {
-    const gl = engine.gl;
     if (type === FLOAT && !engine.caps.textureFloatRender) {
-        return engine.caps.textureHalfFloatRender ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+        return engine.caps.textureHalfFloatRender ? HALF_FLOAT : UNSIGNED_BYTE;
     }
     if (type === HALF_FLOAT && !engine.caps.textureHalfFloatRender) {
-        return gl.UNSIGNED_BYTE;
+        return UNSIGNED_BYTE;
     }
     return type;
 }
@@ -690,7 +672,7 @@ function allocateRenderTargetGpu(engine: GLEngineContext, rt: GLRenderTarget): v
             createdTexture = texHandle;
             rt.texture.handle = texHandle;
             bindTextureForUpload(engine, texHandle);
-            gl.texImage2D(gl.TEXTURE_2D, 0, c.internalFormat, rt.width, rt.height, 0, c.format, c.type, null);
+            gl.texImage2D(TEXTURE_2D, 0, c.internalFormat, rt.width, rt.height, 0, c.format, c.type, null);
             setBoundTextureParams(gl, c.minFilter, c.magFilter, c.wrapS, c.wrapT);
             rt.texture.isReady = true;
             rt.texture._wasReady = true;
@@ -704,7 +686,7 @@ function allocateRenderTargetGpu(engine: GLEngineContext, rt: GLRenderTarget): v
         rt._framebuffer = fb;
         gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
         s.boundFramebuffer = fb;
-        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rt.texture.handle, 0);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, TEXTURE_2D, rt.texture.handle, 0);
 
         // ── Depth (core, DEPTH-ONLY) ─────────────────────────────────────────
         // The core only ever builds a DEPTH_COMPONENT16 depth buffer. Stencil /
