@@ -13,28 +13,26 @@ interface MutableBlock {
     blendMode?: number;
     updateSpeed?: number;
     billBoardMode?: number;
-    manualEmitCount?: number;
     url?: string;
     value?: number | number[];
 }
 
 /**
- * The five systems scene 384 builds per stretched mode:
+ * The four systems scene 384 builds per stretched mode:
  *
  * - `moving`: a control with lateral directions.
  * - `still`: zero emit power, so every direction is zero.
  * - `aligned`: born on the Z axis and moving straight at the camera.
- * - `off-axis`: never moving, born on an off-axis eye ray with a direction along that ray.
  * - `low-power`: a control whose direction is only `1e-17` long.
  */
-export type Scene384Variant = "moving" | "still" | "aligned" | "off-axis" | "low-power";
+export type Scene384Variant = "moving" | "still" | "aligned" | "low-power";
 
 export interface Scene384System {
     readonly mode: 8 | 9;
     readonly variant: Scene384Variant;
 }
 
-const VARIANTS: readonly Scene384Variant[] = ["moving", "still", "aligned", "off-axis", "low-power"];
+const VARIANTS: readonly Scene384Variant[] = ["moving", "still", "aligned", "low-power"];
 export const SCENE384_SYSTEMS: readonly Scene384System[] = ([8, 9] as const).flatMap((mode) => VARIANTS.map((variant) => ({ mode, variant })));
 export const SCENE384_CLEAR_COLOR = [0.05, 0.06, 0.08, 1] as const;
 /** On the Z axis, so the eye-to-particle direction of a particle on that axis is exactly `(0, 0, 1)`. */
@@ -57,11 +55,6 @@ function variantSettings({ mode, variant }: Scene384System): VariantSettings {
             return { boxMin: [x[0]!, -1.5, -0.8], boxMax: [x[1]!, 1.5, 0.8], direction: [], power: 0 };
         case "aligned":
             return { boxMin: [0, 0, 0], boxMax: [0, 0, 0], direction: [0, 0, -1], power: 0.25 };
-        case "off-axis": {
-            // The particle minus the eye is exactly the direction's axis, `(1, -1, 8)` or `(-1, 1, 8)`.
-            const sign = mode === 8 ? -1 : 1;
-            return { boxMin: [sign, -sign, -2], boxMax: [sign, -sign, -2], direction: [sign, -sign, 8], power: 0.25 };
-        }
         case "low-power":
             // Mode 8 sits on the Z axis with a direction 1e-6 radians off it, so its unnormalized cross product with the
             // eye-to-particle direction is about 1e-23 long. Mode 9 turns its quads up the direction itself, which the
@@ -78,13 +71,14 @@ function setBlockValue(blocks: MutableBlock[], name: string, value: number | num
 
 /**
  * Scene 384 - the stretched billboard modes' degenerate inputs, derived from the canonical scene 262 graph and seen
- * from a camera on the Z axis, with the five systems of `Scene384Variant` per mode (8 left, 9 right).
+ * from a camera on the Z axis, with the four systems of `Scene384Variant` per mode (8 left, 9 right).
  *
- * The `still`, `aligned`, and `off-axis` directions leave Babylon.js's stretched right axis undefined: the direction is
- * zero, or its normalized cross product with the eye-to-particle direction is exactly zero. Babylon.js draws none of
- * those particles. The `off-axis` systems never move (`updateSpeed` 0, emitted through `manualEmitCount`), so each
- * particle stays exactly on its eye ray. The `low-power` controls must stay visible: their directions are tiny but
- * well defined once normalized.
+ * The `still` and `aligned` directions leave Babylon.js's stretched right axis undefined: the direction is zero, or its
+ * normalized cross product with the eye-to-particle direction is exactly zero. Babylon.js draws none of those
+ * particles. The aligned systems sit on the Z axis, where every product in that cross product involves an exact zero,
+ * so it is exactly zero on every GPU. Off the axis, whether it rounds to exactly zero depends on how the GPU fuses the
+ * multiply and subtract, so no committed golden can pin that case. The `low-power` controls must stay visible: their
+ * directions are tiny but well defined once normalized.
  */
 export function createScene384NpeJson(system: Scene384System): unknown {
     const graph = structuredClone(SCENE262_NPE_JSON) as unknown as { blocks: MutableBlock[] };
@@ -94,10 +88,6 @@ export function createScene384NpeJson(system: Scene384System): unknown {
     systemBlock.updateSpeed = 0.02;
     systemBlock.billBoardMode = system.mode;
     systemBlock.inputs.find((input) => input.name === "emitRate")!.value = 20;
-    if (system.variant === "off-axis") {
-        systemBlock.updateSpeed = 0;
-        systemBlock.manualEmitCount = 12;
-    }
     graph.blocks.find((block) => block.customType === "BABYLON.ParticleTextureSourceBlock")!.url = "";
 
     const settings = variantSettings(system);
