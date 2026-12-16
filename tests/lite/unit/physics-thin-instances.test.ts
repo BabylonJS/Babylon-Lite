@@ -1326,10 +1326,12 @@ describe("thin-instance physics bodies", () => {
         const hknp = makeMockHknp();
         const world = createHavokWorld(makeScene(), hknp);
         await enableHavokThinInstancePhysics(world);
-        createPhysicsBody(world, makeThinMesh(), PhysicsMotionType.DYNAMIC);
+        const body = createPhysicsBody(world, makeThinMesh(), PhysicsMotionType.DYNAMIC);
+        expect(body._thinPendingActions).toBeInstanceOf(Uint8Array);
 
         disposePhysics(world);
 
+        expect(body._thinPendingActions).toBeUndefined();
         expect(hknp.HP_World_RemoveBody).toHaveBeenCalledTimes(2);
         expect(hknp.HP_Body_Release).toHaveBeenCalledTimes(2);
     });
@@ -1339,9 +1341,11 @@ describe("thin-instance physics bodies", () => {
         const world = createHavokWorld(makeScene(), hknp);
         await enableHavokThinInstancePhysics(world);
         const body = createPhysicsBody(world, makeThinMesh(), PhysicsMotionType.DYNAMIC);
+        expect(body._thinPendingActions).toBeInstanceOf(Uint8Array);
 
         removePhysicsBody(world, body);
 
+        expect(body._thinPendingActions).toBeUndefined();
         expect(hknp.HP_World_RemoveBody).toHaveBeenCalledTimes(2);
         expect(hknp.HP_Body_Release).toHaveBeenCalledTimes(2);
         expect(world._thin!.resolve(1)).toBeNull();

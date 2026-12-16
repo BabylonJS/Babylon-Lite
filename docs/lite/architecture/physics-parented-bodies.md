@@ -64,8 +64,9 @@ Behavior once enabled:
   is checked and a rejected ANIMATED instance is held at its actual pose. The
   first TELEPORT after an accepted ACTION drive also holds that ANIMATED
   instance at its newly committed pose, clearing stale linear and angular
-  velocity. A reusable byte per native instance tracks pending drives for the
-  lifetime of the carrier's body. A rejection hold or the next TELEPORT
+  velocity. A reusable byte per native instance tracks pending drives. Native
+  body release drops that storage, even if the caller retains the thin body
+  handle after removal or world disposal. A rejection hold or the next TELEPORT
   consumes the pending drive for that instance. Later successful TELEPORTs
   preserve velocity and do not read native poses to clear a drive.
   After a native rejection, DYNAMIC write-back still uses every actual
@@ -117,6 +118,7 @@ Behavior once enabled:
   clears the pending drive, whether it commits or holds on rejection, including
   in floating-origin worlds. Switching away from ANIMATED retires any pending
   drive (ordinary or thin instance) without explicitly changing native velocity.
+  Body removal and world disposal clear the ordinary body's pending drive flag.
   Later successful TELEPORTs leave velocity alone; rejected TELEPORTs still hold
   the collider. The prestep setter installs the
   ordinary-body submission handler; the floating-origin context owns recovery

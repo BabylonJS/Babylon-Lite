@@ -58,6 +58,7 @@ export interface HavokFloatingOriginContext {
     setVelocityLimits(world: PhysicsWorld, maxLinear: number, maxAngular: number): void;
     /** Teleports a body to a world pose, moving it to the region that contains `position` when needed. */
     setTransform(world: PhysicsWorld, body: PhysicsBody, pose: number[][], check?: RegionTeleport): void;
+    /** Releases the native region worlds after the bodies have been released. */
     dispose(world: PhysicsWorld): void;
 }
 
@@ -234,13 +235,6 @@ function _setVelocityLimits(world: PhysicsWorld, maxLinear: number, maxAngular: 
 
 function _dispose(world: PhysicsWorld): void {
     const hknp = world._hknp;
-    const bodies = world._bodies;
-    for (let i = bodies.length - 1; i >= 0; i--) {
-        const b = bodies[i]!;
-        hknp.HP_World_RemoveBody(b._region!._world, b._hkBody);
-        hknp.HP_Body_Release(b._hkBody);
-    }
-    bodies.length = 0;
     const regions = world._fo!.regions;
     for (const region of regions) {
         hknp.HP_World_Release(region._world);

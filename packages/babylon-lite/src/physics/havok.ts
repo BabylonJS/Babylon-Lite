@@ -1529,6 +1529,12 @@ export function setPhysicsBodyTransform(world: PhysicsWorld, body: PhysicsBody, 
 
 // ─── Removal ─────────────────────────────────────────────────────────
 
+function detachNativeBody(hknp: any, hkWorld: any, body: PhysicsBody): void {
+    body._actionVelocityPending = undefined;
+    // Under floating origin the body lives in its current region's native world, not the default one.
+    hknp.HP_World_RemoveBody(body._region?._world ?? hkWorld, body._hkBody);
+}
+
 /**
  * Remove a single body from the world and release its native handle (the per-frame step skips it from
  * now on). After this the body must not be reused. A body that isn't in the world is ignored, so this is
@@ -1545,8 +1551,7 @@ export function removePhysicsBody(world: PhysicsWorld, body: PhysicsBody): void 
     }
     bodies.splice(i, 1);
     body._removed = true;
-    // Under floating origin the body lives in its current region's native world, not the default one.
-    hknp.HP_World_RemoveBody(body._region?._world ?? hkWorld, body._hkBody);
+    detachNativeBody(hknp, hkWorld, body);
     if (!world._events?.remove(body)) {
         hknp.HP_Body_Release(body._hkBody);
     }
@@ -1715,22 +1720,20 @@ export function disposePhysics(world: PhysicsWorld): void {
         world._constraints.length = 0;
     }
 
-    if (world._fo) {
-        world._events?.dispose();
-        world._fo.dispose(world);
-        return;
-    }
-
     const { _hknp: hknp, _hkWorld: hkWorld, _bodies: bodies } = world;
 
     // Remove and release all bodies
     for (let i = bodies.length - 1; i >= 0; i--) {
         const b = bodies[i]!;
-        hknp.HP_World_RemoveBody(hkWorld, b._hkBody);
+        detachNativeBody(hknp, hkWorld, b);
         hknp.HP_Body_Release(b._hkBody);
     }
     bodies.length = 0;
     world._events?.dispose();
+    if (world._fo) {
+        world._fo.dispose(world);
+        return;
+    }
     world._thin?.dispose();
 
     // Release world

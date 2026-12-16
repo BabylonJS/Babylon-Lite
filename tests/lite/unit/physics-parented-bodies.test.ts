@@ -1185,6 +1185,30 @@ describe("parented bodies in a Havok world", () => {
         expect((body._region?.origin.x ?? 0) + body._hkBody.t[0][0]).toBe(child.position.x);
     });
 
+    it.each([false, true])("clears retained ordinary ACTION state on removal and disposal (floating origin: %s)", async (floatingOrigin) => {
+        const scene = makeScene();
+        const world = createHavokWorld(scene, makeFloat32Hknp(true));
+        if (floatingOrigin) {
+            await enableHavokFloatingOrigin(world, 1000);
+        }
+        await enableHavokParentedPhysics(world);
+        const parent = node("parent");
+        const removed = createPhysicsBody(world, node("removed", 0, 0, 0, yaw(0), 1, 1, 1, parent), PhysicsMotionType.ANIMATED);
+        const disposed = createPhysicsBody(world, node("disposed", 5000, 0, 0, yaw(0), 1, 1, 1, parent), PhysicsMotionType.ANIMATED);
+        setPhysicsBodyPrestepType(removed, PhysicsPrestepType.ACTION);
+        setPhysicsBodyPrestepType(disposed, PhysicsPrestepType.ACTION);
+        scene._beforeRender[0]!(1000 / 60);
+        expect(removed._actionVelocityPending).toBe(true);
+        expect(disposed._actionVelocityPending).toBe(true);
+
+        removePhysicsBody(world, removed);
+        expect(removed._actionVelocityPending).toBeUndefined();
+        expect(disposed._actionVelocityPending).toBe(true);
+
+        disposePhysics(world);
+        expect(disposed._actionVelocityPending).toBeUndefined();
+    });
+
     it.each(["thin", "ordinary parented", "floating origin"])("retires the ACTION drive when the %s body changes motion type", async (kind) => {
         const require = createRequire(resolve("lab/package.json"));
         const HavokPhysics = require("@babylonjs/havok") as (options: { wasmBinary: Uint8Array }) => Promise<any>;

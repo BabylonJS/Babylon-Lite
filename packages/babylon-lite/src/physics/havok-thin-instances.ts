@@ -56,13 +56,13 @@ function prepareInstancePoses(mesh: Mesh, count: number, poses: PoseScratch, pre
     }
     const action = prestep === PhysicsPrestepType.ACTION;
     const matrices = mesh.thinInstances!.matrices;
-    const multiply = !action && !cache[3];
-    const source = action ? carrier : multiply ? poses[3] : matrices;
+    const scratch = poses[3];
+    const source = action ? carrier : cache[3] ? matrices : scratch;
     const poseCount = action ? 1 : count;
     for (let i = 0; i < poseCount; i++) {
         const offset = i * 16;
-        if (multiply) {
-            multiplyMat4IntoBuffer(poses[3], offset, carrier as unknown as Mat4Storage, 0, matrices, offset);
+        if (source === scratch) {
+            multiplyMat4IntoBuffer(scratch, offset, carrier as unknown as Mat4Storage, 0, matrices, offset);
         }
         // Only translation is passed to native storage as-is; the basis produces a unit quaternion.
         for (let j = action ? 12 : 0; j < 15; j++) {
@@ -258,9 +258,9 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
         }
     }
 
-    function release(state: ThinBodyState): void {
-        const handles = state[1];
+    function release([body, handles]: ThinBodyState): void {
         states.delete(handles[0]);
+        body._thinPendingActions = undefined;
         releaseBodies(handles);
         world._thinAdvanced?.releaseShapes(raw, handles);
     }
