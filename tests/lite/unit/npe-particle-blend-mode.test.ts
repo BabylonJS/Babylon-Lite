@@ -6,6 +6,7 @@ import { createParticleBlend } from "../../../packages/babylon-lite/src/particle
 import { createParticleSystem } from "../../../packages/babylon-lite/src/particle/particle-system";
 import { buildNodeParticleSetWithBlendModes, enableNodeParticleBlendModes } from "../../../packages/babylon-lite/src/particle/node/npe-blend-modes";
 import { buildNodeParticleSet } from "../../../packages/babylon-lite/src/particle/node/npe-build";
+import { makeParticleWgsl } from "../../../packages/babylon-lite/src/particle/particle-shader";
 import type { ParticleShader } from "../../../packages/babylon-lite/src/particle/particle-shader";
 import { captureInitialRenderDirection } from "../../../packages/babylon-lite/src/particle/particle-render-direction";
 import { createParticleSystem as createSystem } from "../../../packages/babylon-lite/src/particle/particle-system";
@@ -257,6 +258,24 @@ describe("NPE particle direction modes", () => {
             system.texture = texture;
             const shader = createParticleBillboard(system)._customShader as ParticleShader;
             expect([shader._key, shader._layoutEntries(3).length], JSON.stringify(settings)).toEqual([key, bindings]);
+        }
+    });
+
+    it("collapses a stretched basis before normalizing a zero direction or the exact cross product it normalizes", () => {
+        const guard = (vector: string): string => `if(dot(${vector},${vector})==0.0){returnB(vec3f(),vec3f());}`;
+        for (const mode of [8, 9]) {
+            for (const multiply of [false, true]) {
+                const code = makeParticleWgsl(mode, multiply).replace(/\s+/g, "");
+                const basis = code.slice(code.indexOf("fnbasis(p:vec3f,d:vec3f)->B{"), code.indexOf("returnB(r,"));
+                const label = `mode ${mode}, multiply ${multiply}`;
+                // Each guard tests the vector the next normalize divides by, and no normalize runs before its guard.
+                expect(basis.indexOf(guard("d")), label).toBeGreaterThan(0);
+                expect(basis.indexOf("normalize(d)"), label).toBeGreaterThan(basis.indexOf(guard("d")));
+                const cross = basis.indexOf("letc=cross(n,t);");
+                expect(cross, label).toBeGreaterThan(basis.indexOf("letn=normalize(d);"));
+                expect(basis.indexOf(guard("c")), label).toBe(cross + "letc=cross(n,t);".length);
+                expect(basis.endsWith(`${guard("c")}letr=normalize(c);`), label).toBe(true);
+            }
         }
     });
 
