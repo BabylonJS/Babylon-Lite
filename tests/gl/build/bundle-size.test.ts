@@ -75,6 +75,30 @@ describe("babylon-lite-gl bundle size ceilings", () => {
         });
     }
 
+    it("tree-shakes indexed and non-indexed drawing independently", async () => {
+        const bundle = async (name: string) =>
+            (
+                await build({
+                    stdin: { contents: `export { ${name} } from "babylon-lite-gl";`, resolveDir: repoRoot, sourcefile: "mesh-entry.ts" },
+                    bundle: true,
+                    minify: true,
+                    treeShaking: true,
+                    format: "esm",
+                    target: "esnext",
+                    platform: "browser",
+                    legalComments: "none",
+                    alias: liteGlAlias,
+                    write: false,
+                })
+            ).outputFiles[0]!.text;
+        const indexed = await bundle("drawIndexed");
+        expect(indexed).toContain("drawElements");
+        expect(indexed).not.toContain("drawArrays");
+        const triangles = await bundle("drawTriangles");
+        expect(triangles).toContain("drawArrays");
+        expect(triangles).not.toMatch(/drawElements|createBuffer|bindBuffer/);
+    });
+
     it("shared stencil consumers do not retain two-sided stencil code", async () => {
         const result = await build({
             stdin: {

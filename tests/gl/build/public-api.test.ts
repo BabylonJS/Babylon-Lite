@@ -296,6 +296,7 @@ describe("babylon-lite-gl build output", () => {
             "disableAttributeByIndex",
             "unbindAllAttributes",
             "drawIndexed",
+            "drawTriangles",
             "createMeshVao",
             "bindMeshVao",
             "drawMesh",

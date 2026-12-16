@@ -1,5 +1,5 @@
 /**
- * Indexed meshes, dynamic vertex/index buffers, and hardware instancing.
+ * Indexed and non-indexed meshes, dynamic vertex/index buffers, and hardware instancing.
  *
  * Part of the public API via the `@babylonjs/lite-gl` barrel. The package is
  * `sideEffects: false`, so consumers that only render the fullscreen quad /
@@ -7,7 +7,7 @@
  *
  * This is the lite-gl equivalent of Babylon's `ThinEngine.createVertexBuffer` /
  * `createIndexBuffer` / `_releaseBuffer` / `bindIndexBuffer` /
- * `bindInstancesBuffer` / `unbindInstanceAttributes` / `drawElementsType`. The
+ * `bindInstancesBuffer` / `unbindInstanceAttributes` / `drawElementsType` / `drawArraysType`. The
  * attribute binder reproduces Babylon's instancing semantics EXACTLY, including
  * the `computeStride = false → stride 0` "sliding window" used by distance-field
  * tape buffers (consecutive instances read overlapping vec4 windows) and the
@@ -533,6 +533,24 @@ export function drawIndexed(ib: GLIndexBuffer, indexCount: number, indexStart = 
     } else {
         gl.drawElements(TRIANGLES, indexCount, type, byteOffset);
     }
+}
+
+/**
+ * Draw consecutive vertices as triangles without an index buffer. Uses the
+ * default VAO layout set by {@link bindAttributes} or {@link bindAttributesCached}.
+ * No-op on a lost/disposed context or when no program is current.
+ *
+ * @param engine - The engine with the current program and vertex attributes.
+ * @param vertexCount - Number of vertices to draw, not the number of triangles.
+ * @param vertexStart - First vertex offset in vertices, not bytes. Default 0.
+ */
+export function drawTriangles(engine: GLEngineContext, vertexCount: number, vertexStart = 0): void {
+    if (engine._isLost || engine._disposed || engine._state.currentProgram === null) {
+        return;
+    }
+    bindDefaultVao(engine);
+    applyGLStates(engine);
+    engine.gl.drawArrays(TRIANGLES, vertexStart, vertexCount);
 }
 
 /* ──────────────────────────  static mesh VAO  ─────────────────────────────

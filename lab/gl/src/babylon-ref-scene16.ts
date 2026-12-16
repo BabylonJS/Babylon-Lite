@@ -67,11 +67,11 @@ engine.runRenderLoop(() => {
     engine.setColorWrite(true);
     setStencil(gl.EQUAL, 1, 0x00, gl.KEEP, gl.KEEP);
     effect.setFloat4("color", 0.94, 0.24, 0.18, 1);
-    engine.drawElementsType(0, 0, INDICES.length);
+    engine.drawArraysType(0, 0, VERTICES.length / 2);
 
     setStencil(gl.EQUAL, 0xff, 0x00, gl.KEEP, gl.KEEP);
     effect.setFloat4("color", 0.13, 0.55, 0.96, 1);
-    engine.drawElementsType(0, 0, INDICES.length);
+    engine.drawArraysType(0, 0, VERTICES.length / 2);
 
     if (!firstFrameDrawn) {
         firstFrameDrawn = true;

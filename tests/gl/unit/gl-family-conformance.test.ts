@@ -163,6 +163,7 @@ const webUberKit: GLKit<Web.WebGLFamily, GLOpName> & Web.WebGLHostOps = {
     unbindAllAttributes: Web.unbindAllAttributes,
     unbindInstanceAttributes: Web.unbindInstanceAttributes,
     drawIndexed: Web.drawIndexed,
+    drawTriangles: Web.drawTriangles,
     createMeshVao: Web.createMeshVao,
     bindMeshVao: Web.bindMeshVao,
     drawMesh: Web.drawMesh,
