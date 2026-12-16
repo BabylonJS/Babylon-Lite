@@ -1187,11 +1187,16 @@ describe("parented bodies in a Havok world", () => {
         }
     });
 
-    it("preflights the destination region's native coordinates, not the absolute world position", async () => {
+    it.each(["floating origin", "parenting"])("preflights the destination's native coordinates (%s enabled first)", async (firstFeature) => {
         const hknp = makeFloat32Hknp();
         const world = createHavokWorld(makeScene(), hknp);
-        await enableHavokFloatingOrigin(world, 1000);
-        await enableHavokParentedPhysics(world);
+        if (firstFeature === "floating origin") {
+            await enableHavokFloatingOrigin(world, 1000);
+            await enableHavokParentedPhysics(world);
+        } else {
+            await enableHavokParentedPhysics(world);
+            await enableHavokFloatingOrigin(world, 1000);
+        }
         _setHpmAllocator(allocateF64Mat4);
         try {
             const child = node("child", 0, 0, 0, yaw(0), 1, 1, 1, node("parent"));

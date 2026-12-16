@@ -61,9 +61,10 @@ Behavior once enabled:
   not throw out of the frame loop. Invalid carrier creation throws instead.
   An invalid prestep preflight holds all ANIMATED instances at their current native poses
   and skips DYNAMIC write-back for the step. After preflight succeeds, each native submission
-  is checked and only a rejected ANIMATED instance is held, clearing its previous target's
-  linear and angular velocity even when switching from ACTION to TELEPORT. The remaining
-  submissions proceed. After a native rejection, DYNAMIC write-back still uses every actual
+  is checked and a rejected ANIMATED instance is held at its actual pose. On
+  TELEPORT after ACTION, each successful ANIMATED instance is held at its newly
+  committed pose instead. Both paths clear the stale linear and angular velocity.
+  After a native rejection, DYNAMIC write-back still uses every actual
   simulated pose. Neither automatic prestep nor rejected write-back rolls back Havok's step.
   Thin-instance bodies still cannot use floating-origin worlds.
 - The physics viewer draws parented bodies at the simulated world pose. Constraint
@@ -320,7 +321,11 @@ parented teleports depend on:
     - The body stores `requested − destination.origin`, computed in float64.
       Automatic same-region submissions reuse the context's nested pose scratch.
 - The parent-enabled explicit setter and ACTION-enabled animated prestep install
-  checked operations on top of generic region lookup and body moves. They
+  optional handlers on top of generic region lookup and body moves. The
+  parent-enabled setter resolves its handler at write time, so either feature
+  may be enabled first; selecting ACTION installs the prestep handler on the
+  body only in a floating-origin world. Both use the
+  same optional dispatch before falling back to an ordinary unchecked move. They
   validate before creating any destination world; a native failure
   after migration restores the original region, pose and activation state (and
   releases a newly created destination). Floating-origin enablement alone does

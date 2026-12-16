@@ -15,7 +15,7 @@ import type { Mat4, Vec3, Quat } from "../math/types.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import type { SceneContext } from "../scene/scene-core.js";
 import type { Mesh } from "../mesh/mesh.js";
-import type { HavokFloatingOriginContext, WorldRegion } from "./havok-floating-origin.js";
+import type { HavokFloatingOriginContext, RegionTeleport, WorldRegion } from "./havok-floating-origin.js";
 import type { HavokParentContext } from "./havok-parented-bodies.js";
 import { createHavokBodyState, nativeMotionType } from "./havok-body-state.js";
 import type { PhysicsCollisionInfo } from "./havok-collision.js";
@@ -30,6 +30,10 @@ import { _rightHanded } from "#coordinate-system";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import { inferPrimitiveShapeParams, PhysicsShapeType } from "./havok-primitive-shape-params.js";
 import { submitPrestep } from "./havok-native-pose.js";
+import { submitCheckedRegionTeleport } from "./havok-region-teleport.js";
+
+// Floating origin supplies the handler; only the parenting and ACTION opt-ins consume it.
+let checkedRegionTeleport: typeof submitCheckedRegionTeleport | undefined;
 
 // ─── Enums ───────────────────────────────────────────────────────────
 
@@ -158,6 +162,10 @@ export interface PhysicsBody {
     _prestepType: PhysicsPrestepType;
     /** @internal Checked native submission, installed when ACTION is first selected. */
     _submitPrestep?: typeof submitPrestep;
+    /** @internal Checked region movement, installed when ACTION is first selected in a floating-origin world. */
+    _teleportRegion?: RegionTeleport;
+    /** @internal Suppresses repeated warnings after a failed automatic region rollback. */
+    _warnedRegionRollback?: boolean;
     readonly node: SceneNode;
     readonly motionType: PhysicsMotionType;
     /** @internal The floating-origin region this body lives in; set only under floating origin. */
@@ -538,6 +546,7 @@ export function setPhysicsConstraintEnabled(world: PhysicsWorld, constraint: Phy
 export async function enableHavokFloatingOrigin(world: PhysicsWorld, floatingOriginWorldRadius = 100000): Promise<void> {
     const fo = await import("./havok-floating-origin.js");
     world._fo = fo.createHavokFloatingOriginContext(world._hkWorld, world._gravity, floatingOriginWorldRadius);
+    checkedRegionTeleport = submitCheckedRegionTeleport;
 }
 
 /** Options for enabling Havok thin-instance rigid bodies. */
@@ -581,7 +590,7 @@ async function initializeThinInstancePhysics(world: PhysicsWorld, enableTeleport
 export async function enableHavokParentedPhysics(world: PhysicsWorld): Promise<void> {
     if (!world._parent) {
         const parented = await import("./havok-parented-bodies.js");
-        world._parent ??= parented.createHavokParentContext();
+        world._parent ??= parented.createHavokParentContext(() => checkedRegionTeleport!);
     }
 }
 
@@ -903,6 +912,9 @@ export function setPhysicsBodyPrestepType(body: PhysicsBody, type: PhysicsPreste
     body._prestepType = type;
     if (type === PhysicsPrestepType.ACTION) {
         body._submitPrestep = submitPrestep;
+        if (checkedRegionTeleport && body._region) {
+            body._teleportRegion = checkedRegionTeleport;
+        }
     }
     if (type !== PhysicsPrestepType.DISABLED) {
         body._preStep = true;

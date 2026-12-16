@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
@@ -772,6 +775,96 @@ describe("thin-instance physics bodies", () => {
             expect(warn).toHaveBeenCalledOnce();
         } finally {
             warn.mockRestore();
+        }
+    });
+
+    it("cancels the previous ACTION drive for both a rejected and a committed TELEPORT", async () => {
+        const hknp = makeMockHknp();
+        const scene = makeScene();
+        const world = createHavokWorld(scene, hknp);
+        const mesh = makeThinMesh();
+        await enableHavokThinInstancePhysics(world);
+        const body = createPhysicsBody(world, mesh, PhysicsMotionType.ANIMATED);
+        const dt = 1 / 60;
+        const velocities = new Map<number, number>();
+        hknp.HP_Body_SetTargetQTransform.mockImplementation(([id], [[x]]) => {
+            velocities.set(id!, (x! - hknp.transforms.get(id!)![0][0]!) / dt);
+            return 0;
+        });
+        hknp.HP_World_Step.mockImplementation(() => {
+            for (const [id, velocity] of velocities) {
+                hknp.transforms.get(id)![0][0]! += velocity * dt;
+            }
+        });
+        const positions = () => [...hknp.transforms.values()].map(([position]) => position[0]);
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+            (mesh.worldMatrix as unknown as Float32Array)[12] = 1;
+            Object.defineProperty(mesh, "worldMatrixVersion", { value: 1 });
+            stepFrame(scene);
+            expect(positions()).toEqual([1, 1]);
+            expect([...velocities.values()]).toEqual([180, -120]);
+
+            setPhysicsBodyPrestepType(body, PhysicsPrestepType.TELEPORT);
+            mesh.thinInstances!.matrices[12] = 1;
+            mesh.thinInstances!.matrices[28] = 4;
+            hknp.HP_Body_SetQTransform.mockReturnValueOnce(-1);
+            stepFrame(scene);
+            expect(positions()).toEqual([1, 5]);
+            stepFrame(scene);
+            expect(positions()).toEqual([2, 5]);
+            expect(warn).toHaveBeenCalledOnce();
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it.each([false, true])("stops prior ACTION velocities on thin TELEPORT (first pose rejected: %s)", async (rejectFirst) => {
+        const require = createRequire(resolve("lab/package.json"));
+        const HavokPhysics = require("@babylonjs/havok") as (options: { wasmBinary: Uint8Array }) => Promise<any>;
+        const hknp = await HavokPhysics({ wasmBinary: readFileSync(resolve("lab/public/HavokPhysics.wasm")) });
+        const create = vi.spyOn(hknp, "HP_Body_Create");
+        const scene = makeScene();
+        const world = createHavokWorld(scene, hknp, { x: 0, y: 0, z: 0 });
+        const mesh = makeThinMesh();
+        const matrices = mesh.thinInstances!.matrices;
+        matrices[12] = -1;
+        matrices[13] = matrices[29] = 0;
+        await enableHavokThinInstancePhysics(world);
+        const body = createPhysicsBody(world, mesh, PhysicsMotionType.ANIMATED);
+        const handles = create.mock.results.map(({ value }) => value[1]);
+        const positions = () => handles.map((handle) => hknp.HP_Body_GetQTransform(handle)[1][0][0]);
+        const velocities = () => handles.map((handle) => hknp.HP_Body_GetLinearVelocity(handle)[1][0]);
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            stepFrame(scene);
+            setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+            (mesh.worldMatrix as unknown as Float32Array)[12] = 1;
+            Object.defineProperty(mesh, "worldMatrixVersion", { value: 1 });
+            stepFrame(scene);
+            expect(positions()[0]).toBeCloseTo(1);
+            expect(positions()[1]).toBeCloseTo(1);
+            expect(velocities().every((velocity) => Math.abs(velocity) > 1)).toBe(true);
+
+            setPhysicsBodyPrestepType(body, PhysicsPrestepType.TELEPORT);
+            matrices[12] = 1;
+            matrices[28] = 4;
+            if (rejectFirst) {
+                vi.spyOn(hknp, "HP_Body_SetQTransform").mockReturnValueOnce(hknp.Result.RESULT_INVALIDARGS);
+            }
+            stepFrame(scene);
+            expect(positions()[0]).toBeCloseTo(rejectFirst ? 1 : 2);
+            expect(positions()[1]).toBeCloseTo(5);
+            expect(velocities()).toEqual([0, 0]);
+
+            stepFrame(scene);
+            expect(positions()[0]).toBeCloseTo(2);
+            expect(positions()[1]).toBeCloseTo(5);
+            expect(velocities()).toEqual([0, 0]);
+        } finally {
+            warn.mockRestore();
+            disposePhysics(world);
         }
     });
 

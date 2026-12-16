@@ -23,14 +23,28 @@ afterEach(() => {
 describe("bundle tooling correctness", () => {
     it.each([
         ["controller-only", "character-controller", "createPhysicsCharacterController", /\/math\/compose-mat4\.ts$/],
-        ["ordinary-teleport-only", "havok", "setPhysicsBodyTransform", /\/(?:physics\/havok-(?:thin-[^/]+|parented-teleport|region-teleport)|mesh\/thin-instance)\.ts$/],
-        ["ordinary-action", "havok", "createHavokWorld, createPhysicsBody, setPhysicsBodyPrestepType", /\/physics\/havok-(?:parented-teleport|region-teleport)\.ts$/],
-        ["floating-origin-only", "havok", "createHavokWorld, createPhysicsBody, enableHavokFloatingOrigin", /\/physics\/havok-parented-(?:bodies|teleport)\.ts$/],
+        [
+            "ordinary-teleport-only",
+            "havok",
+            "setPhysicsBodyTransform",
+            /\/(?:physics\/havok-(?:thin-[^/]+|floating-origin|native-pose|parented-(?:bodies|teleport)|region-teleport)|mesh\/thin-instance)\.ts$/,
+        ],
+        [
+            "ordinary-action",
+            "havok",
+            "createHavokWorld, createPhysicsBody, setPhysicsBodyPrestepType",
+            /\/physics\/havok-(?:floating-origin|parented-(?:bodies|teleport)|region-teleport)\.ts$/,
+        ],
+        [
+            "floating-origin-only",
+            "havok",
+            "createHavokWorld, createPhysicsBody, enableHavokFloatingOrigin, setPhysicsBodyTransform",
+            /\/physics\/havok-(?:native-pose|region-teleport|parented-(?:bodies|teleport))\.ts$/,
+        ],
     ])("tree-shakes unused physics features in %s builds", async (entry, module, exportName, unusedCode) => {
         const root = resolve("packages/babylon-lite");
         const source = normalizePath(join(root, "src", "physics", `${module}.ts`));
-        const moduleIds: string[] = [];
-        await build({
+        const result = await build({
             root,
             configFile: false,
             logLevel: "silent",
@@ -39,19 +53,30 @@ describe("bundle tooling correctness", () => {
                     name: "physics-isolation-build",
                     resolveId: (id) => (id === entry ? `\0${entry}` : undefined),
                     load: (id) => (id === `\0${entry}` ? `export { ${exportName} } from ${JSON.stringify(source)}` : undefined),
-                    generateBundle(_options, bundle) {
-                        for (const output of Object.values(bundle)) {
-                            if (output.type === "chunk") {
-                                moduleIds.push(...Object.keys(output.modules));
-                            }
-                        }
-                    },
                 },
             ],
-            build: { write: false, rollupOptions: { input: entry, preserveEntrySignatures: "strict" } },
+            build: { write: false, sourcemap: "hidden", rollupOptions: { input: entry, preserveEntrySignatures: "strict" } },
         });
+        const moduleIds: string[] = [];
+        for (const bundle of Array.isArray(result) ? result : [result]) {
+            if (!("output" in bundle)) {
+                throw new Error("Expected a Vite build, not a watcher");
+            }
+            for (const output of bundle.output) {
+                if (output.type === "chunk") {
+                    // The minifier can remove opt-in code after Rollup enumerates the input modules.
+                    expect(output.map).toBeTruthy();
+                    moduleIds.push(...output.map!.sources.map((id) => normalizePath(resolve(root, "dist", dirname(output.fileName), id))));
+                }
+            }
+        }
         expect(moduleIds).toContain(source);
         expect(moduleIds.filter((id) => unusedCode.test(id))).toEqual([]);
+        if (entry === "floating-origin-only") {
+            expect(moduleIds).toContain(normalizePath(join(root, "src", "physics", "havok-floating-origin.ts")));
+        } else if (entry === "ordinary-action") {
+            expect(moduleIds).toContain(normalizePath(join(root, "src", "physics", "havok-native-pose.ts")));
+        }
     });
 
     it("loads the thin teleport transaction separately and permits opt-out after a failed load", async () => {

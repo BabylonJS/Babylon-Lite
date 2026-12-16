@@ -28,7 +28,8 @@ import { decomposeMat4 } from "../math/decompose-mat4.js";
 import { tryInvertConditionedBasis, usesFloat32Basis } from "../math/conditioned-basis.js";
 import { allocateMat4 } from "../math/_matrix-allocator.js";
 import { mat4Determinant3 } from "../math/mat4-determinant3.js";
-import { teleportParentedBody } from "./havok-parented-teleport.js";
+import { createParentedTeleport } from "./havok-parented-teleport.js";
+import type { submitCheckedRegionTeleport } from "./havok-region-teleport.js";
 import { PhysicsMotionType } from "./physics-motion-types.js";
 import { writeRigidRotation } from "./rigid-pose.js";
 
@@ -65,7 +66,7 @@ export interface HavokParentContext {
 }
 
 /** Creates the parent-aware conversion context. All per-step storage is owned by the context. */
-export function createHavokParentContext(): HavokParentContext {
+export function createHavokParentContext(getRegionTeleport?: () => typeof submitCheckedRegionTeleport): HavokParentContext {
     const pose: HavokQTransform = [
         [0, 0, 0],
         [0, 0, 0, 1],
@@ -239,7 +240,7 @@ export function createHavokParentContext(): HavokParentContext {
             return "written";
         },
 
-        teleport: teleportParentedBody,
+        teleport: createParentedTeleport(getRegionTeleport),
 
         syncDynamicBodies(bodies, sync, context) {
             try {

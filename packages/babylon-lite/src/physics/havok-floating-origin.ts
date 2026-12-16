@@ -17,7 +17,6 @@
 import type { Vec3 } from "../math/types.js";
 import type { PhysicsBody, PhysicsWorld } from "./havok.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
-import { submitCheckedRegionTeleport, type RegionTeleportRejection } from "./havok-region-teleport.js";
 
 /**
  * A simulation region: a native Havok world whose bodies are simulated relative to a fixed
@@ -37,9 +36,8 @@ export type RegionTeleport = (
     origin: Vec3,
     pose: number[][],
     createRegion: typeof _createRegion,
-    moveBody: typeof _setRegionTransform,
-    reject?: RegionTeleportRejection
-) => void;
+    moveBody: typeof _setRegionTransform
+) => boolean;
 
 /**
  * Floating-origin runtime stored on `PhysicsWorld._fo` (present only when floating origin is on).
@@ -59,7 +57,7 @@ export interface HavokFloatingOriginContext {
     getRegionGravity(world: PhysicsWorld, worldPosition: Vec3): number[];
     setVelocityLimits(world: PhysicsWorld, maxLinear: number, maxAngular: number): void;
     /** Teleports a body to a world pose, moving it to the region that contains `position` when needed. */
-    setTransform(world: PhysicsWorld, body: PhysicsBody, pose: number[][], reject?: RegionTeleportRejection): void;
+    setTransform(world: PhysicsWorld, body: PhysicsBody, pose: number[][], check?: RegionTeleport): void;
     dispose(world: PhysicsWorld): void;
 }
 
@@ -81,7 +79,7 @@ export function createHavokFloatingOriginContext(hkWorld: any, gravity: number[]
         setGravity: _setGravity,
         getRegionGravity: _getRegionGravity,
         setVelocityLimits: _setVelocityLimits,
-        setTransform: (world, body, pose, reject) => _setTransform(world, body, pose, regionPose, reject),
+        setTransform: (world, body, pose, check) => _setTransform(world, body, pose, regionPose, check),
         dispose: _dispose,
     };
 }
@@ -140,7 +138,7 @@ function _inRange(x: number, y: number, z: number, radius: number): boolean {
     return x * x + y * y + z * z <= radius * radius;
 }
 
-function _setTransform(world: PhysicsWorld, body: PhysicsBody, pose: number[][], regionPose: number[][], reject?: RegionTeleportRejection, afterAction?: boolean): void {
+function _setTransform(world: PhysicsWorld, body: PhysicsBody, pose: number[][], regionPose: number[][], check?: RegionTeleport): void {
     const fo = world._fo!;
     const current = body._region!;
     const [x, y, z] = pose[0]! as [number, number, number];
@@ -148,9 +146,7 @@ function _setTransform(world: PhysicsWorld, body: PhysicsBody, pose: number[][],
     const destination = _inRange(x - previousOrigin.x, y - previousOrigin.y, z - previousOrigin.z, fo.radius * 1.2) ? current : _findRegion(fo, { x, y, z });
     const origin = destination?.origin ?? { x, y, z };
     const localPose = _toRegion(pose, origin, regionPose);
-    if (reject || (afterAction && body.motionType === PhysicsMotionType.ANIMATED)) {
-        submitCheckedRegionTeleport(body, destination, origin, localPose, _createRegion, _setRegionTransform, reject);
-    } else {
+    if (!check?.(body, destination, origin, localPose, _createRegion, _setRegionTransform)) {
         _setRegionTransform(world, body, destination ?? _createRegion(world, origin), localPose);
     }
 }
@@ -329,7 +325,7 @@ function _syncNodeToBody(hknp: any, body: PhysicsBody, target: boolean, regionPo
     const world = body._world;
     const pose = _nodeWorldQTransform(world, body.node, regionPose);
     if (!target) {
-        _setTransform(world, body, pose, regionPose, undefined, !!body._submitPrestep);
+        _setTransform(world, body, pose, regionPose, body._teleportRegion);
         return;
     }
     body._submitPrestep?.(hknp, body, _toRegion(pose, body._region!.origin, regionPose), world._fo!.radius * 1.2);

@@ -88,10 +88,19 @@ function writeThinPose(source: ArrayLike<number>, index: number, poses: PoseScra
     return transform;
 }
 
-function setInstancePoses(raw: any, handles: any[], source: ArrayLike<number> | null, poses: PoseScratch, action?: boolean, holdOnRejection?: boolean): PoseRejection | undefined {
-    const target = action && source ? writeThinPose(source, 0, poses) : undefined;
+function setInstancePoses(
+    raw: any,
+    handles: any[],
+    source: ArrayLike<number> | null,
+    poses: PoseScratch,
+    prestep?: PhysicsPrestepType,
+    body?: PhysicsBody
+): PoseRejection | undefined {
+    const action = prestep === PhysicsPrestepType.ACTION;
+    const animated = body?.motionType === PhysicsMotionType.ANIMATED;
+    const target = action && source && writeThinPose(source, 0, poses);
     if (!source || (target && !target[0].every(isFiniteFloat32))) {
-        if (holdOnRejection) {
+        if (animated) {
             for (const handle of handles) {
                 holdAnimatedBody(raw, handle);
             }
@@ -102,11 +111,13 @@ function setInstancePoses(raw: any, handles: any[], source: ArrayLike<number> | 
     let rejection: PoseRejection | undefined;
     for (let i = 0; i < handles.length; i++) {
         const handle = handles[i];
-        if (!nativeSucceeded(raw, raw[submit](handle, target ?? writeThinPose(source, i, poses, poses[2])))) {
+        const rejected = !nativeSucceeded(raw, raw[submit](handle, target || writeThinPose(source, i, poses, poses[2])));
+        if (rejected) {
             rejection = NATIVE_REJECTION;
-            if (holdOnRejection) {
-                holdAnimatedBody(raw, handle);
-            }
+        }
+        // Hold the real pose on failure, or the newly committed pose to retire a stale ACTION velocity.
+        if (animated && (rejected || (!action && body._submitPrestep))) {
+            holdAnimatedBody(raw, handle);
         }
     }
     return rejection;
@@ -333,7 +344,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
                 const handles = state[1];
                 const poses = state[3];
                 const source = prepareInstancePoses(mesh, handles.length, poses, prestep);
-                rejection = setInstancePoses(raw, handles, source, poses, prestep === PhysicsPrestepType.ACTION, body.motionType === PhysicsMotionType.ANIMATED);
+                rejection = setInstancePoses(raw, handles, source, poses, prestep, body);
                 if (body.motionType === PhysicsMotionType.DYNAMIC) {
                     state[5] = rejection;
                     if (!rejection) {
