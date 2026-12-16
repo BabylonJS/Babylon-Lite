@@ -73,6 +73,25 @@ function liteErrorFileRank(root: string, file: string): number {
     const relative = path.relative(root, file).replace(/\\/g, "/");
     // Opt-in feature errors must not renumber core errors and grow consumers that never import them.
     // Each later feature takes a new tier, so it cannot renumber an established opt-in feature either.
+    if (relative === "physics/havok-thin-creation-error.ts") {
+        return 14;
+    }
+    if (relative === "physics/havok-parented-teleport.ts") {
+        return 13;
+    }
+    if (relative === "physics/havok-thin-teleport-disabled.ts") {
+        return 12;
+    }
+    if (relative === "physics/havok-thin-teleport.ts") {
+        // Append thin-only diagnostics after the established rollback error, in source order.
+        return 11;
+    }
+    if (relative === "physics/havok-native-pose.ts") {
+        return 10;
+    }
+    if (relative === "physics/havok-parented-bodies.ts" || relative === "physics/havok-events.ts") {
+        return 9;
+    }
     if (relative === "texture/read-texture-pixels.ts") {
         return 8;
     }

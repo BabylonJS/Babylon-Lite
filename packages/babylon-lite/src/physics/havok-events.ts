@@ -1,5 +1,13 @@
 import type { HavokEventContext, PhysicsBody, PhysicsWorld, ResolvedPhysicsBodyInstance } from "./havok.js";
 
+/** @internal Collision and trigger streams are per native world; a floating-origin world splits
+ *  bodies across region worlds, so those streams would silently miss events outside region 0. */
+export function assertNoFloatingOrigin(world: PhysicsWorld, api: string): void {
+    if (world._fo) {
+        throw new Error(`${api} is not supported on a floating-origin physics world.`);
+    }
+}
+
 /** @internal Installs body lifetime tracking only when body-aware Havok events are enabled. */
 export function ensureHavokEventContext(world: PhysicsWorld): HavokEventContext {
     if (world._events) {

@@ -21,7 +21,110 @@ afterEach(() => {
 });
 
 describe("bundle tooling correctness", () => {
-    it("appends neural and readback diagnostics without renumbering established core or deferred diagnostics", () => {
+    it.each([
+        ["controller-only", "character-controller", "createPhysicsCharacterController", /\/math\/compose-mat4\.ts$/],
+        [
+            "ordinary-teleport-only",
+            "havok",
+            "setPhysicsBodyTransform",
+            /\/(?:physics\/havok-(?:thin-[^/]+|floating-origin|native-pose|parented-(?:bodies|teleport)|region-teleport)|mesh\/thin-instance)\.ts$/,
+        ],
+        [
+            "ordinary-action",
+            "havok",
+            "createHavokWorld, createPhysicsBody, setPhysicsBodyPrestepType",
+            /\/physics\/havok-(?:floating-origin|parented-(?:bodies|teleport)|region-teleport)\.ts$/,
+        ],
+        [
+            "floating-origin-only",
+            "havok",
+            "createHavokWorld, createPhysicsBody, enableHavokFloatingOrigin, setPhysicsBodyTransform",
+            /\/physics\/havok-(?:native-pose|region-teleport|parented-(?:bodies|teleport))\.ts$/,
+        ],
+    ])("tree-shakes unused physics features in %s builds", async (entry, module, exportName, unusedCode) => {
+        const root = resolve("packages/babylon-lite");
+        const source = normalizePath(join(root, "src", "physics", `${module}.ts`));
+        const result = await build({
+            root,
+            configFile: false,
+            logLevel: "silent",
+            plugins: [
+                {
+                    name: "physics-isolation-build",
+                    resolveId: (id) => (id === entry ? `\0${entry}` : undefined),
+                    load: (id) => (id === `\0${entry}` ? `export { ${exportName} } from ${JSON.stringify(source)}` : undefined),
+                },
+            ],
+            build: { write: false, sourcemap: "hidden", rollupOptions: { input: entry, preserveEntrySignatures: "strict" } },
+        });
+        const moduleIds: string[] = [];
+        for (const bundle of Array.isArray(result) ? result : [result]) {
+            if (!("output" in bundle)) {
+                throw new Error("Expected a Vite build, not a watcher");
+            }
+            for (const output of bundle.output) {
+                if (output.type === "chunk") {
+                    // The minifier can remove opt-in code after Rollup enumerates the input modules.
+                    expect(output.map).toBeTruthy();
+                    moduleIds.push(...output.map!.sources.map((id) => normalizePath(resolve(root, "dist", dirname(output.fileName), id))));
+                }
+            }
+        }
+        expect(moduleIds).toContain(source);
+        expect(moduleIds.filter((id) => unusedCode.test(id))).toEqual([]);
+        if (entry === "floating-origin-only") {
+            expect(moduleIds).toContain(normalizePath(join(root, "src", "physics", "havok-floating-origin.ts")));
+        } else if (entry === "ordinary-action") {
+            expect(moduleIds).toContain(normalizePath(join(root, "src", "physics", "havok-native-pose.ts")));
+        }
+    });
+
+    it("loads the thin teleport transaction separately and permits opt-out after a failed load", async () => {
+        const root = resolve(`.lite-thin-teleport-${randomUUID()}`);
+        tempDirs.push(root);
+        mkdirSync(root);
+        const source = normalizePath(resolve("packages/babylon-lite/src/physics/havok.ts"));
+        const input = join(root, "entry.js");
+        writeFileSync(input, `export { enableHavokThinInstancePhysics } from ${JSON.stringify(source)};`);
+        const outDir = join(root, "out");
+        let omittedFile: string | undefined;
+        await build({
+            root,
+            configFile: false,
+            logLevel: "silent",
+            plugins: [
+                {
+                    name: "omit-thin-teleport-chunk",
+                    generateBundle(_options, bundle) {
+                        const chunks = Object.values(bundle).filter((output) => output.type === "chunk");
+                        const thin = chunks.find((chunk) => Object.keys(chunk.modules).some((id) => id.endsWith("/havok-thin-instances.ts")));
+                        const teleport = chunks.find((chunk) => Object.keys(chunk.modules).some((id) => id.endsWith("/havok-thin-teleport.ts")));
+                        expect(thin?.isDynamicEntry).toBe(true);
+                        expect(teleport?.isDynamicEntry).toBe(true);
+                        expect(teleport).not.toBe(thin);
+                        omittedFile = teleport!.fileName;
+                        delete bundle[omittedFile];
+                    },
+                },
+            ],
+            build: {
+                outDir,
+                ssr: input,
+                rollupOptions: { input, preserveEntrySignatures: "strict", output: { entryFileNames: "entry.mjs", chunkFileNames: "[name]-[hash].mjs" } },
+            },
+        });
+        const entry = (await import(pathToFileURL(join(outDir, "entry.mjs")).href)) as {
+            enableHavokThinInstancePhysics(world: { _hknp: object }, options?: { teleport?: boolean }): Promise<void>;
+        };
+        await expect(entry.enableHavokThinInstancePhysics({ _hknp: {} }, { teleport: false })).resolves.toBeUndefined();
+        const world = { _hknp: {} };
+        const first = entry.enableHavokThinInstancePhysics(world);
+        const second = entry.enableHavokThinInstancePhysics(world, { teleport: false });
+        await Promise.all([expect(first).rejects.toThrow(omittedFile!), expect(second).rejects.toThrow(omittedFile!)]);
+        await expect(entry.enableHavokThinInstancePhysics(world, { teleport: false })).resolves.toBeUndefined();
+    });
+
+    it("appends opt-in diagnostics without renumbering established core or deferred diagnostics", () => {
         const root = resolve(`.lite-error-order-${randomUUID()}`);
         tempDirs.push(root);
         const plugin = liteErrorPlugin(root);
@@ -32,7 +135,9 @@ describe("bundle tooling correctness", () => {
             const source = `throw new Error(${JSON.stringify(message)});`;
             mkdirSync(dirname(file), { recursive: true });
             writeFileSync(file, source);
-            entries.push([file, source]);
+            const entry: [string, string] = [file, source];
+            entries.push(entry);
+            return entry;
         };
         const snapshot = () => {
             (plugin.buildStart as () => void)();
@@ -51,12 +156,38 @@ describe("bundle tooling correctness", () => {
         const withNeural = snapshot();
         add("texture/read-texture-pixels.ts", "readback");
         const withReadback = snapshot();
+        add("physics/havok-native-pose.ts", "native pose");
+        const withNativePose = snapshot();
+        const thinTeleport = add("physics/havok-thin-teleport.ts", "thin teleport rollback");
+        const withThinTeleport = snapshot();
+        thinTeleport[1] += '\nthrow new Error("recoverable thin teleport rejection");';
+        writeFileSync(...thinTeleport);
+        const withRecoverableRejection = snapshot();
+        add("physics/havok-thin-teleport-disabled.ts", "thin teleport disabled");
+        const withDisabledTeleport = snapshot();
+        add("physics/havok-parented-teleport.ts", "floating-origin teleport rollback");
+        const withFloatingOriginRollback = snapshot();
+        add("physics/havok-thin-creation-error.ts", "thin creation rejection");
+        const withThinCreationRejection = snapshot();
 
         expect(before.table).toHaveLength(3);
         expect(withNeural.table).toEqual([...before.table, '/*3*/ () => "neural",']);
         expect(withNeural.rewrites.slice(0, 3)).toEqual(before.rewrites);
         expect(withReadback.table).toEqual([...withNeural.table, '/*4*/ () => "readback",']);
         expect(withReadback.rewrites.slice(0, 4)).toEqual(withNeural.rewrites);
+        expect(withNativePose.table).toEqual([...withReadback.table, '/*5*/ () => "native pose",']);
+        expect(withNativePose.rewrites.slice(0, 5)).toEqual(withReadback.rewrites);
+        expect(withThinTeleport.table).toEqual([...withNativePose.table, '/*6*/ () => "thin teleport rollback",']);
+        expect(withThinTeleport.rewrites.slice(0, 6)).toEqual(withNativePose.rewrites);
+        expect(withRecoverableRejection.table).toEqual([...withThinTeleport.table, '/*7*/ () => "recoverable thin teleport rejection",']);
+        expect(withRecoverableRejection.rewrites.slice(0, 6)).toEqual(withThinTeleport.rewrites.slice(0, 6));
+        expect(withRecoverableRejection.rewrites[6]).toContain(withThinTeleport.rewrites[6]);
+        expect(withDisabledTeleport.table).toEqual([...withRecoverableRejection.table, '/*8*/ () => "thin teleport disabled",']);
+        expect(withDisabledTeleport.rewrites.slice(0, 7)).toEqual(withRecoverableRejection.rewrites);
+        expect(withFloatingOriginRollback.table).toEqual([...withDisabledTeleport.table, '/*9*/ () => "floating-origin teleport rollback",']);
+        expect(withFloatingOriginRollback.rewrites.slice(0, -1)).toEqual(withDisabledTeleport.rewrites);
+        expect(withThinCreationRejection.table).toEqual([...withFloatingOriginRollback.table, '/*10*/ () => "thin creation rejection",']);
+        expect(withThinCreationRejection.rewrites.slice(0, -1)).toEqual(withFloatingOriginRollback.rewrites);
     });
 
     it("keeps short ESM export names without aliases or binding collisions", async () => {
@@ -180,6 +311,16 @@ export { x as a, y as b, calculate as c, calculate as alias, reservedExport as i
                 expect(compareLiteErrorFiles(root, join(root, established), integration)).toBeLessThan(0);
             }
         }
+    });
+
+    it("keeps optional physics diagnostics from renumbering existing errors", () => {
+        const root = join(tmpdir(), "lite-error-order");
+        const text = join(root, "text/font.ts");
+        const havok = join(root, "physics/havok.ts");
+        const reflection = join(root, "post-process/screen-space-reflection.ts");
+        const events = join(root, "physics/havok-events.ts");
+        const parented = join(root, "physics/havok-parented-bodies.ts");
+        expect([parented, text, events, reflection, havok].sort((a, b) => compareLiteErrorFiles(root, a, b))).toEqual([havok, text, reflection, events, parented]);
     });
 
     it("keeps neural-only error codes after established deferred tiers", () => {

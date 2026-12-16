@@ -27,12 +27,16 @@ The verbose message text lives in a table that is **not loaded by default**. A s
 error pays nothing for the message strings — that is the whole point, and it is where the bundle savings
 come from.
 
+The build assigns codes to core errors first, then appends opt-in integration errors in compatibility
+tiers. New physics diagnostics, including thin-instance creation rejection, append after established
+errors so existing call sites keep their codes.
+
 ```text
 // What you see by default when a Lite error is thrown:
 Error: #12
 ```
 
-That is intentional. If you never opt in, you never pay for the text. When you *do* need the message, pick
+That is intentional. If you never opt in, you never pay for the text. When you _do_ need the message, pick
 one of the two APIs below.
 
 ## Option 1 — `enableErrorDecoding()`: full messages, always
@@ -97,12 +101,12 @@ referenced, so a build that never imports either ships zero message text.
 
 ## Choosing between them
 
-| You want…                                                             | Use                     | Bundle cost                                              |
-| --------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------- |
-| Full messages on **every** error, all the time (dev / debugging)      | `enableErrorDecoding()` | Message table pulled in wherever it is imported          |
-| Full message from a **specific caught** error, no global setup        | `decodeError(error)`    | Message table pulled in wherever it is imported          |
-| Smallest possible production bundle, decode lazily only when it fires  | `decodeError` via `await import(...)` inside `catch` | Table fetched only when an error is actually decoded |
-| Nothing — you never read Lite error text                              | *(default)*             | **Zero** — no message text shipped                       |
+| You want…                                                             | Use                                                  | Bundle cost                                          |
+| --------------------------------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------- |
+| Full messages on **every** error, all the time (dev / debugging)      | `enableErrorDecoding()`                              | Message table pulled in wherever it is imported      |
+| Full message from a **specific caught** error, no global setup        | `decodeError(error)`                                 | Message table pulled in wherever it is imported      |
+| Smallest possible production bundle, decode lazily only when it fires | `decodeError` via `await import(...)` inside `catch` | Table fetched only when an error is actually decoded |
+| Nothing — you never read Lite error text                              | _(default)_                                          | **Zero** — no message text shipped                   |
 
 > The interpolation args are attached to the error object rather than serialized into the message. This keeps
 > every scene bundle smaller, preserves full fidelity for decoding, and guarantees error construction can

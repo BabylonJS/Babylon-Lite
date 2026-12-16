@@ -153,7 +153,7 @@ async function main(): Promise<void> {
 
     const hknp = await HavokPhysics({ locateFile: () => "/HavokPhysics.wasm" });
     const world = createHavokWorld(scene, hknp, { x: 0, y: -9.81, z: 0 });
-    await enableHavokThinInstancePhysics(world);
+    await enableHavokThinInstancePhysics(world, { teleport: false });
 
     // Ground.
     const ground = createGround(engine, { width: WALL_W * BLOCK_SIZE * 4, height: WALL_D * BLOCK_SIZE * 6 });

@@ -1,5 +1,6 @@
 import HavokPhysics from "@babylonjs/havok";
 import {
+    composeMat4,
     createEngine,
     createHavokWorld,
     createMeshFromData,
@@ -178,11 +179,11 @@ function effectiveMatrix(mesh: Mesh, index: number): number[] {
 
 function nativeMatrix(world: PhysicsWorld, body: PhysicsBody, index: number): number[] {
     const native = world._thin?.instance(body, index);
-    const matrix = native && world._thin?.matrix(body, native);
-    if (!matrix) {
+    if (!native) {
         throw new Error(`Missing native transform for instance ${index}.`);
     }
-    return Array.from(matrix);
+    const [p, q] = world._hknp.HP_Body_GetQTransform(native)[1];
+    return Array.from(composeMat4(p[0], p[1], p[2], q[0], q[1], q[2], q[3], 1, 1, 1));
 }
 
 function stage(matrix: number[], vertices: readonly number[][], nativeId: string): MatrixStage {

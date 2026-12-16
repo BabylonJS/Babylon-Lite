@@ -96,6 +96,7 @@ function cloneMeshNode(mesh: Mesh): Mesh {
             _gpu: mesh._gpu,
             _localMatrix: undefined,
             _localMatrixLocked: undefined,
+            _trsMatrix: undefined,
         },
         mesh.position.x,
         mesh.position.y,
