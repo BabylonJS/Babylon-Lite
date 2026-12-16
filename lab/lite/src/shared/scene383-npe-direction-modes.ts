@@ -18,22 +18,22 @@ interface MutableBlock {
     value?: number | number[];
 }
 
-/** The four systems of scene 381, one per Babylon.js mode that turns its quads by the particle direction. */
-export type Scene381Variant = "flat-still" | "flat-moving" | "stretched" | "stretched-local";
+/** The four systems of scene 383, one per Babylon.js mode that turns its quads by the particle direction. */
+export type Scene383Variant = "flat-still" | "flat-moving" | "stretched" | "stretched-local";
 
-export const SCENE381_VARIANTS: readonly Scene381Variant[] = ["flat-still", "flat-moving", "stretched", "stretched-local"];
-export const SCENE381_CLEAR_COLOR = [0.05, 0.06, 0.08, 1] as const;
-export const SCENE381_CAMERA_ALPHA = -Math.PI / 2 + 0.5;
-export const SCENE381_CAMERA_BETA = 1.05;
-export const SCENE381_CAMERA_RADIUS = 10;
-export const SCENE381_STEPS = 150;
+export const SCENE383_VARIANTS: readonly Scene383Variant[] = ["flat-still", "flat-moving", "stretched", "stretched-local"];
+export const SCENE383_CLEAR_COLOR = [0.05, 0.06, 0.08, 1] as const;
+export const SCENE383_CAMERA_ALPHA = -Math.PI / 2 + 0.5;
+export const SCENE383_CAMERA_BETA = 1.05;
+export const SCENE383_CAMERA_RADIUS = 10;
+export const SCENE383_STEPS = 150;
 
 function setBlockValue(blocks: MutableBlock[], name: string, value: number | number[]): void {
     blocks.find((block) => block.name === name)!.value = value;
 }
 
 /**
- * Scene 381 - the Babylon.js render modes that turn each quad by its particle's direction, derived from the canonical
+ * Scene 383 - the Babylon.js render modes that turn each quad by its particle's direction, derived from the canonical
  * scene 262 graph and seen from an elevated camera, one system per quadrant:
  *
  * - `flat-still` (top left): `isBillboardBased: false` with zero emit power, so each quad lies across the direction
@@ -47,7 +47,7 @@ function setBlockValue(blocks: MutableBlock[], name: string, value: number | num
  * edge-on, where a hairline sliver's coverage would depend on float rounding. The particle angles stay positive and the
  * glyph has no symmetry, so a wrong axis, sign, or turn changes every quad.
  */
-export function createScene381NpeJson(variant: Scene381Variant): unknown {
+export function createScene383NpeJson(variant: Scene383Variant): unknown {
     const graph = structuredClone(SCENE262_NPE_JSON) as unknown as { blocks: MutableBlock[] };
     const system = graph.blocks.find((block) => block.customType === "BABYLON.SystemBlock")!;
     system.capacity = 80;
@@ -79,7 +79,7 @@ export function createScene381NpeJson(variant: Scene381Variant): unknown {
     setBlockValue(graph.blocks, "Max Scale", [1, 1.4]);
     setBlockValue(graph.blocks, "Min Rotation", 0.35);
     setBlockValue(graph.blocks, "Max Rotation", 1.2);
-    const colors: Record<Scene381Variant, [number[], number[]]> = {
+    const colors: Record<Scene383Variant, [number[], number[]]> = {
         "flat-still": [
             [1, 0.75, 0.3, 1],
             [1, 0.45, 0.2, 1],

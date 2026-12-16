@@ -3516,9 +3516,9 @@
         "skipPerf": true
     },
     {
-        "id": 381,
-        "slug": "scene381-npe-direction-modes",
-        "name": "Scene 381 — NPE Direction Render Modes",
+        "id": 383,
+        "slug": "scene383-npe-direction-modes",
+        "name": "Scene 383 — NPE Direction Render Modes",
         "maxMad": 0.02,
         "maxRawKB": 43.3,
         "description": "Four deterministic NPE systems, seen from an elevated camera, whose quads Babylon.js turns by each particle's direction: non-billboard particles born with zero emit power (drawn across their birth direction) and moving ones (drawn across their current direction), and the stretched and stretched local billboard modes. Lite must reproduce Babylon.js's per-mode axes, the birth-direction rule, and the zero-X/Z nudge.",
@@ -3526,20 +3526,20 @@
         "skipPerf": true
     },
     {
-        "id": 382,
-        "slug": "scene382-rh-npe-direction-modes",
-        "name": "Scene 382 — NPE Direction Render Modes (right-handed)",
+        "id": 384,
+        "slug": "scene384-rh-npe-direction-modes",
+        "name": "Scene 384 — NPE Direction Render Modes (right-handed)",
         "maxMad": 0.02,
         "maxRawKB": 43.5,
-        "description": "Right-handed twin of scene 381: the same four direction-turned NPE systems built with the babylon-lite-rh resolve condition, against Babylon.js with useRightHandedSystem = true.",
+        "description": "Right-handed twin of scene 383: the same four direction-turned NPE systems built with the babylon-lite-rh resolve condition, against Babylon.js with useRightHandedSystem = true.",
         "tags": ["npe", "particles", "billboards", "right-handed"],
         "rightHanded": true,
         "skipPerf": true
     },
     {
-        "id": 384,
-        "slug": "scene384-npe-stretched-degenerate",
-        "name": "Scene 384 — NPE Stretched Degenerate Directions",
+        "id": 385,
+        "slug": "scene385-npe-stretched-degenerate",
+        "name": "Scene 385 — NPE Stretched Degenerate Directions",
         "maxMad": 0.02,
         "maxRawKB": 43.5,
         "description": "Stretched and stretched local NPE systems seen from a camera on the Z axis, each mode with a moving control, a zero-emit-power system, one moving straight at the camera on the Z axis, and a low-power control. Babylon.js draws no quad for a zero direction or one whose normalized cross product with the eye-to-particle direction is zero, so Lite must draw only the controls, including the low-power ones.",

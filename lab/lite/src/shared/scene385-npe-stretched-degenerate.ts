@@ -18,26 +18,26 @@ interface MutableBlock {
 }
 
 /**
- * The four systems scene 384 builds per stretched mode:
+ * The four systems scene 385 builds per stretched mode:
  *
  * - `moving`: a control with lateral directions.
  * - `still`: zero emit power, so every direction is zero.
  * - `aligned`: born on the Z axis and moving straight at the camera.
  * - `low-power`: a control whose direction is only `1e-17` long.
  */
-export type Scene384Variant = "moving" | "still" | "aligned" | "low-power";
+export type Scene385Variant = "moving" | "still" | "aligned" | "low-power";
 
-export interface Scene384System {
+export interface Scene385System {
     readonly mode: 8 | 9;
-    readonly variant: Scene384Variant;
+    readonly variant: Scene385Variant;
 }
 
-const VARIANTS: readonly Scene384Variant[] = ["moving", "still", "aligned", "low-power"];
-export const SCENE384_SYSTEMS: readonly Scene384System[] = ([8, 9] as const).flatMap((mode) => VARIANTS.map((variant) => ({ mode, variant })));
-export const SCENE384_CLEAR_COLOR = [0.05, 0.06, 0.08, 1] as const;
+const VARIANTS: readonly Scene385Variant[] = ["moving", "still", "aligned", "low-power"];
+export const SCENE385_SYSTEMS: readonly Scene385System[] = ([8, 9] as const).flatMap((mode) => VARIANTS.map((variant) => ({ mode, variant })));
+export const SCENE385_CLEAR_COLOR = [0.05, 0.06, 0.08, 1] as const;
 /** On the Z axis, so the eye-to-particle direction of a particle on that axis is exactly `(0, 0, 1)`. */
-export const SCENE384_CAMERA_POSITION = [0, 0, -10] as const;
-export const SCENE384_STEPS = 150;
+export const SCENE385_CAMERA_POSITION = [0, 0, -10] as const;
+export const SCENE385_STEPS = 150;
 
 interface VariantSettings {
     readonly boxMin: number[];
@@ -46,7 +46,7 @@ interface VariantSettings {
     readonly power: number;
 }
 
-function variantSettings({ mode, variant }: Scene384System): VariantSettings {
+function variantSettings({ mode, variant }: Scene385System): VariantSettings {
     const x = mode === 8 ? [-3.4, -0.6] : [0.6, 3.4];
     switch (variant) {
         case "moving":
@@ -70,8 +70,8 @@ function setBlockValue(blocks: MutableBlock[], name: string, value: number | num
 }
 
 /**
- * Scene 384 - the stretched billboard modes' degenerate inputs, derived from the canonical scene 262 graph and seen
- * from a camera on the Z axis, with the four systems of `Scene384Variant` per mode (8 left, 9 right).
+ * Scene 385 - the stretched billboard modes' degenerate inputs, derived from the canonical scene 262 graph and seen
+ * from a camera on the Z axis, with the four systems of `Scene385Variant` per mode (8 left, 9 right).
  *
  * The `still` and `aligned` directions leave Babylon.js's stretched right axis undefined: the direction is zero, or its
  * normalized cross product with the eye-to-particle direction is exactly zero. Babylon.js draws none of those
@@ -80,7 +80,7 @@ function setBlockValue(blocks: MutableBlock[], name: string, value: number | num
  * multiply and subtract, so no committed golden can pin that case. The `low-power` controls must stay visible: their
  * directions are tiny but well defined once normalized.
  */
-export function createScene384NpeJson(system: Scene384System): unknown {
+export function createScene385NpeJson(system: Scene385System): unknown {
     const graph = structuredClone(SCENE262_NPE_JSON) as unknown as { blocks: MutableBlock[] };
     const systemBlock = graph.blocks.find((block) => block.customType === "BABYLON.SystemBlock")!;
     systemBlock.capacity = 80;

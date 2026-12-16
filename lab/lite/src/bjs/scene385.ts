@@ -1,6 +1,6 @@
-// Babylon.js reference for scene 381: NPE render modes that turn each quad by its particle's direction.
+// Babylon.js reference for scene 385: NPE stretched billboard modes with zero and camera-aligned directions.
 
-import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
+import { FreeCamera } from "@babylonjs/core/Cameras/freeCamera";
 import { WebGPUEngine } from "@babylonjs/core/Engines/webgpuEngine";
 import { RawTexture } from "@babylonjs/core/Materials/Textures/rawTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
@@ -13,16 +13,8 @@ import "@babylonjs/core/Particles/Node/Blocks";
 import "@babylonjs/core/Shaders/particles.vertex";
 import "@babylonjs/core/Shaders/particles.fragment";
 import { buildScene379TexturePixels, SCENE379_TEXTURE_SIZE } from "../shared/scene379-npe-render-settings.js";
-import {
-    createScene381NpeJson,
-    SCENE381_CAMERA_ALPHA,
-    SCENE381_CAMERA_BETA,
-    SCENE381_CAMERA_RADIUS,
-    SCENE381_CLEAR_COLOR,
-    SCENE381_STEPS,
-    SCENE381_VARIANTS,
-} from "../shared/scene381-npe-direction-modes.js";
-import type { Scene381Variant } from "../shared/scene381-npe-direction-modes.js";
+import { createScene385NpeJson, SCENE385_CAMERA_POSITION, SCENE385_CLEAR_COLOR, SCENE385_STEPS, SCENE385_SYSTEMS } from "../shared/scene385-npe-stretched-degenerate.js";
+import type { Scene385System } from "../shared/scene385-npe-stretched-degenerate.js";
 
 (async function () {
     const initStart = performance.now();
@@ -32,15 +24,16 @@ import type { Scene381Variant } from "../shared/scene381-npe-direction-modes.js"
     engine.displayLoadingUI = function () {};
 
     const scene = new Scene(engine);
-    scene.clearColor = new Color4(...SCENE381_CLEAR_COLOR);
+    scene.clearColor = new Color4(...SCENE385_CLEAR_COLOR);
 
-    const camera = new ArcRotateCamera("camera", SCENE381_CAMERA_ALPHA, SCENE381_CAMERA_BETA, SCENE381_CAMERA_RADIUS, Vector3.Zero(), scene);
+    const camera = new FreeCamera("camera", new Vector3(...SCENE385_CAMERA_POSITION), scene);
+    camera.setTarget(Vector3.Zero());
     camera.minZ = 0.1;
     camera.maxZ = 100;
 
     const pixels = buildScene379TexturePixels();
-    const buildSystem = async (variant: Scene381Variant): Promise<ParticleSystem> => {
-        const set = NodeParticleSystemSet.Parse(createScene381NpeJson(variant));
+    const buildSystem = async (definition: Scene385System): Promise<ParticleSystem> => {
+        const set = NodeParticleSystemSet.Parse(createScene385NpeJson(definition));
         const built = await set.buildAsync(scene);
         const system = built.systems[0] as ParticleSystem;
         // The pixels run top to bottom. Babylon.js particles map texture v = 0 to the bottom corner, so invertY keeps the
@@ -49,8 +42,8 @@ import type { Scene381Variant } from "../shared/scene381-npe-direction-modes.js"
         return system;
     };
     const systems: ParticleSystem[] = [];
-    for (const variant of SCENE381_VARIANTS) {
-        systems.push(await buildSystem(variant));
+    for (const definition of SCENE385_SYSTEMS) {
+        systems.push(await buildSystem(definition));
     }
 
     let seed = 1;
@@ -61,7 +54,7 @@ import type { Scene381Variant } from "../shared/scene381-npe-direction-modes.js"
     for (const system of systems) {
         system.start();
     }
-    for (let step = 0; step < SCENE381_STEPS; step++) {
+    for (let step = 0; step < SCENE385_STEPS; step++) {
         for (const system of systems) {
             system.animate(true);
         }

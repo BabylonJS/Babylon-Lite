@@ -3,15 +3,15 @@ import { existsSync } from "node:fs";
 import * as path from "path";
 import { attachCompareArtifacts, compareImages, getSceneConfig } from "../compare-utils";
 
-const sceneConfig = getSceneConfig(384);
-const REFERENCE_DIR = path.resolve(__dirname, "../../../../reference/lite/scene384-npe-stretched-degenerate");
+const sceneConfig = getSceneConfig(383);
+const REFERENCE_DIR = path.resolve(__dirname, "../../../../reference/lite/scene383-npe-direction-modes");
 const GOLDEN_REF = path.join(REFERENCE_DIR, "babylon-ref-golden.png");
 
-test.skip(!!sceneConfig.skipParity, "Scene 384 skipped via skipParity in scene-config.json");
+test.skip(!!sceneConfig.skipParity, "Scene 383 skipped via skipParity in scene-config.json");
 
-test("Scene 384 — NPE stretched particles with zero or camera-aligned directions match the committed Babylon.js golden", async ({ page }, testInfo) => {
-    expect(existsSync(GOLDEN_REF), "Capture babylon-ref-scene384.html before enabling parity").toBe(true);
-    await page.goto("/scene384.html");
+test("Scene 383 — NPE stretched and non-billboard particles match the committed Babylon.js golden", async ({ page }, testInfo) => {
+    expect(existsSync(GOLDEN_REF), "Capture babylon-ref-scene383.html before enabling parity").toBe(true);
+    await page.goto("/scene383.html");
     await page.waitForFunction(() => document.querySelector("canvas")?.dataset.ready === "true", { timeout: 20_000 });
     await page.waitForTimeout(500);
 

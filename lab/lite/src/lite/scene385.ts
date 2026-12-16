@@ -1,15 +1,15 @@
-// Scene 381: Node Particle Editor - render modes that turn each quad by its particle's direction.
+// Scene 385: Node Particle Editor - stretched billboard modes with zero and camera-aligned directions.
 //
-// Four NPE systems under an elevated camera: non-billboard particles born with zero emit power (drawn across their
-// birth direction) and moving ones (drawn across their current direction), and the Babylon.js stretched and stretched
-// local billboard modes.
+// Per stretched mode (8 left, 9 right), four systems: a moving control, a still one, one moving straight at the camera
+// along the Z axis, and a low-power control. The still and aligned ones leave the stretched right axis undefined, and
+// like Babylon.js, Lite draws none of their particles.
 
 import {
     addBillboardSystemToScene,
     animateParticleSystem,
     buildNodeParticleSet,
-    createArcRotateCamera,
     createEngine,
+    createFreeCamera,
     createParticleBillboard,
     createSceneContext,
     createTexture2DFromPixels,
@@ -21,33 +21,26 @@ import {
 } from "babylon-lite";
 import type { ParticleSystem } from "babylon-lite";
 import { buildScene379TexturePixels, SCENE379_TEXTURE_SIZE } from "../shared/scene379-npe-render-settings.js";
-import {
-    createScene381NpeJson,
-    SCENE381_CAMERA_ALPHA,
-    SCENE381_CAMERA_BETA,
-    SCENE381_CAMERA_RADIUS,
-    SCENE381_CLEAR_COLOR,
-    SCENE381_STEPS,
-    SCENE381_VARIANTS,
-} from "../shared/scene381-npe-direction-modes.js";
-import type { Scene381Variant } from "../shared/scene381-npe-direction-modes.js";
+import { createScene385NpeJson, SCENE385_CAMERA_POSITION, SCENE385_CLEAR_COLOR, SCENE385_STEPS, SCENE385_SYSTEMS } from "../shared/scene385-npe-stretched-degenerate.js";
+import type { Scene385System } from "../shared/scene385-npe-stretched-degenerate.js";
 
 async function main(): Promise<void> {
     const initStart = performance.now();
     const canvas = document.getElementById("renderCanvas") as HTMLCanvasElement;
     const engine = await createEngine(canvas);
     const scene = createSceneContext(engine);
-    scene.clearColor = { r: SCENE381_CLEAR_COLOR[0], g: SCENE381_CLEAR_COLOR[1], b: SCENE381_CLEAR_COLOR[2], a: SCENE381_CLEAR_COLOR[3] };
+    scene.clearColor = { r: SCENE385_CLEAR_COLOR[0], g: SCENE385_CLEAR_COLOR[1], b: SCENE385_CLEAR_COLOR[2], a: SCENE385_CLEAR_COLOR[3] };
 
-    const camera = createArcRotateCamera(SCENE381_CAMERA_ALPHA, SCENE381_CAMERA_BETA, SCENE381_CAMERA_RADIUS, { x: 0, y: 0, z: 0 });
+    const [cx, cy, cz] = SCENE385_CAMERA_POSITION;
+    const camera = createFreeCamera({ x: cx, y: cy, z: cz }, { x: 0, y: 0, z: 0 });
     camera.nearPlane = 0.1;
     camera.farPlane = 100;
     scene.camera = camera;
     // This frozen parity fixture mirrors the non-interactive Babylon.js oracle, so controls are intentionally omitted.
 
     const pixels = buildScene379TexturePixels();
-    const buildSystem = async (variant: Scene381Variant): Promise<ParticleSystem> => {
-        const set = await buildNodeParticleSet(engine, scene, parseNodeParticleSource(createScene381NpeJson(variant)), {
+    const buildSystem = async (definition: Scene385System): Promise<ParticleSystem> => {
+        const set = await buildNodeParticleSet(engine, scene, parseNodeParticleSource(createScene385NpeJson(definition)), {
             emitter: { x: 0, y: 0, z: 0 },
         });
         const system = set.systems[0]!;
@@ -58,11 +51,11 @@ async function main(): Promise<void> {
         return system;
     };
     const systems: ParticleSystem[] = [];
-    for (const variant of SCENE381_VARIANTS) {
-        systems.push(await buildSystem(variant));
+    for (const definition of SCENE385_SYSTEMS) {
+        systems.push(await buildSystem(definition));
     }
 
-    // Seed Math.random deterministically (matching the Babylon.js oracle), then step both systems in turn.
+    // Seed Math.random deterministically (matching the Babylon.js oracle), then step the systems in turn.
     let seed = 1;
     Math.random = () => {
         const value = Math.sin(seed++) * 10000;
@@ -71,7 +64,7 @@ async function main(): Promise<void> {
     for (const system of systems) {
         startParticleSystem(system);
     }
-    for (let step = 0; step < SCENE381_STEPS; step++) {
+    for (let step = 0; step < SCENE385_STEPS; step++) {
         for (const system of systems) {
             animateParticleSystem(system, 1);
         }
