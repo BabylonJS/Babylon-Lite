@@ -145,10 +145,14 @@ to its pose writer, reusing its own scratch and omitting instance scale output.
 This keeps the target consistent with seeding even for mirrored root carriers
 and does not require the optional parent context.
 Core Havok gives the installed thin context the first chance to handle an
-explicit teleport. That context owns the transaction and shares its instance
-matrix staging and commit with dynamic write-back, so a consumer of ordinary
-teleport alone never pulls in thin-instance code. The optional parent context
-handles ordinary-body teleport preflight and automatic parent write-back.
+explicit teleport. The context owns instance matrix staging and commit, shared
+with dynamic write-back. Its optional `havok-thin-teleport` leaf runs the
+transaction using those primitives. `enableHavokThinInstancePhysics(world)`
+loads that leaf separately by default; `{ teleport: false }` skips it and
+rejects explicit thin teleports without falling through to ordinary handling.
+The synchronous enabler installs full support. The optional parent context
+handles ordinary-body teleport preflight and automatic parent write-back, so an
+ordinary-teleport-only consumer retains neither thin module.
 Invalid native poses and native write rejections with a successful rollback
 warn in thin-only worlds and throw when parented physics is enabled. If a
 rollback fails or an unexpected exception occurs, the error propagates in
@@ -417,6 +421,6 @@ Parity scenes:
 | `packages/babylon-lite/src/physics/havok-floating-origin.ts`        | Region-aware use of the seam, `setTransform` hook         |
 | `packages/babylon-lite/src/physics/havok-native-pose.ts`            | Native Float32 pose validation and teleport errors        |
 | `packages/babylon-lite/src/physics/havok-thin-instances.ts`         | Thin seam, coordinated instance matrix staging and commit |
-| `packages/babylon-lite/src/physics/havok-thin-teleport.ts`          | Native thin-instance batch write and rollback             |
+| `packages/babylon-lite/src/physics/havok-thin-teleport.ts`          | Optional explicit thin-instance teleport transaction       |
 | `packages/babylon-lite/src/physics/physics-viewer.ts`               | World-pose debug drawing                                  |
 | `tests/lite/unit/physics-parented-bodies.test.ts`                   | Numerical and floating-origin tests                       |

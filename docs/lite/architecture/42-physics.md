@@ -162,7 +162,7 @@ rotation-lock, thin-instance, event and timestep tests.
 
 ### Thin-instance rigid bodies
 
-`enableHavokThinInstancePhysics(world)` lazily installs a per-world Havok facade
+`enableHavokThinInstancePhysics(world, options?: { teleport?: boolean })` lazily installs a per-world Havok facade
 as `world._hknp`. The lazy context retains the raw Havok module and maps each
 thin body's primary handle identity to module-private native handles and reusable
 matrix-decomposition scratch values. This explicit enabler owns all
@@ -180,6 +180,12 @@ Havok body per active matrix while retaining one Lite `PhysicsBody` handle:
 - Getter calls on the primary handle naturally read native instance zero.
   Instance resolution returns stable cloned handle tuples, including for index
   zero, so controller contact impulses affect only the struck instance.
+- Explicit thin-body `setPhysicsBodyTransform` support loads a separate chunk
+  by default. Pass `{ teleport: false }` on the first enable to skip that chunk;
+  the setter then throws on thin bodies without changing native or rendered
+  poses. Ordinary-body teleports, thin-body creation, and per-step
+  synchronization (including the `TELEPORT` prestep mode) are unaffected.
+  The synchronous enabler used by compatibility adapters installs full support.
 - Feature-specific consumers can address one native instance through the lazy
   context's internal `instance(body, index)` seam. The Playroom keeps its
   indexed impulse and velocity helpers in demo code so ordinary physics scenes

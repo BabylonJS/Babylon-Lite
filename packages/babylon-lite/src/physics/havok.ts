@@ -541,11 +541,17 @@ export async function enableHavokFloatingOrigin(world: PhysicsWorld, floatingOri
 /**
  * Enable lazily loaded Havok rigid bodies for meshes with thin-instance matrices.
  * Call before creating those bodies; without this explicit opt-in, a thin-instance mesh creates one ordinary body.
+ * The first enable configures the world.
+ * @param world - The physics world to enable thin-instance bodies on.
+ * @param options - `teleport` defaults to `true`. Pass `{ teleport: false }` to skip loading explicit thin-body
+ * teleport support; {@link setPhysicsBodyTransform} then throws on thin bodies. Prestep and ordinary-body teleports are unchanged.
  */
-export async function enableHavokThinInstancePhysics(world: PhysicsWorld): Promise<void> {
+export async function enableHavokThinInstancePhysics(world: PhysicsWorld, options?: { teleport?: boolean }): Promise<void> {
     if (!world._thin) {
+        const enableTeleport = options?.teleport !== false;
         const thin = await import("./havok-thin-instances.js");
-        world._thin ??= thin.createHavokThinInstanceContext(world);
+        const teleport = enableTeleport ? (await import("./havok-thin-teleport.js")).teleportThinInstances : undefined;
+        world._thin ??= thin.createHavokThinInstanceContext(world, teleport);
     }
 }
 
@@ -1460,7 +1466,8 @@ export function setPhysicsBodyMotionType(world: PhysicsWorld, body: PhysicsBody,
  * are world space; with {@link enableHavokParentedPhysics}, a parented node receives the equivalent
  * local pose. An invalid native thin-instance pose or a native rejection that rolls back cleanly
  * warns by default, but throws when parented physics is enabled. A failed rollback or unexpected
- * exception always propagates.
+ * exception always propagates. Thin-body calls also throw if explicit teleport support was disabled
+ * with {@link enableHavokThinInstancePhysics}.
  */
 export function setPhysicsBodyTransform(world: PhysicsWorld, body: PhysicsBody, position: Vec3, rotation: Quat): void {
     if (world._thin?.teleport(body, position, rotation) || world._parent?.teleport(world, body, position, rotation)) {

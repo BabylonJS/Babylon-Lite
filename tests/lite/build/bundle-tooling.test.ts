@@ -52,6 +52,47 @@ describe("bundle tooling correctness", () => {
         expect(moduleIds.filter((id) => thinCode.test(id))).toEqual([]);
     });
 
+    it("loads the thin teleport transaction separately and only when enabled", async () => {
+        const root = resolve(`.lite-thin-teleport-${randomUUID()}`);
+        tempDirs.push(root);
+        mkdirSync(root);
+        const source = normalizePath(resolve("packages/babylon-lite/src/physics/havok.ts"));
+        const input = join(root, "entry.js");
+        writeFileSync(input, `export { enableHavokThinInstancePhysics } from ${JSON.stringify(source)};`);
+        const outDir = join(root, "out");
+        let omittedFile: string | undefined;
+        await build({
+            root,
+            configFile: false,
+            logLevel: "silent",
+            plugins: [
+                {
+                    name: "omit-thin-teleport-chunk",
+                    generateBundle(_options, bundle) {
+                        const chunks = Object.values(bundle).filter((output) => output.type === "chunk");
+                        const thin = chunks.find((chunk) => Object.keys(chunk.modules).some((id) => id.endsWith("/havok-thin-instances.ts")));
+                        const teleport = chunks.find((chunk) => Object.keys(chunk.modules).some((id) => id.endsWith("/havok-thin-teleport.ts")));
+                        expect(thin?.isDynamicEntry).toBe(true);
+                        expect(teleport?.isDynamicEntry).toBe(true);
+                        expect(teleport).not.toBe(thin);
+                        omittedFile = teleport!.fileName;
+                        delete bundle[omittedFile];
+                    },
+                },
+            ],
+            build: {
+                outDir,
+                ssr: input,
+                rollupOptions: { input, preserveEntrySignatures: "strict", output: { entryFileNames: "entry.mjs", chunkFileNames: "[name]-[hash].mjs" } },
+            },
+        });
+        const entry = (await import(pathToFileURL(join(outDir, "entry.mjs")).href)) as {
+            enableHavokThinInstancePhysics(world: { _hknp: object }, options?: { teleport?: boolean }): Promise<void>;
+        };
+        await expect(entry.enableHavokThinInstancePhysics({ _hknp: {} }, { teleport: false })).resolves.toBeUndefined();
+        await expect(entry.enableHavokThinInstancePhysics({ _hknp: {} })).rejects.toThrow(omittedFile!);
+    });
+
     it("appends opt-in diagnostics without renumbering established core or deferred diagnostics", () => {
         const root = resolve(`.lite-error-order-${randomUUID()}`);
         tempDirs.push(root);
@@ -91,6 +132,8 @@ describe("bundle tooling correctness", () => {
         thinTeleport[1] += '\nthrow new Error("recoverable thin teleport rejection");';
         writeFileSync(...thinTeleport);
         const withRecoverableRejection = snapshot();
+        add("physics/havok-thin-teleport-disabled.ts", "thin teleport disabled");
+        const withDisabledTeleport = snapshot();
 
         expect(before.table).toHaveLength(3);
         expect(withNeural.table).toEqual([...before.table, '/*3*/ () => "neural",']);
@@ -104,6 +147,8 @@ describe("bundle tooling correctness", () => {
         expect(withRecoverableRejection.table).toEqual([...withThinTeleport.table, '/*7*/ () => "recoverable thin teleport rejection",']);
         expect(withRecoverableRejection.rewrites.slice(0, 6)).toEqual(withThinTeleport.rewrites.slice(0, 6));
         expect(withRecoverableRejection.rewrites[6]).toContain(withThinTeleport.rewrites[6]);
+        expect(withDisabledTeleport.table).toEqual([...withRecoverableRejection.table, '/*8*/ () => "thin teleport disabled",']);
+        expect(withDisabledTeleport.rewrites.slice(0, 7)).toEqual(withRecoverableRejection.rewrites);
     });
 
     it("keeps short ESM export names without aliases or binding collisions", async () => {

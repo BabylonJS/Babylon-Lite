@@ -35,6 +35,7 @@ import {
     setPhysicsBodyTransform,
 } from "../../../packages/babylon-lite/src/physics/havok";
 import { setPhysicsBodyMassProperties } from "../../../packages/babylon-lite/src/physics/havok-body-mass-properties";
+import { enableHavokThinInstancePhysicsSync } from "../../../packages/babylon-lite/src/physics/enable-havok-thin-instance-physics-sync";
 import { enableHavokThinInstanceAdvancedPhysics } from "../../../packages/babylon-lite/src/physics/havok-thin-instance-advanced";
 import { capturePhysicsBodyInstanceResetState, resetPhysicsBodyInstances } from "../../../lab/lite/src/demos/playroom/physics-instances";
 import type { PhysicsBody, PhysicsShape } from "../../../packages/babylon-lite/src/physics/havok";
@@ -415,6 +416,44 @@ describe("thin-instance physics bodies", () => {
         expect(effective[1]).toBeCloseTo(Math.SQRT1_2, 6);
         expect(effective[4]).toBeCloseTo(-Math.SQRT1_2, 6);
         expect(effective[5]).toBeCloseTo(Math.SQRT1_2, 6);
+    });
+
+    it("rejects thin teleports without touching native poses or instance matrices when teleport support is disabled", async () => {
+        const hknp = makeMockHknp();
+        const world = createBaseHavokWorld(makeScene(), hknp);
+        await enableHavokThinInstancePhysics(world, { teleport: false });
+        const mesh = makeThinMesh();
+        const body = createPhysicsBody(world, mesh, PhysicsMotionType.STATIC);
+        const thin = mesh.thinInstances!;
+        const before = thin.matrices.slice();
+        const version = thin._version;
+        const previous = [...hknp.transforms];
+        hknp.HP_Body_SetQTransform.mockClear();
+        hknp.HP_Body_GetQTransform.mockClear();
+
+        expect(() => setPhysicsBodyTransform(world, body, { x: 7, y: 5, z: 3 }, { x: 0, y: 0, z: 0, w: 1 })).toThrow("Thin-instance teleport support is disabled");
+        expect(hknp.HP_Body_SetQTransform).not.toHaveBeenCalled();
+        expect(hknp.HP_Body_GetQTransform).not.toHaveBeenCalled();
+        expect([...hknp.transforms]).toEqual(previous);
+        expect(thin.matrices).toEqual(before);
+        expect(thin._version).toBe(version);
+        expect(mesh.position.set).not.toHaveBeenCalled();
+    });
+
+    it("installs explicit thin teleports with the synchronous enabler", () => {
+        const hknp = makeMockHknp();
+        const world = createBaseHavokWorld(makeScene(), hknp);
+        enableHavokThinInstancePhysicsSync(world);
+        const mesh = makeThinMesh();
+        const body = createPhysicsBody(world, mesh, PhysicsMotionType.STATIC);
+
+        setPhysicsBodyTransform(world, body, { x: 7, y: 5, z: 3 }, { x: 0, y: 0, z: 0, w: 1 });
+        expect([...hknp.transforms.values()].map(([position]) => position)).toEqual([
+            [7, 5, 3],
+            [7, 5, 3],
+        ]);
+        expect(mesh.thinInstances!.matrices[12]).toBe(7);
+        expect(mesh.thinInstances!.matrices[28]).toBe(7);
     });
 
     it("warns without committing a rejected thin-only teleport", async () => {

@@ -2,13 +2,13 @@ import { composeMat4 } from "../math/compose-mat4.js";
 import { composeMat4IntoBuffer } from "../math/compose-mat4-into-buffer.js";
 import { tryInvertConditionedBasis, usesFloat32Basis } from "../math/conditioned-basis.js";
 import { multiplyMat4IntoBuffer } from "../math/multiply-mat4-into-buffer.js";
-import type { Mat4, Mat4Storage, Quat } from "../math/types.js";
+import type { Mat4, Mat4Storage, Quat, Vec3 } from "../math/types.js";
 import type { Mesh } from "../mesh/mesh.js";
 import { flushThinInstances } from "../mesh/thin-instance.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import { createHavokBodyState, nativeMotionType } from "./havok-body-state.js";
 import { isFiniteFloat32 } from "./havok-native-pose.js";
-import { teleportThinInstances, validateThinTeleportPose } from "./havok-thin-teleport.js";
+import { throwThinTeleportDisabled } from "./havok-thin-teleport-disabled.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import type { HavokThinInstanceContext, PhysicsBody, PhysicsWorld } from "./havok.js";
 import { writeRigidRotation } from "./rigid-pose.js";
@@ -154,8 +154,20 @@ function commitInstanceMatrices(state: ThinBodyState): void {
     flushThinInstances(mesh);
 }
 
+/** @internal The optional explicit transaction borrows the same staging and commit used by write-back. */
+export type ThinInstanceTeleport = (
+    raw: any,
+    state: ThinBodyState,
+    position: Vec3,
+    rotation: Quat,
+    warnOnly: boolean,
+    stage: typeof stageInstanceMatrices,
+    commit: typeof commitInstanceMatrices,
+    invalidCarrierMessage: string
+) => void;
+
 /** @internal Creates the stateful seam and Havok facade installed by `enableHavokThinInstancePhysics`. */
-export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinInstanceContext {
+export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInstances?: ThinInstanceTeleport): HavokThinInstanceContext {
     const raw = world._hknp;
     const hkWorld = world._hkWorld;
     const states = new Map<any, ThinBodyState>();
@@ -342,20 +354,10 @@ export function createHavokThinInstanceContext(world: PhysicsWorld): HavokThinIn
             if (!state) {
                 return false;
             }
-            const pose: NativeTransform = [
-                [position.x, position.y, position.z],
-                [rotation.x, rotation.y, rotation.z, rotation.w],
-            ];
-            const warnOnly = !world._parent;
-            if (!validateThinTeleportPose(body, pose, warnOnly)) {
-                return true;
+            if (!teleportInstances) {
+                throwThinTeleportDisabled();
             }
-            if (!stageInstanceMatrices(state, raw, pose)) {
-                throw new Error(invalidCarrierMessage);
-            }
-            if (teleportThinInstances(raw, body, state[1], pose, warnOnly)) {
-                commitInstanceMatrices(state);
-            }
+            teleportInstances(raw, state, position, rotation, !world._parent, stageInstanceMatrices, commitInstanceMatrices, invalidCarrierMessage);
             return true;
         },
         count(body) {

@@ -1,8 +1,20 @@
 import { isFiniteFloat32, isUnitQuaternion, nativeSucceeded } from "./havok-native-pose.js";
 import type { PhysicsBody } from "./havok.js";
+import type { ThinInstanceTeleport } from "./havok-thin-instances.js";
 
-/** Move native instances as a batch, restoring earlier writes if Havok rejects one. */
-export function teleportThinInstances(hknp: any, body: PhysicsBody, handles: any[], pose: [number[], number[]], warnOnly: boolean): boolean {
+/** Stage rendering, move native instances as a batch, and publish only after native success. */
+export const teleportThinInstances: ThinInstanceTeleport = (hknp, state, position, rotation, warnOnly, stage, commit, invalidCarrierMessage) => {
+    const [body, handles] = state;
+    const pose: [number[], number[]] = [
+        [position.x, position.y, position.z],
+        [rotation.x, rotation.y, rotation.z, rotation.w],
+    ];
+    if (!validateThinTeleportPose(body, pose, warnOnly)) {
+        return;
+    }
+    if (!stage(state, hknp, pose)) {
+        throw new Error(invalidCarrierMessage);
+    }
     const previous = handles.map((handle) => hknp.HP_Body_GetQTransform(handle)[1]);
     for (let i = 0; i < handles.length; i++) {
         const result = hknp.HP_Body_SetQTransform(handles[i], pose);
@@ -17,13 +29,14 @@ export function teleportThinInstances(hknp: any, body: PhysicsBody, handles: any
                 throw new Error(`Havok rejected the teleport for "${body.node.name}" and could not restore all instances.`);
             }
             const code = String(result?.value ?? result);
-            return reportThinTeleportRejection(warnOnly, body.node.name, "native", code);
+            reportThinTeleportRejection(warnOnly, body.node.name, "native", code);
+            return;
         }
     }
-    return true;
-}
+    commit(state);
+};
 
-export function validateThinTeleportPose(body: PhysicsBody, pose: [number[], number[]], warnOnly: boolean): boolean {
+function validateThinTeleportPose(body: PhysicsBody, pose: [number[], number[]], warnOnly: boolean): boolean {
     if (!pose.every((part) => part.every(isFiniteFloat32))) {
         return reportThinTeleportRejection(warnOnly, body.node.name, "range");
     }

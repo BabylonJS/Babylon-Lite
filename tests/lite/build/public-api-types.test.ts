@@ -604,12 +604,13 @@ void [set, get, result, value];
         }
     });
 
-    it("exposes physics discovery and allocation-free inspection without internal state", () => {
+    it("exposes physics setup, discovery and allocation-free inspection without internal state", () => {
         const probePath = resolve(BUILD_DIR, "p10a-physics.probe.ts");
         try {
             writeFileSync(
                 probePath,
                 `import {
+    enableHavokThinInstancePhysics, enableHavokThinInstancePhysicsSync,
     getPhysicsWorlds, getPhysicsBodies, getPhysicsConstraints, getPhysicsBodyWorld,
     getPhysicsBodyPrestepType, getPhysicsBodyShape, getPhysicsBodyMassPropertiesToRef,
     getPhysicsBodyLinearDamping, setPhysicsBodyLinearDamping,
@@ -635,6 +636,12 @@ declare const viewer: PhysicsViewer;
 declare const vector: Vec3;
 declare const massOut: Required<PhysicsMassProperties>;
 declare const materialOut: PhysicsShapeMaterial;
+const defaultThinPhysics: Promise<void> = enableHavokThinInstancePhysics(world);
+const noExplicitTeleport: Promise<void> = enableHavokThinInstancePhysics(world, { teleport: false });
+enableHavokThinInstancePhysics(world, {});
+enableHavokThinInstancePhysicsSync(world);
+// @ts-expect-error The teleport option is boolean.
+enableHavokThinInstancePhysics(world, { teleport: "off" });
 const worlds: readonly PhysicsWorld[] = getPhysicsWorlds(scene);
 const bodies: readonly PhysicsBody[] = getPhysicsBodies(world);
 const constraints: readonly PhysicsConstraint[] = getPhysicsConstraints(world);
@@ -679,7 +686,7 @@ bodies.push(body);
 constraints.push(constraint);
 // @ts-expect-error Cached parameters are readonly.
 if (parameters) { parameters.radius = 1; }
-void [owner, prestep, baseShape, mass, linear, angular, dampingGetters, dampingSetters, type, material, scalarGetters, enabled, hidden];
+void [defaultThinPhysics, noExplicitTeleport, owner, prestep, baseShape, mass, linear, angular, dampingGetters, dampingSetters, type, material, scalarGetters, enabled, hidden];
 `
             );
             const result = spawnSync(
