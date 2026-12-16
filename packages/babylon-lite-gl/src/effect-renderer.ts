@@ -2,6 +2,7 @@ import type { GLEngineContext } from "./context.js";
 import { createEffect, disposeEffect, type GLEffect, isEffectReady, useEffect } from "./effect.js";
 import type { GLViewport } from "./family.js";
 import { applyGLStates } from "./apply-states.js";
+import { ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, FLOAT, STATIC_DRAW, TRIANGLES, UNSIGNED_SHORT } from "./gl-constants.js";
 
 /** Built-in fullscreen-quad vertex shader, used when `GLEffectWrapperOptions`
  *  omits `vertexSource`. Maps the package's fullscreen-quad positions
@@ -155,7 +156,7 @@ export function drawEffect(engine: GLEngineContext): void {
     }
     ensureQuad(engine);
     applyGLStates(engine);
-    engine.gl.drawElements(engine.gl.TRIANGLES, 6, engine.gl.UNSIGNED_SHORT, 0);
+    engine.gl.drawElements(TRIANGLES, 6, UNSIGNED_SHORT, 0);
 }
 
 /** Lazy fullscreen quad. Built on first call; thereafter the VAO is cached on
@@ -189,24 +190,23 @@ function ensureQuad(engine: GLEngineContext): void {
         throw new Error("lite-gl: gl.createBuffer returned null (VBO)");
     }
     s.quadVbo = vbo;
-    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bindBuffer(ARRAY_BUFFER, vbo);
     s.boundArrayBuffer = vbo;
-    gl.bufferData(gl.ARRAY_BUFFER, QUAD_POSITIONS, gl.STATIC_DRAW);
+    gl.bufferData(ARRAY_BUFFER, QUAD_POSITIONS, STATIC_DRAW);
 
     const ibo = gl.createBuffer();
     if (ibo === null) {
         throw new Error("lite-gl: gl.createBuffer returned null (IBO)");
     }
     s.quadIbo = ibo;
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bindBuffer(ELEMENT_ARRAY_BUFFER, ibo);
     s.boundElementBuffer = ibo;
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, QUAD_INDICES, gl.STATIC_DRAW);
+    gl.bufferData(ELEMENT_ARRAY_BUFFER, QUAD_INDICES, STATIC_DRAW);
 
     gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribPointer(0, 2, FLOAT, false, 0, 0);
 }
 
-/** Typed-array literal — pure per bundler convention. Matches Babylon's
- *  `EffectRenderer` default geometry exactly. */
-const QUAD_POSITIONS = new Float32Array([1, 1, -1, 1, -1, -1, 1, -1]);
-const QUAD_INDICES = new Uint16Array([0, 1, 2, 0, 2, 3]);
+// Consumers importing only setViewport don't need the shared quad geometry.
+const QUAD_POSITIONS = /* @__PURE__ */ new Float32Array([1, 1, -1, 1, -1, -1, 1, -1]);
+const QUAD_INDICES = /* @__PURE__ */ new Uint16Array([0, 1, 2, 0, 2, 3]);
