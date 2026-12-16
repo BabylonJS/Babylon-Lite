@@ -1497,7 +1497,7 @@ unused category costs a scene nothing:
   `gl.stencilOp`; differing operations use `gl.stencilOpSeparate` only for faces
   whose desired triple changed.
 - **Flush sites** — `applyGLStates` is called immediately before every GPU op:
-  `drawEffect` (effect-renderer), `renderSprites` (sprites), `drawIndexed` (mesh),
+  `drawEffect` (effect-renderer), `renderSprites` (sprites), `drawIndexed` and `drawTriangles` (mesh),
   and `clearEngine` before `gl.clear` (a clear respects the current write masks).
 
 Net effect: setting the same state every frame applies GL only on the first
@@ -2564,3 +2564,20 @@ geometry. Offsets are in indices, not bytes. Omitting the count draws from
 `indexStart` to the end of the mesh, so omitting the range draws the complete
 mesh. A range that is not whole indices within the mesh throws a `RangeError`
 before any binding or draw call. Attribute and index bindings remain VAO-owned across subrange draws.
+
+### Non-indexed triangles
+
+`drawTriangles(engine: GLEngineContext, vertexCount: number, vertexStart = 0): void`
+is the manual-layout counterpart of `ThinEngine.drawArraysType` in triangle
+fill mode. Bind the vertex attributes with `bindAttributes` or
+`bindAttributesCached` and select the effect before drawing. Both arguments
+after the engine are in vertices, not bytes or triangles. No index buffer is
+created, bound or read, so a sequential triangle list needs no identity indices.
+
+On a lost or disposed engine or without a current program, return without
+touching GL. Otherwise select the default VAO via `bindDefaultVao` (cached,
+including after a named VAO draw), flush deferred state with `applyGLStates`,
+and issue `gl.drawArrays(TRIANGLES, vertexStart, vertexCount)`. Like
+`drawIndexed`, this low-level path leaves range validation to WebGL.
+Scene 16 uses indexed stencil geometry and non-indexed cover draws to check
+the stencil and color-mask transitions against the ThinEngine reference.

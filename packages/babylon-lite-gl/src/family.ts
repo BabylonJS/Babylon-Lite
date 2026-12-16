@@ -413,6 +413,7 @@ export interface GLOps<F extends GLFamily> {
     readonly unbindAllAttributes: (engine: F["engine"]) => void;
     readonly unbindInstanceAttributes: (engine: F["engine"]) => void;
     readonly drawIndexed: (ib: F["indexBuffer"], indexCount: number, indexStart?: number, instanceCount?: F["instanceCount"]) => void;
+    readonly drawTriangles: (engine: F["engine"], vertexCount: number, vertexStart?: number) => void;
     readonly createMeshVao: (
         engine: F["engine"],
         vertexBuffers: readonly GLFamilyMeshVertexBuffer<F["vertexBuffer"], F["attributeDescriptor"]>[],

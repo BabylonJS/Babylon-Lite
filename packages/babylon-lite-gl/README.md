@@ -193,7 +193,8 @@ so code can be written once for either backend
   `offset`), `disposeRenderTarget`.
 - **Meshes / buffers** — `createVertexBuffer`, `updateVertexBuffer`,
   `createIndexBuffer`, `bindAttributes` (or `bindAttributesCached` to elide unchanged
-  pointers and divisors when rebinding every draw), `drawIndexed` (instanced), `disposeBuffer`.
+  pointers and divisors when rebinding every draw), `drawIndexed` (optionally instanced),
+  `drawTriangles(engine, vertexCount, vertexStart = 0)` (consecutive vertices, no index buffer), `disposeBuffer`.
 - **Depth / stencil / scissor** — `setDepthState`, `setStencilState`,
   `setStencilOpSeparate` (independent front/back operations), `setCullState`,
   `setColorMask`, `clearEngine`; `setScissor`, `disableScissor`; opt-in

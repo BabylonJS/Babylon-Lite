@@ -158,6 +158,7 @@ export {
     unbindAllAttributes,
     unbindInstanceAttributes,
     drawIndexed,
+    drawTriangles,
     createMeshVao,
     bindMeshVao,
     drawMesh,

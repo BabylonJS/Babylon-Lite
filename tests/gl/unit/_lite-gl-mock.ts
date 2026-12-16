@@ -452,6 +452,9 @@ export function createMockGL(): MockGL {
         blendEquationSeparate: (modeRGB: number, modeAlpha: number): void => {
             rec("blendEquationSeparate", modeRGB, modeAlpha);
         },
+        drawArrays: (...args: unknown[]): void => {
+            rec("drawArrays", ...args);
+        },
         drawElements: (...args: unknown[]): void => {
             rec("drawElements", ...args);
         },
