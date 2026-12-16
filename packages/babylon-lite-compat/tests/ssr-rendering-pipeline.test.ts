@@ -417,6 +417,37 @@ describe("SSRRenderingPipeline", () => {
         expect(lite.original.executionEnabled).toBe(true);
     });
 
+    it("re-prepares a deferred install before pausing the render loop", async () => {
+        const { scene, startup } = fakeScene();
+        const engine = scene.getEngine();
+        const pauseForSceneMutation = engine._pauseForSceneMutation as ReturnType<typeof vi.fn>;
+        pauseForSceneMutation.mockImplementation(() => lite.stopEngine(engine._lite));
+        const pipeline = new SSRRenderingPipeline("ssr", scene);
+        pipeline.environmentTexture = new CubeTexture("/sky/day");
+        pipeline.isEnabled = false;
+
+        await startup[0]!();
+        await vi.waitFor(() => expect(startup).toHaveLength(2));
+
+        let release!: () => void;
+        lite.loadCubeTexture.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    release = () => resolve({});
+                })
+        );
+        pipeline.environmentTexture = new CubeTexture("/sky/night");
+        const installing = startup[1]!();
+        await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+
+        expect(pauseForSceneMutation).not.toHaveBeenCalled();
+        expect(lite.stopEngine).not.toHaveBeenCalled();
+
+        release();
+        await installing;
+        expect(pauseForSceneMutation).toHaveBeenCalledOnce();
+    });
+
     it("starts a supported scene with the SSR producer owning the first submitted frame", async () => {
         const nativeEngineState = {
             canvas: { width: 4, height: 4 },

@@ -687,18 +687,18 @@ export class SSRRenderingPipeline {
             }
 
             const install = async (): Promise<void> => {
+                if (this._disposed) {
+                    disposePending();
+                    return;
+                }
+                if (environmentRevision !== this._environmentRevision) {
+                    disposePending();
+                    await this._initialize(liveGraph);
+                    return;
+                }
                 engineWrapper._pauseForSceneMutation();
                 try {
                     try {
-                        if (this._disposed) {
-                            disposePending();
-                            return;
-                        }
-                        if (environmentRevision !== this._environmentRevision) {
-                            disposePending();
-                            await this._initialize(liveGraph);
-                            return;
-                        }
                         this._validateInstallState(original, camera);
                         this._applyNativeControls(reflections, composite);
                         for (const task of pendingTasks) {
