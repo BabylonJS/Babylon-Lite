@@ -136,6 +136,7 @@ describe("compute timestamp tasks", () => {
                 { name: "end", ms: 0.0035 },
             ],
             dropped: 0,
+            saturated: false,
         });
         expect(await readComputeTimestamps(query)).toBeNull();
     });
@@ -163,6 +164,7 @@ describe("compute timestamp tasks", () => {
                 { name: "begin", ms: 0.005 },
             ],
             dropped: 2,
+            saturated: false,
         });
         expect(second?.marks.map((mark) => mark.name)).toEqual(["begin", "end"]);
         expect(buffers.length).toBe(allocated);
@@ -196,6 +198,77 @@ describe("compute timestamp tasks", () => {
         ]);
     });
 
+    it("bound the copies being mapped in a burst, report saturation, skip superseded sets, and recover", async () => {
+        const { engine, buffers } = makeEngine([0n, 2000n]);
+        const query = createComputeTimestampQuery(engine, 4096)!;
+        const begin = timestampTask(query, "begin");
+        const end = timestampTask(query, "end", true);
+        const createBuffer = vi.mocked(engine._device.createBuffer);
+        const create = createBuffer.getMockImplementation()!;
+        const settle: (() => void)[] = [];
+        const ranges = vi.fn();
+        createBuffer.mockImplementation((descriptor) => {
+            const buffer = create(descriptor);
+            if (descriptor.label === "compute-timestamps-read") {
+                vi.mocked(buffer.mapAsync).mockImplementation(() => new Promise<undefined>((resolve) => settle.push(() => resolve(undefined))));
+                const read = buffer.getMappedRange.bind(buffer);
+                (buffer as { getMappedRange: GPUBuffer["getMappedRange"] }).getMappedRange = (...args) => {
+                    ranges();
+                    return read(...args);
+                };
+            }
+            return buffer;
+        });
+        const copies = () => buffers.filter((buffer) => buffer.label === "compute-timestamps-read");
+
+        for (let i = 0; i < 1000; i++) {
+            submitComputeTasks([begin, end]);
+        }
+
+        expect(copies()).toHaveLength(3);
+        expect(settle).toHaveLength(3);
+        await expect(readComputeTimestamps(query)).resolves.toEqual({ marks: [], dropped: 0, saturated: true });
+        for (const resolve of settle.splice(0)) {
+            resolve();
+        }
+        await Promise.resolve();
+        await Promise.resolve();
+        // The three mapped sets were superseded before being read: none was decoded.
+        expect(ranges).not.toHaveBeenCalled();
+
+        submitComputeTasks([begin, end]);
+        settle.splice(0).forEach((resolve) => resolve());
+        await expect(readComputeTimestamps(query)).resolves.toEqual({
+            marks: [
+                { name: "begin", ms: 0 },
+                { name: "end", ms: 0.002 },
+            ],
+            dropped: 0,
+            saturated: false,
+        });
+        expect(copies()).toHaveLength(3);
+    });
+
+    it("destroy copies still being mapped when the query is disposed", () => {
+        const { engine, buffers } = makeEngine([0n, 1000n]);
+        const query = createComputeTimestampQuery(engine)!;
+        const begin = timestampTask(query, "begin");
+        const end = timestampTask(query, "end", true);
+        const createBuffer = vi.mocked(engine._device.createBuffer);
+        const create = createBuffer.getMockImplementation()!;
+        createBuffer.mockImplementation((descriptor) => {
+            const buffer = create(descriptor);
+            vi.mocked(buffer.mapAsync).mockImplementation(() => new Promise(() => {}));
+            return buffer;
+        });
+
+        submitComputeTasks([begin, end]);
+        const copy = buffers.find((buffer) => buffer.label === "compute-timestamps-read")!;
+        disposeComputeTimestampQuery(query);
+
+        expect(copy.destroy).toHaveBeenCalled();
+    });
+
     it("measure tasks inside a rendered frame once the frame is submitted", async () => {
         const { engine } = makeEngine([10n, 2010n]);
         const query = createComputeTimestampQuery(engine)!;
@@ -212,6 +285,7 @@ describe("compute timestamp tasks", () => {
                 { name: "end", ms: 0.002 },
             ],
             dropped: 0,
+            saturated: false,
         });
     });
 

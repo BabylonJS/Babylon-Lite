@@ -8,6 +8,7 @@ import { submitComputeTasksWithMappedReadback, submitComputeTasksWithReadback } 
 import { createComputeShader } from "../../../packages/babylon-lite/src/compute/compute-shader";
 import { computeStorageBufferBinding } from "../../../packages/babylon-lite/src/compute/compute-storage-buffer-binding";
 import { createStorageBuffer, disposeStorageBuffer, readStorageBuffer } from "../../../packages/babylon-lite/src/resource/storage-buffer";
+import { captureEngineGpuErrors } from "../../../packages/babylon-lite/src/engine/engine-gpu-events";
 
 const gpuGlobals = globalThis as unknown as Omit<typeof globalThis, "GPUBufferUsage" | "GPUShaderStage" | "GPUMapMode"> & {
     GPUBufferUsage?: Record<string, number>;
@@ -236,5 +237,107 @@ describe("submitComputeTasksWithMappedReadback", () => {
         expect(submits).toHaveLength(1);
         expect(submits[0]!.map((command) => command[0])).toEqual(["pass", "dispatch"]);
         expect(output._readPending).toBeUndefined();
+    });
+});
+
+describe("failed staging allocations", () => {
+    /** The first staging handle always fails to map, as an invalid out-of-memory allocation would. */
+    function makeFailingEngine() {
+        const env = makeEngine();
+        const create = vi.mocked(env.device.createBuffer).getMockImplementation()!;
+        let failing: GPUBuffer | undefined;
+        vi.mocked(env.device.createBuffer).mockImplementation((descriptor) => {
+            const buffer = create(descriptor);
+            if (!failing && descriptor.label === "output-readback") {
+                failing = buffer;
+                vi.mocked(buffer.mapAsync).mockImplementation(() => Promise.reject(new Error("invalid staging")));
+            }
+            return buffer;
+        });
+        return { ...env, failing: () => failing! };
+    }
+    const paths = {
+        copied: (tasks: ReturnType<typeof makeTask>["task"][], output: ReturnType<typeof makeTask>["output"]) =>
+            submitComputeTasksWithReadback(tasks, output, 0, 8).then((data) => new Uint32Array(data)),
+        mapped: (tasks: ReturnType<typeof makeTask>["task"][], output: ReturnType<typeof makeTask>["output"]) =>
+            submitComputeTasksWithMappedReadback(tasks, output, 0, 8).then((mapped) => {
+                const values = new Uint32Array(mapped.data.slice(0));
+                mapped.release();
+                return values;
+            }),
+    };
+
+    for (const [name, read] of Object.entries(paths)) {
+        it(`evicts and destroys a staging copy that failed to map, so a same-size retry allocates a fresh one (${name})`, async () => {
+            const { engine, failing, submits } = makeFailingEngine();
+            const { task, output } = makeTask(engine);
+
+            await expect(read([task], output)).rejects.toThrow(/invalid staging/);
+
+            expect(failing().destroy).toHaveBeenCalledTimes(1);
+            expect(output._readback).toBeUndefined();
+            expect(output._readPending).toBeUndefined();
+
+            await expect(read([task], output)).resolves.toEqual(new Uint32Array([1, 2]));
+            const retryCopy = submits[1]!.find((command) => command[0] === "copy")!;
+            expect(retryCopy[3]).not.toBe(failing());
+            expect(output._readback).toBe(retryCopy[3]);
+        });
+
+        it(`lets readStorageBuffer retry with a fresh staging copy after a failed mapping (${name})`, async () => {
+            const { engine, failing } = makeFailingEngine();
+            const { task, output } = makeTask(engine);
+
+            await expect(read([task], output)).rejects.toThrow(/invalid staging/);
+
+            await expect(readStorageBuffer(output, 0, 8)).resolves.toEqual(new Uint32Array([1, 2]).buffer);
+            expect(output._readback).not.toBe(failing());
+        });
+    }
+});
+
+describe("readback inside captureEngineGpuErrors", () => {
+    it("discards and releases a mapped result after a captured validation error, and the next read works", async () => {
+        const { engine, device } = makeEngine();
+        const { task, output } = makeTask(engine);
+        const validation = { message: "invalid submission" } as GPUError;
+        const errors: (GPUError | null)[] = [null, validation, null];
+        Object.assign(device, {
+            pushErrorScope: vi.fn(),
+            popErrorScope: vi.fn(() => Promise.resolve(errors.shift() ?? null)),
+        });
+        const consumed: number[][] = [];
+
+        // The documented pattern: start the read inside a synchronous callback, observe its outcome at once and
+        // return a non-thenable; then check the scopes and release any successful mapping.
+        const read = async () => {
+            const capture = await captureEngineGpuErrors(engine, () => ({
+                outcome: submitComputeTasksWithMappedReadback([task], output, 0, 8).then(
+                    (mapped) => ({ mapped }),
+                    (error: unknown) => ({ error })
+                ),
+            }));
+            const outcome = await capture.value.outcome;
+            try {
+                if ("error" in outcome) {
+                    throw outcome.error;
+                }
+                if (!capture.validationError && !capture.outOfMemoryError && !capture.internalError) {
+                    consumed.push([...new Uint32Array(outcome.mapped.data)]);
+                }
+            } finally {
+                if ("mapped" in outcome) {
+                    outcome.mapped.release();
+                }
+            }
+        };
+
+        await read();
+        expect(consumed).toEqual([]);
+        expect(output._readPending).toBeUndefined();
+
+        await read();
+        expect(consumed).toEqual([[1, 2]]);
+        await expect(readStorageBuffer(output, 0, 8)).resolves.toEqual(new Uint32Array([1, 2]).buffer);
     });
 });

@@ -7,6 +7,8 @@ import { createComputeTask } from "./compute-task.js";
 
 /** WebGPU's maximum timestamp query-set size. */
 const MAX_CAPACITY = 4096;
+/** Copies being mapped at once, as `gpu-task-timer.ts` bounds its readbacks; later sets are not read back. */
+const MAX_IN_FLIGHT_READBACKS = 3;
 
 /** One GPU timestamp written by a timestamp task. */
 export interface ComputeTimestamp {
@@ -21,6 +23,11 @@ export interface ComputeTimestamps {
     readonly marks: readonly ComputeTimestamp[];
     /** Timestamps beyond the query's capacity, which were not written. */
     readonly dropped: number;
+    /**
+     * The set was not read back because earlier readbacks were still being mapped (at most three at once), so
+     * `marks` is empty. Distinct from `dropped`, which counts timestamps beyond the capacity of a set that was read.
+     */
+    readonly saturated: boolean;
 }
 
 /** Timestamps resolved into an encoder that has not been submitted yet. */
@@ -29,6 +36,9 @@ interface PendingTimestamps {
     readonly staging: GPUBuffer | null;
     readonly names: readonly string[];
     readonly dropped: number;
+    readonly saturated: boolean;
+    /** A newer set replaced this one before it was read: its bytes are not decoded. */
+    superseded: boolean;
 }
 
 declare const computeTimestampQueryBrand: unique symbol;
@@ -50,6 +60,8 @@ export interface ComputeTimestampQuery {
     readonly _descriptors: GPUComputePassDescriptor[];
     /** @internal Mappable copies free for reuse. */
     readonly _pool: GPUBuffer[];
+    /** @internal Copies being mapped, destroyed with the query. */
+    readonly _inFlight: Set<GPUBuffer>;
     /** @internal Encoder the unresolved timestamps were written into. */
     _encoder: GPUCommandEncoder | null;
     /** @internal */
@@ -60,6 +72,8 @@ export interface ComputeTimestampQuery {
     _pending: PendingTimestamps | null;
     /** @internal */
     _latest: Promise<ComputeTimestamps> | null;
+    /** @internal The set `_latest` reads. */
+    _latestPending: PendingTimestamps | null;
     /** @internal */
     _removeHook: () => void;
     /** @internal */
@@ -99,31 +113,38 @@ function writeTimestamp(query: ComputeTimestampQuery, name: string, resolve: boo
     recycle(query);
     const count = query._names.length;
     let staging: GPUBuffer | null = null;
-    if (count) {
+    // Without a free mapping slot the set is neither resolved nor copied: compute never waits for a readback.
+    const saturated = count > 0 && query._inFlight.size >= MAX_IN_FLIGHT_READBACKS;
+    if (count && !saturated) {
         staging = query._pool.pop() ?? query._device.createBuffer({ label: "compute-timestamps-read", size: query.capacity * 8, usage: BU.MAP_READ | BU.COPY_DST });
         encoder.resolveQuerySet(query._querySet, 0, count, query._resolve, 0);
         encoder.copyBufferToBuffer(query._resolve, 0, staging, 0, count * 8);
     }
-    query._pending = { encoder, staging, names: query._names, dropped: query._dropped };
+    query._pending = { encoder, staging, names: query._names, dropped: query._dropped, saturated, superseded: false };
     query._encoder = null;
     query._names = [];
     query._dropped = 0;
 }
 
 async function mapTimestamps(query: ComputeTimestampQuery, pending: PendingTimestamps): Promise<ComputeTimestamps> {
-    const { staging, names, dropped } = pending;
+    const { staging, names, dropped, saturated } = pending;
     if (!staging) {
-        return { marks: [], dropped };
+        return { marks: [], dropped, saturated };
     }
+    query._inFlight.add(staging);
     let read = false;
     try {
         await staging.mapAsync(GPUMapMode.READ, 0, names.length * 8);
-        const ticks = new BigUint64Array(staging.getMappedRange(0, names.length * 8));
-        const first = ticks[0]!;
-        const marks = names.map((name, index) => ({ name, ms: ticks[index]! > first ? Number(ticks[index]! - first) / 1e6 : 0 }));
+        let marks: ComputeTimestamp[] = [];
+        if (!pending.superseded) {
+            const ticks = new BigUint64Array(staging.getMappedRange(0, names.length * 8));
+            const first = ticks[0]!;
+            marks = names.map((name, index) => ({ name, ms: ticks[index]! > first ? Number(ticks[index]! - first) / 1e6 : 0 }));
+        }
         read = true;
-        return { marks, dropped };
+        return { marks, dropped, saturated };
     } finally {
+        query._inFlight.delete(staging);
         staging.unmap();
         // A copy that failed to map may be invalid (e.g. an out-of-memory allocation): never reuse it.
         if (query._destroyed || !read) {
@@ -155,11 +176,13 @@ export function createComputeTimestampQuery(engine: EngineContext, capacity = 64
         _resolve: device.createBuffer({ label: "compute-timestamps-resolve", size: capacity * 8, usage: BU.QUERY_RESOLVE | BU.COPY_SRC }),
         _descriptors: [],
         _pool: [],
+        _inFlight: new Set(),
         _encoder: null,
         _names: [],
         _dropped: 0,
         _pending: null,
         _latest: null,
+        _latestPending: null,
         _removeHook: () => {},
         _destroyed: false,
     } as unknown as ComputeTimestampQuery;
@@ -169,9 +192,14 @@ export function createComputeTimestampQuery(engine: EngineContext, capacity = 64
             return;
         }
         query._pending = null;
+        // An unread older set is replaced: skip decoding its bytes.
+        if (query._latestPending) {
+            query._latestPending.superseded = true;
+        }
         const latest = mapTimestamps(query, pending);
         latest.catch(() => undefined);
         query._latest = latest;
+        query._latestPending = pending;
     });
     return query;
 }
@@ -203,11 +231,13 @@ export function createComputeTimestampTask(query: ComputeTimestampQuery, name = 
 
 /**
  * The most recent resolved set whose encoder has been submitted, then forget it. Resolves null when no set was submitted
- * since the previous read; rejects if the GPU readback fails (for example on device loss).
+ * since the previous read; rejects if the GPU readback fails (for example on device loss). A set resolved while three
+ * earlier sets were still being mapped is not read back and resolves with `saturated` and no marks.
  */
 export function readComputeTimestamps(query: ComputeTimestampQuery): Promise<ComputeTimestamps | null> {
     const latest = query._latest;
     query._latest = null;
+    query._latestPending = null;
     return latest ?? Promise.resolve(null);
 }
 
@@ -224,6 +254,10 @@ export function disposeComputeTimestampQuery(query: ComputeTimestampQuery): void
         buffer.destroy();
     }
     query._pool.length = 0;
+    for (const buffer of query._inFlight) {
+        buffer.destroy();
+    }
+    query._inFlight.clear();
     query._querySet.destroy();
     query._resolve.destroy();
 }

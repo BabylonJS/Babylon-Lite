@@ -39,6 +39,19 @@ function submit(tasks: readonly ComputeTask[], buffer: StorageBuffer, byteOffset
     return staging;
 }
 
+/**
+ * Evict a staging copy whose mapping failed from the storage buffer's cache and destroy it: it may be invalid
+ * (e.g. an out-of-memory allocation), and reusing it would invalidate the next submission's command buffer.
+ * The next read allocates a fresh one; a staging copy stays cached only after a successful mapping.
+ */
+function discardStaging(buffer: StorageBuffer, staging: GPUBuffer): void {
+    if (buffer._readback === staging) {
+        buffer._readback = undefined;
+        buffer._readbackDevice = undefined;
+    }
+    staging.destroy();
+}
+
 function readback(tasks: readonly ComputeTask[], buffer: StorageBuffer, byteOffset: number, byteLength: number): Promise<ArrayBuffer> {
     const staging = submit(tasks, buffer, byteOffset, byteLength);
     if (!staging) {
@@ -48,13 +61,19 @@ function readback(tasks: readonly ComputeTask[], buffer: StorageBuffer, byteOffs
     buffer._readPendingLength = byteLength;
     buffer._readPending = staging
         .mapAsync(GPUMapMode.READ, 0, byteLength)
-        .then(() => {
-            try {
-                return staging.getMappedRange(0, byteLength).slice(0);
-            } finally {
-                staging.unmap();
+        .then(
+            () => {
+                try {
+                    return staging.getMappedRange(0, byteLength).slice(0);
+                } finally {
+                    staging.unmap();
+                }
+            },
+            (error: unknown) => {
+                discardStaging(buffer, staging);
+                throw error;
             }
-        })
+        )
         .finally(() => {
             buffer._readPending = undefined;
             buffer._readPendingOffset = undefined;
@@ -99,6 +118,7 @@ function mappedReadback(tasks: readonly ComputeTask[], buffer: StorageBuffer, by
         },
         (error: unknown) => {
             release();
+            discardStaging(buffer, staging);
             throw error;
         }
     );
@@ -120,7 +140,9 @@ export interface MappedComputeReadback {
  * before anything is submitted. The range is copied even when no task is enabled. As with
  * `readStorageBuffer`, GPU validation of the submission is asynchronous: if WebGPU rejects it, mapping still
  * succeeds and returns the staging allocation's previous contents. Callers that must not consume such bytes
- * call this inside `captureEngineGpuErrors` and discard the result when an error is captured.
+ * start it inside a synchronous `captureEngineGpuErrors` callback that observes the promise and returns a
+ * non-thenable, then discard the result when an error is captured (see `docs/lite/architecture/54-compute.md`).
+ * A staging copy whose mapping fails is evicted and destroyed, so the next read allocates a fresh one.
  */
 export function submitComputeTasksWithReadback(
     tasks: readonly ComputeTask[],

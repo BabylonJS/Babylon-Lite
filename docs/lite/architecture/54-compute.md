@@ -479,6 +479,7 @@ export interface ComputeTimestamp {
 export interface ComputeTimestamps {
     readonly marks: readonly ComputeTimestamp[];
     readonly dropped: number;
+    readonly saturated: boolean;
 }
 export interface ComputeTimestampQuery {
     readonly capacity: number;
@@ -522,10 +523,40 @@ buffer's next submission with readback rejects as pending and its `readStorageBu
 release (it never coalesces with a mapped range). `release` unmaps and detaches `data`, so views over it
 must not outlive it; callers release it after consuming the bytes and also when discarding them, for
 example after a captured GPU error. Repeated `release` calls are no-ops, a failed mapping releases the
-buffer before rejecting, and an empty range resolves with an empty `data` and a no-op `release`. Disposing
+buffer before rejecting, and an empty range resolves with an empty `data` and a no-op `release`. In both
+variants, a staging copy whose mapping fails is evicted from the storage buffer's cache and destroyed, as
+it may be invalid (an out-of-memory allocation): the next read, including through `readStorageBuffer`,
+allocates a fresh one, and a staging copy stays cached only after a successful mapping. Disposing
 the storage buffer unmaps the range but does not release it (the core disposal path has no hook for this
 opt-in module): callers still call `release`, which then settles any `readStorageBuffer` waiting on it by
 rejecting for the disposed buffer.
+
+`captureEngineGpuErrors` rejects a callback that returns a promise, so the read cannot be the callback's
+result: `captureEngineGpuErrors(engine, () => submitComputeTasksWithMappedReadback(tasks, output))` starts the
+submission, then rejects, and a successful mapping is never released. Start the read inside a synchronous
+callback, observe its outcome at once, and return a non-thenable; then check the scopes and release any
+successful mapping in `finally`, including when the bytes are discarded:
+
+```ts
+const capture = await captureEngineGpuErrors(engine, () => ({
+    outcome: submitComputeTasksWithMappedReadback(tasks, output).then(
+        (mapped) => ({ mapped }),
+        (error: unknown) => ({ error })
+    ),
+}));
+const outcome = await capture.value.outcome;
+try {
+    if ("error" in outcome) throw outcome.error;
+    if (!capture.validationError && !capture.outOfMemoryError && !capture.internalError) {
+        consume(new Float32Array(outcome.mapped.data));
+    }
+} finally {
+    if ("mapped" in outcome) outcome.mapped.release();
+}
+```
+
+The copied variant follows the same pattern without the release. After a captured error, the next read of the
+storage buffer works as usual.
 
 `createStorageBufferClearTask` returns a task that zeroes writable storage-buffer ranges at its position in the task
 order, the buffer counterpart of `ClearTextureTask`. In a frame graph or a direct submission, its `clearBuffer`
@@ -546,7 +577,13 @@ persistent post-submit hook starts mapping once that encoder is submitted. `read
 latest submitted set in execution order, each mark relative to the set's first timestamp, then forgets it. It
 resolves `null` when no set was submitted since the previous read and rejects if the readback fails; a copy that
 failed to map is destroyed rather than returned to the pool, since it may be invalid (for example an out-of-memory allocation).
-Timestamps beyond `capacity` (1–4096 per set) are counted in `dropped`. A write into a different encoder abandons
+Timestamps beyond `capacity` (1–4096 per set) are counted in `dropped`. At most three copies are mapped at once,
+as the frame GPU timer bounds its readbacks: a set resolved while three are still being mapped is neither resolved
+nor copied (compute never waits for a readback) and reads as `saturated` with no marks, which is distinct from
+`dropped`. A set replaced by a newer one before it was read is mapped but not decoded, and disposal destroys the
+copies still being mapped. As with storage readbacks, a submission that WebGPU rejects asynchronously does not
+write its copy, so a pooled copy then returns the timestamps of an earlier set: submit inside
+`captureEngineGpuErrors` and discard the set read after a captured error. A write into a different encoder abandons
 the unresolved timestamps of the previous one, and a set resolved into an encoder that was never submitted returns
 its copy to the pool at the next resolve. Disposal releases the GPU resources and the hook; tasks of a disposed
 query write nothing. Placing timestamp tasks between measured tasks gives per-task intervals that include the
