@@ -657,6 +657,24 @@ describe("thin-instance physics bodies", () => {
         expect(world._thin!.resolve(2)?.[0]).toBe(body);
     });
 
+    it.each([undefined, { teleport: false }])("uses the first concurrent enable call's options: %j", async (firstOptions) => {
+        const hknp = makeMockHknp();
+        const world = createHavokWorld(makeScene(), hknp);
+        const secondOptions = firstOptions ? undefined : { teleport: false };
+        await Promise.all([enableHavokThinInstancePhysics(world, firstOptions), enableHavokThinInstancePhysics(world, secondOptions)]);
+        const body = createPhysicsBody(world, makeThinMesh(), PhysicsMotionType.STATIC);
+        const teleport = () => setPhysicsBodyTransform(world, body, { x: 7, y: 5, z: 3 }, { x: 0, y: 0, z: 0, w: 1 });
+        hknp.HP_Body_SetQTransform.mockClear();
+
+        if (firstOptions) {
+            expect(teleport).toThrow("Thin-instance teleport support is disabled");
+            expect(hknp.HP_Body_SetQTransform).not.toHaveBeenCalled();
+        } else {
+            teleport();
+            expect(hknp.HP_Body_SetQTransform).toHaveBeenCalledTimes(2);
+        }
+    });
+
     it("reuses one transform payload across animated thin-instance prestep synchronization", async () => {
         const hknp = makeMockHknp();
         const scene = makeScene();

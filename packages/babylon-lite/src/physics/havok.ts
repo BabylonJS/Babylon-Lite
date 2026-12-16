@@ -216,6 +216,8 @@ export interface PhysicsWorld {
     _fo?: HavokFloatingOriginContext;
     /** @internal Lazily installed thin-instance body seam. */
     _thin?: HavokThinInstanceContext;
+    /** @internal Shared by callers until thin-instance initialization settles. */
+    _thinPending?: Promise<void>;
     /** @internal Parent-aware node ⇄ body pose conversion; present only after `enableHavokParentedPhysics`. */
     _parent?: HavokParentContext;
     /** @internal Advanced per-instance shape and mass behavior installed only by opt-in consumers. */
@@ -541,17 +543,24 @@ export async function enableHavokFloatingOrigin(world: PhysicsWorld, floatingOri
 /**
  * Enable lazily loaded Havok rigid bodies for meshes with thin-instance matrices.
  * Call before creating those bodies; without this explicit opt-in, a thin-instance mesh creates one ordinary body.
- * The first enable configures the world.
+ * Concurrent async calls share initialization using the first caller's options. Failed initialization can be retried.
  * @param world - The physics world to enable thin-instance bodies on.
  * @param options - `teleport` defaults to `true`. Pass `{ teleport: false }` to skip loading explicit thin-body
  * teleport support; {@link setPhysicsBodyTransform} then throws on thin bodies. Prestep and ordinary-body teleports are unchanged.
  */
 export async function enableHavokThinInstancePhysics(world: PhysicsWorld, options?: { teleport?: boolean }): Promise<void> {
     if (!world._thin) {
-        const enableTeleport = options?.teleport !== false;
+        await (world._thinPending ??= initializeThinInstancePhysics(world, options?.teleport !== false));
+    }
+}
+
+async function initializeThinInstancePhysics(world: PhysicsWorld, enableTeleport: boolean): Promise<void> {
+    try {
         const thin = await import("./havok-thin-instances.js");
         const teleport = enableTeleport ? (await import("./havok-thin-teleport.js")).teleportThinInstances : undefined;
         world._thin ??= thin.createHavokThinInstanceContext(world, teleport);
+    } finally {
+        world._thinPending = undefined;
     }
 }
 

@@ -186,6 +186,8 @@ Havok body per active matrix while retaining one Lite `PhysicsBody` handle:
   poses. Ordinary-body teleports, thin-body creation, and per-step
   synchronization (including the `TELEPORT` prestep mode) are unaffected.
   The synchronous enabler used by compatibility adapters installs full support.
+  Concurrent async calls share the pending setup and use the first caller's
+  options. A failed setup can be retried.
 - Feature-specific consumers can address one native instance through the lazy
   context's internal `instance(body, index)` seam. The Playroom keeps its
   indexed impulse and velocity helpers in demo code so ordinary physics scenes

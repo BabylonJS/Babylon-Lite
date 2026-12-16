@@ -52,7 +52,7 @@ describe("bundle tooling correctness", () => {
         expect(moduleIds.filter((id) => thinCode.test(id))).toEqual([]);
     });
 
-    it("loads the thin teleport transaction separately and only when enabled", async () => {
+    it("loads the thin teleport transaction separately and permits opt-out after a failed load", async () => {
         const root = resolve(`.lite-thin-teleport-${randomUUID()}`);
         tempDirs.push(root);
         mkdirSync(root);
@@ -90,7 +90,11 @@ describe("bundle tooling correctness", () => {
             enableHavokThinInstancePhysics(world: { _hknp: object }, options?: { teleport?: boolean }): Promise<void>;
         };
         await expect(entry.enableHavokThinInstancePhysics({ _hknp: {} }, { teleport: false })).resolves.toBeUndefined();
-        await expect(entry.enableHavokThinInstancePhysics({ _hknp: {} })).rejects.toThrow(omittedFile!);
+        const world = { _hknp: {} };
+        const first = entry.enableHavokThinInstancePhysics(world);
+        const second = entry.enableHavokThinInstancePhysics(world, { teleport: false });
+        await Promise.all([expect(first).rejects.toThrow(omittedFile!), expect(second).rejects.toThrow(omittedFile!)]);
+        await expect(entry.enableHavokThinInstancePhysics(world, { teleport: false })).resolves.toBeUndefined();
     });
 
     it("appends opt-in diagnostics without renumbering established core or deferred diagnostics", () => {
