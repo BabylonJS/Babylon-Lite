@@ -29,7 +29,7 @@ import type { PhysicsConstraintDebug } from "./physics-viewer.js";
 import { _rightHanded } from "#coordinate-system";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import { inferPrimitiveShapeParams, PhysicsShapeType } from "./havok-primitive-shape-params.js";
-import { submitActionTarget } from "./havok-native-pose.js";
+import { submitPrestep } from "./havok-native-pose.js";
 
 // ─── Enums ───────────────────────────────────────────────────────────
 
@@ -156,8 +156,8 @@ export interface PhysicsBody {
     /** @internal */ _preStep: boolean;
     /** @internal How a moved node is propagated to the body pre-step (TELEPORT by default). */
     _prestepType: PhysicsPrestepType;
-    /** @internal Native ACTION submission is installed only by the explicit prestep setter. */
-    _submitActionTarget?: typeof submitActionTarget;
+    /** @internal Checked native submission, installed when ACTION is first selected. */
+    _submitPrestep?: typeof submitPrestep;
     readonly node: SceneNode;
     readonly motionType: PhysicsMotionType;
     /** @internal The floating-origin region this body lives in; set only under floating origin. */
@@ -705,9 +705,8 @@ function _syncNodeToBody(hknp: any, body: PhysicsBody): void {
         return;
     }
     const pose = _nodeWorldQTransform(body._world, body.node);
-    if (body._prestepType === PhysicsPrestepType.ACTION) {
-        // Havok derives a velocity, dragging resting bodies along by friction.
-        body._submitActionTarget?.(hknp, body, pose);
+    if (body._submitPrestep) {
+        body._submitPrestep(hknp, body, pose);
     } else {
         hknp.HP_Body_SetQTransform(body._hkBody, pose);
     }
@@ -902,7 +901,9 @@ export function setPhysicsBodyPreStep(body: PhysicsBody, enabled: boolean): void
  */
 export function setPhysicsBodyPrestepType(body: PhysicsBody, type: PhysicsPrestepType): void {
     body._prestepType = type;
-    body._submitActionTarget = type === PhysicsPrestepType.ACTION ? submitActionTarget : undefined;
+    if (type === PhysicsPrestepType.ACTION) {
+        body._submitPrestep = submitPrestep;
+    }
     if (type !== PhysicsPrestepType.DISABLED) {
         body._preStep = true;
     }

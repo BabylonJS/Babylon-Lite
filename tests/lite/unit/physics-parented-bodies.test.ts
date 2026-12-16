@@ -561,6 +561,7 @@ describe("parented bodies in a Havok world", () => {
             const previousMatrices = dynamic.thinInstances!.matrices.slice();
 
             parent.scaling.y = -1e-7;
+            setPhysicsBodyPrestepType(body, PhysicsPrestepType.TELEPORT);
             ordinary.position.x = 2;
             hknp.HP_Body_SetQTransform(simulated._hkBody, [
                 [5, 0, 0],
@@ -569,10 +570,9 @@ describe("parented bodies in a Havok world", () => {
             frame(17);
             ordinary.position.x = 3;
             frame(33);
-            setPhysicsBodyPrestepType(body, PhysicsPrestepType.TELEPORT);
             ordinary.position.x = 4;
             frame(49);
-            expect(targets).toHaveBeenCalledTimes(6);
+            expect(targets).toHaveBeenCalledTimes(8);
             expect(dynamic.thinInstances!.matrices).toEqual(previousMatrices);
             expect(warn).toHaveBeenCalledTimes(2); // one episode for each rejected carrier
             for (const [i, x] of [2, 3, 4].entries()) {
@@ -584,7 +584,7 @@ describe("parented bodies in a Havok world", () => {
             parent.scaling.y = -0.01;
             setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
             frame(65);
-            expect(targets).toHaveBeenCalledTimes(8);
+            expect(targets).toHaveBeenCalledTimes(10);
             expect(hknp.stepSnapshots[4]!.transforms.slice(0, 2)).toEqual(previousPoses);
             expect(Math.hypot(...body._hkBody.actionRate.flat())).toBe(0);
             const effective = multiplyMat4(dynamic.worldMatrix, dynamic.thinInstances!.matrices as unknown as SceneNode["worldMatrix"]);
@@ -596,6 +596,50 @@ describe("parented bodies in a Havok world", () => {
         } finally {
             warn.mockRestore();
             vi.unstubAllGlobals();
+        }
+    });
+
+    it("rejects an explicit pose that loses world position to Float32 cancellation before touching Havok", async () => {
+        const hknp = makeFloat32Hknp();
+        const world = createHavokWorld(makeScene(), hknp);
+        await enableHavokParentedPhysics(world);
+        const parent = createSceneNodeFromMatrix("parent", new Float32Array([1, 0, 0, 0, 1, 2 ** -25, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]) as unknown as SceneNode["worldMatrix"]);
+        const child = node("child", 2, 0, 0, yaw(0), 1, 1, 1, parent);
+        const body = createPhysicsBody(world, child, PhysicsMotionType.STATIC);
+        const previous = hknp.HP_Body_GetQTransform(body._hkBody)[1];
+        const nativeWrite = vi.spyOn(hknp, "HP_Body_SetQTransform");
+
+        expect(() => setPhysicsBodyTransform(world, body, { x: 1, y: 1, z: 0 }, { x: 0, y: 0, z: 0, w: 1 })).toThrow("local pose is not representable");
+        expect(nativeWrite).not.toHaveBeenCalled();
+        expect(hknp.HP_Body_GetQTransform(body._hkBody)[1]).toEqual(previous);
+        expect(worldPosition(child)).toEqual([2, 0, 0]);
+    });
+
+    it("keeps the previous dynamic write-back through Float32 cancellation and re-arms after recovery", async () => {
+        const hknp = makeFloat32Hknp();
+        const scene = makeScene();
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokParentedPhysics(world);
+        const parent = createSceneNodeFromMatrix("parent", new Float32Array([1, 0, 0, 0, 1, 2 ** -25, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]) as unknown as SceneNode["worldMatrix"]);
+        const child = node("child", 2, 0, 0, yaw(0), 1, 1, 1, parent);
+        const body = createPhysicsBody(world, child, PhysicsMotionType.DYNAMIC);
+        const simulate = (x: number) => {
+            hknp.HP_Body_SetQTransform(body._hkBody, [[x, 1, 0], yaw(0)]);
+            scene._beforeRender[0]!(1000 / 60);
+        };
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            simulate(1);
+            simulate(1);
+            expect(worldPosition(child)).toEqual([2, 0, 0]);
+            expect(warn).toHaveBeenCalledOnce();
+            simulate(2);
+            expect(worldPosition(child)).toEqual([2, 1, 0]);
+            simulate(1);
+            expect(worldPosition(child)).toEqual([2, 1, 0]);
+            expect(warn).toHaveBeenCalledTimes(2);
+        } finally {
+            warn.mockRestore();
         }
     });
 
@@ -922,7 +966,7 @@ describe("parented bodies in a Havok world", () => {
         expect(moving.position.x).toBe(5_000_000.125);
     });
 
-    it("keeps the original parented pose and region if Havok refuses a cross-region teleport", async () => {
+    it.each([false, true])("restores the original region and reports a rejected cross-region teleport (rollback rejected: %s)", async (rollbackRejected) => {
         const hknp = makeFloat32Hknp();
         const world = createHavokWorld(makeScene(), hknp);
         await enableHavokFloatingOrigin(world, 1000);
@@ -941,13 +985,50 @@ describe("parented bodies in a Havok world", () => {
         expect(world._fo!.regions).toEqual([region]);
 
         write.mockReturnValueOnce(-2147024809);
-        expect(() => setPhysicsBodyTransform(world, body, target, rotation)).toThrow("Havok rejected the teleport");
+        if (rollbackRejected) {
+            write.mockReturnValueOnce(-2147024809);
+        }
+        expect(() => setPhysicsBodyTransform(world, body, target, rotation)).toThrow(
+            rollbackRejected ? "could not restore its previous native pose" : 'Havok rejected the teleport for "child" (result -2147024809).'
+        );
         expect(Array.from(child.worldMatrix)).toEqual(before);
         expect(body._region).toBe(region);
         expect(world._fo!.regions).toEqual([region]);
-        expect(hknp.HP_Body_GetQTransform(body._hkBody)[1]).toEqual(native);
+        expect(hknp.HP_Body_GetQTransform(body._hkBody)[1]).toEqual(rollbackRejected ? [[0, 0, 0], yaw(0)] : native);
         expect(region._world.bodies).toEqual([body._hkBody]);
         expect(hknp.HP_World_Release).toHaveBeenCalledOnce();
+    });
+
+    it.each(["single world", "same region", "different region"])("holds a moving animated body on ACTION to rejected TELEPORT (%s)", async (destination) => {
+        const hknp = makeFloat32Hknp(true);
+        const scene = makeScene();
+        const world = createHavokWorld(scene, hknp);
+        if (destination !== "single world") {
+            await enableHavokFloatingOrigin(world, 1000);
+        }
+        await enableHavokParentedPhysics(world);
+        const child = node("child", 0, 0, 0, yaw(0), 1, 1, 1, node("parent"));
+        const body = createPhysicsBody(world, child, PhysicsMotionType.ANIMATED);
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+        child.position.x = 1;
+        child.rotationQuaternion.set(...yaw(20));
+        scene._beforeRender[0]!(1000 / 60);
+        const previous = hknp.HP_Body_GetQTransform(body._hkBody)[1];
+        const region = body._region;
+        expect(previous[0][0]).toBe(1);
+        expect(body._hkBody.actionRate[1]).not.toEqual([0, 0, 0, 0]);
+
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.TELEPORT);
+        child.position.x = destination === "different region" ? 5000 : 2;
+        vi.spyOn(hknp, "HP_Body_SetQTransform").mockReturnValueOnce(-2147024809);
+        scene._beforeRender[0]!(1000 / 60);
+        expect(hknp.HP_Body_GetQTransform(body._hkBody)[1]).toEqual(previous);
+        expect(body._region).toBe(region);
+        if (region) {
+            expect(world._fo!.regions).toEqual([region]);
+        }
+        scene._beforeRender[0]!(1000 / 60);
+        expect(body._region ? body._region.origin.x + hknp.HP_Body_GetQTransform(body._hkBody)[1][0][0] : hknp.HP_Body_GetQTransform(body._hkBody)[1][0][0]).toBe(child.position.x);
     });
 
     it("preflights the destination region's native coordinates, not the absolute world position", async () => {

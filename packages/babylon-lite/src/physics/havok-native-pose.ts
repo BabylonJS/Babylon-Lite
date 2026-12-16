@@ -1,5 +1,5 @@
 import type { PhysicsBody } from "./havok.js";
-import { PhysicsMotionType } from "./physics-motion-types.js";
+import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 
 export function isFiniteFloat32(value: number): boolean {
     return Number.isFinite(Math.fround(value));
@@ -8,6 +8,10 @@ export function isFiniteFloat32(value: number): boolean {
 export function isUnitQuaternion(q: number[]): boolean {
     const [x, y, z, w] = q as [number, number, number, number];
     return Math.abs(x * x + y * y + z * z + w * w - 1) <= 1e-3;
+}
+
+export function isNativePose(pose: number[][]): boolean {
+    return pose[0]!.every(isFiniteFloat32) && isUnitQuaternion(pose[1]!);
 }
 
 export function validateNativePose(body: PhysicsBody, pose: number[][]): void {
@@ -30,15 +34,26 @@ export function throwNativeTeleportError(body: PhysicsBody, result: unknown): ne
 
 let rejectedActionBodies: WeakSet<PhysicsBody> | undefined;
 
-/** Rejection must supersede the prior target's velocity for an animated body, not a dynamic one. */
-export function submitActionTarget(hknp: any, body: PhysicsBody, pose: number[][], rejectionReason?: string): void {
+/** Supersedes the prior target's linear and angular velocity without moving the animated body. */
+export function holdAnimatedBody(hknp: any, handle: any): void {
+    hknp.HP_Body_SetTargetQTransform(handle, hknp.HP_Body_GetQTransform(handle)[1]);
+}
+
+/** ACTION derives a velocity. If a later TELEPORT is rejected, that velocity must not persist. */
+export function submitPrestep(hknp: any, body: PhysicsBody, pose: number[][], rejectionReason?: string): void {
     const handle = body._hkBody;
-    if (!rejectionReason && pose[0]!.every(isFiniteFloat32) && isUnitQuaternion(pose[1]!) && nativeSucceeded(hknp, hknp.HP_Body_SetTargetQTransform(handle, pose))) {
+    if (body._prestepType === PhysicsPrestepType.TELEPORT) {
+        if (!nativeSucceeded(hknp, hknp.HP_Body_SetQTransform(handle, pose)) && body.motionType === PhysicsMotionType.ANIMATED) {
+            holdAnimatedBody(hknp, handle);
+        }
+        return;
+    }
+    if (!rejectionReason && isNativePose(pose) && nativeSucceeded(hknp, hknp.HP_Body_SetTargetQTransform(handle, pose))) {
         rejectedActionBodies?.delete(body);
         return;
     }
     if (body.motionType === PhysicsMotionType.ANIMATED) {
-        hknp.HP_Body_SetTargetQTransform(handle, hknp.HP_Body_GetQTransform(handle)[1]);
+        holdAnimatedBody(hknp, handle);
     }
     const warned = (rejectedActionBodies ??= new WeakSet());
     if (!warned.has(body)) {

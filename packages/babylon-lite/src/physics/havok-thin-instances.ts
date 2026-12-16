@@ -7,7 +7,7 @@ import type { Mesh } from "../mesh/mesh.js";
 import { flushThinInstances } from "../mesh/thin-instance.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import { createHavokBodyState, nativeMotionType } from "./havok-body-state.js";
-import { isFiniteFloat32 } from "./havok-native-pose.js";
+import { holdAnimatedBody, isFiniteFloat32 } from "./havok-native-pose.js";
 import { throwThinTeleportDisabled } from "./havok-thin-teleport-disabled.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import type { HavokThinInstanceContext, PhysicsBody, PhysicsWorld } from "./havok.js";
@@ -330,9 +330,9 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
             const dynamicPrestep = prestep !== undefined && body.motionType === PhysicsMotionType.DYNAMIC;
             state[5] = !valid && dynamicPrestep;
             if (!valid) {
-                if (prestep === PhysicsPrestepType.ACTION && body.motionType === PhysicsMotionType.ANIMATED) {
+                if (prestep !== undefined && body.motionType === PhysicsMotionType.ANIMATED) {
                     for (const handle of state[1]) {
-                        raw.HP_Body_SetTargetQTransform(handle, raw.HP_Body_GetQTransform(handle)[1]);
+                        holdAnimatedBody(raw, handle);
                     }
                 }
                 if (!state[4]) {

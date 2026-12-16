@@ -102,9 +102,9 @@ export function createHavokParentContext(): HavokParentContext {
                 const lx = localMatrix ? localMatrix[12]! : node.position.x;
                 const ly = localMatrix ? localMatrix[13]! : node.position.y;
                 const lz = localMatrix ? localMatrix[14]! : node.position.z;
-                p[0] = parentMatrix[0]! * lx + parentMatrix[4]! * ly + parentMatrix[8]! * lz + parentMatrix[12]!;
-                p[1] = parentMatrix[1]! * lx + parentMatrix[5]! * ly + parentMatrix[9]! * lz + parentMatrix[13]!;
-                p[2] = parentMatrix[2]! * lx + parentMatrix[6]! * ly + parentMatrix[10]! * lz + parentMatrix[14]!;
+                for (let i = 0; i < 3; i++) {
+                    p[i] = transformCoordinate(parentMatrix, i, lx, ly, lz);
+                }
                 const mirroredParent = writeRigidRotation(parentMatrix, 0, parentRotation);
                 let qx: number, qy: number, qz: number, qw: number;
                 if (localMatrix) {
@@ -148,7 +148,25 @@ export function createHavokParentContext(): HavokParentContext {
             const { x: px, y: py, z: pz } = position;
             const { x: qx, y: qy, z: qz, w: qw } = rotation;
             this.validateWritable(node);
-            const commit = () => teleportNativeBody(world, body, px, py, pz, qx, qy, qz, qw);
+            const pose = [
+                [px, py, pz],
+                [qx, qy, qz, qw],
+            ];
+            const fo = world._fo;
+            if (!fo) {
+                validateNativePose(body, pose);
+            }
+            const commit = () => {
+                if (fo) {
+                    fo.setTransform(world, body, pose, "explicit");
+                } else {
+                    const hknp = world._hknp;
+                    const result = hknp.HP_Body_SetQTransform(body._hkBody, pose);
+                    if (!nativeSucceeded(hknp, result)) {
+                        throwNativeTeleportError(body, result);
+                    }
+                }
+            };
             if (this.write(node, px, py, pz, qx, qy, qz, qw, commit) === "unparented") {
                 node.position.set(px, py, pz);
                 node.rotationQuaternion.set(qx, qy, qz, qw);
@@ -206,13 +224,33 @@ export function createHavokParentContext(): HavokParentContext {
             if (!tryInvertConditionedBasis(parentMatrix, inverseParent)) {
                 return rejectWrite(node, Boolean(beforeWrite));
             }
-            const m = inverseParent;
-            const x = m[0]! * px + m[4]! * py + m[8]! * pz + m[12]!;
-            const y = m[1]! * px + m[5]! * py + m[9]! * pz + m[13]!;
-            const z = m[2]! * px + m[6]! * py + m[10]! * pz + m[14]!;
-            const toStorage = usesFloat32Basis(node.worldMatrix) ? Math.fround : Number;
-            if (!Number.isFinite(toStorage(x)) || !Number.isFinite(toStorage(y)) || !Number.isFinite(toStorage(z))) {
-                return rejectWrite(node, Boolean(beforeWrite));
+            const x = transformCoordinate(inverseParent, 0, px, py, pz);
+            const y = transformCoordinate(inverseParent, 1, px, py, pz);
+            const z = transformCoordinate(inverseParent, 2, px, py, pz);
+            const float32 = usesFloat32Basis(node.worldMatrix);
+            const toStorage = float32 ? Math.fround : Number;
+            const rx = toStorage(x);
+            const ry = toStorage(y);
+            const rz = toStorage(z);
+            const epsilon = 8 * (float32 ? 2 ** -23 : Number.EPSILON);
+            const requested = pose[0];
+            requested[0] = px;
+            requested[1] = py;
+            requested[2] = pz;
+            for (let i = 0; i < 3; i++) {
+                const target = requested[i]!;
+                const actual = toStorage(transformCoordinate(parentMatrix, i, rx, ry, rz));
+                // Scale by this world axis, not the potentially huge cancelling local terms.
+                const scale = Math.max(
+                    Math.abs(target),
+                    Math.abs(parentMatrix[12 + i]!),
+                    Math.abs(parentMatrix[i]!),
+                    Math.abs(parentMatrix[4 + i]!),
+                    Math.abs(parentMatrix[8 + i]!)
+                );
+                if (!(Math.abs(actual - target) <= epsilon * scale)) {
+                    return rejectWrite(node, Boolean(beforeWrite));
+                }
             }
             const mirrored = writeRigidRotation(parentMatrix, 0, parentRotation);
             const r = parentRotation;
@@ -320,44 +358,8 @@ export function createHavokParentContext(): HavokParentContext {
     };
 }
 
-function teleportNativeBody(world: PhysicsWorld, body: PhysicsBody, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number): void {
-    const hknp = world._hknp;
-    const handle = body._hkBody;
-    const fo = world._fo;
-    const position = { x: px, y: py, z: pz };
-    const destination = fo?.findTransformRegion(body, px, py, pz);
-    const origin = destination?.origin ?? (fo ? position : { x: 0, y: 0, z: 0 });
-    const pose = [
-        [px - origin.x, py - origin.y, pz - origin.z],
-        [qx, qy, qz, qw],
-    ];
-    validateNativePose(body, pose);
-
-    let result;
-    if (fo && destination !== body._region) {
-        const current = body._region!;
-        const previousPose = hknp.HP_Body_GetQTransform(handle)[1];
-        const activation = hknp.HP_Body_GetActivationState?.(handle)[1];
-        const next = destination ?? fo.createRegion(world, position);
-        result = fo.setRegionTransform(world, body, next, pose);
-        if (!nativeSucceeded(hknp, result)) {
-            // Re-adding the body resets its native pose; repair it before reporting failure.
-            fo.setRegionTransform(world, body, current, previousPose);
-            if (activation !== undefined) {
-                hknp.HP_Body_SetActivationState(handle, activation);
-            }
-            if (!destination) {
-                hknp.HP_World_Release(next._world);
-                fo.regions.pop();
-            }
-            throwNativeTeleportError(body, result);
-        }
-    } else {
-        result = hknp.HP_Body_SetQTransform(handle, pose);
-        if (!nativeSucceeded(hknp, result)) {
-            throwNativeTeleportError(body, result);
-        }
-    }
+function transformCoordinate(matrix: ArrayLike<number>, row: number, x: number, y: number, z: number): number {
+    return matrix[row]! * x + matrix[4 + row]! * y + matrix[8 + row]! * z + matrix[12 + row]!;
 }
 
 function signedScale(matrix: Mat4, column: number, x: number, y: number, z: number): number {
