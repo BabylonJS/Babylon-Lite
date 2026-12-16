@@ -17,18 +17,18 @@
  *   `decomposeMat4`. Conjugating a rotation by that reflection negates its quaternion X and Z.
  */
 
-import type { Mat4, Quat, Vec3 } from "../math/types.js";
+import type { Mat4, Quat } from "../math/types.js";
 import type { Mesh } from "../mesh/mesh.js";
 import type { IWorldMatrixProvider } from "../scene/parentable.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import type { PhysicsAggregateOptions, PhysicsBody, PhysicsShapeParameters, PhysicsWorld } from "./havok.js";
 import { inferPrimitiveShapeParams, type PhysicsShapeType } from "./havok-primitive-shape-params.js";
+import { composeMat4IntoBuffer } from "../math/compose-mat4-into-buffer.js";
 import { decomposeMat4 } from "../math/decompose-mat4.js";
 import { tryInvertConditionedBasis, usesFloat32Basis } from "../math/conditioned-basis.js";
 import { mat4Determinant3 } from "../math/mat4-determinant3.js";
 import { PhysicsMotionType } from "./physics-motion-types.js";
 import { writeRigidRotation } from "./rigid-pose.js";
-import { nativeSucceeded, throwNativeTeleportError, validateNativePose } from "./havok-native-pose.js";
 
 /** Havok `[[x, y, z], [x, y, z, w]]` pose. */
 export type HavokQTransform = [number[], number[]];
@@ -52,8 +52,6 @@ export interface HavokParentContext {
     ): PhysicsShapeParameters | undefined;
     /** Stages the local pose, optionally commits the native pose, then applies the local write. */
     write(node: SceneNode, px: number, py: number, pz: number, qx: number, qy: number, qz: number, qw: number, beforeWrite?: () => void): "written" | "unparented" | "singular";
-    /** Preflights and commits an explicit ordinary-body teleport. */
-    teleport(world: PhysicsWorld, body: PhysicsBody, position: Vec3, rotation: Quat): true;
     /** Handles post-step sync of dynamic bodies in ancestors-first order. */
     syncDynamicBodies<T>(bodies: PhysicsBody[], sync: (context: T, body: PhysicsBody) => void, context: T): true;
     /** Bodies ordered ancestors-first, so a node's parent pose is final before the node is written. */
@@ -96,42 +94,31 @@ export function createHavokParentContext(): HavokParentContext {
             if (!parent && !localMatrix) {
                 return null;
             }
+            if (localMatrix) {
+                // A local reflection stays in the decomposed scale, exactly like the equivalent TRS node.
+                writeRigidRotation(localMatrix, 0, rawRotation);
+            }
             const p = pose[0];
+            const q = localMatrix ? rawRotation : node.rotationQuaternion;
+            const lp = node.position;
+            const lx = localMatrix ? localMatrix[12]! : lp.x;
+            const ly = localMatrix ? localMatrix[13]! : lp.y;
+            const lz = localMatrix ? localMatrix[14]! : lp.z;
             if (parent) {
                 const parentMatrix = parent.worldMatrix;
-                const lx = localMatrix ? localMatrix[12]! : node.position.x;
-                const ly = localMatrix ? localMatrix[13]! : node.position.y;
-                const lz = localMatrix ? localMatrix[14]! : node.position.z;
                 for (let i = 0; i < 3; i++) {
-                    p[i] = transformCoordinate(parentMatrix, i, lx, ly, lz);
+                    p[i] = transformLinear(parentMatrix, i, lx, ly, lz) + parentMatrix[12 + i]!;
                 }
-                const mirroredParent = writeRigidRotation(parentMatrix, 0, parentRotation);
-                let qx: number, qy: number, qz: number, qw: number;
-                if (localMatrix) {
-                    // A local reflection stays in the decomposed scale, exactly like the equivalent TRS node.
-                    writeRigidRotation(localMatrix, 0, rawRotation);
-                    qx = rawRotation.x;
-                    qy = rawRotation.y;
-                    qz = rawRotation.z;
-                    qw = rawRotation.w;
-                } else {
-                    const q = node.rotationQuaternion;
-                    qx = q.x;
-                    qy = q.y;
-                    qz = q.z;
-                    qw = q.w;
-                }
-                const s = mirroredParent ? -1 : 1;
-                multiplyQuat(parentRotation, s * qx, qy, s * qz, qw, pose[1]);
+                const s = writeRigidRotation(parentMatrix, 0, parentRotation) ? -1 : 1;
+                multiplyQuat(parentRotation, s * q.x, q.y, s * q.z, q.w, pose[1]);
             } else {
-                p[0] = localMatrix![12]!;
-                p[1] = localMatrix![13]!;
-                p[2] = localMatrix![14]!;
-                writeRigidRotation(localMatrix!, 0, parentRotation);
-                pose[1][0] = parentRotation.x;
-                pose[1][1] = parentRotation.y;
-                pose[1][2] = parentRotation.z;
-                pose[1][3] = parentRotation.w;
+                p[0] = lx;
+                p[1] = ly;
+                p[2] = lz;
+                pose[1][0] = q.x;
+                pose[1][1] = q.y;
+                pose[1][2] = q.z;
+                pose[1][3] = q.w;
             }
             return pose;
         },
@@ -140,38 +127,6 @@ export function createHavokParentContext(): HavokParentContext {
             if (node._localMatrixLocked && hasShear(node._localMatrix as Mat4)) {
                 throw new Error(`Cannot drive matrix-backed node "${node.name}" with a Havok body because its local matrix contains shear.`);
             }
-        },
-
-        teleport(world, body, position, rotation) {
-            const node = body.node;
-            // The arguments can alias the node's TRS, which unlocking a matrix-backed node overwrites.
-            const { x: px, y: py, z: pz } = position;
-            const { x: qx, y: qy, z: qz, w: qw } = rotation;
-            this.validateWritable(node);
-            const pose = [
-                [px, py, pz],
-                [qx, qy, qz, qw],
-            ];
-            const fo = world._fo;
-            if (!fo) {
-                validateNativePose(body, pose);
-            }
-            const commit = () => {
-                if (fo) {
-                    fo.setTransform(world, body, pose, "explicit");
-                } else {
-                    const hknp = world._hknp;
-                    const result = hknp.HP_Body_SetQTransform(body._hkBody, pose);
-                    if (!nativeSucceeded(hknp, result)) {
-                        throwNativeTeleportError(body, result);
-                    }
-                }
-            };
-            if (this.write(node, px, py, pz, qx, qy, qz, qw, commit) === "unparented") {
-                node.position.set(px, py, pz);
-                node.rotationQuaternion.set(qx, qy, qz, qw);
-            }
-            return true;
         },
 
         shapeParams(world, node, type, options, applyNodeScale, min, max) {
@@ -191,10 +146,11 @@ export function createHavokParentContext(): HavokParentContext {
                     sz = Math.hypot(m[8]!, m[9]!, m[10]!);
                 } else {
                     // Sign each basis length in the ordinary body's rigid frame, even when two mirrors cancel the determinant.
-                    const [x, y, z, w] = this.read(node)![1] as [number, number, number, number];
-                    sx = signedScale(m, 0, 1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y));
-                    sy = signedScale(m, 4, 2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x));
-                    sz = signedScale(m, 8, 2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y));
+                    const q = this.read(node)![1] as [number, number, number, number];
+                    composeMat4IntoBuffer(inverseParent, 0, 0, 0, 0, ...q, 1, 1, 1);
+                    sx = signedScale(m, inverseParent, 0);
+                    sy = signedScale(m, inverseParent, 4);
+                    sz = signedScale(m, inverseParent, 8);
                 }
             }
             // Reflect and reorder the carrier's bounds before inference. Roots keep ordinary endpoint rules.
@@ -224,31 +180,33 @@ export function createHavokParentContext(): HavokParentContext {
             if (!tryInvertConditionedBasis(parentMatrix, inverseParent)) {
                 return rejectWrite(node, Boolean(beforeWrite));
             }
-            const x = transformCoordinate(inverseParent, 0, px, py, pz);
-            const y = transformCoordinate(inverseParent, 1, px, py, pz);
-            const z = transformCoordinate(inverseParent, 2, px, py, pz);
-            const float32 = usesFloat32Basis(node.worldMatrix);
-            const toStorage = float32 ? Math.fround : Number;
-            const rx = toStorage(x);
-            const ry = toStorage(y);
-            const rz = toStorage(z);
-            const epsilon = 8 * (float32 ? 2 ** -23 : Number.EPSILON);
             const requested = pose[0];
             requested[0] = px;
             requested[1] = py;
             requested[2] = pz;
+            const tx = parentMatrix[12]!;
+            const ty = parentMatrix[13]!;
+            const tz = parentMatrix[14]!;
+            const dx = px - tx;
+            const dy = py - ty;
+            const dz = pz - tz;
+            const x = transformLinear(inverseParent, 0, dx, dy, dz);
+            const y = transformLinear(inverseParent, 1, dx, dy, dz);
+            const z = transformLinear(inverseParent, 2, dx, dy, dz);
+            const float32 = usesFloat32Basis(node.worldMatrix);
+            const round = float32 ? Math.fround : Number;
+            const rx = round(x);
+            const ry = round(y);
+            const rz = round(z);
+            // Eight storage epsilons leave room for both storage roundings and the three-term products.
+            // Use the world-space scale: large cancelling local coordinates must not relax the budget.
+            const tolerance = 8 * (float32 ? 2 ** -23 : Number.EPSILON) * Math.max(Math.abs(tx), Math.abs(ty), Math.abs(tz), Math.abs(dx), Math.abs(dy), Math.abs(dz));
+            if (!Number.isFinite(tolerance)) {
+                return rejectWrite(node, Boolean(beforeWrite));
+            }
             for (let i = 0; i < 3; i++) {
-                const target = requested[i]!;
-                const actual = toStorage(transformCoordinate(parentMatrix, i, rx, ry, rz));
-                // Scale by this world axis, not the potentially huge cancelling local terms.
-                const scale = Math.max(
-                    Math.abs(target),
-                    Math.abs(parentMatrix[12 + i]!),
-                    Math.abs(parentMatrix[i]!),
-                    Math.abs(parentMatrix[4 + i]!),
-                    Math.abs(parentMatrix[8 + i]!)
-                );
-                if (!(Math.abs(actual - target) <= epsilon * scale)) {
+                const actual = round(transformLinear(parentMatrix, i, rx, ry, rz) + parentMatrix[12 + i]!);
+                if (!(Math.abs(actual - requested[i]!) <= tolerance)) {
                     return rejectWrite(node, Boolean(beforeWrite));
                 }
             }
@@ -358,16 +316,16 @@ export function createHavokParentContext(): HavokParentContext {
     };
 }
 
-function transformCoordinate(matrix: ArrayLike<number>, row: number, x: number, y: number, z: number): number {
-    return matrix[row]! * x + matrix[4 + row]! * y + matrix[8 + row]! * z + matrix[12 + row]!;
+function transformLinear(matrix: ArrayLike<number>, row: number, x: number, y: number, z: number): number {
+    return matrix[row]! * x + matrix[4 + row]! * y + matrix[8 + row]! * z;
 }
 
-function signedScale(matrix: Mat4, column: number, x: number, y: number, z: number): number {
+function signedScale(matrix: Mat4, rotation: Float64Array, column: number): number {
     const a = matrix[column]!,
         b = matrix[column + 1]!,
         c = matrix[column + 2]!;
     const length = Math.hypot(a, b, c);
-    return a * x + b * y + c * z < 0 ? -length : length;
+    return a * rotation[column]! + b * rotation[column + 1]! + c * rotation[column + 2]! < 0 ? -length : length;
 }
 
 /** A raw-matrix node ignores (locked) or is overridden by (unlocked) its TRS. Seed its TRS from the
@@ -387,13 +345,20 @@ function unlockMatrixNode(node: SceneNode): void {
 }
 
 function hasShear(m: Mat4): boolean {
-    const x = Math.hypot(m[0]!, m[1]!, m[2]!);
-    const y = Math.hypot(m[4]!, m[5]!, m[6]!);
-    const z = Math.hypot(m[8]!, m[9]!, m[10]!);
-    const xy = m[0]! * m[4]! + m[1]! * m[5]! + m[2]! * m[6]!;
-    const xz = m[0]! * m[8]! + m[1]! * m[9]! + m[2]! * m[10]!;
-    const yz = m[4]! * m[8]! + m[5]! * m[9]! + m[6]! * m[10]!;
-    return (x > 1e-8 && y > 1e-8 && Math.abs(xy) > x * y * 1e-4) || (x > 1e-8 && z > 1e-8 && Math.abs(xz) > x * z * 1e-4) || (y > 1e-8 && z > 1e-8 && Math.abs(yz) > y * z * 1e-4);
+    for (let a = 0; a < 8; a += 4) {
+        const x = m[a]!;
+        const y = m[a + 1]!;
+        const z = m[a + 2]!;
+        const length = Math.hypot(x, y, z);
+        for (let b = a + 4; b < 12; b += 4) {
+            const other = Math.hypot(m[b]!, m[b + 1]!, m[b + 2]!);
+            const dot = x * m[b]! + y * m[b + 1]! + z * m[b + 2]!;
+            if (length > 1e-8 && other > 1e-8 && Math.abs(dot) > length * other * 1e-4) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 function getParent(parent: IWorldMatrixProvider): IWorldMatrixProvider | null {

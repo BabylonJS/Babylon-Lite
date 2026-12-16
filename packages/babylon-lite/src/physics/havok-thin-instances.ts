@@ -7,7 +7,7 @@ import type { Mesh } from "../mesh/mesh.js";
 import { flushThinInstances } from "../mesh/thin-instance.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import { createHavokBodyState, nativeMotionType } from "./havok-body-state.js";
-import { holdAnimatedBody, isFiniteFloat32 } from "./havok-native-pose.js";
+import { holdAnimatedBody, isFiniteFloat32, nativeSucceeded } from "./havok-native-pose.js";
 import { throwThinTeleportDisabled } from "./havok-thin-teleport-disabled.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import type { HavokThinInstanceContext, PhysicsBody, PhysicsWorld } from "./havok.js";
@@ -87,13 +87,15 @@ function writeThinPose(source: ArrayLike<number>, index: number, poses: PoseScra
     return transform;
 }
 
-function setInstancePoses(raw: any, handles: any[], source: Mat4Storage, poses: PoseScratch, createHandle?: () => any): void {
+function setInstancePoses(raw: any, handles: any[], source: Mat4Storage, poses: PoseScratch, createHandle?: () => any): boolean {
+    let accepted = true;
     for (let i = 0; i < handles.length; i++) {
         if (createHandle) {
             handles[i] = createHandle();
         }
-        raw.HP_Body_SetQTransform(handles[i], writeThinPose(source, i, poses, poses[2]));
+        accepted = nativeSucceeded(raw, raw.HP_Body_SetQTransform(handles[i], writeThinPose(source, i, poses, poses[2]))) && accepted;
     }
+    return accepted;
 }
 
 function stageInstanceMatrix(poses: PoseScratch, index: number, transform: NativeTransform): void {
@@ -183,20 +185,10 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
                 return false;
             }
             const transform = writeThinPose(carrier, 0, poses);
-            if (!transform[0].every(isFiniteFloat32)) {
-                return false;
-            }
-            for (const handle of handles) {
-                raw.HP_Body_SetTargetQTransform(handle, transform);
-            }
-        } else {
-            const source = prepareInstancePoses(mesh, handles.length, poses);
-            if (!source) {
-                return false;
-            }
-            setInstancePoses(raw, handles, source, poses);
+            return transform[0].every(isFiniteFloat32) && handles.every((handle) => nativeSucceeded(raw, raw.HP_Body_SetTargetQTransform(handle, transform)));
         }
-        return true;
+        const source = prepareInstancePoses(mesh, handles.length, poses);
+        return !!source && setInstancePoses(raw, handles, source, poses);
     }
 
     for (const name of [
@@ -337,7 +329,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
                 }
                 if (!state[4]) {
                     state[4] = true;
-                    console.warn(`Physics sync for "${body.node.name}" was skipped. ${invalidCarrierMessage}`);
+                    console.warn(`Physics sync for "${body.node.name}" failed. ${invalidCarrierMessage}`);
                 }
             } else {
                 if (prestep === undefined) {

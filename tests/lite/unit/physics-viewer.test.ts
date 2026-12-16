@@ -433,7 +433,7 @@ describe("physics constraint viewer", () => {
     it("shares the mirrored rigid pose between the mixed-precision thin seed, ACTION target and viewer", async () => {
         const { viewer, world, hknp, constraint } = setup();
         const seedTransform = vi.fn<(handle: object, pose: [number[], number[]]) => void>();
-        const targetTransform = vi.fn<(handle: object, pose: [number[], number[]]) => void>();
+        const targetTransform = vi.fn<(handle: object, pose: [number[], number[]]) => number>(() => 0);
         Object.assign(hknp, {
             MotionType: { KINEMATIC: 1 },
             HP_Body_Create: () => [0, {}],

@@ -62,6 +62,8 @@ Behavior once enabled:
   A rejected ANIMATED ACTION or TELEPORT update targets each body's current
   native pose to cancel the previous target's linear and angular velocity,
   even if the first rejected frame switched from ACTION to TELEPORT;
+  Each native prestep submission is checked, including after matrix validation succeeds.
+  Automatic thin prestep does not roll back instances already moved by Havok.
   DYNAMIC bodies keep simulating. Rejected write-back does not roll back Havok's simulation step.
   Thin-instance bodies still cannot use floating-origin worlds.
 - The physics viewer draws parented bodies at the simulated world pose. Constraint
@@ -109,6 +111,9 @@ Behavior once enabled:
   DYNAMIC bodies keep simulating. After ACTION has been selected, a rejected
   TELEPORT also holds the animated collider, including in floating-origin
   worlds. The prestep setter installs the ordinary-body submission handler.
+  If a cross-region TELEPORT cannot restore the native pose, it holds the collider
+  at its actual pose and warns once per failure episode, re-arming on a successful
+  TELEPORT. The frame still steps, and a newly created destination is released.
 
 ## Internal Architecture
 
@@ -121,7 +126,6 @@ interface HavokParentContext {
     validateWritable(node): void; // throws for a locked, sheared raw-matrix node
     shapeParams(world, node, type, options, applyNodeScale, min, max): PhysicsShapeParameters | undefined; // completed sizing, or fallback for root TRS
     write(node, px, py, pz, qx, qy, qz, qw, beforeWrite?): "written" | "unparented" | "singular";
-    teleport(world, body, position, rotation): true; // validates and commits native pose before writing the node
     syncDynamicBodies(bodies, sync, hk): true; // handles post-step sync in ancestors-first order
     order(bodies): PhysicsBody[]; // ancestors-first order (ctx scratch)
     releaseOrder(): void;
@@ -130,11 +134,20 @@ interface HavokParentContext {
 
 The core keeps its existing code for root nodes: `read` returning `null` and
 `write` returning `"unparented"` select the original `node.position` / `rotationQuaternion`
-path. For an explicit teleport, `beforeWrite` commits the native pose only
+path. The explicit setter calls `teleportParentedBody` only when a parent-aware
+context is installed. Its `beforeWrite` commits the native pose only
 after staging and validating the local pose and checking the native-space
 position and rotation at Float32 precision. The native set must succeed before
 unlocking or updating the node. A rejected automatic parent write warns once and keeps the previous
-local pose; a successful write re-arms the warning.
+local pose; a successful write re-arms the warning. Solve local position as
+`A⁻¹ · (world − t)` for parent linear basis `A` and translation `t`, subtracting
+the translation before multiplying by the inverse. Reconstruct in the node's
+matrix precision, including the rounded local position. The forward-error
+budget is eight storage epsilons times the larger of the infinity norms of
+`t` and `world − t`, not the potentially
+huge local coordinates produced by nearly cancelling basis columns. This lets
+different world axes contribute roundoff to the same reconstructed coordinate
+without accepting significant drift caused by cancellation.
 All storage (pose arrays, parent quaternion, inverse matrix, sort arrays)
 is owned by the context and reused, so steady-state stepping allocates nothing
 beyond the Havok binding's own return values.
@@ -296,11 +309,12 @@ parented teleports depend on:
     - Velocities are preserved across the move.
     - The body stores `requested − destination.origin`, computed in float64.
       Automatic same-region submissions reuse the context's nested pose scratch.
-- The parent-enabled explicit setter uses the generic region lookup and body move
-  operations. It validates before creating any destination world; a native failure
+- The parent-enabled explicit setter and ACTION-enabled animated prestep install
+  checked operations on top of generic region lookup and body moves. They
+  validate before creating any destination world; a native failure
   after migration restores the original region, pose and activation state (and
-  releases a newly created destination). None of this explicit parent-teleport
-  handling is bundled by enabling floating origin alone.
+  releases a newly created destination). Floating-origin enablement alone does
+  not retain validation, rollback, or rollback-failure diagnostics.
 - ACTION targets cannot cross regions. Havok's target velocity is computed
   inside the body's current region, so an ACTION target farther than
   `radius × 1.2` from that region's origin is skipped with a warning that
@@ -433,6 +447,8 @@ Parity scenes:
 | `packages/babylon-lite/src/physics/havok.ts`                        | `_parent` seam, `enableHavokParentedPhysics`, sync hooks  |
 | `packages/babylon-lite/src/physics/havok-primitive-shape-params.ts` | Shared primitive parameter inference                      |
 | `packages/babylon-lite/src/physics/havok-floating-origin.ts`        | Region-aware use of the seam, `setTransform` hook         |
+| `packages/babylon-lite/src/physics/havok-region-teleport.ts`        | Checked region moves and automatic rollback diagnostics   |
+| `packages/babylon-lite/src/physics/havok-parented-teleport.ts`      | Checked explicit setter for parent-enabled worlds         |
 | `packages/babylon-lite/src/physics/havok-native-pose.ts`            | Native Float32 pose validation and teleport errors        |
 | `packages/babylon-lite/src/physics/havok-thin-instances.ts`         | Thin seam, coordinated instance matrix staging and commit |
 | `packages/babylon-lite/src/physics/havok-thin-teleport.ts`          | Optional explicit thin-instance teleport transaction      |

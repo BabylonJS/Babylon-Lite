@@ -15,7 +15,7 @@ import type { Mat4, Vec3, Quat } from "../math/types.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import type { SceneContext } from "../scene/scene-core.js";
 import type { Mesh } from "../mesh/mesh.js";
-import type { HavokFloatingOriginContext, WorldRegion } from "./havok-floating-origin.js";
+import type { HavokFloatingOriginContext, RegionTeleport, WorldRegion } from "./havok-floating-origin.js";
 import type { HavokParentContext } from "./havok-parented-bodies.js";
 import { createHavokBodyState, nativeMotionType } from "./havok-body-state.js";
 import type { PhysicsCollisionInfo } from "./havok-collision.js";
@@ -30,6 +30,8 @@ import { _rightHanded } from "#coordinate-system";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import { inferPrimitiveShapeParams, PhysicsShapeType } from "./havok-primitive-shape-params.js";
 import { submitPrestep } from "./havok-native-pose.js";
+import { teleportParentedBody } from "./havok-parented-teleport.js";
+import { submitAnimatedRegionTeleport } from "./havok-region-teleport.js";
 
 // ─── Enums ───────────────────────────────────────────────────────────
 
@@ -158,6 +160,8 @@ export interface PhysicsBody {
     _prestepType: PhysicsPrestepType;
     /** @internal Checked native submission, installed when ACTION is first selected. */
     _submitPrestep?: typeof submitPrestep;
+    /** @internal Checked region migration, installed when a floating-origin body first selects ACTION. */
+    _teleportRegion?: RegionTeleport;
     readonly node: SceneNode;
     readonly motionType: PhysicsMotionType;
     /** @internal The floating-origin region this body lives in; set only under floating origin. */
@@ -903,6 +907,9 @@ export function setPhysicsBodyPrestepType(body: PhysicsBody, type: PhysicsPreste
     body._prestepType = type;
     if (type === PhysicsPrestepType.ACTION) {
         body._submitPrestep = submitPrestep;
+        if (body._region) {
+            body._teleportRegion = submitAnimatedRegionTeleport;
+        }
     }
     if (type !== PhysicsPrestepType.DISABLED) {
         body._preStep = true;
@@ -1486,7 +1493,11 @@ export function setPhysicsBodyMotionType(world: PhysicsWorld, body: PhysicsBody,
  * with {@link enableHavokThinInstancePhysics}.
  */
 export function setPhysicsBodyTransform(world: PhysicsWorld, body: PhysicsBody, position: Vec3, rotation: Quat): void {
-    if (world._thin?.teleport(body, position, rotation) || world._parent?.teleport(world, body, position, rotation)) {
+    if (world._thin?.teleport(body, position, rotation)) {
+        return;
+    }
+    if (world._parent) {
+        teleportParentedBody(world._parent, world, body, position, rotation);
         return;
     }
     const { x: px, y: py, z: pz } = position;

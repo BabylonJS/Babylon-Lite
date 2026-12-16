@@ -40,7 +40,7 @@ export function holdAnimatedBody(hknp: any, handle: any): void {
 }
 
 /** ACTION derives a velocity. If a later TELEPORT is rejected, that velocity must not persist. */
-export function submitPrestep(hknp: any, body: PhysicsBody, pose: number[][], rejectionReason?: string): void {
+export function submitPrestep(hknp: any, body: PhysicsBody, pose: number[][], regionLimit?: number): void {
     const handle = body._hkBody;
     if (body._prestepType === PhysicsPrestepType.TELEPORT) {
         if (!nativeSucceeded(hknp, hknp.HP_Body_SetQTransform(handle, pose)) && body.motionType === PhysicsMotionType.ANIMATED) {
@@ -48,7 +48,8 @@ export function submitPrestep(hknp: any, body: PhysicsBody, pose: number[][], re
         }
         return;
     }
-    if (!rejectionReason && isNativePose(pose) && nativeSucceeded(hknp, hknp.HP_Body_SetTargetQTransform(handle, pose))) {
+    const outsideRegion = regionLimit !== undefined && Math.hypot(...pose[0]!) > regionLimit;
+    if (!outsideRegion && isNativePose(pose) && nativeSucceeded(hknp, hknp.HP_Body_SetTargetQTransform(handle, pose))) {
         rejectedActionBodies?.delete(body);
         return;
     }
@@ -58,7 +59,9 @@ export function submitPrestep(hknp: any, body: PhysicsBody, pose: number[][], re
     const warned = (rejectedActionBodies ??= new WeakSet());
     if (!warned.has(body)) {
         warned.add(body);
-        const reason = rejectionReason ?? "was rejected; Havok requires a Float32-representable position and a unit quaternion";
+        const reason = outsideRegion
+            ? "lies outside its floating-origin region and was ignored; use PhysicsPrestepType.TELEPORT or setPhysicsBodyTransform to move it across regions"
+            : "was rejected; Havok requires a Float32-representable position and a unit quaternion";
         console.warn(`ACTION target for "${body.node.name}" ${reason}.`);
     }
 }

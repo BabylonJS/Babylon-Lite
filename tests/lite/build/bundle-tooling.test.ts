@@ -24,7 +24,13 @@ describe("bundle tooling correctness", () => {
     it.each([
         ["controller-only", "character-controller", "createPhysicsCharacterController", /\/math\/compose-mat4\.ts$/],
         ["ordinary-teleport-only", "havok", "setPhysicsBodyTransform", /\/(?:physics\/havok-thin-[^/]+|mesh\/thin-instance)\.ts$/],
-    ])("does not bundle thin-instance code in %s builds", async (entry, module, exportName, thinCode) => {
+        [
+            "floating-origin-only",
+            "havok",
+            "createHavokWorld, createPhysicsBody, enableHavokFloatingOrigin",
+            /\/physics\/havok-(?:native-pose|region-teleport|parented-(?:bodies|teleport))\.ts$/,
+        ],
+    ])("tree-shakes unused physics features in %s builds", async (entry, module, exportName, unusedCode) => {
         const root = resolve("packages/babylon-lite");
         const source = normalizePath(join(root, "src", "physics", `${module}.ts`));
         const moduleIds: string[] = [];
@@ -49,7 +55,7 @@ describe("bundle tooling correctness", () => {
             build: { write: false, rollupOptions: { input: entry, preserveEntrySignatures: "strict" } },
         });
         expect(moduleIds).toContain(source);
-        expect(moduleIds.filter((id) => thinCode.test(id))).toEqual([]);
+        expect(moduleIds.filter((id) => unusedCode.test(id))).toEqual([]);
     });
 
     it("loads the thin teleport transaction separately and permits opt-out after a failed load", async () => {
@@ -138,7 +144,7 @@ describe("bundle tooling correctness", () => {
         const withRecoverableRejection = snapshot();
         add("physics/havok-thin-teleport-disabled.ts", "thin teleport disabled");
         const withDisabledTeleport = snapshot();
-        add("physics/havok-floating-origin.ts", "floating-origin teleport rollback");
+        add("physics/havok-parented-teleport.ts", "floating-origin teleport rollback");
         const withFloatingOriginRollback = snapshot();
 
         expect(before.table).toHaveLength(3);

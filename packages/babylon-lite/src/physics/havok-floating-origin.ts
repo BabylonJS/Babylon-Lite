@@ -17,9 +17,6 @@
 import type { Vec3 } from "../math/types.js";
 import type { PhysicsBody, PhysicsWorld } from "./havok.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
-import { holdAnimatedBody, isNativePose, nativeSucceeded, throwNativeTeleportError, validateNativePose } from "./havok-native-pose.js";
-
-type CheckedTeleport = "explicit" | "animated";
 
 /**
  * A simulation region: a native Havok world whose bodies are simulated relative to a fixed
@@ -32,6 +29,15 @@ export interface WorldRegion {
     /** This region's gravity vector `[x, y, z]`. */
     gravity: number[];
 }
+
+export type RegionTeleport = (
+    body: PhysicsBody,
+    destination: WorldRegion | null,
+    origin: Vec3,
+    pose: number[][],
+    createRegion: typeof _createRegion,
+    moveBody: typeof _setRegionTransform
+) => boolean;
 
 /**
  * Floating-origin runtime stored on `PhysicsWorld._fo` (present only when floating origin is on).
@@ -51,7 +57,7 @@ export interface HavokFloatingOriginContext {
     getRegionGravity(world: PhysicsWorld, worldPosition: Vec3): number[];
     setVelocityLimits(world: PhysicsWorld, maxLinear: number, maxAngular: number): void;
     /** Teleports a body to a world pose, moving it to the region that contains `position` when needed. */
-    setTransform(world: PhysicsWorld, body: PhysicsBody, pose: number[][], checked?: CheckedTeleport): void;
+    setTransform(world: PhysicsWorld, body: PhysicsBody, pose: number[][], check?: RegionTeleport): void;
     dispose(world: PhysicsWorld): void;
 }
 
@@ -73,7 +79,7 @@ export function createHavokFloatingOriginContext(hkWorld: any, gravity: number[]
         setGravity: _setGravity,
         getRegionGravity: _getRegionGravity,
         setVelocityLimits: _setVelocityLimits,
-        setTransform: (world, body, pose, checked) => _setTransform(world, body, pose, regionPose, checked),
+        setTransform: (world, body, pose, check) => _setTransform(world, body, pose, regionPose, check),
         dispose: _dispose,
     };
 }
@@ -132,7 +138,7 @@ function _inRange(x: number, y: number, z: number, radius: number): boolean {
     return x * x + y * y + z * z <= radius * radius;
 }
 
-function _setTransform(world: PhysicsWorld, body: PhysicsBody, pose: number[][], regionPose: number[][], checked?: CheckedTeleport): boolean {
+function _setTransform(world: PhysicsWorld, body: PhysicsBody, pose: number[][], regionPose: number[][], check?: RegionTeleport): void {
     const fo = world._fo!;
     const current = body._region!;
     const [x, y, z] = pose[0]! as [number, number, number];
@@ -140,40 +146,9 @@ function _setTransform(world: PhysicsWorld, body: PhysicsBody, pose: number[][],
     const destination = _inRange(x - previousOrigin.x, y - previousOrigin.y, z - previousOrigin.z, fo.radius * 1.2) ? current : _findRegion(fo, { x, y, z });
     const origin = destination?.origin ?? { x, y, z };
     const localPose = _toRegion(pose, origin, regionPose);
-    const hknp = world._hknp;
-    const handle = body._hkBody;
-    if (checked === "explicit") {
-        validateNativePose(body, localPose);
-    } else if (checked && !isNativePose(localPose)) {
-        return false;
+    if (!check?.(body, destination, origin, localPose, _createRegion, _setRegionTransform)) {
+        _setRegionTransform(world, body, destination ?? _createRegion(world, origin), localPose);
     }
-    const migrate = checked && destination !== current;
-    const previousPose = migrate ? hknp.HP_Body_GetQTransform(handle)[1] : undefined;
-    const activation = migrate ? hknp.HP_Body_GetActivationState?.(handle)[1] : undefined;
-    const next = destination ?? _createRegion(world, origin);
-    const result = _setRegionTransform(world, body, next, localPose);
-    if (!checked || nativeSucceeded(hknp, result)) {
-        return true;
-    }
-    let restored = true;
-    if (migrate) {
-        // Re-adding resets the native pose, even when the write itself is rejected.
-        restored = nativeSucceeded(hknp, _setRegionTransform(world, body, current, previousPose));
-        if (activation !== undefined) {
-            hknp.HP_Body_SetActivationState(handle, activation);
-        }
-        if (!destination) {
-            hknp.HP_World_Release(next._world);
-            fo.regions.pop();
-        }
-    }
-    if (checked === "explicit") {
-        if (!restored) {
-            throw new Error(`Havok rejected the teleport for "${body.node.name}" and could not restore its previous native pose.`);
-        }
-        throwNativeTeleportError(body, result);
-    }
-    return false;
 }
 
 function _setRegionTransform(world: PhysicsWorld, body: PhysicsBody, next: WorldRegion, localPose: number[][], linearVelocity?: number[]): unknown {
@@ -350,22 +325,10 @@ function _syncNodeToBody(hknp: any, body: PhysicsBody, target: boolean, regionPo
     const world = body._world;
     const pose = _nodeWorldQTransform(world, body.node, regionPose);
     if (!target) {
-        const checked = body._submitPrestep && body.motionType === PhysicsMotionType.ANIMATED ? "animated" : undefined;
-        if (!_setTransform(world, body, pose, regionPose, checked)) {
-            holdAnimatedBody(hknp, body._hkBody);
-        }
+        _setTransform(world, body, pose, regionPose, body._teleportRegion);
         return;
     }
-    const localPose = _toRegion(pose, body._region!.origin, regionPose);
-    const [x, y, z] = localPose[0]! as [number, number, number];
-    body._submitPrestep?.(
-        hknp,
-        body,
-        localPose,
-        _inRange(x, y, z, world._fo!.radius * 1.2)
-            ? undefined
-            : "lies outside its floating-origin region and was ignored; use PhysicsPrestepType.TELEPORT or setPhysicsBodyTransform to move it across regions"
-    );
+    body._submitPrestep?.(hknp, body, _toRegion(pose, body._region!.origin, regionPose), world._fo!.radius * 1.2);
 }
 
 /** Node world pose; the node's local TRS unless parented physics is enabled. */
