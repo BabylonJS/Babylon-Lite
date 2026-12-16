@@ -840,6 +840,7 @@ export { setParent } from "./scene/set-parent.js";
 export { createTransformNode, cloneTransformNode } from "./scene/transform-node.js";
 export type { TransformNode } from "./scene/transform-node.js";
 export type { SceneNode } from "./scene/scene-node.js";
+export { createSceneNodeFromMatrix } from "./scene/scene-node.js";
 export { loadBabylon } from "./loader-babylon/load-babylon.js";
 export { loadEnvironment } from "./loader-env/load-env.js";
 export { computeProceduralSkySunColor, loadProceduralSkyEnvironment, updateProceduralSkyEnvironment } from "./loader-env/procedural-sky-environment.js";
@@ -1004,9 +1005,14 @@ export { setMat4Translation } from "./math/set-mat4-translation.js";
 export { createIdentityMat4 } from "./math/create-identity-mat4.js";
 export { createScalingMat4 } from "./math/create-scaling-mat4.js";
 export { composeMat4 } from "./math/compose-mat4.js";
+export { composeMat4IntoBuffer } from "./math/compose-mat4-into-buffer.js";
 export { invertMat4 } from "./math/invert-mat4.js";
+export { tryInvertMat4ToRef } from "./math/invert-mat4-to-ref.js";
 export { multiplyMat4 } from "./math/multiply-mat4.js";
+export { multiplyMat4IntoBuffer } from "./math/multiply-mat4-into-buffer.js";
 export { createLookAtMat4LH } from "./math/create-look-at-mat4-lh.js";
+export { writeLookAtMat4LHIntoBuffer } from "./math/write-look-at-mat4-lh-into-buffer.js";
+export { transformCoordinatesToRef, transformNormalToRef } from "./math/mat4-transform.js";
 export { createPerspectiveMat4LH } from "./math/create-perspective-mat4-lh.js";
 export { createMat4FromQuat, writeMat4FromQuatIntoBuffer } from "./math/create-mat4-from-quat.js";
 export { createQuatFromRotationMat4 } from "./math/create-quat-from-rotation-mat4.js";
@@ -1427,6 +1433,8 @@ export {
     setPhysicsConstraintEnabled,
     enableHavokFloatingOrigin,
     enableHavokThinInstancePhysics,
+    type HavokThinInstancePhysicsOptions,
+    enableHavokParentedPhysics,
     createPhysicsBody,
     getPhysicsBodyInstanceCount,
     createPhysicsShape,

@@ -1,9 +1,10 @@
-import type { Mat4Storage } from "./types.js";
-
-/** Compose TRS directly into a Mat4 storage view at offset (zero allocation).
- *  Storage may be F32- or F64-backed. */
+/**
+ * Compose translation * rotation (unit quaternion) * scale into `dst[off..off+16]` without
+ * allocating. Writes the same 16 values as `composeMat4` and overwrites all of them. `dst` may be
+ * F32- or F64-backed.
+ */
 export function composeMat4IntoBuffer(
-    dst: Mat4Storage,
+    dst: Float32Array | Float64Array,
     off: number,
     tx: number,
     ty: number,

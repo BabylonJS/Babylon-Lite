@@ -17,7 +17,7 @@
 >   `_lite-gl-mock.ts`) — run via the `gl-unit` Vitest project
 >   (`pnpm test:unit:gl`). There is no in-package `test/` folder.
 > - **Lab:** `lab/gl/` (WebGL experience), selected by the lab experience toggle.
-> - **Docs:** this core design and focused optional-module documents in this directory, including `01-alpha-to-coverage.md` and `02-text.md`.
+> - **Docs:** this core design and focused optional-module documents in this directory, including `01-alpha-to-coverage.md`, `02-text.md` and `06-depth-bias.md`.
 
 ---
 
@@ -55,10 +55,10 @@ Non-goals:
 - **Pure state interfaces.** `GLEngineContext`, `GLEffect`, `GLTexture`, `GLEffectWrapper` are plain data. Behaviour is provided by standalone functions accepting the state as the first argument.
 - **No classes.** No `class` keyword anywhere in the package source.
 - **Tree-shakable.** Every setter, every loader, every helper is its own `export`. Unused symbols disappear from final bundles.
-- **Zero module-level side effects.** No top-level `new Map()`, `new WeakMap()`, `new Set()`. Caches live on `engine._state`; the single per-package lazy resource (fullscreen quad) is created on first `drawEffect` and stored on the context, never as a module-scoped allocation. `sideEffects: false` in `package.json`.
+- **Zero module-level side effects.** No top-level `new Map()`, `new WeakMap()`, `new Set()`. The fullscreen quad's GPU buffers and VAO are created on first `drawEffect` and cached on the context. Its two shared CPU arrays are marked pure so `setViewport` alone retains neither allocation. `sideEffects: false` in `package.json`.
 - **One-way data ownership.** `GLEngineContext` owns `GLState`. `GLEffect`s and `GLTexture`s do not reference the context; functions take both explicitly. Effects do not know about wrappers; wrappers reference effects but only as plain data.
 - **Branchless hot path.** Each cached setter has the shape _(equality check → early return)_ before any GL call. No `if (option) doExtra()` style branches in per-frame code.
-- **No abstraction layers.** WebGL2 directly, no facade pattern, no enums, no constants table — we use `gl.TRIANGLES`, `gl.UNSIGNED_SHORT`, etc. directly.
+- **No abstraction layers.** Call WebGL2 directly. Fixed WebGL2 values can use named numeric constants so minifiers can inline them without retaining property names. No runtime enum object or lookup table. Query capabilities and extensions on the live context, including after restoration.
 
 ---
 
@@ -70,7 +70,7 @@ diagnostic information without exposing the internal resource registry.
 `getCurrentRenderTarget(engine: GLEngineContext): GLRenderTarget | null` exposes
 the current output handle without exposing or duplicating the binding cache.
 
-The sections below exhaustively describe the core surface. Optional, separately tree-shakable modules add explicit root exports documented in adjacent architecture files; see `01-alpha-to-coverage.md` and `02-text.md`.
+The sections below exhaustively describe the core surface. Optional, separately tree-shakable modules add explicit root exports documented in adjacent architecture files; see `01-alpha-to-coverage.md`, `02-text.md` and `06-depth-bias.md`.
 
 ### 3.0 Naming & API-shape conventions
 
@@ -1497,7 +1497,7 @@ unused category costs a scene nothing:
   `gl.stencilOp`; differing operations use `gl.stencilOpSeparate` only for faces
   whose desired triple changed.
 - **Flush sites** — `applyGLStates` is called immediately before every GPU op:
-  `drawEffect` (effect-renderer), `renderSprites` (sprites), `drawIndexed` (mesh),
+  `drawEffect` (effect-renderer), `renderSprites` (sprites), `drawIndexed` and `drawTriangles` (mesh),
   and `clearEngine` before `gl.clear` (a clear respects the current write masks).
 
 Net effect: setting the same state every frame applies GL only on the first
@@ -2094,7 +2094,16 @@ Not implemented: shader-store / `useShaderStore: true`, `#include` resolution, G
    `setBlendState` (§3.5.1) whose presets match `Constants.ALPHA_*`. `drawEffect`
    still does not touch blend, so fullscreen-effect parity is unchanged.
 8. No texture compression, no KTX, no DDS, no Basis.
-9. No anisotropic filtering knobs.
+9. Anisotropic filtering IS shipped as the opt-in `setTextureAnisotropy(tex, level)`,
+   in its own module so bundles that never call it pay nothing. Like ThinEngine it
+   clamps to the device maximum and forces the level to 1 unless the texture's
+   sampling is fully linear; it is a no-op without
+   `EXT_texture_filter_anisotropic` or for a non-`TEXTURE_2D` target (checked
+   before binding), and treats a `NaN` level as 1. It binds for upload (unit 0)
+   and leaves the texture bound there, like `updateTextureSamplingMode`, so set
+   it before binding draw textures. GL Scene 18 (`gl-depth-bias-anisotropy`)
+   covers it against ThinEngine's `anisotropicFilteringLevel` with trilinear
+   checker strips at levels 1 and 16.
 10. No MRT — `gl_FragData[N]` is a converter error (§6.3).
 11. Matrix uniform setters ARE shipped: `setEffectMatrix(effect, name, m)`
     (4×4) and `setEffectMatrix3x3` for fullscreen effects, alongside the sprite
@@ -2485,6 +2494,7 @@ packages/babylon-lite-gl/
         family.ts           type-only backend contract: GLFamily, GLOps, GLKit (04-backend-family.md)
         web-family.ts       WebGLFamily + WebGLHostOps
         context.ts          createGLEngine/disposeGLEngine/resizeGLEngine, lost/restored handlers, registries
+        gl-constants.ts     internal WebGL2 constants checked against the DOM literal types
         framebuffer-validation.ts framebuffer completeness validator + setFramebufferValidation opt-out
         state.ts            GLState types
         render-loop.ts      runRenderLoop (dedupe) / stopRenderLoop
@@ -2555,3 +2565,20 @@ geometry. Offsets are in indices, not bytes. Omitting the count draws from
 `indexStart` to the end of the mesh, so omitting the range draws the complete
 mesh. A range that is not whole indices within the mesh throws a `RangeError`
 before any binding or draw call. Attribute and index bindings remain VAO-owned across subrange draws.
+
+### Non-indexed triangles
+
+`drawTriangles(engine: GLEngineContext, vertexCount: number, vertexStart = 0): void`
+is the manual-layout counterpart of `ThinEngine.drawArraysType` in triangle
+fill mode. Bind the vertex attributes with `bindAttributes` or
+`bindAttributesCached` and select the effect before drawing. Both arguments
+after the engine are in vertices, not bytes or triangles. No index buffer is
+created, bound or read, so a sequential triangle list needs no identity indices.
+
+On a lost or disposed engine or without a current program, return without
+touching GL. Otherwise select the default VAO via `bindDefaultVao` (cached,
+including after a named VAO draw), flush deferred state with `applyGLStates`,
+and issue `gl.drawArrays(TRIANGLES, vertexStart, vertexCount)`. Like
+`drawIndexed`, this low-level path leaves range validation to WebGL.
+Scene 16 uses indexed stencil geometry and non-indexed cover draws to check
+the stencil and color-mask transitions against the ThinEngine reference.

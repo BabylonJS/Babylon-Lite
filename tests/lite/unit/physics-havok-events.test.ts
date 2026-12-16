@@ -79,7 +79,7 @@ function makeHknp() {
         HP_World_GetNextCollisionEvent: vi.fn((_world: unknown, _address: number) => 0),
         HP_Body_Create: vi.fn(() => [0, [nextBodyId++]]),
         HP_Body_SetMotionType: vi.fn(),
-        HP_Body_SetQTransform: vi.fn(),
+        HP_Body_SetQTransform: vi.fn(() => 0),
         HP_Body_GetQTransform: vi.fn(() => [
             0,
             [

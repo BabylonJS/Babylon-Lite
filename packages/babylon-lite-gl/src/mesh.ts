@@ -1,5 +1,5 @@
 /**
- * Indexed meshes, dynamic vertex/index buffers, and hardware instancing.
+ * Indexed and non-indexed meshes, dynamic vertex/index buffers, and hardware instancing.
  *
  * Part of the public API via the `@babylonjs/lite-gl` barrel. The package is
  * `sideEffects: false`, so consumers that only render the fullscreen quad /
@@ -7,7 +7,7 @@
  *
  * This is the lite-gl equivalent of Babylon's `ThinEngine.createVertexBuffer` /
  * `createIndexBuffer` / `_releaseBuffer` / `bindIndexBuffer` /
- * `bindInstancesBuffer` / `unbindInstanceAttributes` / `drawElementsType`. The
+ * `bindInstancesBuffer` / `unbindInstanceAttributes` / `drawElementsType` / `drawArraysType`. The
  * attribute binder reproduces Babylon's instancing semantics EXACTLY, including
  * the `computeStride = false → stride 0` "sliding window" used by distance-field
  * tape buffers (consecutive instances read overlapping vec4 windows) and the
@@ -22,21 +22,10 @@ import type { GLEngineContext } from "./context.js";
 import { onContextRestored, offContextRestored } from "./context.js";
 import { getEffectAttributeLocation, type GLEffect } from "./effect.js";
 import { applyGLStates } from "./apply-states.js";
+import { ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, FLOAT, STATIC_DRAW, TRIANGLES, UNSIGNED_SHORT } from "./gl-constants.js";
 
-/** GL `gl.ARRAY_BUFFER`. */
-const ARRAY_BUFFER = 0x8892;
-/** GL `gl.ELEMENT_ARRAY_BUFFER`. */
-const ELEMENT_ARRAY_BUFFER = 0x8893;
-/** GL `gl.STATIC_DRAW`. */
-const STATIC_DRAW = 0x88e4;
 /** GL `gl.DYNAMIC_DRAW`. */
 const DYNAMIC_DRAW = 0x88e8;
-/** GL `gl.FLOAT`. */
-const FLOAT = 0x1406;
-/** GL `gl.TRIANGLES`. */
-const TRIANGLES = 0x0004;
-/** GL `gl.UNSIGNED_SHORT`. */
-const UNSIGNED_SHORT = 0x1403;
 /** GL `gl.UNSIGNED_INT`. */
 const UNSIGNED_INT = 0x1405;
 
@@ -533,6 +522,24 @@ export function drawIndexed(ib: GLIndexBuffer, indexCount: number, indexStart = 
     } else {
         gl.drawElements(TRIANGLES, indexCount, type, byteOffset);
     }
+}
+
+/**
+ * Draw consecutive vertices as triangles without an index buffer. Uses the
+ * default VAO layout set by {@link bindAttributes} or {@link bindAttributesCached}.
+ * No-op on a lost/disposed context or when no program is current.
+ *
+ * @param engine - The engine with the current program and vertex attributes.
+ * @param vertexCount - Number of vertices to draw, not the number of triangles.
+ * @param vertexStart - First vertex offset in vertices, not bytes. Default 0.
+ */
+export function drawTriangles(engine: GLEngineContext, vertexCount: number, vertexStart = 0): void {
+    if (engine._isLost || engine._disposed || engine._state.currentProgram === null) {
+        return;
+    }
+    bindDefaultVao(engine);
+    applyGLStates(engine);
+    engine.gl.drawArrays(TRIANGLES, vertexStart, vertexCount);
 }
 
 /* ──────────────────────────  static mesh VAO  ─────────────────────────────

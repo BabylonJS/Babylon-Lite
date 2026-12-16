@@ -483,6 +483,29 @@ describe("right-handed feature pairs: glTF winding on non-PBR materials", () => 
         ]);
     });
 
+    it("keeps back-face culling on the geometric front of a nearly dependent mirrored YZ quad", async () => {
+        const [lh, rh] = await bothBuilds(async () => {
+            const { _computeMeshFeatures } = await import(`${SRC}material/mesh-features`);
+            const { installMirroredMeshSupport } = await import(`${SRC}material/standard/std-mirrored-support`);
+            const { getOrCreateStandardPipeline } = await import(`${SRC}material/standard/standard-pipeline`);
+            const gpu = fakeDevice();
+            const mesh = { _gpu: {}, worldMatrixVersion: 0, worldMatrix: new Float32Array([1, 0, 0, 0, 1, -1e-7, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]) };
+            installMirroredMeshSupport({ meshes: [mesh], _beforeRender: [] } as never);
+            const bindings = {
+                _features: 0,
+                _meshFeatures: _computeMeshFeatures(mesh as never),
+                _meshBGL: {},
+                _shadowBGL: null,
+                _composed: { _vertexWGSL: "", _fragmentWGSL: "" },
+                _pipelines: new Map(),
+            };
+            getOrCreateStandardPipeline({ _device: gpu.device } as never, { _colorFormat: "rgba8unorm", _sampleCount: 1 } as never, bindings as never, {} as never);
+            return gpu.pipelines.at(-1)!.primitive;
+        });
+        expect(lh).toMatchObject({ frontFace: "cw", cullMode: "back" });
+        expect(rh).toMatchObject({ frontFace: "ccw", cullMode: "back" });
+    });
+
     it("ShaderMaterial splits glTF and procedural meshes into separately wound pipelines", async () => {
         const [lh, rh] = await bothBuilds(async () => {
             const { createShaderMaterial } = await import(`${SRC}material/shader/shader-material`);

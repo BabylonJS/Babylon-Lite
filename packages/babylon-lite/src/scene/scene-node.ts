@@ -43,6 +43,8 @@ export interface SceneNode {
      *  `position`/`rotationQuaternion`/`scaling` are ignored. Clearing it hands control back to the
      *  TRS triple (what `setParent` does so it can move a `matrix`-declared glTF node). */
     _localMatrix?: Mat4;
+    /** @internal Lazily allocated matrix storage for the local TRS, separate from a raw matrix. */
+    _trsMatrix?: Mat4;
     /** @internal Raw glTF matrices ignore TRS writes until `setParent` seeds an editable baseline. */
     _localMatrixLocked?: boolean;
     /** @internal Load-time identity of synthetic glTF hierarchy scaffolding. */
@@ -197,14 +199,12 @@ function createSceneNodeCore(
 
 /** Add the common SceneNode transform contract to an existing object. */
 export function initSceneNodeTransform<T extends SceneNode>(partialNode: Partial<T>, px = 0, py = 0, pz = 0, qx = 0, qy = 0, qz = 0, qw = 1, sx = 1, sy = 1, sz = 1): T {
-    let localMatrix: Mat4 | undefined;
-    // Read the raw matrix off the node, not off a captured local: clearing `_localMatrix`
-    // (setParent on a glTF `matrix` node) must switch the node back to TRS-driven.
     const wm = createWorldMatrixState(() => {
-        if (node._localMatrix) {
-            return node._localMatrix;
+        const rawMatrix = node._localMatrix;
+        if (rawMatrix) {
+            return rawMatrix;
         }
-        localMatrix ??= allocateMat4();
+        const localMatrix = (node._trsMatrix ??= allocateMat4());
         composeTrsLocalMatrixIntoBuffer(localMatrix as unknown as Mat4Storage, position, rq, scaling);
         return localMatrix;
     });

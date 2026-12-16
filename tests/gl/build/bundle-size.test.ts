@@ -75,6 +75,41 @@ describe("babylon-lite-gl bundle size ceilings", () => {
         });
     }
 
+    async function bundleDrawEntry(name: string): Promise<string> {
+        const result = await build({
+            stdin: { contents: `export { ${name} } from "babylon-lite-gl";`, resolveDir: repoRoot, sourcefile: "draw-entry.ts" },
+            bundle: true,
+            minify: true,
+            treeShaking: true,
+            format: "esm",
+            target: "esnext",
+            platform: "browser",
+            legalComments: "none",
+            alias: liteGlAlias,
+            write: false,
+        });
+        return result.outputFiles[0]!.text;
+    }
+
+    it("keeps fullscreen quad allocations out of viewport-only bundles", async () => {
+        const viewport = await bundleDrawEntry("setViewport");
+        expect(viewport).toContain(".viewport(");
+        expect(viewport).not.toMatch(/Float32Array|Uint16Array|bufferData/);
+        const fullscreen = await bundleDrawEntry("drawEffect");
+        expect(fullscreen).toContain("Float32Array");
+        expect(fullscreen).toContain("Uint16Array");
+        expect(fullscreen).toContain("drawElements");
+    });
+
+    it("tree-shakes indexed and non-indexed drawing independently", async () => {
+        const indexed = await bundleDrawEntry("drawIndexed");
+        expect(indexed).toContain("drawElements");
+        expect(indexed).not.toContain("drawArrays");
+        const triangles = await bundleDrawEntry("drawTriangles");
+        expect(triangles).toContain("drawArrays");
+        expect(triangles).not.toMatch(/drawElements|createBuffer|bindBuffer/);
+    });
+
     it("shared stencil consumers do not retain two-sided stencil code", async () => {
         const result = await build({
             stdin: {
@@ -198,6 +233,55 @@ describe("babylon-lite-gl bundle size ceilings", () => {
         expect(all.contents.byteLength, "HTML-in-Canvas textures grew beyond their budget").toBeLessThanOrEqual(9700);
     });
 
+    it("keeps depth bias out of bundles that do not import it", async () => {
+        const bundle = async (exports: string) =>
+            (
+                await build({
+                    stdin: { contents: `export { ${exports} } from "babylon-lite-gl";`, resolveDir: repoRoot, sourcefile: "depth-bias-entry.ts" },
+                    bundle: true,
+                    minify: true,
+                    treeShaking: true,
+                    format: "esm",
+                    target: "esnext",
+                    platform: "browser",
+                    legalComments: "none",
+                    alias: liteGlAlias,
+                    write: false,
+                })
+            ).outputFiles[0]!;
+        const core = "createGLEngine, createEffect, setEffectMatrix, createMeshVao, drawMesh, setDepthState, setCullState, setBlendState, createRawTexture, runRenderLoop";
+        const without = await bundle(core);
+        expect(without.text).not.toMatch(/polygonOffset|POLYGON_OFFSET_FILL/);
+        const withBias = await bundle(`${core}, setDepthBias`);
+        expect(withBias.text).toContain("polygonOffset");
+        // Measured with this esbuild configuration: the module's own bytes on top of the core set.
+        expect(withBias.contents.byteLength - without.contents.byteLength, "depth bias grew beyond its budget").toBeLessThanOrEqual(800);
+    });
+
+    it("keeps anisotropic filtering out of bundles that do not import it", async () => {
+        const bundle = async (exports: string) =>
+            (
+                await build({
+                    stdin: { contents: `export { ${exports} } from "babylon-lite-gl";`, resolveDir: repoRoot, sourcefile: "anisotropy-entry.ts" },
+                    bundle: true,
+                    minify: true,
+                    treeShaking: true,
+                    format: "esm",
+                    target: "esnext",
+                    platform: "browser",
+                    legalComments: "none",
+                    alias: liteGlAlias,
+                    write: false,
+                })
+            ).outputFiles[0]!;
+        const textures = "createGLEngine, createRawTexture, updateTextureSamplingPreset, updateTextureWrapMode";
+        const without = await bundle(textures);
+        expect(without.text).not.toContain("EXT_texture_filter_anisotropic");
+        const withAnisotropy = await bundle(`${textures}, setTextureAnisotropy`);
+        expect(withAnisotropy.text).toContain("EXT_texture_filter_anisotropic");
+        // Measured with this esbuild configuration: the module's own bytes on top of the texture set.
+        expect(withAnisotropy.contents.byteLength - without.contents.byteLength, "anisotropic filtering grew beyond its budget").toBeLessThanOrEqual(550);
+    });
     for (const scene of scenes) {
         it(`scene${scene.id} (${scene.slug}) ≤ ${scene.maxRawKB} KB raw`, async () => {
             const { rawKB, gzipKB } = await measureSceneBundle(scene.id);

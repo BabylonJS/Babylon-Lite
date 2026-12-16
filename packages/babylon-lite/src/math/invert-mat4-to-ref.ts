@@ -1,7 +1,20 @@
-import type { Mat4Storage } from "./types.js";
+import type { Mat4 } from "./types.js";
 
-/** @internal Write an inverse without allocation; reject relative singularity or unrepresentable output. */
-export function tryInvertMat4ToRef(input: Mat4Storage, result: Mat4Storage): boolean {
+/**
+ * Write the inverse of `input` into `result` without allocating, and return whether it succeeded.
+ *
+ * Returns `false` when `input` is singular relative to its own magnitude or when the inverse is not
+ * finite. On `false`, the contents of `result` are unspecified; keep a copy if you need a fallback.
+ * `result` may alias `input` for an in-place inverse.
+ *
+ * Precision: the determinant is computed in double precision without rescaling, so small-scale
+ * matrices invert only while it stays representable (a diagonal `1e-4 * I` inverts; `1e-100 * I`
+ * reports `false` even though its inverse fits in Float64). Success is judged on the
+ * double-precision inverse before it is stored, so writing a Float64 input into Float32 `result`
+ * storage can underflow or overflow at extreme scales (for example `1e46 * I` stores zeros and
+ * still returns `true`). Use Float64 `result` storage when such scales matter.
+ */
+export function tryInvertMat4ToRef(input: Mat4 | Float32Array | Float64Array, result: Float32Array | Float64Array): boolean {
     const a00 = input[0]!,
         a01 = input[1]!,
         a02 = input[2]!,

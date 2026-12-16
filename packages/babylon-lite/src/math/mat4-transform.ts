@@ -4,7 +4,7 @@ import type { Mat4, Mat4Storage, Vec3 } from "./types.js";
  * Transform the point `(x, y, z)` by the column-major 4x4 matrix `m` (including the perspective divide),
  * writing the world-space result into `out`. Mirrors Babylon.js `Vector3.TransformCoordinatesFromFloatsToRef`.
  */
-export function transformCoordinatesToRef(x: number, y: number, z: number, m: Mat4, out: Vec3): void {
+export function transformCoordinatesToRef(x: number, y: number, z: number, m: Mat4 | Float32Array | Float64Array, out: Vec3): void {
     const s = m as unknown as Mat4Storage;
     const rx = x * s[0]! + y * s[4]! + z * s[8]! + s[12]!;
     const ry = x * s[1]! + y * s[5]! + z * s[9]! + s[13]!;
@@ -20,7 +20,7 @@ export function transformCoordinatesToRef(x: number, y: number, z: number, m: Ma
  * column-major matrix `m`, writing the result into `out`. Mirrors Babylon.js
  * `Vector3.TransformNormalFromFloatsToRef`.
  */
-export function transformNormalToRef(x: number, y: number, z: number, m: Mat4, out: Vec3): void {
+export function transformNormalToRef(x: number, y: number, z: number, m: Mat4 | Float32Array | Float64Array, out: Vec3): void {
     const s = m as unknown as Mat4Storage;
     out.x = x * s[0]! + y * s[4]! + z * s[8]!;
     out.y = x * s[1]! + y * s[5]! + z * s[9]!;
