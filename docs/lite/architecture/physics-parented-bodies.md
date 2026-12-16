@@ -35,6 +35,10 @@ Behavior once enabled:
   It rejects an unwritable local pose, a position outside native Float32 storage
   (region-relative under floating origin), or a non-unit quaternion before changing
   either the collider or the node. A native transform error also prevents the node write.
+  If a cross-region write fails, physics restores the original region and pose
+  and releases a newly created destination. A second native rejection while
+  restoring the pose throws a distinct rollback error: the body is back in
+  its original region but its native pose could not be restored.
 - With thin-instance physics also enabled, TELEPORT uses each instance's
   effective world transform. ACTION sends the carrier's world pose as a shared
   target for every instance. For a parented or raw-matrix carrier, that target
@@ -55,8 +59,9 @@ Behavior once enabled:
   buffer is left unchanged. Automatic synchronization skips the rejected update
   and warns once per continuous rejection episode, re-arming on recovery; it does
   not throw out of the frame loop. Invalid carrier creation throws instead.
-  A rejected ANIMATED ACTION update targets each body's current
-  native pose to cancel the previous target's linear and angular velocity;
+  A rejected ANIMATED ACTION or TELEPORT update targets each body's current
+  native pose to cancel the previous target's linear and angular velocity,
+  even if the first rejected frame switched from ACTION to TELEPORT;
   DYNAMIC bodies keep simulating. Rejected write-back does not roll back Havok's simulation step.
   Thin-instance bodies still cannot use floating-origin worlds.
 - The physics viewer draws parented bodies at the simulated world pose. Constraint
@@ -101,8 +106,9 @@ Behavior once enabled:
   cross regions). These failures share one warning per continuous rejection
   episode per body, rearmed only on a successful submission. ANIMATED bodies
   target their current native pose to clear the previous target's velocity;
-  DYNAMIC bodies keep simulating. The ACTION prestep setter installs the shared
-  submission handler, so apps that never set a prestep mode do not bundle it.
+  DYNAMIC bodies keep simulating. After ACTION has been selected, a rejected
+  TELEPORT also holds the animated collider, including in floating-origin
+  worlds. The prestep setter installs the ordinary-body submission handler.
 
 ## Internal Architecture
 
@@ -150,7 +156,8 @@ with dynamic write-back. Its optional `havok-thin-teleport` leaf runs the
 transaction using those primitives. `enableHavokThinInstancePhysics(world)`
 loads that leaf separately by default; `{ teleport: false }` skips it and
 rejects explicit thin teleports without falling through to ordinary handling.
-The synchronous enabler installs full support. The optional parent context
+The synchronous enabler installs full support by default and accepts the same
+options, but links the teleport implementation statically. The optional parent context
 handles ordinary-body teleport preflight and automatic parent write-back, so an
 ordinary-teleport-only consumer retains neither thin module.
 Invalid native poses and native write rejections with a successful rollback
@@ -170,8 +177,14 @@ sign. The inverse conditioning check does not participate in handedness.
 cofactors from the stored entries in double and requires
 `|det| > 64 × 2^-52 × ‖c0‖ × ‖c1‖ × ‖c2‖`. The margin protects the double
 cofactor products and determinant sum against cancellation without excluding
-independently flattened axes or valid Float32 parents. The inverse entries and
-local pose must also be finite; local positions must fit the node's matrix storage.
+independently flattened axes or valid Float32 parents. The staged translation
+is rounded to the node's matrix precision and transformed back through the
+parent, including the final world-matrix rounding. On each world axis the
+error must be within eight storage epsilons of the largest of the requested
+coordinate magnitude, the parent translation magnitude, and the magnitudes
+of the three parent basis entries on that axis. This allows ordinary rounding
+but does not let the large temporary local coordinates from an ill-conditioned
+inverse hide cancellation. A non-finite result also rejects the write.
 Thin carrier preflight uses the coarser of carrier and instance buffer precision for the
 relative test (`2^-23` for Float32, `2^-52` for Float64), since rounded instance
 matrices must reconstruct the rigid world pose after multiplication by the
@@ -180,10 +193,11 @@ element width, including for Float32 buffers from another realm. The cofactors
 undo the power-of-two column scales on the inverse rows; staged thin matrices
 must remain finite after conversion into the destination buffer.
 Creation and TELEPORT use the same staged validation and pose submission. The
-carrier preparation caches its inverse and coarser precision together. Character
-controller queries and point-free impulse policy live in their respective
-callers, using the existing native instance handle lookup rather than retaining
-consumer-specific implementations on every thin-instance context.
+carrier preparation caches its inverse and coarser precision together. The
+thin context implements `com`, `matrix`, and `impulse` for instance-aware
+operations. The character controller delegates its center-of-mass and matrix
+queries to `com` and `matrix`; the implicit-point impulse API delegates to
+`impulse` so the context can apply the impulse at each native center of mass.
 
 The rigid frame is the proper polar factor of the resulting raw 3×3 basis:
 the rotation closest in Frobenius norm. This weights all three columns
@@ -421,6 +435,6 @@ Parity scenes:
 | `packages/babylon-lite/src/physics/havok-floating-origin.ts`        | Region-aware use of the seam, `setTransform` hook         |
 | `packages/babylon-lite/src/physics/havok-native-pose.ts`            | Native Float32 pose validation and teleport errors        |
 | `packages/babylon-lite/src/physics/havok-thin-instances.ts`         | Thin seam, coordinated instance matrix staging and commit |
-| `packages/babylon-lite/src/physics/havok-thin-teleport.ts`          | Optional explicit thin-instance teleport transaction       |
+| `packages/babylon-lite/src/physics/havok-thin-teleport.ts`          | Optional explicit thin-instance teleport transaction      |
 | `packages/babylon-lite/src/physics/physics-viewer.ts`               | World-pose debug drawing                                  |
 | `tests/lite/unit/physics-parented-bodies.test.ts`                   | Numerical and floating-origin tests                       |
