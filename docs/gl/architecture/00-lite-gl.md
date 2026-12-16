@@ -224,10 +224,9 @@ export interface GLEngineContext {
     _prevNow: number;
     /** Cached GL state. See §4. */
     _state: GLState;
-    /** Live effect registry — populated by `createEffect`, removed by
-     *  `disposeEffect`. Used by the context-lost/restored protocol (§4.7)
-     *  to rebuild programs. */
-    _effects: GLEffect[];
+    /** Descriptor cache and live effect registry. Its values are the unique
+     *  programs to rebuild in creation order on context restore (§4.7). */
+    _effectCache: Map<string, GLEffect>;
     /** Live texture registry — all managed 2D/3D factories add their textures;
      *  the matching dispose function deletes them in expected O(1) time.
      *  Set iteration preserves creation order among surviving textures. */
@@ -381,9 +380,6 @@ export interface GLEffect {
     /** Fixed unit assignment, index into `_state.boundTextures`. Populated
      *  during readiness finalization. */
     samplerUnits: { [name: string]: number };
-    /** True once `gl.uniform1i(samplerLoc, unit)` has been issued for every
-     *  declared sampler. Cleared on context restore so finalization re-runs. */
-    _samplersAssigned: boolean;
     /** Resolved by `getAttribLocation`. -1 means "not found". For the first
      *  declared attribute this is always 0 because of the pre-link `bindAttribLocation`. */
     attributeLocations: { [name: string]: number };
@@ -1511,13 +1507,15 @@ the source descriptor (vertex + fragment source, defines, attribute / uniform /
 sampler names, joined by `\u0000`). A second `createEffect` with an identical
 descriptor returns the SAME `GLEffect` (and its one `WebGLProgram`) and bumps a
 `_refCount` instead of compiling a duplicate program. `disposeEffect` decrements
-`_refCount` and only performs the real teardown (delete program/shaders, splice
-`_effects`, evict the cache entry, clear `currentProgram` if it matched) when the
+`_refCount` and only performs the real teardown (evict the cache entry, delete
+program/shaders, clear `currentProgram` if it matched) when the
 count reaches 0. Sharing one program handle is what lets `useEffect`'s
 `currentProgram` cache elide the redundant `gl.useProgram` when several consumers
 (e.g. multiple `createSpriteRenderer`s built from the same shader) render in turn.
-Context-restore is unaffected: each unique effect is registered in `_effects`
-exactly once, so its `_restore` runs once per program.
+The cache is also the live effect registry. Loss and restore iterate its values
+in creation order, once per unique program regardless of reference count.
+Engine disposal snapshots those values before deleting GPU handles, then clears
+the cache. Releasing an individual effect requires no separate array search or splice.
 
 ### 4.3 Branchless setter shape
 
@@ -1609,7 +1607,6 @@ function finalizeEffect(engine: GLEngineContext, effect: GLEffect): void {
         effect.samplerUnits[name] = unit;
         unit++;
     }
-    effect._samplersAssigned = true;
     effect.isReady = true;
     // 6. Fire _onCompiled callbacks once, then clear the list.
 }
@@ -1628,8 +1625,8 @@ This is the key win over Babylon's `Effect.setTexture` which re-issues
 
 Sampler uniforms ARE program state, so they survive `useProgram` swaps and
 texture binds. They are invalidated only by program relink — which only
-happens on context restore, where `_samplersAssigned` is reset to false and
-finalization re-runs.
+happens on context restore. `isReady` stays false until finalization assigns
+the sampler units on the new program.
 
 The `useEffect` call inside `finalizeEffect` uses the cached helper, so
 `_state.currentProgram` stays consistent — no raw `gl.useProgram` is ever
@@ -1696,7 +1693,7 @@ and ensure the shared quad VAO is always correct.
 `createEffect` submits shader compilation without querying shader status, calls `attachShader` × 2,
 `bindAttribLocation(program, 0, attributeNames[0])`, then `linkProgram`.
 It does not query compile or link results — `isReady` starts as `false`,
-`_samplersAssigned` as `false`, `uniformLocations` and `samplerUnits` empty.
+with `uniformLocations` and `samplerUnits` empty.
 Shader/program allocation failures still throw synchronously. Shader syntax
 and link errors instead surface during readiness polling, including without
 the parallel extension. This replaces the former synchronous shader-error
@@ -1789,8 +1786,8 @@ dispose/recreate the engine/resources. See §3.3.3 for retention exceptions.
 3. Reset the entire `_state`: `currentProgram=null`, `boundTextures.fill(undefined)`,
    `boundArrayBuffer/ElementBuffer/Vao=null`, `quadVbo/Ibo/Vao=null`,
    `viewport*=0`, `activeTextureUnit=-1`.
-4. For each `effect` in `engine._effects`: `effect.isReady=false`,
-   `effect._samplersAssigned=false`, `effect.uniformLocations={}`,
+4. For each `effect` in `engine._effectCache.values()`: `effect.isReady=false`,
+   `effect.uniformLocations={}`,
    `effect.attributeLocations={}`, clear `_lastF1`/`_lastVec`/`_lastI1`.
    Old GL handles are already dead per spec; do NOT call `deleteProgram`.
 5. For each `tex` in `engine._textures`: `tex.isReady=false`. Old `tex.handle`
@@ -1805,7 +1802,7 @@ The application's `onContextLost` callback may e.g. hide the canvas.
 
 Installed only in automatic mode; opted-out engines remain lost permanently.
 
-1. For each `effect` in `engine._effects`: re-compile vs/fs from
+1. For each `effect` in `engine._effectCache.values()`: re-compile vs/fs from
    `effect.options.vertexSource/fragmentSource/defines`, re-attach,
    re-`bindAttribLocation`, re-link, assign new `effect.program`. Leave
    `isReady=false` so the next-frame `isEffectReady` poll runs finalization
@@ -1897,9 +1894,9 @@ Tree-shaking guarantees:
 - The backend contract (`family.ts`, `web-family.ts`, `native/family.ts`) is
   types only and emits empty modules, so composing a kit adds no runtime code
   beyond the functions the composition root references.
-- The loss/restore registries (`_effects`, `_textures`) ARE retained whenever
+- The loss/restore registries (`_effectCache`, `_textures`) ARE retained whenever
   `createEffect` or `createRawTexture` is referenced, because the constructors
-  push into them. This is unavoidable: it's the cost of context restore. Total
+  register resources in them. This is unavoidable: it's the cost of context restore. Total
   fixed cost ≈ 1–2 KB.
 
 **Acceptance:** a migrating consumer measures its own bundle after migration

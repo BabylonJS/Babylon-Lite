@@ -138,18 +138,13 @@ export interface GLEngineContext {
      */
     _state: GLState;
     /**
-     * Live effect registry — populated by `createEffect`, removed by
-     * `disposeEffect`. Used by the context-restored protocol to rebuild
-     * programs.
-     * @internal
-     */
-    _effects: GLEffect[];
-    /**
      * Per-engine effect cache keyed by source descriptor (vertex+fragment
      * source, defines, attribute/uniform/sampler names). `createEffect` returns
      * (and ref-counts) the cached `GLEffect` when an identical descriptor is
      * requested, so identical shaders share ONE WebGLProgram — letting
      * `useEffect`'s current-program cache elide redundant `gl.useProgram`.
+     * Its values double as the live registry for loss, restore and disposal:
+     * one entry per program, in creation order.
      * @internal
      */
     _effectCache: Map<string, GLEffect>;
@@ -276,7 +271,6 @@ export function createGLEngine(canvas: HTMLCanvasElement | OffscreenCanvas, opti
         _loops: [],
         _prevNow: 0,
         _state: createGLState(caps.maxTextureUnits),
-        _effects: [],
         _effectCache: new Map(),
         _textures: new Set(),
         _renderTargets: [],
@@ -350,7 +344,7 @@ export function disposeGLEngine(engine: GLEngineContext): void {
     const textures = Array.from(engine._textures);
     engine._textures.clear();
     // Iterate snapshots — dispose paths can mutate the live registries.
-    const effects = engine._effects.slice();
+    const effects = Array.from(engine._effectCache.values());
     for (const eff of effects) {
         if (!eff._disposed) {
             eff._disposed = true;
@@ -360,7 +354,6 @@ export function disposeGLEngine(engine: GLEngineContext): void {
             gl.deleteShader(eff._fs);
         }
     }
-    engine._effects.length = 0;
     engine._effectCache.clear();
     for (const tex of textures) {
         // The snapshot contains live textures only. Force-delete every handle,
@@ -626,9 +619,8 @@ function handleContextLost(engine: GLEngineContext, e?: Event): void {
     }
     resetGLState(engine._state);
     engine._currentRenderTarget = null;
-    for (const eff of engine._effects) {
+    for (const eff of engine._effectCache.values()) {
         eff.isReady = false;
-        eff._samplersAssigned = false;
         eff.uniformLocations = {};
         eff.attributeLocations = {};
         // Clear value caches so the first frame after restore re-uploads
@@ -657,7 +649,7 @@ function handleContextRestored(engine: GLEngineContext): void {
         return;
     }
     Object.assign(engine.caps, queryCaps(engine.gl));
-    for (const eff of engine._effects) {
+    for (const eff of engine._effectCache.values()) {
         if (!eff._disposed) {
             eff._restore!(engine);
         }
