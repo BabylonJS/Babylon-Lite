@@ -141,9 +141,9 @@ export function createHavokParentContext(): HavokParentContext {
                 const m = node.worldMatrix;
                 if (!parent || (world._thin && node.thinInstances)) {
                     // Thin-instance poses use a canonical signed-Y scale, not the ordinary carrier pose.
-                    sx = Math.hypot(m[0]!, m[1]!, m[2]!);
-                    sy = Math.hypot(m[4]!, m[5]!, m[6]!) * (mat4Determinant3(m) < 0 ? -1 : 1);
-                    sz = Math.hypot(m[8]!, m[9]!, m[10]!);
+                    sx = basisColumnLength(m, 0);
+                    sy = basisColumnLength(m, 4) * (mat4Determinant3(m) < 0 ? -1 : 1);
+                    sz = basisColumnLength(m, 8);
                 } else {
                     // Sign each basis length in the ordinary body's rigid frame, even when two mirrors cancel the determinant.
                     const q = this.read(node)![1] as [number, number, number, number];
@@ -219,18 +219,15 @@ export function createHavokParentContext(): HavokParentContext {
             const local = pose[1];
             multiplyQuat(r, qx, qy, qz, qw, local);
             const s = mirrored ? -1 : 1;
-            const inv = 1 / Math.hypot(local[0]!, local[1]!, local[2]!, local[3]!);
+            const [lx, ly, lz, lw] = local as [number, number, number, number];
+            const inv = 1 / Math.sqrt(lx * lx + ly * ly + lz * lz + lw * lw);
             if (!(inv > 0 && inv < Infinity)) {
                 return rejectWrite(node, Boolean(beforeWrite));
             }
-            const lx = s * local[0]! * inv;
-            const ly = local[1]! * inv;
-            const lz = s * local[2]! * inv;
-            const lw = local[3]! * inv;
             beforeWrite?.();
             unlockMatrixNode(node);
             node.position.set(x, y, z);
-            node.rotationQuaternion.set(lx, ly, lz, lw);
+            node.rotationQuaternion.set(s * lx * inv, ly * inv, s * lz * inv, lw * inv);
             warned.delete(node);
             return "written";
         },
@@ -320,11 +317,15 @@ function transformLinear(matrix: ArrayLike<number>, row: number, x: number, y: n
     return matrix[row]! * x + matrix[4 + row]! * y + matrix[8 + row]! * z;
 }
 
+function basisColumnLength(matrix: Mat4, column: number): number {
+    return Math.hypot(Math.hypot(matrix[column]!, matrix[column + 1]!), matrix[column + 2]!);
+}
+
 function signedScale(matrix: Mat4, rotation: Float64Array, column: number): number {
     const a = matrix[column]!,
         b = matrix[column + 1]!,
         c = matrix[column + 2]!;
-    const length = Math.hypot(a, b, c);
+    const length = basisColumnLength(matrix, column);
     return a * rotation[column]! + b * rotation[column + 1]! + c * rotation[column + 2]! < 0 ? -length : length;
 }
 
@@ -349,9 +350,9 @@ function hasShear(m: Mat4): boolean {
         const x = m[a]!;
         const y = m[a + 1]!;
         const z = m[a + 2]!;
-        const length = Math.hypot(x, y, z);
+        const length = basisColumnLength(m, a);
         for (let b = a + 4; b < 12; b += 4) {
-            const other = Math.hypot(m[b]!, m[b + 1]!, m[b + 2]!);
+            const other = basisColumnLength(m, b);
             const dot = x * m[b]! + y * m[b + 1]! + z * m[b + 2]!;
             if (length > 1e-8 && other > 1e-8 && Math.abs(dot) > length * other * 1e-4) {
                 return true;

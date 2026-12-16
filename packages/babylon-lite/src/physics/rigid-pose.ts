@@ -11,7 +11,7 @@ function rigidColumnLength(x: number, y: number, z: number): number {
         return Math.sqrt(squared);
     }
     const largest = Math.max(Math.abs(x), Math.abs(y), Math.abs(z));
-    return Number.isFinite(largest) ? Math.min(Number.MAX_VALUE, Math.hypot(x, y, z)) : 0;
+    return Number.isFinite(largest) ? Math.min(Number.MAX_VALUE, Math.hypot(Math.hypot(x, y), z)) : 0;
 }
 
 /** Writes a unit rotation and returns whether the basis is mirrored, optionally recording its signed scales. */

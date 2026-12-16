@@ -163,6 +163,9 @@ For thin-instance ACTION, the thin context passes the carrier's world matrix
 to its pose writer, reusing its own scratch and omitting instance scale output.
 This keeps the target consistent with seeding even for mirrored root carriers
 and does not require the optional parent context.
+Thin body creation publishes its instance handles only after every initial
+native pose is accepted. If Havok rejects a pose, creation removes and releases
+all native bodies; an implicit aggregate shape is released by the aggregate.
 Core Havok gives the installed thin context the first chance to handle an
 explicit teleport. The context owns instance matrix staging and commit, shared
 with dynamic write-back. Its optional `havok-thin-teleport` leaf runs the

@@ -60,7 +60,7 @@ function makeHavok() {
         HP_World_Release: vi.fn(),
         HP_Body_Create: vi.fn(() => [0, [nextBody++]]),
         HP_Body_SetMotionType: vi.fn(),
-        HP_Body_SetQTransform: vi.fn(),
+        HP_Body_SetQTransform: vi.fn(() => 0),
         HP_Body_GetQTransform: vi.fn(() => [
             0,
             [

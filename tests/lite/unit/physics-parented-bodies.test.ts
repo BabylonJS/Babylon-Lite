@@ -1591,6 +1591,40 @@ describe("parented bodies in a Havok world", () => {
         }
     });
 
+    it("reuses the floating-origin ACTION pose and accepts the radial boundary", async () => {
+        const hknp = makeFloat32Hknp(true);
+        const scene = makeScene();
+        const world = createHavokWorld(scene, hknp);
+        await enableHavokFloatingOrigin(world, 1000);
+        const child = node("child", 0);
+        const body = createPhysicsBody(world, child, PhysicsMotionType.ANIMATED);
+        setPhysicsBodyPrestepType(body, PhysicsPrestepType.ACTION);
+        const submit = vi.spyOn(hknp, "HP_Body_SetTargetQTransform");
+        const frame = scene._beforeRender[0]!;
+        child.position.set(360, 480, 800);
+        frame(1000 / 60);
+        const pose = submit.mock.calls[0]![1];
+        const [position, rotation] = pose;
+        child.position.set(720, 960, 0);
+        frame(1000 / 60);
+        expect(submit).toHaveBeenCalledTimes(2);
+        const edgePose = submit.mock.calls[1]![1];
+        expect(edgePose).toBe(pose);
+        expect(edgePose[0]).toBe(position);
+        expect(edgePose[1]).toBe(rotation);
+        expect(hknp.HP_Body_GetQTransform(body._hkBody)[1][0]).toEqual([720, 960, 0]);
+
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            child.position.set(720, 960, 1);
+            frame(1000 / 60);
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining("lies outside its floating-origin region"));
+            expect(hknp.HP_Body_GetQTransform(body._hkBody)[1][0]).toEqual([720, 960, 0]);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
     it("holds an animated ordinary body's native pose while its floating-origin ACTION target is out of range", async () => {
         const hknp = makeFloat32Hknp(true);
         const scene = makeScene();

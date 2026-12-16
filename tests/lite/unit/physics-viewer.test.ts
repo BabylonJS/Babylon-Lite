@@ -400,7 +400,7 @@ describe("physics constraint viewer", () => {
 
     it.each([2, -2])("matches native thin constraint anchors and axes with sheared carrier scale X = %s", async (scaleX) => {
         const { viewer, world, hknp, constraint } = setup();
-        const seedTransform = vi.fn<(handle: object, pose: [number[], number[]]) => void>();
+        const seedTransform = vi.fn<(handle: object, pose: [number[], number[]]) => number>(() => 0);
         Object.assign(hknp, {
             MotionType: { STATIC: 0 },
             HP_Body_Create: () => [0, {}],
@@ -432,7 +432,7 @@ describe("physics constraint viewer", () => {
 
     it("shares the mirrored rigid pose between the mixed-precision thin seed, ACTION target and viewer", async () => {
         const { viewer, world, hknp, constraint } = setup();
-        const seedTransform = vi.fn<(handle: object, pose: [number[], number[]]) => void>();
+        const seedTransform = vi.fn<(handle: object, pose: [number[], number[]]) => number>(() => 0);
         const targetTransform = vi.fn<(handle: object, pose: [number[], number[]]) => number>(() => 0);
         Object.assign(hknp, {
             MotionType: { KINEMATIC: 1 },

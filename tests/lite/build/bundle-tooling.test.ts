@@ -146,6 +146,8 @@ describe("bundle tooling correctness", () => {
         const withDisabledTeleport = snapshot();
         add("physics/havok-parented-teleport.ts", "floating-origin teleport rollback");
         const withFloatingOriginRollback = snapshot();
+        add("physics/havok-thin-creation-error.ts", "thin creation rejection");
+        const withThinCreationRejection = snapshot();
 
         expect(before.table).toHaveLength(3);
         expect(withNeural.table).toEqual([...before.table, '/*3*/ () => "neural",']);
@@ -163,6 +165,8 @@ describe("bundle tooling correctness", () => {
         expect(withDisabledTeleport.rewrites.slice(0, 7)).toEqual(withRecoverableRejection.rewrites);
         expect(withFloatingOriginRollback.table).toEqual([...withDisabledTeleport.table, '/*9*/ () => "floating-origin teleport rollback",']);
         expect(withFloatingOriginRollback.rewrites.slice(0, -1)).toEqual(withDisabledTeleport.rewrites);
+        expect(withThinCreationRejection.table).toEqual([...withFloatingOriginRollback.table, '/*10*/ () => "thin creation rejection",']);
+        expect(withThinCreationRejection.rewrites.slice(0, -1)).toEqual(withFloatingOriginRollback.rewrites);
     });
 
     it("keeps short ESM export names without aliases or binding collisions", async () => {

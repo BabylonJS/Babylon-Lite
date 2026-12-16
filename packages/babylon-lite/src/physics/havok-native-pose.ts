@@ -48,7 +48,11 @@ export function submitPrestep(hknp: any, body: PhysicsBody, pose: number[][], re
         }
         return;
     }
-    const outsideRegion = regionLimit !== undefined && Math.hypot(...pose[0]!) > regionLimit;
+    const p = pose[0]!;
+    const x = p[0]!;
+    const y = p[1]!;
+    const z = p[2]!;
+    const outsideRegion = regionLimit !== undefined && x * x + y * y + z * z > regionLimit * regionLimit;
     if (!outsideRegion && isNativePose(pose) && nativeSucceeded(hknp, hknp.HP_Body_SetTargetQTransform(handle, pose))) {
         rejectedActionBodies?.delete(body);
         return;

@@ -8,6 +8,7 @@ import { flushThinInstances } from "../mesh/thin-instance.js";
 import type { SceneNode } from "../scene/scene-node.js";
 import { createHavokBodyState, nativeMotionType } from "./havok-body-state.js";
 import { holdAnimatedBody, isFiniteFloat32, nativeSucceeded } from "./havok-native-pose.js";
+import { throwThinCreationError } from "./havok-thin-creation-error.js";
 import { throwThinTeleportDisabled } from "./havok-thin-teleport-disabled.js";
 import { PhysicsMotionType, PhysicsPrestepType } from "./physics-motion-types.js";
 import type { HavokThinInstanceContext, PhysicsBody, PhysicsWorld } from "./havok.js";
@@ -42,23 +43,22 @@ function prepareCarrier(mesh: Mesh, state: CarrierState): Mat4 | null {
 }
 
 /** Stage and validate all effective matrices before extracting or committing any native pose. */
-function prepareInstancePoses(mesh: Mesh, count: number, poses: PoseScratch, creating = false): Mat4Storage | null {
-    const scratch = poses[3];
+function prepareInstancePoses(mesh: Mesh, count: number, poses: PoseScratch, prestep?: PhysicsPrestepType): ArrayLike<number> | null {
     const cache = poses[4];
     const carrier = prepareCarrier(mesh, cache);
-    if (!carrier) {
-        if (creating) {
-            throw new Error("Thin-instance physics requires a nonsingular carrier world transform.");
-        }
-        return null;
+    if (!carrier && prestep === undefined) {
+        throw new Error("Thin-instance physics requires a nonsingular carrier world transform.");
+    }
+    if (!carrier || prestep === PhysicsPrestepType.ACTION) {
+        return carrier;
     }
     const matrices = mesh.thinInstances!.matrices;
     const identity = cache[3];
-    const source = identity ? matrices : scratch;
+    const source = identity ? matrices : poses[3];
     for (let i = 0; i < count; i++) {
         const offset = i * 16;
         if (!identity) {
-            multiplyMat4IntoBuffer(scratch, offset, carrier as unknown as Mat4Storage, 0, matrices, offset);
+            multiplyMat4IntoBuffer(source, offset, carrier as unknown as Mat4Storage, 0, matrices, offset);
         }
         // Only translation is passed to native storage as-is; the basis produces a unit quaternion.
         for (let j = 0; j < 15; j++) {
@@ -73,13 +73,12 @@ function prepareInstancePoses(mesh: Mesh, count: number, poses: PoseScratch, cre
 
 function writeThinPose(source: ArrayLike<number>, index: number, poses: PoseScratch, scales?: Float64Array): NativeTransform {
     const [transform, rotation] = poses;
+    const [positionOut, rotationOut] = transform;
     const offset = index * 16;
-    const positionOut = transform[0];
     for (let i = 0; i < 3; i++) {
         positionOut[i] = source[offset + 12 + i]!;
     }
     writeRigidRotation(source, offset, rotation, scales, index * 3, poses[4][2]);
-    const rotationOut = transform[1];
     rotationOut[0] = rotation.x;
     rotationOut[1] = rotation.y;
     rotationOut[2] = rotation.z;
@@ -87,13 +86,18 @@ function writeThinPose(source: ArrayLike<number>, index: number, poses: PoseScra
     return transform;
 }
 
-function setInstancePoses(raw: any, handles: any[], source: Mat4Storage, poses: PoseScratch, createHandle?: () => any): boolean {
+function setInstancePoses(raw: any, handles: any[], source: ArrayLike<number>, poses: PoseScratch, action?: boolean): boolean {
+    const target = action ? writeThinPose(source, 0, poses) : undefined;
+    if (target && !target[0].every(isFiniteFloat32)) {
+        return false;
+    }
+    const submit = action ? "HP_Body_SetTargetQTransform" : "HP_Body_SetQTransform";
     let accepted = true;
     for (let i = 0; i < handles.length; i++) {
-        if (createHandle) {
-            handles[i] = createHandle();
+        accepted = nativeSucceeded(raw, raw[submit](handles[i], target ?? writeThinPose(source, i, poses, poses[2]))) && accepted;
+        if (action && !accepted) {
+            break;
         }
-        accepted = nativeSucceeded(raw, raw.HP_Body_SetQTransform(handles[i], writeThinPose(source, i, poses, poses[2]))) && accepted;
     }
     return accepted;
 }
@@ -175,22 +179,6 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
     const states = new Map<any, ThinBodyState>();
     const facade = Object.create(raw);
 
-    function syncToNative(state: ThinBodyState, action: boolean): boolean {
-        const mesh = state[0].node as Mesh;
-        const handles = state[1];
-        const poses = state[3];
-        if (action) {
-            const carrier = prepareCarrier(mesh, poses[4]);
-            if (!carrier) {
-                return false;
-            }
-            const transform = writeThinPose(carrier, 0, poses);
-            return transform[0].every(isFiniteFloat32) && handles.every((handle) => nativeSucceeded(raw, raw.HP_Body_SetTargetQTransform(handle, transform)));
-        }
-        const source = prepareInstancePoses(mesh, handles.length, poses);
-        return !!source && setInstancePoses(raw, handles, source, poses);
-    }
-
     for (const name of [
         "HP_Body_SetMassProperties",
         "HP_Body_ApplyImpulse",
@@ -229,84 +217,88 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
         return result;
     };
 
-    facade.HP_World_RemoveBody = (nativeWorld: any, handle: any): any => {
-        const state = states.get(handle);
-        if (!state) {
-            return raw.HP_World_RemoveBody(nativeWorld, handle);
-        }
+    function removeBodies(nativeWorld: any, handles: any[]): any {
         let result;
-        for (const nativeHandle of state[1]) {
+        for (const nativeHandle of handles) {
             result = raw.HP_World_RemoveBody(nativeWorld, nativeHandle);
         }
         return result;
+    }
+
+    facade.HP_World_RemoveBody = (nativeWorld: any, handle: any): any => {
+        const state = states.get(handle);
+        return state ? removeBodies(nativeWorld, state[1]) : raw.HP_World_RemoveBody(nativeWorld, handle);
     };
 
-    const release = (state: ThinBodyState): void => {
-        if (!states.delete(state[1][0])) {
-            return;
-        }
-        for (const handle of state[1]) {
+    function releaseBodies(handles: any[]): void {
+        for (const handle of handles) {
             raw.HP_Body_Release(handle);
         }
-        world._thinAdvanced?.releaseShapes(raw, state[1]);
-    };
+    }
+
+    function release(state: ThinBodyState): void {
+        const handles = state[1];
+        states.delete(handles[0]);
+        releaseBodies(handles);
+        world._thinAdvanced?.releaseShapes(raw, handles);
+    }
 
     facade.HP_Body_Release = (handle: any): any => {
         const state = states.get(handle);
-        if (!state) {
-            return raw.HP_Body_Release(handle);
-        }
-        release(state);
+        return state ? release(state) : raw.HP_Body_Release(handle);
     };
 
     world._hknp = facade;
 
-    const validate = (node: SceneNode): void => {
+    function validate(node: SceneNode) {
         const thin = (node as Mesh).thinInstances;
-        if (!thin) {
-            return;
+        if (thin) {
+            if (world._fo) {
+                throw new Error("Thin-instance physics bodies do not support floating-origin worlds.");
+            }
+            if (!thin.count) {
+                throw new Error("Thin-instance physics requires a non-empty matrix buffer before body creation.");
+            }
         }
-        if (world._fo) {
-            throw new Error("Thin-instance physics bodies do not support floating-origin worlds.");
-        }
-        if (!thin.count) {
-            throw new Error("Thin-instance physics requires a non-empty matrix buffer before body creation.");
-        }
-    };
+        return thin;
+    }
 
     return {
         validate,
         create(node, motionType, startsAsleep) {
-            const mesh = node as Mesh;
-            const thin = mesh.thinInstances;
+            const thin = validate(node);
             if (!thin) {
                 return undefined;
             }
-            validate(node);
             const hkMotion = nativeMotionType(raw, motionType);
-            const handles = new Array<any>(thin.count);
+            const count = thin.count;
+            const handles = new Array<any>(count);
             const poses: PoseScratch = [
                 [
                     [0, 0, 0],
                     [0, 0, 0, 1],
                 ],
                 { x: 0, y: 0, z: 0, w: 1 },
-                new Float64Array(thin.count * 3),
-                new Float64Array(thin.count * 16),
+                new Float64Array(count * 3),
+                new Float64Array(count * 16),
                 [new Float64Array(16), undefined, false, false],
             ];
-            const source = prepareInstancePoses(mesh, thin.count, poses, true);
+            const source = prepareInstancePoses(node as Mesh, count, poses);
             if (!source) {
                 throw new Error(invalidCarrierMessage);
             }
-            setInstancePoses(raw, handles, source, poses, () => {
-                const handle = raw.HP_Body_Create()[1];
+            for (let i = 0; i < count; i++) {
+                const handle = (handles[i] = raw.HP_Body_Create()[1]);
                 raw.HP_Body_SetMotionType(handle, hkMotion);
                 raw.HP_World_AddBody(hkWorld, handle, startsAsleep);
-                return handle;
-            });
+            }
+            if (!setInstancePoses(raw, handles, source, poses)) {
+                removeBodies(hkWorld, handles);
+                releaseBodies(handles);
+                throwThinCreationError(node.name);
+            }
             const body = createHavokBodyState(world, node, motionType, handles[0]);
-            states.set(handles[0], [body, handles, new Array<any>(handles.length), poses, false, false]);
+            states.set(handles[0], [body, handles, new Array<any>(count), poses, false, false]);
             return body;
         },
         sync(body, prestep) {
@@ -314,15 +306,25 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
             if (!state) {
                 return false;
             }
-            if (prestep === undefined && state[5]) {
-                state[5] = false;
-                return true;
+            const writeBack = prestep === undefined;
+            let valid: boolean;
+            if (writeBack) {
+                if (state[5]) {
+                    state[5] = false;
+                    return true;
+                }
+                valid = stageInstanceMatrices(state, raw);
+            } else {
+                const mesh = body.node as Mesh;
+                const handles = state[1];
+                const poses = state[3];
+                const source = prepareInstancePoses(mesh, handles.length, poses, prestep);
+                valid = !!source && setInstancePoses(raw, handles, source, poses, prestep === PhysicsPrestepType.ACTION);
             }
-            const valid = prestep === undefined ? stageInstanceMatrices(state, raw) : syncToNative(state, prestep === PhysicsPrestepType.ACTION);
-            const dynamicPrestep = prestep !== undefined && body.motionType === PhysicsMotionType.DYNAMIC;
+            const dynamicPrestep = !writeBack && body.motionType === PhysicsMotionType.DYNAMIC;
             state[5] = !valid && dynamicPrestep;
             if (!valid) {
-                if (prestep !== undefined && body.motionType === PhysicsMotionType.ANIMATED) {
+                if (!writeBack && body.motionType === PhysicsMotionType.ANIMATED) {
                     for (const handle of state[1]) {
                         holdAnimatedBody(raw, handle);
                     }
@@ -332,7 +334,7 @@ export function createHavokThinInstanceContext(world: PhysicsWorld, teleportInst
                     console.warn(`Physics sync for "${body.node.name}" failed. ${invalidCarrierMessage}`);
                 }
             } else {
-                if (prestep === undefined) {
+                if (writeBack) {
                     commitInstanceMatrices(state);
                 }
                 if (!dynamicPrestep) {

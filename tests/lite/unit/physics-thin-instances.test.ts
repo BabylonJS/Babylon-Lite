@@ -205,6 +205,36 @@ describe("thin-instance physics bodies", () => {
         expect(hknp.transforms.get(1)![1][2]).toBeGreaterThan(0.38);
     });
 
+    it("rolls back every native body and the implicit shape when Havok rejects the second initial pose", async () => {
+        const hknp = makeMockHknp();
+        const world = createHavokWorld(makeScene(), hknp);
+        await enableHavokThinInstancePhysics(world);
+        const mesh = makeThinMesh();
+        const create = () => createPhysicsAggregate(world, mesh, PhysicsShapeType.BOX, { mass: 1 });
+        const writePose = hknp.HP_Body_SetQTransform.getMockImplementation()!;
+        hknp.HP_Body_SetQTransform.mockImplementation((handle, pose) => (handle[0] === 2 ? -1 : writePose(handle, pose)));
+
+        expect(create).toThrow('Cannot create thin-instance physics for "thin carrier": Havok rejected an initial body pose.');
+        expect(hknp.HP_Body_Create).toHaveBeenCalledTimes(2);
+        expect(hknp.HP_World_RemoveBody.mock.calls).toEqual([
+            [world._hkWorld, [1]],
+            [world._hkWorld, [2]],
+        ]);
+        expect(hknp.HP_Body_Release.mock.calls).toEqual([[[1]], [[2]]]);
+        expect(hknp.HP_Shape_Release.mock.calls).toEqual([[["shape"]]]);
+        expect(hknp.HP_Body_SetShape).not.toHaveBeenCalled();
+        expect(getPhysicsBodies(world)).toHaveLength(0);
+        expect(world._thin!.resolve(1)).toBeNull();
+        expect(world._thin!.resolve(2)).toBeNull();
+
+        hknp.HP_Body_SetQTransform.mockImplementation(writePose);
+        const { body } = create();
+        expect(getPhysicsBodies(world)).toEqual([body]);
+        expect(world._thin!.resolve(4)?.[0]).toBe(body);
+        expect(hknp.transforms.get(3)![0][0]).toBe(-2);
+        expect(hknp.transforms.get(4)![0][0]).toBe(3);
+    });
+
     it("keeps a nearly dependent mirrored instance mirrored on the first stationary write-back", async () => {
         const scene = makeScene();
         const world = createHavokWorld(scene, makeMockHknp());
@@ -704,7 +734,7 @@ describe("thin-instance physics bodies", () => {
         expect(hknp.transforms.get(2)![0][0]).toBe(9);
     });
 
-    it("uses the mirrored carrier's world pose for ACTION prestep without allocating per instance", async () => {
+    it("reuses the mirrored carrier's ACTION pose across instances and steps", async () => {
         const hknp = makeMockHknp();
         const scene = makeScene();
         const mesh = makeThinMesh();
@@ -717,11 +747,21 @@ describe("thin-instance physics bodies", () => {
         stepFrame(scene);
 
         expect(hknp.HP_Body_SetTargetQTransform).toHaveBeenCalledTimes(2);
-        expect(hknp.HP_Body_SetTargetQTransform.mock.calls[0]![1]).toBe(hknp.HP_Body_SetTargetQTransform.mock.calls[1]![1]);
-        expect(hknp.HP_Body_SetTargetQTransform.mock.calls[0]![1]).toEqual([
+        const pose = hknp.HP_Body_SetTargetQTransform.mock.calls[0]![1];
+        const [position, rotation] = pose;
+        expect(pose).toEqual([
             [50, 60, 70],
             [0, 0, 1, 0],
         ]);
+
+        stepFrame(scene);
+
+        expect(hknp.HP_Body_SetTargetQTransform).toHaveBeenCalledTimes(4);
+        for (const [, target] of hknp.HP_Body_SetTargetQTransform.mock.calls) {
+            expect(target).toBe(pose);
+            expect(target[0]).toBe(position);
+            expect(target[1]).toBe(rotation);
+        }
     });
 
     it("propagates a shared shape and mass to every native instance", async () => {
