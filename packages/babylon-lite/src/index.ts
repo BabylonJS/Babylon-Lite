@@ -30,8 +30,8 @@ export { moveRenderingContext } from "./engine/rendering-context-order.js";
 export { createEngineWithFeatures } from "./compute/compute-engine-features.js";
 export type { EngineFeatureOptions } from "./compute/compute-engine-features.js";
 // Device-level signals and capabilities, so applications never need the GPUDevice itself.
-export { onEngineGpuError, onEngineDeviceLost, getEngineLimits, hasEngineFeature } from "./engine/engine-gpu-events.js";
-export type { EngineGpuErrorCallback, EngineDeviceLostCallback } from "./engine/engine-gpu-events.js";
+export { onEngineGpuError, onEngineDeviceLost, captureEngineGpuErrors, getEngineAdapterInfo, getEngineLimits, hasEngineFeature } from "./engine/engine-gpu-events.js";
+export type { EngineGpuErrorCallback, EngineDeviceLostCallback, EngineGpuErrorCapture } from "./engine/engine-gpu-events.js";
 export { disposeEngine } from "./engine/engine-dispose.js";
 export { waitForGpuResourceRetirements } from "./engine/gpu-resource-retirement.js";
 export { VERSION } from "./engine/version.js";
@@ -458,6 +458,12 @@ export type { ComputeIndirectDispatchOptions } from "./compute/compute-indirect-
 export { createComputePipelineVariant, prepareComputePipelineVariant, createComputeVariantDispatch } from "./compute/compute-pipeline-variant.js";
 export type { ComputePipelineVariant, ComputePipelineConstants, ComputeVariantDispatchOptions } from "./compute/compute-pipeline-variant.js";
 export { createComputeTask, addComputeDispatch, removeComputeDispatch, prepareComputeTask, submitComputeTasks } from "./compute/compute-task.js";
+export { submitComputeTasksWithMappedReadback, submitComputeTasksWithReadback } from "./compute/compute-task-readback.js";
+export type { MappedComputeReadback } from "./compute/compute-task-readback.js";
+export { createStorageBufferClearTask, setStorageBufferClearTaskRanges } from "./compute/storage-buffer-clear-task.js";
+export type { StorageBufferClear } from "./compute/storage-buffer-clear-task.js";
+export { createComputeTimestampQuery, createComputeTimestampTask, readComputeTimestamps, disposeComputeTimestampQuery } from "./compute/compute-timestamp-task.js";
+export type { ComputeTimestamp, ComputeTimestamps, ComputeTimestampQuery } from "./compute/compute-timestamp-task.js";
 export type { ComputeTask } from "./compute/compute-task.js";
 export { createComputeOneShot, armComputeOneShot, disposeComputeOneShot } from "./compute/compute-one-shot.js";
 export type { ComputeOneShot } from "./compute/compute-one-shot.js";

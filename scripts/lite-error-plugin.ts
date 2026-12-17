@@ -73,6 +73,15 @@ function liteErrorFileRank(root: string, file: string): number {
     const relative = path.relative(root, file).replace(/\\/g, "/");
     // Opt-in feature errors must not renumber core errors and grow consumers that never import them.
     // Each later feature takes a new tier, so it cannot renumber an established opt-in feature either.
+    if (
+        relative === "compute/compute-task-readback.ts" ||
+        relative === "compute/compute-timestamp-task.ts" ||
+        relative === "compute/storage-buffer-clear-task.ts" ||
+        relative === "engine/engine-gpu-events.ts"
+    ) {
+        // Direct-submission readback, buffer clears, timestamps and GPU error capture.
+        return 15;
+    }
     if (relative === "physics/havok-thin-creation-error.ts") {
         return 14;
     }
