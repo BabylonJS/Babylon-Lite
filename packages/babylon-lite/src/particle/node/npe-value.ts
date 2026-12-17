@@ -20,6 +20,8 @@ export interface NpeTextureValue {
     readonly invertY: boolean;
     /** @internal Lazily populated only when a CPU texture consumer is present. */
     _content?: Promise<NpeTextureContent | null>;
+    /** @internal Decoded once for synchronous template replay. Null records an unavailable map. */
+    _pixels?: NpeTextureContent | null;
 }
 
 /** Scalar, vector, or colour value used by arithmetic particle blocks. */

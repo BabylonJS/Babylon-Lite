@@ -1,6 +1,7 @@
 import { column, type ParticleBuffer } from "../particle-buffer.js";
 import type { ParticleSystem } from "../particle-system.js";
 import type { NpeGetter } from "./npe-value.js";
+import type { NpeInitializer } from "./npe-build.js";
 import { color4Getter } from "./npe-contextual.js";
 import type { Vec2, Vec3 } from "../../math/types.js";
 
@@ -17,6 +18,11 @@ const CTX_INITIAL_DIRECTION = 0x0015;
 const CTX_COLOR_STEP = 0x0016;
 const CTX_SIZE = 0x0019;
 const CTX_DIRECTION_SCALE = 0x0020;
+
+export const initialize: NpeInitializer = (block, ctx) => {
+    const source = block.serialized.contextualValue as number;
+    ctx.setOutput(block.id, "output", makeExtraContextualGetter(ctx.state.buffer!, ctx.state.system!, source), source >= CTX_SPRITE_CELL_INDEX && source <= CTX_SPRITE_CELL_END);
+};
 
 /** Build a contextual getter for sources outside the common particle-scene subset. */
 export function makeExtraContextualGetter(buffer: ParticleBuffer, system: ParticleSystem, source: number): NpeGetter {

@@ -3575,5 +3575,15 @@
         "description": "Four overlapping deterministic NPE systems behind an opaque box, registered in rendering groups 2, 0, 1 and 0. Babylon.js draws group 0 first in list order (the nearer system before the farther one), with the box hiding part of it, then groups 1 and 2 over everything, clearing depth before each. Lite must draw particle systems in list order rather than by distance, and draw higher groups over meshes.",
         "tags": ["npe", "particles", "billboards", "blend-modes", "std"],
         "skipPerf": true
+    },
+    {
+        "id": 387,
+        "slug": "scene387-npe-particle-triggers",
+        "name": "Scene 387 — NPE Particle Triggers",
+        "maxMad": 0.02,
+        "maxRawKB": 57.0,
+        "description": "Six moving particles reach the same age threshold. A ParticleTriggerBlock with a four-system limit spawns four independent gold bursts at the updated particle positions. The inactive template never emits at the origin.",
+        "tags": ["npe", "particles", "billboards"],
+        "skipPerf": true
     }
 ]

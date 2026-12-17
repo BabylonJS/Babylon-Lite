@@ -21,34 +21,18 @@ function isInputConnected(input: ParsedParticleInput | undefined): input is Pars
     return input?.targetBlockId != null && input.targetConnectionName != null;
 }
 
-/**
- * Load the evaluator of every block class reachable from a system block in parallel. Each class is its own
- * lazy chunk, so resolving them during the depth-first build would cost one round trip per class.
- */
-async function loadReachableBlocks(graph: ParticleGraph): Promise<Map<string, NpeBlockEvaluator>> {
-    const classNames = new Set<string>();
-    const visited = new Set<number>();
-    const pending = [...graph.systemBlockIds];
-    for (let blockId = pending.pop(); blockId !== undefined; blockId = pending.pop()) {
-        const block = graph.blocks.get(blockId);
-        if (!block || visited.has(blockId)) {
-            continue;
-        }
-        visited.add(blockId);
-        classNames.add(block.className);
-        for (const input of block.inputs) {
-            if (isInputConnected(input)) {
-                pending.push(input.targetBlockId);
-            }
-        }
-    }
-    const evaluators = new Map<string, NpeBlockEvaluator>();
-    await Promise.all(
-        [...classNames].map(async (name) => {
-            evaluators.set(name, await loadNpeBlock(name));
-        })
-    );
-    return evaluators;
+export type NpeInitializer = (block: ParsedParticleBlock, ctx: NpeBuildContext) => void;
+
+/** @internal One root's post-order initializers, with any lazy variants resolved before simulation. */
+export interface NpePlan {
+    /** @internal */
+    _root: ParsedParticleBlock;
+    /** @internal */
+    _steps: { _block: ParsedParticleBlock; _initialize?: NpeBlockEvaluator["build"] }[];
+    /** @internal */
+    _textures: Map<string, NpeTextureValue>;
+    /** @internal */
+    _system?: ParticleSystem;
 }
 
 /** Parse a literal value serialized directly on an unconnected input. */
@@ -93,6 +77,10 @@ export interface NpeBuildState {
 
 /** Build context handed to each NPE block evaluator. */
 export interface NpeBuildContext {
+    /** @internal System references are resolved against this build only. */
+    _plans?: ReadonlyMap<number, NpePlan>;
+    /** @internal Set only while replaying a prepared system. */
+    _template?: ParticleSystem;
     state: NpeBuildState;
     engine: EngineContext;
     /** Per-particle value of an input. Throws when the input is wired to a texture output. */
@@ -113,10 +101,10 @@ export interface NpeBuildContext {
 
 /**
  * An NPE block evaluator: wires a parsed block into the runtime during the build walk. A block that lazy-loads
- * an optional implementation path returns a promise; the walk awaits it before building downstream blocks.
+ * an optional path resolves its initializer instead, so the same path can run synchronously for sub-emitters.
  */
 export interface NpeBlockEvaluator {
-    build(block: ParsedParticleBlock, ctx: NpeBuildContext): void | Promise<void>;
+    build(block: ParsedParticleBlock, ctx: NpeBuildContext): void | Promise<NpeInitializer>;
 }
 
 /** A built data-oriented particle set. */
@@ -153,129 +141,152 @@ export async function buildNodeParticleSet(engine: EngineContext, scene: SceneCo
         emitterAtStart.y = options.emitter.y;
         emitterAtStart.z = options.emitter.z;
     }
-    const evaluators = await loadReachableBlocks(graph);
-
+    const evaluators = new Map<string, NpeBlockEvaluator | undefined>();
+    const plans = new Map<number, NpePlan>();
     for (const systemId of graph.systemBlockIds) {
-        const systemBlock = graph.blocks.get(systemId);
-        if (!systemBlock) {
+        const root = graph.blocks.get(systemId);
+        if (!root) {
             continue;
         }
-
-        const capacity = typeof systemBlock.serialized.capacity === "number" ? systemBlock.serialized.capacity : 1000;
-        const system = createParticleSystem(capacity);
-        if (typeof systemBlock.name === "string" && systemBlock.name.length > 0) {
-            system.name = systemBlock.name;
-        }
-
-        const emitter: Vec3 = { ...emitterAtStart };
-        const emitterWorldMatrix = explicitMatrix ?? createTranslationMat4(emitter.x, emitter.y, emitter.z);
-        const state: NpeBuildState = {
-            system,
-            buffer: system.buffer,
-            capacity,
-            emitter,
-            emitterWorldMatrix,
-            isLocal: systemBlock.serialized.isLocal === true,
-            scene,
-            textureBaseUrl: options.textureBaseUrl,
-        };
-        options._setupEmitter?.(state);
-
-        // Texture descriptors live apart from per-particle getters, so a cross-kind connection fails here, once, at build.
-        const outputs = new Map<string, NpeGetter>();
-        const textures = new Map<string, NpeTextureValue>();
-        const intOutputs = new Set<string>();
-        const built = new Set<number>();
-
-        const ctx: NpeBuildContext = {
-            state,
-            engine,
-            input(block, name, fallback) {
-                const input = block.inputs.find((i) => i.name === name);
-                if (isInputConnected(input)) {
-                    const source = `${input.targetBlockId}:${input.targetConnectionName}`;
-                    const getter = outputs.get(source);
-                    if (getter) {
-                        return getter;
-                    }
-                    throw new Error(
-                        textures.has(source)
-                            ? `NodeParticle: ${block.className}.${name} does not accept a texture`
-                            : `NodeParticle: unresolved connection ${block.className}.${name}`
-                    );
-                }
-                if (input) {
-                    const literal = parseInputLiteral(input);
-                    if (literal !== undefined) {
-                        return () => literal;
-                    }
-                }
-                return fallback ?? (() => null as unknown as NpeValue);
-            },
-            isConnected(block, name) {
-                const input = block.inputs.find((i) => i.name === name);
-                return isInputConnected(input);
-            },
-            isInt(block, name) {
-                const input = block.inputs.find((i) => i.name === name);
-                return isInputConnected(input) && intOutputs.has(`${input.targetBlockId}:${input.targetConnectionName}`);
-            },
-            setOutput(blockId, name, getter, isInt) {
-                outputs.set(`${blockId}:${name}`, getter);
-                if (isInt) {
-                    intOutputs.add(`${blockId}:${name}`);
-                }
-            },
-            texture(block, name) {
-                const input = block.inputs.find((i) => i.name === name);
-                if (!isInputConnected(input)) {
-                    return null;
-                }
-                const texture = textures.get(`${input.targetBlockId}:${input.targetConnectionName}`);
-                if (!texture) {
-                    throw new Error(`NodeParticle: ${block.className}.${name} expects a texture`);
-                }
-                return texture;
-            },
-            setTexture(blockId, name, value) {
-                textures.set(`${blockId}:${name}`, value);
-            },
-            addBuildPromise(promise) {
-                // Observe a rejection now, so one that settles before the aggregate below, or after a later block
-                // throws, is not reported as unhandled. The aggregate still rejects with it.
-                promise.catch(() => undefined);
-                buildPromises.push(promise);
-            },
-        };
-
-        const buildBlock = async (blockId: number): Promise<void> => {
-            if (built.has(blockId)) {
+        const visited = new Set<number>();
+        const steps: NpePlan["_steps"] = [];
+        const visit = (block: ParsedParticleBlock | undefined): void => {
+            // System outputs are template references, never part of the consuming system's particle chain.
+            if (!block || visited.has(block.id) || (block !== root && block.className === "SystemBlock")) {
                 return;
             }
-            built.add(blockId);
-            const block = graph.blocks.get(blockId);
-            if (!block) {
-                return;
-            }
-            // Recurse the `particle` chain first so the system + buffer exist before any value chain
-            // (contextual sources, per-particle random) builds, regardless of serialized input order.
-            for (const input of block.inputs) {
-                if (input.name === "particle" && isInputConnected(input)) {
-                    await buildBlock(input.targetBlockId);
+            visited.add(block.id);
+            for (const particleFirst of [true, false]) {
+                for (const input of block.inputs) {
+                    if ((input.name === "particle") === particleFirst && isInputConnected(input)) {
+                        visit(graph.blocks.get(input.targetBlockId));
+                    }
                 }
             }
-            for (const input of block.inputs) {
-                if (input.name !== "particle" && isInputConnected(input)) {
-                    await buildBlock(input.targetBlockId);
-                }
-            }
-            await (evaluators.get(block.className) as NpeBlockEvaluator).build(block, ctx);
+            evaluators.set(block.className, undefined);
+            steps.push({ _block: block });
         };
-
-        await buildBlock(systemId);
-        systems.push(system);
+        visit(root);
+        plans.set(systemId, { _root: root, _steps: steps, _textures: new Map() });
     }
-
+    await Promise.all(Array.from(evaluators.keys(), async (name) => evaluators.set(name, await loadNpeBlock(name))));
+    for (const plan of plans.values()) {
+        const ctx = createNpeContext(engine, scene, plan, { ...emitterAtStart }, options, plans, buildPromises);
+        for (const step of plan._steps) {
+            const block = step._block;
+            const { build } = evaluators.get(block.className)!;
+            const pending = build(block, ctx);
+            if (pending) {
+                const initialize = await pending;
+                initialize(block, ctx);
+                step._initialize = initialize;
+            } else {
+                step._initialize = build;
+            }
+        }
+        systems.push((plan._system = ctx.state.system!));
+    }
     await Promise.all(buildPromises);
     return { systems, _graph: graph };
+}
+
+/** @internal Fresh mutable state for a root or a synchronous replay of its prepared plan. */
+export function createNpeContext(
+    engine: EngineContext,
+    scene: SceneContext,
+    plan: NpePlan,
+    emitter: Vec3,
+    options: BuildNodeParticleOptions,
+    plans?: ReadonlyMap<number, NpePlan>,
+    buildPromises?: Promise<void>[]
+): NpeBuildContext {
+    const systemBlock = plan._root;
+    const capacity = typeof systemBlock.serialized.capacity === "number" ? systemBlock.serialized.capacity : 1000;
+    const system = createParticleSystem(capacity);
+    if (systemBlock.name) {
+        system.name = systemBlock.name;
+    }
+
+    const emitterWorldMatrix = options.emitterWorldMatrix ?? createTranslationMat4(emitter.x, emitter.y, emitter.z);
+    const state: NpeBuildState = {
+        system,
+        buffer: system.buffer,
+        capacity,
+        emitter,
+        emitterWorldMatrix,
+        isLocal: systemBlock.serialized.isLocal === true,
+        scene,
+        textureBaseUrl: options.textureBaseUrl,
+    };
+    options._setupEmitter?.(state);
+
+    // Texture descriptors live apart from per-particle getters, so a cross-kind connection fails here, once, at build.
+    const outputs = new Map<string, NpeGetter>();
+    const textures = plan._textures;
+    const intOutputs = new Set<string>();
+    const findInput = (block: ParsedParticleBlock, name: string): ParsedParticleInput | undefined => block.inputs.find((input) => input.name === name);
+    const connection = (input?: ParsedParticleInput): string | undefined => (isInputConnected(input) ? `${input.targetBlockId}:${input.targetConnectionName}` : undefined);
+
+    return {
+        _plans: plans,
+        _template: plan._system,
+        state,
+        engine,
+        input(block, name, fallback) {
+            const input = findInput(block, name);
+            const source = connection(input);
+            if (source) {
+                const getter = outputs.get(source);
+                if (getter) {
+                    return getter;
+                }
+                throw new Error(
+                    textures.has(source) ? `NodeParticle: ${block.className}.${name} does not accept a texture` : `NodeParticle: unresolved connection ${block.className}.${name}`
+                );
+            }
+            if (input) {
+                const literal = parseInputLiteral(input);
+                if (literal !== undefined) {
+                    return () => literal;
+                }
+            }
+            return fallback ?? (() => null as unknown as NpeValue);
+        },
+        isConnected(block, name) {
+            return isInputConnected(findInput(block, name));
+        },
+        isInt(block, name) {
+            const source = connection(findInput(block, name));
+            return !!source && intOutputs.has(source);
+        },
+        setOutput(blockId, name, getter, isInt) {
+            outputs.set(`${blockId}:${name}`, getter);
+            if (isInt) {
+                intOutputs.add(`${blockId}:${name}`);
+            }
+        },
+        texture(block, name) {
+            const source = connection(findInput(block, name));
+            if (!source) {
+                return null;
+            }
+            const texture = textures.get(source);
+            if (!texture) {
+                throw new Error(`NodeParticle: ${block.className}.${name} expects a texture`);
+            }
+            return texture;
+        },
+        setTexture(blockId, name, value) {
+            textures.set(`${blockId}:${name}`, value);
+        },
+        addBuildPromise(promise) {
+            // Observe a rejection now, so one that settles before the aggregate below, or after a later block
+            // throws, is not reported as unhandled. The aggregate still rejects with it.
+            promise.catch(() => undefined);
+            if (!buildPromises) {
+                throw new Error("NodeParticle: unprepared sub-emitter resource");
+            }
+            buildPromises.push(promise);
+        },
+    };
 }

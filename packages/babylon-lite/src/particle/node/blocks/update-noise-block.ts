@@ -1,6 +1,6 @@
 import { column } from "../../particle-buffer.js";
 import type { NpeBlockEvaluator } from "../npe-build.js";
-import { loadNpeTextureContent } from "../npe-texture-content.js";
+import { prepareNpeTexture } from "../npe-texture-content.js";
 import type { NpeTextureContent } from "../npe-value.js";
 import type { Vec3 } from "../../../math/types.js";
 
@@ -32,13 +32,9 @@ export const npeBlock: NpeBlockEvaluator = {
         let noise: NpeTextureContent | null = null;
 
         if (source?.url) {
-            ctx.addBuildPromise(
-                loadNpeTextureContent(source)
-                    .then((content) => {
-                        noise = content;
-                    })
-                    .catch(() => undefined)
-            );
+            prepareNpeTexture(ctx, source, (content) => {
+                noise = content;
+            });
         }
 
         system.updateSteps.push((i) => {

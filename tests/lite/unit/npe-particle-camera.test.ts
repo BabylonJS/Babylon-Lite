@@ -57,7 +57,9 @@ async function buildCameraPosition(scene: SceneContext): Promise<{ system: Retur
             getter = output;
         },
     } as unknown as NpeBuildContext;
-    await particleInputBlock.build(block("ParticleInputBlock", { type: 8, systemSource: 4 }), ctx);
+    const input = block("ParticleInputBlock", { type: 8, systemSource: 4 });
+    const initialize = await particleInputBlock.build(input, ctx);
+    initialize?.(input, ctx);
     return { system, getter: getter! };
 }
 

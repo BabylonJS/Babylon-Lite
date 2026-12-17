@@ -1,6 +1,7 @@
 import type { Vec2, Vec3, Color4 } from "../../../math/types.js";
-import type { NpeBlockEvaluator } from "../npe-build.js";
-import type { NpeGetter, NpeValue, ScalarGetter } from "../npe-value.js";
+import type { NpeBlockEvaluator, NpeBuildContext } from "../npe-build.js";
+import type { ParsedParticleBlock } from "../npe-types.js";
+import type { NpeGetter, NpeValue } from "../npe-value.js";
 
 const LOCK_NONE = 0;
 const LOCK_PER_PARTICLE = 1;
@@ -58,6 +59,13 @@ export function createRandomDraw(minGetter: NpeGetter, maxGetter: NpeGetter): Np
     };
 }
 
+export function createBlockDraw(block: ParsedParticleBlock, ctx: NpeBuildContext): NpeGetter {
+    return createRandomDraw(
+        ctx.input(block, "min", () => 0),
+        ctx.input(block, "max", () => 1)
+    );
+}
+
 /**
  * `ParticleRandomBlock` — a random value with a lock controlling re-draw frequency. `PerParticle`
  * (the default) draws once per particle, keyed by the particle id (read lazily from the buffer, since this
@@ -65,27 +73,18 @@ export function createRandomDraw(minGetter: NpeGetter, maxGetter: NpeGetter): Np
  * results use reused scratch values. `OncePerParticle` lazy-loads a per-particle cache that owns its columns.
  */
 export const npeBlock: NpeBlockEvaluator = {
-    async build(block, ctx) {
-        const minGetter = ctx.input(block, "min", () => 0);
-        const maxGetter = ctx.input(block, "max", () => 1);
-        const isInt = ctx.isInt(block, "min");
+    build(block, ctx) {
         const lockMode = typeof block.serialized.lockMode === "number" ? block.serialized.lockMode : LOCK_PER_PARTICLE;
-
-        const buffer = ctx.state.buffer!;
-        const draw = createRandomDraw(minGetter, maxGetter);
-
         if (lockMode === LOCK_ONCE_PER_PARTICLE) {
             const valueType = block.inputs.find((input) => input.name === "min")?.valueType ?? block.inputs.find((input) => input.name === "max")?.valueType ?? "number";
-            ctx.setOutput(
-                block.id,
-                "output",
-                valueType === "number"
-                    ? (await import("./particle-random-once.js")).createOnceRandomGetter(buffer, block.id, draw as ScalarGetter)
-                    : (await import("./particle-random-once-typed.js")).createTypedOnceRandomGetter(buffer, block.id, draw, valueType),
-                isInt
-            );
-            return;
+            return valueType === "number"
+                ? import("./particle-random-once.js").then((m) => m.initialize)
+                : import("./particle-random-once-typed.js").then((m) => m.initializeTyped(valueType));
         }
+        const isInt = ctx.isInt(block, "min");
+
+        const buffer = ctx.state.buffer!;
+        const draw = createBlockDraw(block, ctx);
 
         let stored: NpeValue = 0;
         let currentLockId = -2;

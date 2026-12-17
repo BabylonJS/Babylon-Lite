@@ -14,8 +14,6 @@ const SYS_DELTA = 2;
 const SYS_EMITTER = 3;
 const SYS_CAMERA_POSITION = 4;
 
-const CTX_SPRITE_CELL_INDEX = 0x0010;
-const CTX_SPRITE_CELL_END = 0x0012;
 const CTX_LOCAL_POSITION_UPDATED = 0x0018;
 
 function parseConstant(type: number, value: unknown): NpeValue {
@@ -41,7 +39,7 @@ function parseConstant(type: number, value: unknown): NpeValue {
  * sprite-cell contextual sources publish `Int` typing; system sources are never `Int`.
  */
 export const npeBlock: NpeBlockEvaluator = {
-    async build(block, ctx) {
+    build(block, ctx) {
         const contextual = typeof block.serialized.contextualValue === "number" ? block.serialized.contextualValue : 0;
         const systemSource = typeof block.serialized.systemSource === "number" ? block.serialized.systemSource : 0;
 
@@ -49,12 +47,13 @@ export const npeBlock: NpeBlockEvaluator = {
         let isInt = false;
         if (contextual !== 0) {
             const state = ctx.state;
-            isInt = contextual >= CTX_SPRITE_CELL_INDEX && contextual <= CTX_SPRITE_CELL_END;
-            getter =
-                makeContextualGetter(state.buffer!, state.system!, contextual) ??
-                (contextual === CTX_LOCAL_POSITION_UPDATED
-                    ? (await import("./particle-input-local-position.js")).createLocalPositionUpdatedGetter(state)
-                    : (await import("../npe-contextual-extra.js")).makeExtraContextualGetter(state.buffer!, state.system!, contextual));
+            const common = makeContextualGetter(state.buffer!, state.system!, contextual);
+            if (!common) {
+                return contextual === CTX_LOCAL_POSITION_UPDATED
+                    ? import("./particle-input-local-position.js").then((m) => m.initialize)
+                    : import("../npe-contextual-extra.js").then((m) => m.initialize);
+            }
+            getter = common;
         } else if (systemSource !== 0) {
             const system = ctx.state.system!;
             const emitter = ctx.state.emitter;
@@ -69,8 +68,7 @@ export const npeBlock: NpeBlockEvaluator = {
                     getter = () => emitter;
                     break;
                 case SYS_CAMERA_POSITION:
-                    getter = (await import("./particle-input-camera-position.js")).createCameraPositionGetter(system, ctx.state.scene);
-                    break;
+                    return import("./particle-input-camera-position.js").then((m) => m.initialize);
                 default:
                     throw new Error(`NodeParticle: unsupported system source ${systemSource}`);
             }

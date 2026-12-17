@@ -8,6 +8,9 @@ import type { NpeBlockEvaluator } from "../npe-build.js";
  */
 export const npeBlock: NpeBlockEvaluator = {
     build(block, ctx) {
+        if (ctx._template) {
+            return;
+        }
         const { url: serializedUrl, textureDataUrl, invertY } = block.serialized;
         const rawUrl = (typeof textureDataUrl === "string" && textureDataUrl) || (typeof serializedUrl === "string" && serializedUrl) || "";
         const base = ctx.state.textureBaseUrl;
