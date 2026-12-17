@@ -32,12 +32,13 @@ const COUNT_U32_OFFSET = 44;
 const MESH_WORLD_FLOAT_OFFSET = 24;
 const LOCAL_SPHERE_FLOAT_OFFSET = 40;
 const BOUNDS_PAD_F32_OFFSET = 45;
+const VAT_U32_OFFSET = 46;
 const CAM_POS_DIST_F32_OFFSET = 48;
 const LOD_BAND_F32_OFFSET = 52;
 const INDIRECT_ARGS_BYTES = 20;
 
-const CULL_WGSL_NO_COLOR = wgsl`
-struct CullParams{planes:array<vec4<f32>,6>,meshWorld:mat4x4<f32>,localSphere:vec4<f32>,count:u32,boundsPad:f32};
+const CULL_WGSL_PARAM_FIELDS = wgsl`planes:array<vec4<f32>,6>,meshWorld:mat4x4<f32>,localSphere:vec4<f32>,count:u32,boundsPad:f32`;
+const CULL_WGSL_SHARED = wgsl`
 @group(0)@binding(0)var<storage,read> srcMatrices:array<mat4x4<f32>>;
 @group(0)@binding(1)var<storage,read_write> dstMatrices:array<mat4x4<f32>>;
 @group(0)@binding(2)var<storage,read_write> args:array<atomic<u32>>;
@@ -53,15 +54,25 @@ let p=params.planes[i];
 if(dot(p.xyz,center)+p.w < -radius){return false;}
 }
 return true;
+}`;
+
+const CULL_WGSL_NO_COLOR = wgsl`struct CullParams{${CULL_WGSL_PARAM_FIELDS},vat:u32};${CULL_WGSL_SHARED}
+fn compact(i:u32)->u32{
+var instance=srcMatrices[i];
+var world:mat4x4<f32>;
+if(params.vat!=0u){world=instance*params.meshWorld;}
+else{world=params.meshWorld*instance;}
+if(!visible(world)){return 0xffffffffu;}
+let outIndex=atomicAdd(&args[1],1u);
+if(params.vat!=0u){instance[0][3]=f32(i+1u);}
+dstMatrices[outIndex]=instance;
+return outIndex;
 }
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) gid:vec3<u32>){
 let i=gid.x;
 if(i>=params.count){return;}
-let world=params.meshWorld*srcMatrices[i];
-if(!visible(world)){return;}
-let outIndex=atomicAdd(&args[1],1u);
-dstMatrices[outIndex]=srcMatrices[i];
+compact(i);
 }`;
 
 const CULL_WGSL_COLOR = wgsl`${CULL_WGSL_NO_COLOR}
@@ -71,37 +82,17 @@ const CULL_WGSL_COLOR = wgsl`${CULL_WGSL_NO_COLOR}
 fn mainColor(@builtin(global_invocation_id) gid:vec3<u32>){
 let i=gid.x;
 if(i>=params.count){return;}
-let world=params.meshWorld*srcMatrices[i];
-if(!visible(world)){return;}
-let outIndex=atomicAdd(&args[1],1u);
-dstMatrices[outIndex]=srcMatrices[i];
-dstColors[outIndex]=srcColors[i];
+let outIndex=compact(i);
+if(outIndex!=0xffffffffu){dstColors[outIndex]=srcColors[i];}
 }`;
 
 // Two-bucket variant used when the mesh has a LOD partner: in-frustum instances partition by camera
 // distance — near keeps the mesh's own compacted bucket, far fills the partner's bucket. `isNear`
 // dithers the threshold per instance by ±lodBand/2 via a pure hash of the instance index (PCG), so
 // the split is deterministic frame-to-frame with no time or randomness input.
-const CULL_WGSL_LOD_NO_COLOR = wgsl`
-struct CullParams{planes:array<vec4<f32>,6>,meshWorld:mat4x4<f32>,localSphere:vec4<f32>,count:u32,boundsPad:f32,camPosDist:vec4<f32>,lodBand:f32};
-@group(0)@binding(0)var<storage,read> srcMatrices:array<mat4x4<f32>>;
-@group(0)@binding(1)var<storage,read_write> dstMatrices:array<mat4x4<f32>>;
-@group(0)@binding(2)var<storage,read_write> args:array<atomic<u32>>;
-@group(0)@binding(3)var<uniform> params:CullParams;
+const CULL_WGSL_LOD_NO_COLOR = wgsl`struct CullParams{${CULL_WGSL_PARAM_FIELDS},camPosDist:vec4<f32>,lodBand:f32};${CULL_WGSL_SHARED}
 @group(0)@binding(6)var<storage,read_write> lodMatrices:array<mat4x4<f32>>;
 @group(0)@binding(7)var<storage,read_write> lodArgs:array<atomic<u32>>;
-fn visible(world:mat4x4<f32>)->bool{
-let center=(world*vec4<f32>(params.localSphere.xyz,1.0)).xyz;
-let sx=length(world[0].xyz);
-let sy=length(world[1].xyz);
-let sz=length(world[2].xyz);
-let radius=params.localSphere.w*max(max(sx,sy),sz)+params.boundsPad+0.0001;
-for(var i=0u;i<6u;i++){
-let p=params.planes[i];
-if(dot(p.xyz,center)+p.w < -radius){return false;}
-}
-return true;
-}
 fn isNear(world:mat4x4<f32>,i:u32)->bool{
 let center=(world*vec4<f32>(params.localSphere.xyz,1.0)).xyz;
 var h=i*747796405u+2891336453u;
@@ -353,13 +344,18 @@ export function prepareTiCull(
     hasColor: boolean,
     context: DrawUpdateContext,
     dispatchBatch?: ComputeDispatchBatch,
-    lodMesh?: Mesh | null
+    lodMesh?: Mesh | null,
+    supportsVat = false
 ): ThinInstanceGpuCullResult | null {
     const camera = context._camera;
     if (!ti._gpuCullingEnabled || !camera || mesh.visible === false || ti.count === 0) {
         return cullFallback(engine, state);
     }
     if (hasColor && !ti.colors) {
+        return cullFallback(engine, state);
+    }
+    const vat = !!mesh.vat;
+    if ((vat && (!supportsVat || lodMesh)) || lodMesh?.vat) {
         return cullFallback(engine, state);
     }
     const positions = mesh._cpuPositions;
@@ -418,7 +414,7 @@ export function prepareTiCull(
 
     const v = camera.viewport;
     const aspect = (context.targetWidth / context.targetHeight) * (v ? v.width / v.height : 1);
-    writeCullParams(engine, state, mesh, gpu, ti.count, camera, aspect, lod);
+    writeCullParams(engine, state, mesh, gpu, ti.count, camera, aspect, lod, vat);
 
     const dispatch = {
         pipeline,
@@ -638,7 +634,8 @@ function writeCullParams(
     instanceCount: number,
     camera: Camera,
     aspect: number,
-    lodMesh: Mesh | null
+    lodMesh: Mesh | null,
+    vat: boolean
 ): void {
     const params = state._paramsF32;
     const viewProjection = getViewProjectionMatrix(camera, aspect);
@@ -646,6 +643,7 @@ function writeCullParams(
     params.set(mesh.worldMatrix, MESH_WORLD_FLOAT_OFFSET);
     params.set(state._localSphere, LOCAL_SPHERE_FLOAT_OFFSET);
     state._paramsU32[COUNT_U32_OFFSET] = instanceCount;
+    state._paramsU32[VAT_U32_OFFSET] = vat ? 1 : 0;
     params[BOUNDS_PAD_F32_OFFSET] = mesh.thinInstances?._cullBoundsPad ?? 0;
     if (lodMesh) {
         // Distance test uses the culling pass's own camera (same one the frustum planes come from).

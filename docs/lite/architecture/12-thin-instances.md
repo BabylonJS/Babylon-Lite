@@ -355,6 +355,12 @@ if (sphereIntersectsFrustum(center, radius)) {
 
 The test is conservative: spheres touching a plane stay visible. This preserves parity with non-culled rendering.
 
+### Vertex Animation Textures (VAT)
+
+The built-in PBR VAT path culls with `instanceWorld * meshWorld`, matching VAT placement before skinning. The single-bucket compute pass stores the original instance slot plus one in the first column's normally zero `w` component of the **compacted affine matrix only**. The VAT vertex fragment reads both clip records using that slot and restores the zero before placement. Uncompacted draws use `instance_index`; picking uses the original buffers and is unchanged. No extra vertex attribute, GPU buffer, or bind-group entry is needed.
+
+Custom VAT materials have no compaction contract. They draw the original instance stream. An LOD pair containing VAT on either mesh also draws only the original full-detail instance stream: the far bucket cannot yet route VAT parameters.
+
 ### Distance LOD Pairing
 
 `setThinInstanceLodPartner(fullMesh, lodMesh, { distance, band })` extends the opt-in GPU culler with a second compacted output. Both meshes must already have thin-instance state and must be distinct, opaque, non-transmissive meshes. The full-detail mesh must be the only source for the partner, and neither mesh may simultaneously participate in another LOD chain. LOD-paired thin-instance state cannot be shared through `cloneTransformNode`; pair meshes only before cloning or use independent thin-instance data. `distance` and `band` are finite non-negative world-space values.
