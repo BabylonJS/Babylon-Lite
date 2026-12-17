@@ -486,7 +486,10 @@ describe("storage-backed thin-instance analytic bounds", () => {
         pbr.update(context);
         expect(pbr.cullDrawBufs).not.toBeNull();
         const params = () => {
-            const upload = vi.mocked(engine._device.queue.writeBuffer).mock.calls.filter((call) => call[4] === 192).at(-1);
+            const upload = vi
+                .mocked(engine._device.queue.writeBuffer)
+                .mock.calls.filter((call) => call[4] === 192)
+                .at(-1);
             return new Uint32Array(upload?.[2] as ArrayBuffer)[46];
         };
         expect(params()).toBe(1);
