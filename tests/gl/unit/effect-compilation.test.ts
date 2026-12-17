@@ -142,7 +142,6 @@ describe("lite-gl: non-blocking effect compilation", () => {
         }
         expect(() => createEffect(engine, OPTIONS)).toThrow(stage === "program" ? "program allocation failed" : `${stage} shader allocation failed`);
         expect(mock.count("deleteShader")).toBe(stage === "vertex" ? 0 : stage === "fragment" ? 1 : 2);
-        expect(engine._effects).toHaveLength(0);
         expect(engine._effectCache.size).toBe(0);
     });
 

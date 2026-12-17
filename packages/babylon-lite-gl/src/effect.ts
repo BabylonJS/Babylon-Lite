@@ -27,12 +27,6 @@ export interface GLEffect {
     /** Fixed unit assignment for declared samplers, index into
      *  `_state.boundTextures`. */
     samplerUnits: { [name: string]: number };
-    /**
-     * True once `gl.uniform1i(samplerLoc, unit)` has been issued for every
-     * declared sampler. Cleared on context-lost so finalization re-runs.
-     * @internal
-     */
-    _samplersAssigned: boolean;
     /** Resolved attribute locations, keyed by attribute name. */
     attributeLocations: { [name: string]: number };
     /**
@@ -125,7 +119,6 @@ export function createEffect(engine: GLEngineContext, options: GLEffectOptions):
         _fs: fs,
         uniformLocations: {},
         samplerUnits: {},
-        _samplersAssigned: false,
         attributeLocations: {},
         _lastF1: {},
         _lastVec: {},
@@ -150,14 +143,12 @@ export function createEffect(engine: GLEngineContext, options: GLEffectOptions):
             effect._vs = restored.vs;
             effect._fs = restored.fs;
             effect.isReady = false;
-            effect._samplersAssigned = false;
             effect.uniformLocations = {};
             effect.attributeLocations = {};
             effect._compileError = null;
         };
     }
 
-    engine._effects.push(effect);
     engine._effectCache.set(cacheKey, effect);
     return effect;
 }
@@ -255,7 +246,6 @@ function finalizeEffect(engine: GLEngineContext, effect: GLEffect): void {
         effect.samplerUnits[name] = unit;
         unit++;
     }
-    effect._samplersAssigned = true;
     effect.isReady = true;
     // Fire and clear the one-shot ready callbacks.
     const cbs = effect._onCompiled.slice();
@@ -281,7 +271,7 @@ export function executeWhenCompiled(effect: GLEffect, cb: (e: GLEffect) => void)
 }
 
 /** Decrement the share count and, on the last release, delete the effect's
- *  program + shaders, unregister it from the context + cache, and clear the
+ *  program + shaders, evict it from the engine's cache, and clear the
  *  cached current-program if it pointed at this effect. A shared effect (still
  *  referenced by another `createEffect` caller) is kept alive. Call exactly ONCE
  *  per `createEffect` (each call decrements the ref count); safe (no-op) once the
@@ -296,10 +286,6 @@ export function disposeEffect(effect: GLEffect): void {
     }
     effect._disposed = true;
     effect.isReady = false;
-    const i = engine._effects.indexOf(effect);
-    if (i !== -1) {
-        engine._effects.splice(i, 1);
-    }
     engine._effectCache.delete(effect._cacheKey);
     if (!engine._isLost && !engine._disposed) {
         engine.gl.deleteProgram(effect.program);
