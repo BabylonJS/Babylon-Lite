@@ -2,7 +2,7 @@ import { createGridSpriteAtlas } from "../sprite/shared/sprite-atlas.js";
 import { createFacingBillboardSystem, addBillboardSpriteIndex, clearBillboardSprites } from "../sprite/billboard-sprite.js";
 import { billboardBlendAdditive, billboardBlendAlpha, billboardBlendOneOne } from "../sprite/billboard-blend.js";
 import type { BillboardBlendMode, FacingBillboardSpriteSystem } from "../sprite/billboard-sprite.js";
-import { attachParticleShader } from "./particle-shader.js";
+import { attachParticleShader, type ParticleShader } from "./particle-shader.js";
 import type { ParticleSystem } from "./particle-system.js";
 
 const BLENDMODE_ONEONE = 0;
@@ -69,4 +69,6 @@ export function syncParticleBillboard(system: ParticleSystem, billboard: FacingB
             frame: cellIndex ? cellIndex[i]! : 0,
         });
     }
+    // The modes that turn quads by direction take their directions from these same particles.
+    (billboard._customShader as ParticleShader | undefined)?._captureDirections?.();
 }
