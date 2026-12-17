@@ -1378,8 +1378,8 @@ Internally, the shared renderable routes through `system.orientation` and
 `billboardBlendCutout`. Transparent systems are
 alpha-blended, depth-tested, depth-write disabled, maintain a `_worldCenter`
 for the scene's transparent bucket sort, and sort individual billboard
-instances far-to-near before upload (particle billboards opt out of this
-per-instance sort; see the upload section below). `_worldCenter` is the center of the
+instances far-to-near before upload (particle billboards opt out of both
+sorts; see the upload section below). `_worldCenter` is the center of the
 active anchor bounds, not the arithmetic mean, because it is a proxy for the
 system footprint when the render task sorts this one renderable against other
 transparent renderables. The render pass runs binding updates before
@@ -1620,11 +1620,14 @@ camera view skip the instance upload. Cutout billboard systems skip this
 transparent sort path entirely and upload dirty ranges directly from
 `system._instanceData` in logical insertion order, matching the direct
 depth-write bucket semantics used by depth-hosted sprite layers. A transparent
-system with the internal `_unsorted` flag also takes that index-order path
-and reports no world center, so the render task's transparent sort places it
-after every renderable that reports one, in `order` and then registration
-order. Particle billboards set it because Babylon.js draws particles in buffer
-order, never depth-sorted, and particle systems in list order. A system's
+system with a fixed internal `_sortDistance` also takes that index-order path.
+It reports no world center and skips bounds computation: the first sprite
+with nonzero width and height suffices to make the batch drawable. For a
+renderable without a center the transparent sort uses its fixed distance
+(default zero), breaking ties by `order`. Particle billboards use `+Infinity`
+for group 0, before transparent meshes, and `-Infinity` for groups 1 through 3,
+after even meshes with a negative camera-space depth. Their `order` preserves
+group and creation order regardless of pipeline completion order. A system's
 internal `_depthCompare` overrides the render target's depth test; particle
 billboards in a Babylon.js rendering group above 0 set `"always"`. Such a system uploads its whole live range whenever an
 attachment's copy is stale instead of reading the dirty range: the range lives

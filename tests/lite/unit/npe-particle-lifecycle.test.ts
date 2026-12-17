@@ -282,6 +282,32 @@ describe("NPE SystemBlock lifecycle", () => {
         disposeScene(scene);
     });
 
+    it("keeps and releases the late billboard even if the first added notification throws", async () => {
+        const scene = sceneFixture();
+        const system = lifecycleSystem({}, { emitRate: 4 });
+        const texture = system.texture;
+        system.texture = null;
+        registerNodeParticleSet(scene, { systems: [system] } as NodeParticleSet);
+        let added = 0;
+        onSceneBillboardSystemsChanged(scene, (change) => {
+            if (change.type === "added" && ++added === 1) {
+                throw new Error("listener failure");
+            }
+        });
+        system.texture = texture;
+        expect(() => scene._update()).toThrow("listener failure");
+        const [billboard] = getSceneBillboardSystems(scene);
+        scene._update();
+        expect(getSceneBillboardSystems(scene)).toEqual([billboard]);
+        expect(billboard!.count).toBe(1);
+
+        system._disposed = true;
+        scene._update();
+        await Promise.resolve();
+        expect(getSceneBillboardSystems(scene)).toEqual([]);
+        disposeScene(scene);
+    });
+
     it("stops registering a set once a listener disposes the scene while a system's billboard joins it", () => {
         const scene = sceneFixture();
         const systems = [lifecycleSystem({}), lifecycleSystem({})];

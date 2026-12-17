@@ -63,7 +63,7 @@ interface BillboardRenderableInternal extends Renderable {
     _uploadedCameraViewVersion: number;
     _uploadedSorted: boolean;
     _centerVersion: number;
-    _drawableCount: number;
+    _hasDrawable: boolean;
     _uboUploaded: boolean;
     _lastUbo: Float32Array;
     _scratchUbo: Float32Array;
@@ -96,14 +96,14 @@ export function buildBillboardRenderable(engine: EngineContext, system: Billboar
         _uploadedCameraViewVersion: -1,
         _uploadedSorted: false,
         _centerVersion: -1,
-        _drawableCount: 0,
+        _hasDrawable: false,
         _uboUploaded: false,
         _lastUbo: new F32(BILLBOARD_SYSTEM_UBO_BYTES / 4),
         _scratchUbo: new F32(BILLBOARD_SYSTEM_UBO_BYTES / 4),
         _fx: fx,
         _disposed: false,
-        // A particle system draws in list order, so it reports no center to the transparent sort (see `_unsorted`).
-        _worldCenter: system._unsorted ? undefined : [0, 0, 0],
+        _sortDistance: system._sortDistance,
+        _worldCenter: system._sortDistance === undefined ? [0, 0, 0] : undefined,
         bind(engine, target) {
             return bindSystem(renderable, engine, target);
         },
@@ -194,7 +194,7 @@ function uploadSystem(renderable: BillboardRenderableInternal, context: DrawUpda
         foY = wm[13]!;
         foZ = wm[14]!;
     }
-    if (renderable._system._depthMode === "transparent" && !renderable._system._unsorted && camera) {
+    if (renderable._system._depthMode === "transparent" && renderable._worldCenter && camera) {
         const cameraViewMatrix = getViewMatrix(camera);
         if (
             !renderable._uploadedSorted ||
@@ -221,7 +221,7 @@ function uploadSystem(renderable: BillboardRenderableInternal, context: DrawUpda
         let uploadedVersion = renderable._uploadedSorted ? -1 : renderable._uploadedVersion;
         // The dirty range lives on the shared system, so the first attachment to upload consumes it. A particle
         // sync rewrites the whole live range anyway, so every stale attachment uploads all of it.
-        if (renderable._system._unsorted && uploadedVersion !== renderable._system._version) {
+        if (!renderable._worldCenter && uploadedVersion !== renderable._system._version) {
             uploadedVersion = -1;
         }
         // Under floating origin the eye-relative anchors depend on the live camera
@@ -260,19 +260,24 @@ function refreshBillboardWorldCenter(renderable: BillboardRenderableInternal): v
     }
     const data = system._instanceData;
     const stride = system._instanceFloatsPerSprite;
+    const center = renderable._worldCenter;
     let minX = Infinity;
     let minY = Infinity;
     let minZ = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
     let maxZ = -Infinity;
-    let drawableCount = 0;
+    let hasDrawable = false;
     for (let index = 0; index < system.count; index++) {
         const base = index * stride;
         const width = data[base + 3]!;
         const height = data[base + 4]!;
         if (width === 0 || height === 0) {
             continue;
+        }
+        hasDrawable = true;
+        if (!center) {
+            break;
         }
         const x = data[base]!;
         const y = data[base + 1]!;
@@ -295,15 +300,13 @@ function refreshBillboardWorldCenter(renderable: BillboardRenderableInternal): v
         if (z > maxZ) {
             maxZ = z;
         }
-        drawableCount++;
     }
-    const center = renderable._worldCenter;
     if (center) {
-        center[0] = drawableCount ? (minX + maxX) * 0.5 : 0;
-        center[1] = drawableCount ? (minY + maxY) * 0.5 : 0;
-        center[2] = drawableCount ? (minZ + maxZ) * 0.5 : 0;
+        center[0] = hasDrawable ? (minX + maxX) * 0.5 : 0;
+        center[1] = hasDrawable ? (minY + maxY) * 0.5 : 0;
+        center[2] = hasDrawable ? (minZ + maxZ) * 0.5 : 0;
     }
-    renderable._drawableCount = drawableCount;
+    renderable._hasDrawable = hasDrawable;
     renderable._centerVersion = system._version;
 }
 
@@ -312,7 +315,7 @@ function drawSystem(renderable: BillboardRenderableInternal, bindGroup: GPUBindG
         return 0;
     }
     refreshBillboardWorldCenter(renderable);
-    if (!renderable._system.visible || renderable._system.count === 0 || renderable._drawableCount === 0) {
+    if (!renderable._system.visible || !renderable._hasDrawable) {
         return 0;
     }
     pass.setBindGroup(1, bindGroup);

@@ -44,14 +44,17 @@ export function registerNodeParticleSet(scene: SceneContext, set: NodeParticleSe
         if (system._disposed) {
             continue;
         }
-        const attach = (): FacingBillboardSpriteSystem => {
-            const created = createParticleBillboard(system);
-            (system._registerBillboard ?? addBillboardSystemToScene)(scene, created);
-            return created;
+        let billboard: FacingBillboardSpriteSystem | undefined;
+        const attach = (): void => {
+            // Publication can throw after the scene commits the billboard. Keep it for the next tick and disposal.
+            billboard = createParticleBillboard(system);
+            (system._registerBillboard ?? addBillboardSystemToScene)(scene, billboard);
         };
         // Like Babylon.js, which neither animates nor draws a system that is not ready, a system without a texture
         // waits: it attaches its billboard on the first frame it has one.
-        let billboard = system.texture ? attach() : null;
+        if (system.texture) {
+            attach();
+        }
         if (scene._z) {
             return;
         }
@@ -72,7 +75,7 @@ export function registerNodeParticleSet(scene: SceneContext, set: NodeParticleSe
 
         const tick = (deltaMs: number): void => {
             if (!billboard && system.texture && !system._disposed) {
-                billboard = attach();
+                attach();
             }
             if (billboard) {
                 // A disposed system never animates again, so a start scheduled before its disposal cannot revive it.
