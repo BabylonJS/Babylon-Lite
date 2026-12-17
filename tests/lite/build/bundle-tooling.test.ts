@@ -333,6 +333,18 @@ export { x as a, y as b, calculate as c, calculate as alias, reservedExport as i
         }
     });
 
+    it("keeps direct-submission readback, clear, timestamp and error-capture codes after every established tier", () => {
+        const root = join("fixture", "src");
+        const established = ["compute/compute-task.ts", "engine/engine.ts", "physics/havok-thin-creation-error.ts", "texture/read-texture-pixels.ts"];
+        for (const relative of ["compute/compute-task-readback.ts", "compute/compute-timestamp-task.ts", "compute/storage-buffer-clear-task.ts", "engine/engine-gpu-events.ts"]) {
+            const added = join(root, relative);
+            expect(isDeferredLiteErrorFile(root, added)).toBe(true);
+            for (const existing of established) {
+                expect(compareLiteErrorFiles(root, join(root, existing), added)).toBeLessThan(0);
+            }
+        }
+    });
+
     it("keeps a loaded chunk byte-identical when an unrelated chunk is minified first", async () => {
         const root = mkdtempSync(join(tmpdir(), "lite-mangle-identifiers-"));
         tempDirs.push(root);
