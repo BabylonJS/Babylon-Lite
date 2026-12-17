@@ -5,6 +5,7 @@ import { addBillboardSystemToScene, removeBillboardSystemFromScene } from "../sp
 import type { SceneContext } from "../scene/scene.js";
 import type { NodeParticleSet } from "./node/node-particle.js";
 import type { ParticleSystem } from "./particle-system.js";
+import type { FacingBillboardSpriteSystem } from "../sprite/billboard-sprite.js";
 
 /** Systems registered through registerNodeParticleSet, in first-registration order, listed once.
  *  Returns a live readonly array; copy for a snapshot. Scene disposal clears the list. */
@@ -26,7 +27,9 @@ export interface RegisterNodeParticleOptions {
  * system and advanced once per frame (scaled by the real frame delta). Like Babylon.js, a system draws nothing while it
  * is not started: before its start, and after it ends. A system leaves the scene once it is disposed: a dispose-on-stop
  * system when it ends, or any system whose `_disposed` flag its owner sets. A disposed system draws nothing from its next
- * frame on, and its registration is released after that frame. An already-disposed system is not registered.
+ * frame on, and its registration is released after that frame. An already-disposed system is not registered. A system
+ * without a texture neither animates nor draws until it has one, like a Babylon.js system that is not ready, and a set
+ * whose scene is disposed while it registers stops registering.
  * Use this for live/interactive scenes. Deterministic parity scenes drive the simulation manually instead
  * (seed RNG → step N → sync → freeze).
  */
@@ -34,11 +37,27 @@ export function registerNodeParticleSet(scene: SceneContext, set: NodeParticleSe
     const autoStart = options.autoStart ?? true;
 
     for (const system of set.systems) {
+        // A scene listener can dispose the scene while an earlier system's billboard joins it.
+        if (scene._z) {
+            return;
+        }
         if (system._disposed) {
             continue;
         }
-        const billboard = createParticleBillboard(system);
-        (system._registerBillboard ?? addBillboardSystemToScene)(scene, billboard);
+        let billboard: FacingBillboardSpriteSystem | undefined;
+        const attach = (): void => {
+            // Publication can throw after the scene commits the billboard. Keep it for the next tick and disposal.
+            billboard = createParticleBillboard(system);
+            (system._registerBillboard ?? addBillboardSystemToScene)(scene, billboard);
+        };
+        // Like Babylon.js, which neither animates nor draws a system that is not ready, a system without a texture
+        // waits: it attaches its billboard on the first frame it has one.
+        if (system.texture) {
+            attach();
+        }
+        if (scene._z) {
+            return;
+        }
 
         if (!scene._particleSystems) {
             const systems: ParticleSystem[] = (scene._particleSystems = []);
@@ -55,17 +74,22 @@ export function registerNodeParticleSet(scene: SceneContext, set: NodeParticleSe
         }
 
         const tick = (deltaMs: number): void => {
-            // A disposed system never animates again, so a start scheduled before its disposal cannot revive it.
-            if (!system._disposed) {
-                const ratio = deltaMs > 0 ? deltaMs / FRAME_MS : 1;
-                animateParticleSystem(system, ratio);
+            if (!billboard && system.texture && !system._disposed) {
+                attach();
             }
-            // An ended system can still hold the cohort born on its final step, and a disposed one its last frame;
-            // Babylon.js draws neither.
-            if (system._started && !system._disposed) {
-                syncParticleBillboard(system, billboard);
-            } else {
-                clearBillboardSprites(billboard);
+            if (billboard) {
+                // A disposed system never animates again, so a start scheduled before its disposal cannot revive it.
+                if (!system._disposed) {
+                    const ratio = deltaMs > 0 ? deltaMs / FRAME_MS : 1;
+                    animateParticleSystem(system, ratio);
+                }
+                // An ended system can still hold the cohort born on its final step, and a disposed one its last frame;
+                // Babylon.js draws neither.
+                if (system._started && !system._disposed) {
+                    syncParticleBillboard(system, billboard);
+                } else {
+                    clearBillboardSprites(billboard);
+                }
             }
             if (system._disposed) {
                 // A disposed system leaves the scene. The scene walks its before-render callbacks with a live loop, so
@@ -83,7 +107,9 @@ export function registerNodeParticleSet(scene: SceneContext, set: NodeParticleSe
                     if (systemIndex >= 0) {
                         systems!.splice(systemIndex, 1);
                     }
-                    removeBillboardSystemFromScene(scene, billboard);
+                    if (billboard) {
+                        removeBillboardSystemFromScene(scene, billboard);
+                    }
                 });
             }
         };

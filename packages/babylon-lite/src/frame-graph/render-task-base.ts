@@ -405,7 +405,8 @@ export function _removeMeshesFromRenderTask(task: RenderTaskBase, meshes: readon
 // ─────────────────────────────────────────────────────────────────────────────
 
 function compareTransparentBindings(a: DrawBinding, b: DrawBinding): number {
-    return b._sortDistance! - a._sortDistance! || a.renderable.order - b.renderable.order;
+    // Equal fixed infinities subtract to NaN, which falls through to order just like a finite tie.
+    return b._sortDistance! - a._sortDistance! || compareBindingOrder(a, b);
 }
 
 function compareBindingOrder(a: DrawBinding, b: DrawBinding): number {
@@ -420,8 +421,9 @@ function sortTransparentBindings(task: RenderTaskBase, camera: Camera | null | u
     }
     const v = getViewMatrix(camera);
     for (const b of arr) {
-        const wc = b.renderable._worldCenter;
-        b._sortDistance = wc ? wc[0]! * v[2]! + wc[1]! * v[6]! + wc[2]! * v[10]! + v[14]! : 0;
+        const renderable = b.renderable;
+        const wc = renderable._worldCenter;
+        b._sortDistance = wc ? wc[0]! * v[2]! + wc[1]! * v[6]! + wc[2]! * v[10]! + v[14]! : (renderable._sortDistance ?? 0);
     }
     arr.sort(compareTransparentBindings);
 }

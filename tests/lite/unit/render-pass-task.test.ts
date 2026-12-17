@@ -1300,6 +1300,31 @@ describe("RenderPassTask transparent sorting", () => {
         expect(drawOrder).toEqual(["far-in-view", "near-but-wide"]);
     });
 
+    it("draws fixed-distance systems in list order on either side of transparent meshes, even at negative depth", async () => {
+        const scene = createSceneContext(makeMockEngine());
+        scene.camera = makeCamera();
+        const drawOrder: string[] = [];
+        const system = (id: string, order: number, distance: number): Renderable => {
+            const renderable = makeDrawOrderRenderable(id, { isTransparent: true, order }, drawOrder);
+            renderable._sortDistance = distance;
+            return renderable;
+        };
+        scene._renderables.push(
+            system("group 2", 202, -Infinity),
+            system("second", 200.5, Infinity),
+            makeTransparentRenderable("straddling", [0, 0, -1], [0, 0, -1], drawOrder),
+            makeDrawOrderRenderable("no center", { isTransparent: true }, drawOrder),
+            system("first", 200, Infinity),
+            makeTransparentRenderable("glass", [0, 0, 2], [0, 0, 2], drawOrder),
+            system("group 1", 201, -Infinity)
+        );
+
+        await registerScene(scene);
+        scene._record();
+
+        expect(drawOrder).toEqual(["first", "second", "glass", "no center", "straddling", "group 1", "group 2"]);
+    });
+
     it("direct-draws dynamic depth-write renderables without marking them transmissive", async () => {
         const engine = makeMockEngine();
         const scene = createSceneContext(engine);

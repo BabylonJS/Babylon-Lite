@@ -708,6 +708,76 @@ describe("particle billboards", () => {
         expect([billboard._instanceData[rotation], billboard._instanceData[BILLBOARD_INSTANCE_FLOATS_PER_SPRITE + rotation]]).toEqual([-0.5, 1.25]);
     });
 
+    it("places group 0 before transparent meshes and higher particle groups after them", async () => {
+        const engine = makeMockEngine();
+        const scene = createSceneContext(engine);
+        const plain = createFacingBillboardSystem(makeMockAtlas(), { capacity: 1 });
+        addBillboardSpriteIndex(plain, { position: [0, 0, 0], sizeWorld: [1, 1] });
+        const groups = [0, 1, 3].map((group) => {
+            const particles = makeParticles([{ z: 0 }]);
+            particles._renderingGroupId = group;
+            const billboard = createParticleBillboard(particles);
+            syncParticleBillboard(particles, billboard);
+            return billboard;
+        });
+        addBillboardSystemToScene(scene, plain);
+        for (const billboard of groups) {
+            addBillboardSystemToScene(scene, billboard);
+        }
+        await registerScene(scene);
+
+        const [plainRenderable, ...particleRenderables] = scene._renderables;
+        expect(plainRenderable!._worldCenter).toBeDefined();
+        expect(particleRenderables.map((renderable) => [renderable._worldCenter, renderable._sortDistance, Math.floor(renderable.order)])).toEqual([
+            [undefined, Infinity, 200],
+            [undefined, -Infinity, 201],
+            [undefined, -Infinity, 203],
+        ]);
+
+        // Babylon.js clears depth before a group above 0, so it draws over everything before it.
+        const device = engine._device as unknown as { createRenderPipeline: ReturnType<typeof vi.fn> };
+        device.createRenderPipeline.mockClear();
+        const target = { _colorFormat: "bgra8unorm", _depthStencilFormat: "depth32float", _sampleCount: 1 } as const;
+        particleRenderables[0]!.bind(engine, target);
+        particleRenderables[1]!.bind(engine, target);
+        expect(device.createRenderPipeline.mock.calls.map((call) => (call[0] as GPURenderPipelineDescriptor).depthStencil!.depthCompare)).toEqual(["greater-equal", "always"]);
+    });
+
+    it("only draws the four integer rendering groups Babylon.js visits", () => {
+        const particles = makeParticles([{ z: 0 }]);
+        const visibility = [-1, 0, 1, 1.5, 2, 3, 4].map((group) => {
+            particles._renderingGroupId = group;
+            return createParticleBillboard(particles).visible;
+        });
+        expect(visibility).toEqual([false, true, true, false, true, true, false]);
+    });
+
+    it("draws a particle batch only while at least one particle has nonzero width and height", async () => {
+        const engine = makeMockEngine();
+        const scene = createSceneContext(engine);
+        const particles = makeParticles([{ z: 1 }, { z: 2 }]);
+        particles.buffer.scaleX[0] = 0;
+        const billboard = createParticleBillboard(particles);
+        syncParticleBillboard(particles, billboard);
+        addBillboardSystemToScene(scene, billboard);
+        await registerScene(scene);
+        const binding = scene._renderables[0]!.bind(engine, { _colorFormat: "bgra8unorm", _depthStencilFormat: "depth32float", _sampleCount: 1 });
+        expect(binding.draw(makeDrawPassMock(), engine)).toBe(1);
+        particles.buffer.scaleY[1] = 0;
+        syncParticleBillboard(particles, billboard);
+        expect(binding.draw(makeDrawPassMock(), engine)).toBe(0);
+    });
+
+    it("orders a group's particle systems by creation, not by when their billboards are made or join the scene", () => {
+        const first = makeParticles([{ z: 0 }]);
+        const second = makeParticles([{ z: 0 }]);
+        // Renderables join the scene as their pipelines resolve, in no fixed order, so only `order` can keep list order.
+        const secondBillboard = createParticleBillboard(second);
+        const firstBillboard = createParticleBillboard(first);
+        expect(firstBillboard.order).toBeLessThan(secondBillboard.order);
+        expect(Math.floor(secondBillboard.order)).toBe(200);
+    });
+
     it("uploads alpha-blended particles in buffer order, as Babylon.js draws them", async () => {
         const engine = makeMockEngine();
         const scene = createSceneContext(engine);

@@ -167,6 +167,12 @@ describe("NPE particle render settings", () => {
         // A system that is not billboard-based keeps its billboard mode, which its shader then ignores, as Babylon.js does.
         const notBillboard = (await buildRenderSettingsSet({ billBoardMode: 2, isBillboardBased: false })).systems[0]!;
         expect([notBillboard._isBillboardBased, notBillboard._billboardMode]).toEqual([false, 2]);
+
+        const grouped = parseNodeParticleSource({
+            blocks: [{ customType: "BABYLON.SystemBlock", id: 1, name: "system", capacity: 1, renderingGroupId: 2, inputs: [], outputs: [] }],
+        });
+        expect((await buildNodeParticleSet({} as EngineContext, {} as SceneContext, grouped)).systems[0]!._renderingGroupId).toBe(2);
+        expect(defaults._renderingGroupId).toBe(0);
     });
 
     it("draws every particle billboard with its system's settings, including through the exact Multiply pass", async () => {

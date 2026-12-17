@@ -28,6 +28,9 @@ export const npeBlock: NpeBlockEvaluator = {
         if (typeof serialized.billBoardMode === "number") {
             system._billboardMode = serialized.billBoardMode;
         }
+        if (typeof serialized.renderingGroupId === "number") {
+            system._renderingGroupId = serialized.renderingGroupId;
+        }
         if (serialized.isBillboardBased === false) {
             system._isBillboardBased = false;
             captureInitialRenderDirection(system, ctx.state.isLocal ? ctx.state.emitterWorldMatrix : null);
