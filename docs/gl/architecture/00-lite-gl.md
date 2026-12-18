@@ -1738,6 +1738,7 @@ return true;                                 // effect.isReady is now true
 
 ```
 if (isEffectReady(effect)) { cb(effect); return; }
+if (effect._disposed || effect._engine._disposed) return;
 (effect._onCompiled ??= { pending: [], fire: fireCompiled }).pending.push(cb);
 ```
 
@@ -1752,7 +1753,9 @@ listeners in registration order, so a listener that triggers context loss
 can register for the next program without joining the current dispatch.
 A throwing queued listener is logged and does not prevent later listeners
 from running. Listeners added _after_ readiness fire synchronously from
-`executeWhenCompiled` itself. Final disposal drops pending callbacks.
+`executeWhenCompiled` itself. Final disposal drops pending callbacks. Check
+for disposal after polling, since the poll can run a listener that disposes
+the effect or engine. Context loss alone still allows queuing for restore.
 
 `getEffectCompilationError(effect)` runs one `isEffectReady` poll and
 returns `_compileError`. `null` means no failure has been recorded, not that

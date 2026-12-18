@@ -280,7 +280,7 @@ describe("lite-gl: opt-in effect waiting", () => {
         expect(effect._onCompiled).toBeUndefined();
     });
 
-    it.each(["effect", "engine"])("drops a pending queue on %s disposal", (target) => {
+    it.each(["effect", "engine"])("drops pending callbacks and ignores new registrations after %s disposal", (target) => {
         const { effect, engine } = setup();
         const callback = vi.fn();
         executeWhenCompiled(effect, callback);
@@ -289,6 +289,25 @@ describe("lite-gl: opt-in effect waiting", () => {
         } else {
             disposeGLEngine(engine);
         }
+        expect(effect._onCompiled).toBeUndefined();
+        executeWhenCompiled(effect, callback);
+        expect(effect._onCompiled).toBeUndefined();
+        expect(callback).not.toHaveBeenCalled();
+    });
+
+    it.each(["effect", "engine"])("does not recreate the queue when polling during registration disposes the %s", (target) => {
+        const { mock, effect, engine } = setup();
+        executeWhenCompiled(effect, () => {
+            if (target === "effect") {
+                disposeEffect(effect);
+            } else {
+                disposeGLEngine(engine);
+            }
+        });
+        mock.setParallelComplete(true);
+        const callback = vi.fn();
+        executeWhenCompiled(effect, callback);
+        expect(effect._disposed).toBe(true);
         expect(effect._onCompiled).toBeUndefined();
         expect(callback).not.toHaveBeenCalled();
     });

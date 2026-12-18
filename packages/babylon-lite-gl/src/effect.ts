@@ -246,11 +246,16 @@ function fireCompiled(effect: GLEffect): void {
 }
 
 /** Fires `cb` synchronously if the effect is already ready; otherwise queues
- *  it for the next finalization. Does not start polling: call `isEffectReady`
- *  from the render loop or opt into `waitForEffect`. */
+ *  it for the next finalization unless the effect or engine was disposed.
+ *  Does not start polling: call `isEffectReady` from the render loop or opt
+ *  into `waitForEffect`. */
 export function executeWhenCompiled(effect: GLEffect, cb: (e: GLEffect) => void): void {
     if (isEffectReady(effect)) {
         cb(effect);
+        return;
+    }
+    // The readiness poll can itself run a listener that disposes the effect or engine.
+    if (effect._disposed || effect._engine._disposed) {
         return;
     }
     (effect._onCompiled ??= { pending: [], fire: fireCompiled }).pending.push(cb);
