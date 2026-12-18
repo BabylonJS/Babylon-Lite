@@ -349,6 +349,7 @@ export function disposeGLEngine(engine: GLEngineContext): void {
         if (!eff._disposed) {
             eff._disposed = true;
             eff.isReady = false;
+            eff._onCompiled = undefined;
             gl.deleteProgram(eff.program);
             gl.deleteShader(eff._vs);
             gl.deleteShader(eff._fs);

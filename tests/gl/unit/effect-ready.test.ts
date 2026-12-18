@@ -90,7 +90,7 @@ describe("lite-gl: opt-in effect waiting", () => {
         expect(mock.count("uniform1i")).toBe(1);
         expect(frames.size).toBe(0);
         expect(engine._onLost).toHaveLength(0);
-        expect(effect._onCompiled).toHaveLength(0);
+        expect(effect._onCompiled).toBeUndefined();
         expect(requestAnimationFrame).toHaveBeenCalledTimes(2);
         expect(removeListener).toHaveBeenCalledWith("abort", expect.any(Function));
     });
@@ -255,7 +255,42 @@ describe("lite-gl: opt-in effect waiting", () => {
         advanceFrame();
         await expect(continuing).resolves.toBe(effect);
         expect(engine._onLost).toHaveLength(0);
-        expect(effect._onCompiled).toHaveLength(0);
+        expect(effect._onCompiled).toBeUndefined();
+    });
+
+    it("detaches the ready queue before a callback loses the context and registers for the next program", () => {
+        const { mock, canvas, effect } = setup();
+        const calls: string[] = [];
+        const error = new Error("listener failed");
+        executeWhenCompiled(effect, () => {
+            calls.push("first");
+            fireLost(canvas);
+            executeWhenCompiled(effect, () => calls.push("restored"));
+            throw error;
+        });
+        executeWhenCompiled(effect, () => calls.push("second"));
+        mock.setParallelComplete(true);
+        expect(isEffectReady(effect)).toBe(false);
+        expect(calls).toEqual(["first", "second"]);
+        expect(console.error).toHaveBeenCalledWith("lite-gl: wait-test onCompiled callback threw", error);
+
+        fireRestored(canvas);
+        expect(isEffectReady(effect)).toBe(true);
+        expect(calls).toEqual(["first", "second", "restored"]);
+        expect(effect._onCompiled).toBeUndefined();
+    });
+
+    it.each(["effect", "engine"])("drops a pending queue on %s disposal", (target) => {
+        const { effect, engine } = setup();
+        const callback = vi.fn();
+        executeWhenCompiled(effect, callback);
+        if (target === "effect") {
+            disposeEffect(effect);
+        } else {
+            disposeGLEngine(engine);
+        }
+        expect(effect._onCompiled).toBeUndefined();
+        expect(callback).not.toHaveBeenCalled();
     });
 
     it.each(["dispose", "dispose-engine", "lose", "abort"] as const)("rejects when a ready callback triggers %s instead of resolving", async (action) => {

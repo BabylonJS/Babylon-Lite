@@ -150,7 +150,10 @@ describe("babylon-lite-gl bundle size ceilings", () => {
                     write: false,
                 })
             ).outputFiles[0]!.text;
-        const manual = await bundle("createEffect, isEffectReady, getEffectCompilationError, executeWhenCompiled");
+        const polling = "createEffect, isEffectReady, getEffectCompilationError";
+        expect(await bundle(polling)).not.toContain("onCompiled callback threw");
+        const manual = await bundle(`${polling}, executeWhenCompiled`);
+        expect(manual).toContain("onCompiled callback threw");
         expect(manual).not.toMatch(/requestAnimationFrame|cancelAnimationFrame|new Promise|addEventListener/);
         const waiting = await bundle("waitForEffect");
         expect(waiting).toContain("requestAnimationFrame");

@@ -402,7 +402,10 @@ export interface GLEffect {
     /** Callbacks registered before isReady=true; fired exactly once on the
      *  first transition to ready. Re-registered listeners after restore wait
      *  for the next finalization. */
-    readonly _onCompiled: ((effect: GLEffect) => void)[];
+    _onCompiled?: {
+        pending: ((effect: GLEffect) => void)[];
+        fire: (effect: GLEffect) => void;
+    };
 }
 
 export function createEffect(engine: GLEngineContext, options: GLEffectOptions): GLEffect;
@@ -1608,7 +1611,8 @@ function finalizeEffect(engine: GLEngineContext, effect: GLEffect): void {
         unit++;
     }
     effect.isReady = true;
-    // 6. Fire _onCompiled callbacks once, then clear the list.
+    // 6. Detach and dispatch any one-shot callbacks.
+    effect._onCompiled?.fire(effect);
 }
 ```
 
@@ -1700,8 +1704,11 @@ the parallel extension. This replaces the former synchronous shader-error
 throws: callers must inspect `getEffectCompilationError` after polling, or
 catch a rejected `waitForEffect` promise.
 Initial creation and restoration use one `compileEffectProgram` allocator,
-which returns the shader/program handles or an allocation diagnostic and
-releases any partial allocation. Creation throws that diagnostic with the
+which returns fresh per-program state (shader/program handles, empty uniform
+and attribute location tables, `isReady=false`, `_compileError=null`) or an
+allocation diagnostic and releases any partial allocation. Restore replaces
+only this state on the existing effect, preserving its identity, reference
+count and pending callbacks. Creation throws an allocation diagnostic with the
 effect name; restoration records it with a `context-restore` prefix.
 
 `isEffectReady(effect)` is the polling gate:
@@ -1731,15 +1738,21 @@ return true;                                 // effect.isReady is now true
 
 ```
 if (isEffectReady(effect)) { cb(effect); return; }
-effect._onCompiled.push(cb);
+(effect._onCompiled ??= { pending: [], fire: fireCompiled }).pending.push(cb);
 ```
 
 (`ThinEngine` consumers typically call `isEffectReady` every frame via
 `if (!isReady()) return;` in the render loop. That same poll drives
 finalization — there is no separate "tick" the host must call.)
 
-`_onCompiled[]` is fired and cleared during finalization. Listeners added
-_after_ readiness fire synchronously from `executeWhenCompiled` itself.
+Only `executeWhenCompiled` on a pending effect installs the queue and its
+dispatcher. Polling alone allocates no callback lists and does not retain the
+dispatcher in the bundle. Finalization detaches the queue before calling
+listeners in registration order, so a listener that triggers context loss
+can register for the next program without joining the current dispatch.
+A throwing queued listener is logged and does not prevent later listeners
+from running. Listeners added _after_ readiness fire synchronously from
+`executeWhenCompiled` itself. Final disposal drops pending callbacks.
 
 `getEffectCompilationError(effect)` runs one `isEffectReady` poll and
 returns `_compileError`. `null` means no failure has been recorded, not that
