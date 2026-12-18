@@ -38,11 +38,8 @@ const FRUSTUM_EDGE_THICKNESS = 0.036;
 
 /** Options for the display-only camera gizmo. */
 export interface CameraGizmoOptions {
-    /** RGB color for the camera body + frustum material.  Defaults to grey. */
+    /** RGB color for the body and frustum. If omitted, the body is gray and the frustum is white. */
     color?: [number, number, number];
-    /** RGB color for the frustum wireframe edges (alias of `color` kept for
-     *  backward compatibility with the previous tube-body variant). */
-    frustumColor?: [number, number, number];
     /** Set to false to omit the frustum wireframe.  Defaults to true. */
     displayFrustum?: boolean;
     /** Set to false to omit the camera body mesh (box + cylinders). Default true. */
@@ -54,11 +51,8 @@ export interface CameraGizmo {
     /** Root node — the gizmo follows the attached camera's world translation
      *  and orientation each frame. */
     readonly root: SceneNode;
-    /** Material shared by the body + frustum.  Mutate `diffuseColor` to recolor. */
+    /** Body material, or the wireframe material if the body is omitted. Mutate `diffuseColor` to recolor. */
     readonly material: StandardMaterialProps;
-    /** Alias of `material` — kept for backward compatibility with callers
-     *  that mutated `frustumMaterial` against the older variant. */
-    readonly frustumMaterial: StandardMaterialProps;
     /** Currently attached camera — set via `attachCameraGizmoToCamera`. */
     attachedCamera: Camera | null;
     /** @internal */
@@ -247,28 +241,24 @@ function buildFrustumWireframe(
  *    cylinder edges forming a truncated-pyramid wireframe sized from the
  *    camera's fov / near / far (far clamped to 60× near), unlit white.
  *
- *  Set the matching option to `false` to display only one of them. */
+ *  Set the matching option to `false` to display only one of them, or set
+ *  `color` to tint both without changing their lighting. */
 export function createCameraGizmo(engine: EngineContext, layer: UtilityLayer, options: CameraGizmoOptions = {}): CameraGizmo {
-    const bodyColor = options.color ?? [0.5, 0.5, 0.5];
-    const frustumColor = options.frustumColor ?? [1, 1, 1];
     const displayFrustum = options.displayFrustum ?? true;
     const displayBody = options.displayBody ?? true;
     const utilityScene = layer.scene;
 
-    // Lit grey material for the camera body — matches BJS CameraGizmo material
-    // exactly (diffuse 0.5, specular 0.1, no emissive; shaded by the utility
-    // layer's hemispheric light).
     const material = createStandardMaterial();
-    material.diffuseColor = bodyColor;
+    material.diffuseColor = options.color ?? [0.5, 0.5, 0.5];
     material.specularColor = [0.1, 0.1, 0.1];
 
-    // Brighter unlit near-white material for the frustum wireframe so the cage
-    // reads as bold solid lines on top of the scene (matches BJS LineSystem
-    // frustum, which is unlit/emissive).
-    const frustumMaterial = createStandardMaterial();
-    frustumMaterial.diffuseColor = frustumColor;
-    frustumMaterial.emissiveColor = [1, 1, 1];
-    frustumMaterial.disableLighting = true;
+    // Keep the wireframe unlit without changing how the utility layer lights the body.
+    const wireframeMaterial = displayBody && displayFrustum ? createStandardMaterial() : material;
+    if (displayFrustum) {
+        wireframeMaterial.diffuseColor = options.color ?? [1, 1, 1];
+        wireframeMaterial.emissiveColor = [1, 1, 1];
+        wireframeMaterial.disableLighting = true;
+    }
 
     // Invisible root that owns the per-frame transform.  The frustum edges
     // live directly under it in literal world units (scaling stays 1); the
@@ -280,7 +270,6 @@ export function createCameraGizmo(engine: EngineContext, layer: UtilityLayer, op
     const gizmo: CameraGizmo = {
         root: root as unknown as SceneNode,
         material,
-        frustumMaterial,
         attachedCamera: null,
         _meshes: [root as unknown as SceneNode],
         _frustumEdges: [],
@@ -319,7 +308,7 @@ export function createCameraGizmo(engine: EngineContext, layer: UtilityLayer, op
         const fov = cam.fov ?? 0.8;
         const nearPlane = cam.nearPlane ?? 0.1;
         const farPlane = cam.farPlane ?? 100;
-        const edges = buildFrustumWireframe(engine, utilityScene, frustumMaterial, root as unknown as SceneNode, fov, aspect, nearPlane, farPlane);
+        const edges = buildFrustumWireframe(engine, utilityScene, wireframeMaterial, root as unknown as SceneNode, fov, aspect, nearPlane, farPlane);
         gizmo._frustumEdges = edges;
         gizmo._meshes.push(...edges);
     };

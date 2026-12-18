@@ -794,7 +794,7 @@ describe("setCameraLimits + clamping", () => {
         const cam = makeCamera(6);
         const scene = makeScene();
         attachControl(cam, canvas as unknown as HTMLCanvasElement, scene);
-        setCameraLimits(cam, { lowerRadiusLimit: 4, upperRadiusLimit: 6 }, scene);
+        setCameraLimits(cam, { lowerRadiusLimit: 4, upperRadiusLimit: 6 });
 
         // Fling a large zoom-out (wheel deltaY > 0 → radius grows over frames).
         fire(canvas, "wheel", { deltaY: 5000, preventDefault: vi.fn() });
@@ -815,7 +815,7 @@ describe("setCameraLimits + clamping", () => {
         const cam = makeCamera(6);
         const scene = makeScene();
         attachControl(cam, canvas as unknown as HTMLCanvasElement, scene);
-        setCameraLimits(cam, { lowerRadiusLimit: 4, upperRadiusLimit: 6 }, scene);
+        setCameraLimits(cam, { lowerRadiusLimit: 4, upperRadiusLimit: 6 });
 
         // Pinch the fingers together → radius would grow to 12 (6 * 200/100).
         fire(canvas, "touchstart", touchEvent([touch(1, 0, 0), touch(2, 200, 0)]));
@@ -835,7 +835,7 @@ describe("setCameraLimits + clamping", () => {
         const cam = makeCamera(6);
         const scene = makeScene();
         attachControl(cam, canvas as unknown as HTMLCanvasElement, scene);
-        setCameraLimits(cam, { lowerRadiusLimit: 4, upperRadiusLimit: 6 }, scene);
+        setCameraLimits(cam, { lowerRadiusLimit: 4, upperRadiusLimit: 6 });
 
         // Pinch fingers together → radius would grow to 12 (6 * 200/100).
         fire(canvas, "touchstart", touchEvent([touch(1, 0, 0), touch(2, 200, 0)]));
@@ -868,7 +868,7 @@ describe("setCameraLimits + clamping", () => {
         const cam = makeCamera(6);
         const scene = makeScene();
         attachControl(cam, canvas as unknown as HTMLCanvasElement, scene);
-        const dispose = setCameraLimits(cam, { lowerRadiusLimit: 4, upperRadiusLimit: 6 }, scene);
+        const dispose = setCameraLimits(cam, { lowerRadiusLimit: 4, upperRadiusLimit: 6 });
         dispose();
 
         fire(canvas, "touchstart", touchEvent([touch(1, 0, 0), touch(2, 200, 0)]));
@@ -883,7 +883,7 @@ describe("setCameraLimits + clamping", () => {
         const scene = makeScene();
         attachControl(cam, canvas as unknown as HTMLCanvasElement, scene);
         const limit = Math.PI / 2 - 0.001;
-        setCameraLimits(cam, { upperBetaLimit: limit }, scene);
+        setCameraLimits(cam, { upperBetaLimit: limit });
 
         // Drag upward a lot → inertialBetaOffset pushes beta up past the limit.
         fire(canvas, "pointerdown", pointerEvent({ button: 0, clientX: 0, clientY: 0, pointerId: 1 }));
@@ -919,9 +919,11 @@ describe("setCameraLimits + clamping", () => {
     it("installs no per-frame step and self-clamps on move; the disposer stops the clamp", () => {
         const cam = makeCamera(10);
         const scene = makeScene();
-        const dispose = setCameraLimits(cam, { lowerRadiusLimit: 4, upperRadiusLimit: 6 }, scene);
-        // Enforcement is via the camera's setters, not a scene hook — nothing pushed.
-        expect((scene as unknown as { _beforeRender: unknown[] })._beforeRender.length).toBe(0);
+        const canvas = makeCanvas();
+        attachControl(cam, canvas as unknown as HTMLCanvasElement, scene);
+        const hooks = (scene as unknown as { _beforeRender: unknown[] })._beforeRender.length;
+        const dispose = setCameraLimits(cam, { lowerRadiusLimit: 4, upperRadiusLimit: 6 });
+        expect((scene as unknown as { _beforeRender: unknown[] })._beforeRender).toHaveLength(hooks);
         // A direct move past a bound is clamped immediately by the setter.
         cam.radius = 100;
         expect(cam.radius).toBe(6);
@@ -929,13 +931,6 @@ describe("setCameraLimits + clamping", () => {
         dispose();
         cam.radius = 100;
         expect(cam.radius).toBe(100);
-    });
-
-    it("clamps immediately even without a scene (one-shot), registering no per-frame step", () => {
-        const cam = makeCamera(10);
-        const dispose = setCameraLimits(cam, { upperRadiusLimit: 6 });
-        expect(cam.radius).toBe(6);
-        expect(typeof dispose).toBe("function");
     });
 
     it("merges successive calls and clears a bound when passed undefined", () => {

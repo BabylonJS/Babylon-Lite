@@ -221,7 +221,7 @@ async function main(): Promise<void> {
     cam.farPlane = bounds.radius * 100;
     scene.camera = cam;
     attachControl(cam, canvas, scene);
-    setCameraLimits(cam, { lowerRadiusLimit: bounds.radius * 0.35 }, scene);
+    setCameraLimits(cam, { lowerRadiusLimit: bounds.radius * 0.35 });
 
     // Opt into per-render-task GPU timing so the diagnostics panel can report a
     // real duration (or an explicit "unsupported"/"pending" status — never a fake 0).

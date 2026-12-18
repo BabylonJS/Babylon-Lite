@@ -16,9 +16,6 @@ import { decomposeMat4 } from "../math/decompose-mat4.js";
 /** Re-exported under the gizmo namespace so call sites that already import a
  *  gizmo helper don't have to add a second import for the shared lite math. */
 export { crossVec3, dotVec3, lengthVec3, normalizeVec3 };
-/** @deprecated Use {@link normalizeVec3} from `math/normalize-vec3.js`.
- *  Kept as an alias so existing gizmo modules don't churn on the rename. */
-export const normalizeVec3Obj = normalizeVec3;
 
 /** Ray-plane intersection. Returns hit point or null if ray is parallel or behind origin.
  *  Plane is defined by a point on the plane and its normal. */

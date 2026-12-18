@@ -83,14 +83,10 @@ async function main(): Promise<void> {
     // Zoom limits, relative to the auto-framed radius: stop the camera diving
     // inside the tiny diorama or drifting so far the bath shrinks away / clips.
     // Enforced every frame by attachControl's loop (covers wheel and pinch).
-    setCameraLimits(
-        cam,
-        {
-            lowerRadiusLimit: cam.radius * 0.45,
-            upperRadiusLimit: cam.radius * 1.5,
-        },
-        scene,
-    );
+    setCameraLimits(cam, {
+        lowerRadiusLimit: cam.radius * 0.45,
+        upperRadiusLimit: cam.radius * 1.5,
+    });
 
     // Visible PBR skybox that samples the cubemap as the background (Scene 26's
     // SKYBOX_MODE block). The box is recentred on the camera each frame so it

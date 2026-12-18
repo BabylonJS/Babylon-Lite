@@ -24,7 +24,7 @@ import { createGpuPicker, disposePicker, pickAsync } from "../picking/gpu-picker
 import type { GpuPicker } from "../picking/gpu-picker.js";
 import { getViewProjectionMatrix, getCameraPosition } from "../camera/camera.js";
 import { resolveCameraViewport } from "../camera/viewport.js";
-import { rayPlaneIntersect, normalizeVec3Obj } from "./gizmo-math.js";
+import { rayPlaneIntersect, normalizeVec3 } from "./gizmo-math.js";
 import { GizmoObservable } from "./gizmo-core.js";
 import type { UtilityLayer } from "./utility-layer.js";
 
@@ -448,7 +448,7 @@ function handlePointerMove(state: DispatcherState, event: PointerEvent): void {
 
     if (active.drag.options.updateDragPlane !== false) {
         const configuredPlaneNormal = active.drag.options.dragPlaneNormal;
-        active.planeNormal = configuredPlaneNormal ? normalizeVec3Obj(configuredPlaneNormal) : pickDragPlaneNormal(active.drag, state.layer.scene, hit);
+        active.planeNormal = configuredPlaneNormal ? normalizeVec3(configuredPlaneNormal) : pickDragPlaneNormal(active.drag, state.layer.scene, hit);
         const livePlanePoint = active.drag.options.getPlanePoint?.();
         if (livePlanePoint) {
             active.planePoint = { x: livePlanePoint.x, y: livePlanePoint.y, z: livePlanePoint.z };
@@ -526,12 +526,12 @@ export function isGizmoPickPending(canvas: HTMLCanvasElement): boolean {
 function pickDragPlaneNormal(drag: PointerDrag, scene: SceneContext, hitPoint: Vec3 | null): Vec3 {
     const planeNormal = drag.options.dragPlaneNormal;
     if (planeNormal) {
-        return normalizeVec3Obj(planeNormal);
+        return normalizeVec3(planeNormal);
     }
     const axis = drag.options.dragAxis!;
     const cam = scene.camera;
     if (!cam) {
-        return normalizeVec3Obj({ x: -axis.y, y: axis.x, z: 0 });
+        return normalizeVec3({ x: -axis.y, y: axis.x, z: 0 });
     }
     const camPos = getCameraPosition(cam);
     const ref = hitPoint ?? { x: 0, y: 0, z: 0 };
@@ -547,7 +547,7 @@ function pickDragPlaneNormal(drag: PointerDrag, scene: SceneContext, hitPoint: V
     const len = Math.hypot(nx, ny, nz);
     if (len < 1e-6) {
         // Camera direction collinear with axis — pick an arbitrary perpendicular.
-        return normalizeVec3Obj({ x: -axis.y, y: axis.x, z: 0 });
+        return normalizeVec3({ x: -axis.y, y: axis.x, z: 0 });
     }
     nx /= len;
     ny /= len;

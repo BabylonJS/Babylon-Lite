@@ -24,7 +24,7 @@ import { setShaderUniform } from "../material/shader/shader-material.js";
 import { invertMat4 } from "../math/invert-mat4.js";
 import { createGizmoMaterials, setMeshesMaterial, attachFollowTarget, GizmoObservable } from "./gizmo-core.js";
 import type { GizmoMaterialSet } from "./gizmo-core.js";
-import { lookAtQuat, normalizeVec3Obj, quatFromAxisAngle, quatMul, quatNormalize, signedAngleAroundNormal, transformDirectionByWorld, worldRotationToLocal } from "./gizmo-math.js";
+import { lookAtQuat, normalizeVec3, quatFromAxisAngle, quatMul, quatNormalize, signedAngleAroundNormal, transformDirectionByWorld, worldRotationToLocal } from "./gizmo-math.js";
 import { createPointerDrag, registerPointerDrag } from "./pointer-drag.js";
 import type { PointerDrag } from "./pointer-drag.js";
 import type { UtilityLayer } from "./utility-layer.js";
@@ -134,7 +134,7 @@ export function createPlaneRotationGizmo(engine: EngineContext, layer: UtilityLa
     const onRotationChanged = new GizmoObservable<[number, number, number, number]>();
     // The world-space plane normal — mutated each frame when in local-coord mode.
     const planeNormal: Vec3 = { x: 0, y: 0, z: 0 };
-    const initialNormal = normalizeVec3Obj(options.planeNormal);
+    const initialNormal = normalizeVec3(options.planeNormal);
     planeNormal.x = initialNormal.x;
     planeNormal.y = initialNormal.y;
     planeNormal.z = initialNormal.z;

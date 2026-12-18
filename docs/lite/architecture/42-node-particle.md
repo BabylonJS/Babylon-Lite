@@ -20,7 +20,7 @@ The design requirements are:
 
 ## 2. Package-root API
 
-`packages/babylon-lite/src/index.ts` exports exactly twenty-seven node-particle functions and twelve node-particle types.
+`packages/babylon-lite/src/index.ts` exports exactly twenty-four node-particle functions and twelve node-particle types.
 
 ### 2.1 Functions
 
@@ -30,9 +30,6 @@ function normalizeNodeParticleGraph(graph: ParticleGraph): Promise<ParticleGraph
 
 function buildNodeParticleSet(engine: EngineContext, scene: SceneContext, graph: ParticleGraph, options?: BuildNodeParticleOptions): Promise<NodeParticleSet>;
 function buildNodeParticleSetWithBlendModes(engine: EngineContext, scene: SceneContext, graph: ParticleGraph, options?: BuildNodeParticleOptions): Promise<NodeParticleSet>;
-function buildNodeParticleSetWithFlowMaps(engine: EngineContext, scene: SceneContext, graph: ParticleGraph, options?: BuildNodeParticleOptions): Promise<NodeParticleSet>;
-function buildNodeParticleSetWithNoiseTextures(engine: EngineContext, scene: SceneContext, graph: ParticleGraph, options?: BuildNodeParticleOptions): Promise<NodeParticleSet>;
-function buildNodeParticleSetWithTextureUpdates(engine: EngineContext, scene: SceneContext, graph: ParticleGraph, options?: BuildNodeParticleOptions): Promise<NodeParticleSet>;
 function buildNodeParticleSetWithEmitterProvider(
     engine: EngineContext,
     scene: SceneContext,
@@ -70,9 +67,9 @@ function registerNodeParticleSet2DWithBlendModes(renderer: SpriteRenderer, set: 
 function disposeNodeParticleSet2DBlendModesBinding(binding: NodeParticleSet2DBlendModesBinding): void;
 ```
 
-`buildNodeParticleSetWithFlowMaps`, `buildNodeParticleSetWithNoiseTextures`, and `buildNodeParticleSetWithTextureUpdates` are `@deprecated` functions that forward their arguments unchanged to `buildNodeParticleSet`. They were explicit opt-in builders before the block manifest (section 7.4). `UpdateFlowMapBlock` and `UpdateNoiseBlock` now load through the manifest like every other class, so every builder supports them. The wrappers remain exported as function declarations with their original signatures, so the public API is unchanged, and they carry no separate implementation.
+Use `buildNodeParticleSet` for flow maps, noise textures, and texture-backed updates. The builder loads `UpdateFlowMapBlock`, `UpdateNoiseBlock`, and their texture sources through the block manifest (section 7.4) when the graph references them; no separate registration is needed.
 
-All twenty-seven functions listed above, including the graph normalizer, build-options helper, and blend-mode enabler, are public package-root exports. `ParticleGraph` is returned by `parseNodeParticleSource` and accepted and returned by `normalizeNodeParticleGraph`, but it is not a named node-particle type export from the package root. TypeScript infers the graph type through the parser/normalizer chain, and the rolled-up declaration represents it the same way as the existing parser API without adding a casual named export.
+All twenty-four functions listed above, including the graph normalizer, build-options helper, and blend-mode enabler, are public package-root exports. `ParticleGraph` is returned by `parseNodeParticleSource` and accepted and returned by `normalizeNodeParticleGraph`, but it is not a named node-particle type export from the package root. TypeScript infers the graph type through the parser/normalizer chain, and the rolled-up declaration represents it the same way as the existing parser API without adding a casual named export.
 
 ### Scene discovery
 
@@ -179,7 +176,7 @@ The default-builder convenience remains `buildNodeParticleSetWithEmitterProvider
 
 ### 2.4 Phase 3 graph migration
 
-Direct `parseNodeParticleSource` users opt in to Teleport, LocalVariable, Elbow, and Debug support explicitly before invoking any builder. One normalized graph composes with the default, blend-mode, and provider-backed builders, including the deprecated texture-update aliases of the default builder:
+Direct `parseNodeParticleSource` users opt in to Teleport, LocalVariable, Elbow, and Debug support explicitly before invoking any builder. One normalized graph composes with the default, blend-mode, and provider-backed builders:
 
 ```ts
 const graph = await normalizeNodeParticleGraph(parseNodeParticleSource(source));
@@ -270,8 +267,6 @@ node/npe-emitter-provider.ts
 node/npe-value.ts        indexed getter and step contracts
 node/npe-texture-content.ts
                          pay-for-use CPU RGBA texture decoding
-node/npe-flow-map.ts, node/npe-noise.ts, node/npe-texture-updates.ts
-                         deprecated aliases of buildNodeParticleSet
 node/npe-contextual*.ts  contextual source getters and optional columns
 node/npe-local-position.ts
                          local birth seeding and world-position conversion
@@ -1336,7 +1331,7 @@ The requirements are:
 - **GP-REQ-08 — loop snapshot:** Loop scope evaluates the input at most once per started animation call for one system. Existing-particle updates, system getters, and births in that call observe the same snapshot.
 - **GP-REQ-09 — scratch safety and precision:** scalar and component snapshots use Float64 storage. Vector and color outputs use block-owned reused scratch values and therefore retain the existing copy-on-read consumer rule.
 - **GP-REQ-10 — deterministic merge remapping:** a future graph-merge operation must remap ordinary connection ids and TeleportOut `entryPoint` ids through the same source-local id map before normalization. Raw id collisions never create cross-source teleport pairs.
-- **GP-REQ-11 — builder parity:** one explicitly normalized graph composes with the default, blend-mode, and provider-backed builders, including the deprecated texture-update aliases of the default builder. Inline and fetched snippet builds normalize automatically before their default root walk.
+- **GP-REQ-11 — builder parity:** one explicitly normalized graph composes with the default, blend-mode, and provider-backed builders, including graphs with texture-backed updates. Inline and fetched snippet builds normalize automatically before their default root walk.
 - **GP-REQ-12 — oracle and isolation coverage:** implementation requires state fixtures, malformed-graph fixtures, inline/fetched snippet coverage, an official Teleport parity graph, and fetched-module assertions proving that direct non-users load neither helper nor runtime.
 
 #### 9.31.2 Current data flow
@@ -1617,9 +1612,9 @@ Phase 3C changes the shared Scene 305 graph to thread Elbow, Debug, and a Partic
 
 Phase 3C raises the normalized-builder class count from 31 to 34 and block evaluator/helper files from 46 to 47. Node infrastructure stays at 29 and particle root files stay at 11 because the thin helper/runtime and frame-preparation composition extend existing files.
 
-The block manifest (section 7.4) later replaced the registry chain described in these historical slices. `ParticleLocalVariableBlock` now loads through its own manifest entry rather than `npe-registry-extra-values.ts`, the flow-map, noise, and combined texture-update builders became deprecated aliases of the default builder, and `embedded-texture-source-block.ts` and every other registry, variant, and specialized-walk module was removed or folded into its class's block module. That refactor added no Phase 3 behavior and changed no graph-plumbing contract.
+The block manifest (section 7.4) later replaced the registry chain described in these historical slices. `ParticleLocalVariableBlock` now loads through its own manifest entry rather than `npe-registry-extra-values.ts`. The default builder handles flow-map, noise, and combined texture updates. `embedded-texture-source-block.ts` and every other registry, variant, and specialized-walk module was removed or folded into its class's block module. The manifest refactor added no Phase 3 behavior and changed no graph-plumbing contract.
 
-The current descriptive sections are synchronized at 42 normalized-builder classes, 11 particle root files, 18 node infrastructure files, and 48 block evaluator/helper files.
+The current descriptive sections are synchronized at 42 normalized-builder classes, 11 particle root files, 16 node infrastructure files, and 48 block evaluator/helper files.
 
 ### 9.32 ParticleClampBlock
 
@@ -2173,7 +2168,7 @@ packages/babylon-lite/src/particle/sprite-columns-random.ts
 packages/babylon-lite/src/particle/sprite-columns.ts
 ```
 
-### 14.2 Node infrastructure: 19 files
+### 14.2 Node infrastructure: 16 files
 
 ```text
 packages/babylon-lite/src/particle/node/node-particle.ts
@@ -2182,22 +2177,19 @@ packages/babylon-lite/src/particle/node/npe-build.ts
 packages/babylon-lite/src/particle/node/npe-contextual-extra.ts
 packages/babylon-lite/src/particle/node/npe-contextual.ts
 packages/babylon-lite/src/particle/node/npe-emitter-provider.ts
-packages/babylon-lite/src/particle/node/npe-flow-map.ts
 packages/babylon-lite/src/particle/node/npe-graph-plumbing-runtime.ts
 packages/babylon-lite/src/particle/node/npe-graph-plumbing.ts
 packages/babylon-lite/src/particle/node/npe-local-position.ts
 packages/babylon-lite/src/particle/node/npe-manifest-extra.ts
 packages/babylon-lite/src/particle/node/npe-manifest.ts
-packages/babylon-lite/src/particle/node/npe-noise.ts
 packages/babylon-lite/src/particle/node/npe-parser.ts
 packages/babylon-lite/src/particle/node/npe-snippet.ts
 packages/babylon-lite/src/particle/node/npe-texture-content.ts
-packages/babylon-lite/src/particle/node/npe-texture-updates.ts
 packages/babylon-lite/src/particle/node/npe-types.ts
 packages/babylon-lite/src/particle/node/npe-value.ts
 ```
 
-The block manifest replaced the eight `npe-registry*.ts` tiers and the flow-map, noise, and texture-update runtime modules with `npe-manifest.ts` and its single extension table `npe-manifest-extra.ts`. `npe-flow-map.ts`, `npe-noise.ts`, and `npe-texture-updates.ts` remain only as `@deprecated` builder aliases.
+The block manifest replaced the eight `npe-registry*.ts` tiers and the flow-map, noise, and texture-update runtime modules with `npe-manifest.ts` and its single extension table `npe-manifest-extra.ts`.
 
 ### 14.3 Block evaluators and helpers: 48 files
 

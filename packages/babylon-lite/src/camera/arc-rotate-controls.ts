@@ -138,13 +138,9 @@ function clampCameraToLimits(camera: ArcRotateCamera): void {
  *
  * Only the fields present on `limits` are written, so calls compose; pass a field
  * as `undefined` to remove that bound. Returns a disposer that removes the
- * self-clamp hook.
- *
- * The optional `scene` parameter is accepted for backward compatibility and is
- * unused — enforcement no longer needs a per-frame scene hook.
+ * self-clamp hook. No scene or per-frame hook is required.
  */
-export function setCameraLimits(camera: ArcRotateCamera, limits: ArcRotateCameraLimits, scene?: SceneContext): () => void {
-    void scene; // accepted for backward compatibility; no per-frame scene hook is needed anymore
+export function setCameraLimits(camera: ArcRotateCamera, limits: ArcRotateCameraLimits): () => void {
     if ("lowerAlphaLimit" in limits) {
         camera.lowerAlphaLimit = limits.lowerAlphaLimit;
     }

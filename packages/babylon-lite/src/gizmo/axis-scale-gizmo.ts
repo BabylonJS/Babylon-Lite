@@ -25,7 +25,7 @@ import { removeFromScene } from "../scene/scene-remove.js";
 import { createBox, createCylinder, createPolyhedron } from "../mesh/mesh-factories.js";
 import { createGizmoMaterials, setMeshesMaterial, attachFollowTarget, GizmoObservable } from "./gizmo-core.js";
 import type { GizmoMaterialSet } from "./gizmo-core.js";
-import { directionToQuat, normalizeVec3Obj, quatMul, rotationQuatFromMatrix, transformDirectionByWorld } from "./gizmo-math.js";
+import { directionToQuat, normalizeVec3, quatMul, rotationQuatFromMatrix, transformDirectionByWorld } from "./gizmo-math.js";
 import { createPointerDrag, registerPointerDrag } from "./pointer-drag.js";
 import type { PointerDrag } from "./pointer-drag.js";
 import type { UtilityLayer } from "./utility-layer.js";
@@ -139,7 +139,7 @@ export function createAxisScaleGizmo(engine: EngineContext, layer: UtilityLayer,
     const thickness = options.thickness ?? 1;
     const sensitivity = options.sensitivity ?? 1;
     const uniformScaling = options.uniformScaling ?? false;
-    const localAxis = normalizeVec3Obj(options.dragAxis);
+    const localAxis = normalizeVec3(options.dragAxis);
     // The world-space drag axis — mutated each frame in local-coord mode.
     const dragAxis: Vec3 = { x: localAxis.x, y: localAxis.y, z: localAxis.z };
     const utilityScene = layer.scene;

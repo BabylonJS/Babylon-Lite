@@ -54,14 +54,10 @@ async function main(): Promise<void> {
 
     // Keep the inspect gesture sane: bound pinch/wheel zoom around the framed pose
     // so the amber can't be zoomed inside-out or shrunk to a speck.
-    setCameraLimits(
-        cam,
-        {
-            lowerRadiusLimit: CAM.radius * 0.4,
-            upperRadiusLimit: CAM.radius * 2.5,
-        },
-        scene,
-    );
+    setCameraLimits(cam, {
+        lowerRadiusLimit: CAM.radius * 0.4,
+        upperRadiusLimit: CAM.radius * 2.5,
+    });
 
     configureDemoDecoderBases(import.meta.url);
 

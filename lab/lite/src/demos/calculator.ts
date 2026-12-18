@@ -67,14 +67,10 @@ async function main(): Promise<void> {
     cam.fov = CAM.fov;
     scene.camera = cam;
     attachControl(cam, canvas, scene);
-    setCameraLimits(
-        cam,
-        {
-            lowerRadiusLimit: CAM.radius * 0.45,
-            upperRadiusLimit: CAM.radius * 2.5,
-        },
-        scene,
-    );
+    setCameraLimits(cam, {
+        lowerRadiusLimit: CAM.radius * 0.45,
+        upperRadiusLimit: CAM.radius * 2.5,
+    });
 
     // The model is uncompressed, but configure the decoder bases anyway so the
     // demo stays subpath-safe if the asset is ever re-exported compressed.

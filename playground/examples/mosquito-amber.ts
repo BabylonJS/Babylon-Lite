@@ -48,14 +48,10 @@ async function main(): Promise<void> {
     attachControl(cam, canvas, scene);
 
     // Bound pinch/wheel zoom around the framed pose.
-    setCameraLimits(
-        cam,
-        {
-            lowerRadiusLimit: CAM.radius * 0.4,
-            upperRadiusLimit: CAM.radius * 2.5,
-        },
-        scene
-    );
+    setCameraLimits(cam, {
+        lowerRadiusLimit: CAM.radius * 0.4,
+        upperRadiusLimit: CAM.radius * 2.5,
+    });
 
     await Promise.all([
         loadGltf(engine, MODEL_URL).then((asset) => addToScene(scene, asset)),

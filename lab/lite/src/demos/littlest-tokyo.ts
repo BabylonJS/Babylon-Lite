@@ -59,15 +59,11 @@ async function main(): Promise<void> {
     //  • beta — never let the eye dip below the diorama's "surface"
     //    (eye.y = target.y + r·cos(beta), so beta > π/2 puts the eye underneath);
     //    a tiny epsilon avoids the exactly-horizontal singularity.
-    setCameraLimits(
-        cam,
-        {
-            lowerRadiusLimit: MIN_RADIUS,
-            upperRadiusLimit: MAX_RADIUS,
-            upperBetaLimit: Math.PI / 2 - 0.001,
-        },
-        scene,
-    );
+    setCameraLimits(cam, {
+        lowerRadiusLimit: MIN_RADIUS,
+        upperRadiusLimit: MAX_RADIUS,
+        upperBetaLimit: Math.PI / 2 - 0.001,
+    });
 
     // Point the glTF decoders at the demo-local files so they resolve under any
     // base path (e.g. /lite-demos/) rather than the site root.

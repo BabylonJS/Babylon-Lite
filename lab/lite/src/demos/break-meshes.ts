@@ -272,7 +272,7 @@ async function main(): Promise<void> {
     cam.nearPlane = span * 0.02;
     cam.farPlane = span * 4000;
     attachControl(cam, canvas, scene);
-    setCameraLimits(cam, { lowerRadiusLimit: span * 2, upperRadiusLimit: span * 40, upperBetaLimit: Math.PI / 2 + 0.2 }, scene);
+    setCameraLimits(cam, { lowerRadiusLimit: span * 2, upperRadiusLimit: span * 40, upperBetaLimit: Math.PI / 2 + 0.2 });
 
     // Straight top-down "sun". A vertical light casts shadows directly beneath each
     // piece, so they can never be stretched/elongated by a grazing light angle no

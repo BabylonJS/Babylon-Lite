@@ -110,7 +110,31 @@ export interface AttachControlOptions {
  *  Inertia is applied each frame via scene._beforeRender (single RAF loop).
  *  Returns a cleanup function to remove all event listeners and the beforeRender hook. */
 export function attachControl(camera: ArcRotateCamera, canvas: HTMLCanvasElement, scene?: SceneContext, options?: AttachControlOptions): () => void;
+
+/** Optional orbit bounds; angles are in radians. */
+export interface ArcRotateCameraLimits {
+    lowerAlphaLimit?: number;
+    upperAlphaLimit?: number;
+    lowerBetaLimit?: number;
+    upperBetaLimit?: number;
+    lowerRadiusLimit?: number;
+    upperRadiusLimit?: number;
+}
+
+/** Clamp the camera immediately and enforce limits on subsequent pose writes. */
+export function setCameraLimits(camera: ArcRotateCamera, limits: ArcRotateCameraLimits): () => void;
 ```
+
+`setCameraLimits` needs no scene or render hook. Calls change only the supplied
+bounds; pass `undefined` for an individual bound to clear it. The returned
+disposer removes enforcement if that call's clamp is still active.
+
+### Camera gizmo
+
+`createCameraGizmo(engine, layer, options?)` accepts `color` to tint the body
+and frustum. Without it, the body stays lit gray and the frustum stays unlit
+white. `displayBody` and `displayFrustum` default to `true`. `gizmo.material`
+is the body material, or the wireframe material when `displayBody` is `false`.
 
 ### `arc-rotate-keyboard-controls.ts`
 
