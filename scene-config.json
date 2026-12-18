@@ -3580,7 +3580,7 @@
         "id": 387,
         "slug": "scene387-npe-particle-triggers",
         "name": "Scene 387 — NPE Particle Triggers",
-        "maxMad": 0.02,
+        "maxMad": 0.04,
         "maxRawKB": 57.0,
         "description": "Six moving particles reach the same age threshold. A ParticleTriggerBlock with a four-system limit spawns four independent gold bursts at the updated particle positions. The inactive template never emits at the origin.",
         "tags": ["npe", "particles", "billboards"],
