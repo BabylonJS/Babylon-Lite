@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clearDynamicTextureSource, createDynamicTexture, createGLEngine, updateDynamicTexture } from "../../../packages/babylon-lite-gl/src/index";
+import { clearDynamicTextureSource, createDynamicTexture, createGLEngine, type GLTextureOptions, updateDynamicTexture } from "../../../packages/babylon-lite-gl/src/index";
 import { createMockCanvas, createMockGL, fireLost, fireRestored, type MockCall, type MockGL } from "./_lite-gl-mock";
 
 function setup() {
@@ -143,15 +143,25 @@ describe("lite-gl dynamic texture: texParameteri caching", () => {
         expect(mock.count("texImage2D")).toBe(2);
     });
 
-    it("re-applies texParameteri on webglcontextrestored (the fresh handle starts at GL defaults)", () => {
-        const { mock, canvas, engine } = setup();
-        const tex = createDynamicTexture(engine, 64, 64);
-        updateDynamicTexture(tex, fakeSource(64, 64)); // same handle → no re-apply
+    it("restores each fresh handle with its own sampling snapshot even if the caller reuses the options", () => {
+        const { mock, canvas, engine, gl } = setup();
+        const options: GLTextureOptions = { minFilter: gl.NEAREST, magFilter: gl.LINEAR, wrapS: gl.REPEAT, wrapT: gl.MIRRORED_REPEAT };
+        const first = createDynamicTexture(engine, 64, 64, options);
+        updateDynamicTexture(first, fakeSource(64, 64));
+        options.minFilter = gl.LINEAR;
+        options.wrapS = gl.CLAMP_TO_EDGE;
+        const second = createDynamicTexture(engine, 32, 32, options);
         fireLost(canvas);
         mock.clear();
         fireRestored(canvas);
-        // A new handle is created → all four filter/wrap params must be re-applied.
-        expect(mock.count("createTexture")).toBe(1);
-        expect(mock.count("texParameteri")).toBe(4);
+        expect(mock.count("createTexture")).toBe(2);
+        expect(mock.count("texParameteri")).toBe(8);
+        for (const tex of [first, second]) {
+            gl.bindTexture(gl.TEXTURE_2D, tex.handle);
+            expect(gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER)).toBe(tex === first ? gl.NEAREST : gl.LINEAR);
+            expect(gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER)).toBe(gl.LINEAR);
+            expect(gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S)).toBe(tex === first ? gl.REPEAT : gl.CLAMP_TO_EDGE);
+            expect(gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T)).toBe(gl.MIRRORED_REPEAT);
+        }
     });
 });

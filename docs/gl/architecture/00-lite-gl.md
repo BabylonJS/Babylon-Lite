@@ -712,6 +712,20 @@ invertY, premultiplyAlpha })` — and each update falls back to the
 creation-time `invertY` / `premultiplyAlpha` when a call omits them. The
 latest flags are reused by context-restore replay.
 
+Raw, URL-loaded, dynamic and decoded-source 2D textures share an internal
+`allocateTexture2D(engine, options, width, height, isReady, upload)` helper.
+It allocates the handle, snapshots filter and wrap values and constructs the
+texture with its initial readiness and replay hooks. It does not call `upload`:
+that closure references the returned texture. Each factory uploads its own
+initial pixels (the decoded-source factory has a separate restore fallback),
+applies `_initializeParameters` to the still-bound handle,
+then registers the texture. Only a fresh handle (creation or restoration)
+needs sampling parameters. Dynamic updates therefore neither track the
+previous handle nor reapply sampling state. The URL placeholder starts
+not-ready; decoding, source retention and mipmap regeneration remain separate
+from allocation. The HTML-element factory keeps its own setup because using
+the shared allocator increases the minified size of HTML-only bundles.
+
 The engine-owned texture registry is a `Set`, allocated inside
 `createGLEngine` (never at module scope). All managed factories register via
 `add`; `disposeTexture` and `disposeTexture3D` use `delete`, avoiding both the

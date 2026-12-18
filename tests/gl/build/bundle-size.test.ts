@@ -182,7 +182,7 @@ describe("babylon-lite-gl bundle size ceilings", () => {
         expect(defaults).toContain("framebuffer incomplete");
     });
 
-    it("keeps decoded-source creation out of raw-texture-only bundles", async () => {
+    it("shares 2D texture allocation without pulling unused upload paths into single-factory bundles", async () => {
         const bundle = async (name: string) =>
             (
                 await build({
@@ -203,6 +203,9 @@ describe("babylon-lite-gl bundle size ceilings", () => {
         expect(source).toContain("retainSource");
         expect(source).toContain("source texture dimensions");
         expect(source).not.toMatch(/fetch\(|createImageBitmap\(|_dynSource|samplingMode/);
+        const mixed = await bundle("createRawTexture, createDynamicTexture, loadTexture2D, createTextureFromSource");
+        expect(mixed.match(/\.createTexture\(\)/g)).toHaveLength(1);
+        expect(mixed).not.toContain("_dynParamsHandle");
     });
 
     it("keeps opt-in HTML-in-Canvas textures out of bundles that do not import them", async () => {
