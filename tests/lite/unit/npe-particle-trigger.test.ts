@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import type { SurfaceContext } from "../../../packages/babylon-lite/src/engine/surface";
-import { buildNodeParticleSet } from "../../../packages/babylon-lite/src/particle/node/npe-build";
+import { createTranslationMat4 } from "../../../packages/babylon-lite/src/math/create-translation-mat4";
+import { buildNodeParticleSet, type BuildNodeParticleOptions } from "../../../packages/babylon-lite/src/particle/node/npe-build";
+import { withNodeParticleEmitterProvider } from "../../../packages/babylon-lite/src/particle/node/npe-emitter-provider";
 import { normalizeNodeParticleGraph } from "../../../packages/babylon-lite/src/particle/node/npe-graph-plumbing";
 import { parseNodeParticleSource } from "../../../packages/babylon-lite/src/particle/node/npe-parser";
 import { getParticleSystems, registerNodeParticleSet } from "../../../packages/babylon-lite/src/particle/particle-scene";
@@ -55,10 +57,10 @@ function graphBlocks({
     ];
 }
 
-async function fixture(blocks: object[]) {
+async function fixture(blocks: object[], options: BuildNodeParticleOptions = { emitter: { x: 2, y: 3, z: 4 } }) {
     const engine = { _currentDelta: 1000 / 60 } as EngineContext;
     const scene = createSceneContext({ engine, _renderingContexts: [] } as unknown as SurfaceContext, { defaultRenderTask: false });
-    const set = await buildNodeParticleSet(engine, scene, parseNodeParticleSource({ blocks }), { emitter: { x: 2, y: 3, z: 4 } });
+    const set = await buildNodeParticleSet(engine, scene, parseNodeParticleSource({ blocks }), options);
     for (const system of set.systems) {
         system.texture = { width: 1, height: 1 } as Texture2D;
     }
@@ -94,6 +96,23 @@ describe("ParticleTriggerBlock", () => {
         expect(a.buffer.size[0]).toBeGreaterThanOrEqual(2);
         expect([a.buffer.posX[0], a.buffer.posY[0], a.buffer.posZ[0], b.buffer.posX[0]]).toEqual([2, 3.25, 4, 7]);
         expect(getSceneBillboardSystems(scene).map((billboard) => billboard.count)).toEqual(first ? [0, 2, 1, 1] : [2, 0, 1, 1]);
+        disposeScene(scene);
+    });
+
+    it("anchors the clone to the triggering particle, not the template's moving emitter", async () => {
+        let x = 2;
+        const provider = vi.fn(() => createTranslationMat4(x, 3, 4));
+        const { scene, parent } = await fixture(graphBlocks({ count: 1 }), withNodeParticleEmitterProvider(provider));
+        startParticleSystem(parent);
+        animateParticleSystem(parent, 1);
+        x = 8;
+        animateParticleSystem(parent, 1);
+        const child = getParticleSystems(scene)[0]!;
+        x = 12;
+        provider.mockClear();
+        animateParticleSystem(child, 1);
+        expect(provider).not.toHaveBeenCalled();
+        expect([child.buffer.posX[0], child.buffer.posY[0], child.buffer.posZ[0]]).toEqual([2, 3.25, 4]);
         disposeScene(scene);
     });
 
@@ -176,6 +195,38 @@ describe("ParticleTriggerBlock", () => {
         expect(child._started).toBe(false);
         expect(child._disposed).toBe(true);
         expect(getParticleSystems(scene)).not.toContain(child);
+        disposeScene(scene);
+    });
+
+    it.each(["parent", "child"])("releases a disposed manual parent's children when stepping the %s", async (next) => {
+        const { scene, parent } = await fixture(graphBlocks({ delay: 0 }));
+        startParticleSystem(parent);
+        animateParticleSystem(parent, 1);
+        animateParticleSystem(parent, 1);
+        const children = getParticleSystems(scene);
+        expect(children).toHaveLength(2);
+        const child = children[0]!;
+        animateParticleSystem(child, 1);
+        parent._disposed = true;
+        animateParticleSystem(next === "parent" ? parent : child, 1);
+        expect(children.every((system) => system._disposed)).toBe(true);
+        expect(child.buffer.alive).toBe(1);
+        await Promise.resolve();
+        expect(children).toHaveLength(0);
+        disposeScene(scene);
+    });
+
+    it("releases a delayed manual child even when the disposed parent is never stepped again", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout"] });
+        const { scene, parent } = await fixture(graphBlocks({ startDelay: 50, preWarmCycles: 2, limit: 1 }));
+        startParticleSystem(parent);
+        const child = getParticleSystems(scene)[0]!;
+        parent._disposed = true;
+        vi.advanceTimersByTime(50);
+        await Promise.resolve();
+        expect(child._started).toBe(false);
+        expect(child._disposed).toBe(true);
+        expect(getParticleSystems(scene)).toHaveLength(0);
         disposeScene(scene);
     });
 

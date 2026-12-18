@@ -1,6 +1,6 @@
 import { particleSystemList } from "../../particle-system-list.js";
 import { startParticleSystem, type ParticleSystem } from "../../particle-system.js";
-import { createNpeContext, type NpeBlockEvaluator, type NpeInitializer, type NpePlan } from "../npe-build.js";
+import { createNpeContext, type NpeBlockEvaluator, type NpeInitializer, type NpePlan } from "../npe-context.js";
 import { getNpeSceneSource } from "../npe-scene-source.js";
 import type { ParsedParticleBlock } from "../npe-types.js";
 
@@ -84,7 +84,8 @@ function installTrigger(plan: NpePlan): NpeInitializer {
             }
             const { posX, posY, posZ } = parent.buffer;
             const emitter = { x: posX[index]!, y: posY[index]!, z: posZ[index]! };
-            const clone = createNpeContext(scene.surface.engine, scene, plan, emitter, {});
+            // Babylon.js replaces the template emitter with a position snapshot, even for a live provider.
+            const clone = createNpeContext(scene.surface.engine, scene, plan, emitter);
             const child = clone.state.system!;
             for (const step of plan._steps) {
                 const pending = step._initialize!(step._block, clone);

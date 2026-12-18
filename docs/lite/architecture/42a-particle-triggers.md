@@ -18,7 +18,12 @@ of root order. A trigger checks the target output and walks the target's
 trigger dependencies at build time. A missing target or a cycle rejects the
 build: a cycle can recurse during pre-warm or grow a live frame without bound.
 Validated plans are weakly cached. Each prepared trigger retains its target
-plan rather than the build context or all roots.
+plan rather than the build context or all roots. The builder and the lazy
+trigger evaluator share `npe-context.ts`, which never loads the block manifest.
+Similarly, the random block and its lazy caches share `particle-random-draw.ts`
+without importing the loader from either cache. Both unconnected socket
+literals and constant input blocks use `parseNpeComponents` in `npe-value.ts`
+for vector and color defaults, accepting class names and numeric tags respectively.
 
 Each spawn creates a fresh system, buffer, translation matrix, getter table
 and update steps. Replay uses the template's prepared texture resources, not
@@ -59,9 +64,14 @@ alone, a child is started but has no automatic tick or billboard. Step the
 unregistered roots in `set.systems`, then walk `getParticleSystems(scene)`
 in order for their children on each frame in a manual-only scene. Fetch the
 list after stepping the roots, as the first spawn creates it. Manual and
-live simulation share the list but not the renderer dependency.
+live simulation share the list but not the renderer dependency. A manual
+parent marked disposed releases all its children when the parent or a child
+is next stepped, or when a delayed child tries to start. Their list entries
+are removed in a microtask so an in-progress walk cannot skip a sibling.
 
 Scene 387 uses six rising particles, an age step at 0.39, a limit of four
 and zero delay. At frame 21 four bursts emit 90 particles each. At the frozen
 frame 50 the parent has moved beyond their origins and the template has
 emitted nothing. Both runtimes use the same serialized graph and random seed.
+Wait for the lab loading overlay to detach before capturing the frozen canvas:
+the ready signal starts its fade rather than completing it.

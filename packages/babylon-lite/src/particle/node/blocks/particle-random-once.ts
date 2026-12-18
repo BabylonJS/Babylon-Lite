@@ -1,7 +1,7 @@
 import { column, type ParticleBuffer } from "../../particle-buffer.js";
 import type { ScalarGetter } from "../npe-value.js";
 import type { NpeInitializer } from "../npe-build.js";
-import { createBlockDraw } from "./particle-random-block.js";
+import { createBlockDraw } from "./particle-random-draw.js";
 
 export const initialize: NpeInitializer = (block, ctx) => {
     ctx.setOutput(block.id, "output", createOnceRandomGetter(ctx.state.buffer!, block.id, createBlockDraw(block, ctx) as ScalarGetter), ctx.isInt(block, "min"));

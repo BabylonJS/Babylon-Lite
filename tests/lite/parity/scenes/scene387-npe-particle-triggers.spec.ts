@@ -14,6 +14,7 @@ test("Scene 387 — NPE particle triggers spawn four bursts at the moving partic
     await expect(canvas).toHaveAttribute("data-ready", "true", { timeout: 20_000 });
     await expect(canvas).toHaveAttribute("data-animation-frozen", "true");
     await expect(canvas).toHaveAttribute("data-bursts", "4");
+    await page.locator("#loader-overlay").waitFor({ state: "detached" });
 
     const screenshotPath = path.join(REFERENCE_DIR, "test-actual.png");
     await canvas.screenshot({ path: screenshotPath });

@@ -2,7 +2,7 @@ import { column, type ParticleBuffer } from "../../particle-buffer.js";
 import type { Vec2, Vec3, Color4 } from "../../../math/types.js";
 import type { NpeGetter } from "../npe-value.js";
 import type { NpeInitializer } from "../npe-build.js";
-import { createBlockDraw } from "./particle-random-block.js";
+import { createBlockDraw } from "./particle-random-draw.js";
 
 export function initializeTyped(valueType: string): NpeInitializer {
     return (block, ctx) => {

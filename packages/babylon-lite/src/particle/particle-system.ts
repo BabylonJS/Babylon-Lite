@@ -199,9 +199,22 @@ export function startParticleSystem(system: ParticleSystem): void {
     }
 }
 
+// Manual systems have no scene tick to release children. Either side can observe disposal first.
+function isDisposed(system: ParticleSystem): boolean {
+    const parent = system._parentSystem;
+    if (parent?._disposed) {
+        parent._onDispose?.();
+        return true;
+    }
+    if (system._disposed) {
+        system._onDispose?.();
+        return true;
+    }
+    return false;
+}
+
 function beginParticleSystem(system: ParticleSystem): void {
-    // Disposal is terminal, including for a start still waiting on its delay.
-    if (system._disposed || system._parentSystem?._disposed) {
+    if (isDisposed(system)) {
         return;
     }
     system._started = true;
@@ -227,7 +240,7 @@ export function isParticleSystemStarted(system: ParticleSystem): boolean {
  * (scene animation ratio for a live frame, or the pre-warm step offset).
  */
 export function animateParticleSystem(system: ParticleSystem, scaledRatio: number): void {
-    if (!system._started || system._disposed) {
+    if (isDisposed(system) || !system._started) {
         return;
     }
 
