@@ -1,14 +1,28 @@
 import type { GLEngineContext } from "./context.js";
-import { CLAMP_TO_EDGE, FLOAT, HALF_FLOAT, LINEAR, RED, RG, RGBA, RGBA8, TEXTURE_2D, UNSIGNED_BYTE } from "./gl-constants.js";
-
-const UNPACK_FLIP_Y_WEBGL: WebGL2RenderingContext["UNPACK_FLIP_Y_WEBGL"] = 0x9240;
-const UNPACK_PREMULTIPLY_ALPHA_WEBGL: WebGL2RenderingContext["UNPACK_PREMULTIPLY_ALPHA_WEBGL"] = 0x9241;
-const UNPACK_ALIGNMENT: WebGL2RenderingContext["UNPACK_ALIGNMENT"] = 0x0cf5;
-const TEXTURE0: WebGL2RenderingContext["TEXTURE0"] = 0x84c0;
-const TEXTURE_MIN_FILTER: WebGL2RenderingContext["TEXTURE_MIN_FILTER"] = 0x2801;
-const TEXTURE_MAG_FILTER: WebGL2RenderingContext["TEXTURE_MAG_FILTER"] = 0x2800;
-const TEXTURE_WRAP_S: WebGL2RenderingContext["TEXTURE_WRAP_S"] = 0x2802;
-const TEXTURE_WRAP_T: WebGL2RenderingContext["TEXTURE_WRAP_T"] = 0x2803;
+import {
+    CLAMP_TO_EDGE,
+    FLOAT,
+    HALF_FLOAT,
+    LINEAR,
+    RED,
+    RG,
+    RGB,
+    RGBA,
+    R8,
+    RG8,
+    RGB8,
+    RGBA8,
+    TEXTURE_2D,
+    TEXTURE0,
+    TEXTURE_MIN_FILTER,
+    TEXTURE_MAG_FILTER,
+    TEXTURE_WRAP_S,
+    TEXTURE_WRAP_T,
+    UNPACK_FLIP_Y_WEBGL,
+    UNPACK_PREMULTIPLY_ALPHA_WEBGL,
+    UNPACK_ALIGNMENT,
+    UNSIGNED_BYTE,
+} from "./gl-constants.js";
 
 /** High-level sampling presets, mirroring Babylon's `Texture.*_SAMPLINGMODE`
  *  numeric constants. Resolve one to GL min/mag filters with
@@ -154,15 +168,6 @@ export interface GLTexture {
      *  `undefined` → the texture's creation `premultiplyAlpha`. @internal */
     _premultiplyAlpha?: boolean;
     /**
-     * The `handle` the dynamic texture's `texParameteri` filter/wrap state was
-     * last applied to. `texParameteri` is per-texture GL state that survives pixel
-     * re-uploads, so the dynamic-texture `_upload` re-applies it ONLY when this no
-     * longer matches `handle` — i.e. at creation and after `webglcontextrestored`
-     * installs a fresh handle — not on every per-frame `updateDynamicTexture`.
-     * @internal
-     */
-    _dynParamsHandle?: WebGLTexture | null;
-    /**
      * Set by {@link generateTextureMipMaps} (≙ Babylon
      * `InternalTexture.useMipMaps`, and the 3D API's `_hasMipMaps`). The mip
      * intent is retained: `_upload` is wrapped once so every later level-0
@@ -204,6 +209,44 @@ export function setBoundTextureParams(gl: WebGL2RenderingContext, minFilter: GLe
     gl.texParameteri(TEXTURE_2D, TEXTURE_MAG_FILTER, magFilter);
     gl.texParameteri(TEXTURE_2D, TEXTURE_WRAP_S, wrapS);
     gl.texParameteri(TEXTURE_2D, TEXTURE_WRAP_T, wrapT);
+}
+
+/** Allocate without uploading: the upload closure needs the returned texture.
+ *  The caller uploads, initializes the bound handle, then registers it. @internal */
+export function allocateTexture2D(
+    engine: GLEngineContext,
+    options: GLTextureOptions,
+    width: number,
+    height: number,
+    isReady: boolean,
+    upload: GLTexture["_upload"]
+): GLTexture & Required<Pick<GLTexture, "_initializeParameters">> {
+    const handle = engine.gl.createTexture();
+    if (handle === null) {
+        throw new Error("lite-gl: gl.createTexture returned null");
+    }
+    // Restore replaces the handle, not the context. Snapshot values, not the caller's options.
+    const initializeParameters = setBoundTextureParams.bind(
+        null,
+        engine.gl,
+        options.minFilter ?? LINEAR,
+        options.magFilter ?? LINEAR,
+        options.wrapS ?? CLAMP_TO_EDGE,
+        options.wrapT ?? CLAMP_TO_EDGE
+    );
+    return {
+        handle,
+        target: TEXTURE_2D,
+        width,
+        height,
+        isReady,
+        _engine: engine,
+        _disposed: false,
+        _refCount: 1,
+        _upload: upload,
+        _initializeParameters: initializeParameters,
+        _wasReady: isReady,
+    };
 }
 
 /** GL min/mag filters resolved from a {@link GLSamplingMode} preset. Spread
@@ -299,20 +342,10 @@ export interface GLRawTextureOptions extends GLTextureOptions {
  * @returns The new {@link GLTexture}.
  */
 export function createRawTexture(engine: GLEngineContext, data: ArrayBufferView | null, width: number, height: number, options?: GLRawTextureOptions): GLTexture {
-    const gl = engine.gl;
-    const handle = gl.createTexture();
-    if (handle === null) {
-        throw new Error("lite-gl: gl.createTexture returned null");
-    }
     const opts = options ?? {};
     const format = opts.format ?? RGBA;
     const type = opts.type ?? UNSIGNED_BYTE;
-    const minFilter = opts.minFilter ?? LINEAR;
-    const magFilter = opts.magFilter ?? LINEAR;
-    const wrapS = opts.wrapS ?? CLAMP_TO_EDGE;
-    const wrapT = opts.wrapT ?? CLAMP_TO_EDGE;
-    const invertY = opts.invertY ?? false;
-    const premultiply = opts.premultiplyAlpha ?? false;
+    const { invertY = false, premultiplyAlpha = false } = opts;
     // LDR byte formats are resolved INLINE here; the float-format table in
     // `pickSizedInternalFormat` is deliberately NOT referenced from this path so
     // it tree-shakes out of byte-only bundles. `createFloatTexture` injects its
@@ -336,32 +369,15 @@ export function createRawTexture(engine: GLEngineContext, data: ArrayBufferView 
         curAlign = alignment;
         tex.width = w;
         tex.height = h;
-        const g = target.gl;
-        setUnpackState(target, tex._invertY ?? invertY, tex._premultiplyAlpha ?? premultiply, alignment);
+        setUnpackState(target, tex._invertY ?? invertY, tex._premultiplyAlpha ?? premultiplyAlpha, alignment);
         bindTextureForUpload(target, tex.handle);
-        g.texImage2D(TEXTURE_2D, 0, internalFormat, w, h, 0, format, type, pixels);
+        target.gl.texImage2D(TEXTURE_2D, 0, internalFormat, w, h, 0, format, type, pixels);
     };
 
-    const initializeParameters = (target: GLEngineContext): void => {
-        setBoundTextureParams(target.gl, minFilter, magFilter, wrapS, wrapT);
-    };
-
-    const tex: GLTexture = {
-        handle,
-        target: TEXTURE_2D,
-        width,
-        height,
-        isReady: true,
-        _engine: engine,
-        _disposed: false,
-        _refCount: 1,
-        _upload: upload,
-        _updateRaw: upload,
-        _initializeParameters: initializeParameters,
-        _wasReady: true,
-    };
+    const tex = allocateTexture2D(engine, opts, width, height, true, upload);
+    tex._updateRaw = upload;
     upload(engine);
-    initializeParameters(engine);
+    tex._initializeParameters(engine);
     engine._textures.add(tex);
     return tex;
 }
@@ -616,59 +632,32 @@ export function createTextureFromHandle(engine: GLEngineContext, handle: WebGLTe
  *  `imageOrientation` / `premultiplyAlpha`) because the `UNPACK_*` flags are
  *  ignored for `ImageBitmap` sources. */
 export function loadTexture2D(engine: GLEngineContext, url: string, options?: GLTextureOptions, onLoad?: (tex: GLTexture) => void, onError?: (err: Error) => void): GLTexture {
-    const gl = engine.gl;
-    const handle = gl.createTexture();
-    if (handle === null) {
-        throw new Error("lite-gl: gl.createTexture returned null");
-    }
     const opts = options ?? {};
-    const minFilter = opts.minFilter ?? LINEAR;
-    const magFilter = opts.magFilter ?? LINEAR;
-    const wrapS = opts.wrapS ?? CLAMP_TO_EDGE;
-    const wrapT = opts.wrapT ?? CLAMP_TO_EDGE;
-    const invertY = opts.invertY ?? false;
-    const premultiplyAlpha = opts.premultiplyAlpha ?? false;
+    const { invertY, premultiplyAlpha } = opts;
 
     let bitmap: ImageBitmap | null = null;
 
     const upload = (target: GLEngineContext): void => {
-        const g = target.gl;
         // invertY / premultiplyAlpha are applied at decode time via createImageBitmap
         // because UNPACK_FLIP_Y_WEBGL / UNPACK_PREMULTIPLY_ALPHA_WEBGL are IGNORED for
         // ImageBitmap sources (and the transparent 1×1 placeholder is invariant to
         // both), so keep flip + premultiply off here.
         setUnpackState(target, false, false);
         bindTextureForUpload(target, tex.handle);
-        if (bitmap !== null) {
-            g.texImage2D(TEXTURE_2D, 0, RGBA, RGBA, UNSIGNED_BYTE, bitmap);
+        if (bitmap) {
+            target.gl.texImage2D(TEXTURE_2D, 0, RGBA, RGBA, UNSIGNED_BYTE, bitmap);
             tex.width = bitmap.width;
             tex.height = bitmap.height;
         } else {
             // null leaves WebGL2's zero-initialized texel: transparent black.
-            g.texImage2D(TEXTURE_2D, 0, RGBA, 1, 1, 0, RGBA, UNSIGNED_BYTE, null);
+            target.gl.texImage2D(TEXTURE_2D, 0, RGBA, 1, 1, 0, RGBA, UNSIGNED_BYTE, null);
         }
     };
 
-    const initializeParameters = (target: GLEngineContext): void => {
-        setBoundTextureParams(target.gl, minFilter, magFilter, wrapS, wrapT);
-    };
-
-    const tex: GLTexture = {
-        handle,
-        target: TEXTURE_2D,
-        width: 1,
-        height: 1,
-        isReady: false,
-        _engine: engine,
-        _disposed: false,
-        _refCount: 1,
-        _upload: upload,
-        _initializeParameters: initializeParameters,
-        _wasReady: false,
-    };
     // Placeholder upload — makes the texture sampleable before the real image arrives.
+    const tex = allocateTexture2D(engine, opts, 1, 1, false, upload);
     upload(engine);
-    initializeParameters(engine);
+    tex._initializeParameters(engine);
     engine._textures.add(tex);
 
     // Fetch + decode the real image. Re-uploads via the same closure once the
@@ -706,9 +695,7 @@ export function loadTexture2D(engine: GLEngineContext, url: string, options?: GL
                 bm.close();
             }
             tex._wasReady = true;
-            if (onLoad !== undefined) {
-                onLoad(tex);
-            }
+            onLoad?.(tex);
         })
         .catch((err: unknown) => {
             const e = err instanceof Error ? err : new Error(String(err));
@@ -812,10 +799,6 @@ export function disposeTexture(tex: GLTexture): void {
     }
 }
 
-const RGB: WebGL2RenderingContext["RGB"] = 0x1907;
-const R8: WebGL2RenderingContext["R8"] = 0x8229;
-const RG8: WebGL2RenderingContext["RG8"] = 0x822b;
-const RGB8: WebGL2RenderingContext["RGB8"] = 0x8051;
 const RGB16F: WebGL2RenderingContext["RGB16F"] = 0x881b;
 const RGBA16F: WebGL2RenderingContext["RGBA16F"] = 0x881a;
 const RGB32F: WebGL2RenderingContext["RGB32F"] = 0x8815;

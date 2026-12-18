@@ -13,17 +13,9 @@
  * engine's standard context-restore protocol unless the engine is host-owned
  * (`createHostOwnedGLEngine`); that mode drops the source reference after each upload.
  */
-import {
-    bindTextureForUpload,
-    setTexImageSourceSize,
-    setBoundTextureParams,
-    setUnpackState,
-    type GLTexture,
-    type GLTextureOptions,
-    type GLTextureUpdateOptions,
-} from "./texture.js";
+import { allocateTexture2D, bindTextureForUpload, setTexImageSourceSize, setUnpackState, type GLTexture, type GLTextureOptions, type GLTextureUpdateOptions } from "./texture.js";
 import type { GLEngineContext } from "./context.js";
-import { CLAMP_TO_EDGE, LINEAR, RGBA, RGBA8, TEXTURE_2D, UNSIGNED_BYTE } from "./gl-constants.js";
+import { RGBA, RGBA8, TEXTURE_2D, UNSIGNED_BYTE } from "./gl-constants.js";
 
 /** Create a texture backed by an empty (blank) `width × height` RGBA8
  *  allocation, whose pixels are pushed on demand with
@@ -45,62 +37,30 @@ import { CLAMP_TO_EDGE, LINEAR, RGBA, RGBA8, TEXTURE_2D, UNSIGNED_BYTE } from ".
  *   later update rebuilds the chain.
  *  @returns The new {@link GLTexture}. */
 export function createDynamicTexture(engine: GLEngineContext, width: number, height: number, options?: GLTextureOptions): GLTexture {
-    const gl = engine.gl;
-    const handle = gl.createTexture();
-    if (handle === null) {
-        throw new Error("lite-gl: gl.createTexture returned null");
-    }
     const w = Math.max(1, width | 0);
     const h = Math.max(1, height | 0);
     const opts = options ?? {};
-    const minFilter = opts.minFilter ?? LINEAR;
-    const magFilter = opts.magFilter ?? LINEAR;
-    const wrapS = opts.wrapS ?? CLAMP_TO_EDGE;
-    const wrapT = opts.wrapT ?? CLAMP_TO_EDGE;
-    const invertY = opts.invertY ?? false;
-    const premultiplyAlpha = opts.premultiplyAlpha ?? false;
+    const { invertY = false, premultiplyAlpha = false } = opts;
 
-    // Single `_upload` closure used for both the initial allocation AND every
-    // `webglcontextrestored` replay AND every `updateDynamicTexture`. The pixel
-    // upload runs every time; the four `texParameteri` calls run ONLY when the
-    // handle changed (initial create + restore install a fresh, GL-default
-    // handle) — a per-frame pixel update keeps the same handle, whose filter/wrap
-    // GL retains, so re-applying them would be a pure redundant cost.
     const upload = (target: GLEngineContext): void => {
-        const g = target.gl;
         bindTextureForUpload(target, tex.handle);
         const src = tex._dynSource;
         if (src !== null && src !== undefined) {
             setUnpackState(target, tex._invertY ?? invertY, tex._premultiplyAlpha ?? premultiplyAlpha);
-            g.texImage2D(TEXTURE_2D, 0, RGBA, RGBA, UNSIGNED_BYTE, src);
+            target.gl.texImage2D(TEXTURE_2D, 0, RGBA, RGBA, UNSIGNED_BYTE, src);
             // `texImage2D(source)` resizes the GL storage to the source size.
             setTexImageSourceSize(tex, src);
         } else {
             setUnpackState(target, false, false);
-            g.texImage2D(TEXTURE_2D, 0, RGBA8, w, h, 0, RGBA, UNSIGNED_BYTE, null);
+            target.gl.texImage2D(TEXTURE_2D, 0, RGBA8, w, h, 0, RGBA, UNSIGNED_BYTE, null);
             tex.width = w;
             tex.height = h;
         }
-        if (tex._dynParamsHandle !== tex.handle) {
-            setBoundTextureParams(g, minFilter, magFilter, wrapS, wrapT);
-            tex._dynParamsHandle = tex.handle;
-        }
     };
 
-    const tex: GLTexture = {
-        handle,
-        target: TEXTURE_2D,
-        width: w,
-        height: h,
-        isReady: true,
-        _engine: engine,
-        _disposed: false,
-        _refCount: 1,
-        _upload: upload,
-        _wasReady: true,
-        _dynSource: null,
-    };
+    const tex = allocateTexture2D(engine, opts, w, h, true, upload);
     upload(engine);
+    tex._initializeParameters(engine);
     engine._textures.add(tex);
     return tex;
 }
