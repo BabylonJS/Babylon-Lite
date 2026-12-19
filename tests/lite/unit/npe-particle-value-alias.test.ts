@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { npeBlock as particleMathBlock } from "../../../packages/babylon-lite/src/particle/node/blocks/particle-math-block";
-import { createRandomDraw } from "../../../packages/babylon-lite/src/particle/node/blocks/particle-random-block";
+import { createRandomDraw } from "../../../packages/babylon-lite/src/particle/node/blocks/particle-random-draw";
 import type { NpeBuildContext } from "../../../packages/babylon-lite/src/particle/node/npe-build";
 import type { NpeGetter } from "../../../packages/babylon-lite/src/particle/node/npe-value";
 import type { ParsedParticleBlock } from "../../../packages/babylon-lite/src/particle/node/npe-types";
