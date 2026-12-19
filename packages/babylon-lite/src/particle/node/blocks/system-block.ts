@@ -80,7 +80,9 @@ export const npeBlock: NpeBlockEvaluator = {
         system._doNoStart = !!serialized.doNoStart;
 
         const texture = ctx.texture(block, "texture");
-        if (texture?.url) {
+        if (ctx._template) {
+            system.texture = ctx._template.texture;
+        } else if (texture?.url) {
             ctx.addBuildPromise(
                 (async () => {
                     // A failed loader-module import rejects the build. Any rejection from loadTexture2D itself, including its

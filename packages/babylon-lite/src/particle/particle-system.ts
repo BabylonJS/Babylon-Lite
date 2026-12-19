@@ -111,6 +111,12 @@ export interface ParticleSystem {
     _disposeOnStop: boolean;
     /** @internal Babylon.js SystemBlock `doNoStart`: starts are ignored, as for a sub-emitter template. */
     _doNoStart: boolean;
+    /** @internal Live registrations propagate to sub-emitters. Manually stepped systems leave this unset. */
+    _registerChild?: (scene: SceneContext, child: ParticleSystem) => void;
+    /** @internal Release trigger ownership on disposal, including when a stopped system finishes draining. */
+    _onDispose?: () => void;
+    /** @internal A delayed start must not outlive the spawning system. */
+    _parentSystem?: ParticleSystem;
     /** @internal Babylon.js `billboardMode`, read when a billboard is created: `2` (Y), `8` (stretched), `9` (stretched
      *  local), or `7` (all axes). */
     _billboardMode: number;
@@ -193,9 +199,22 @@ export function startParticleSystem(system: ParticleSystem): void {
     }
 }
 
-function beginParticleSystem(system: ParticleSystem): void {
-    // Disposal is terminal, including for a start still waiting on its delay.
+// Manual systems have no scene tick to release children. Either side can observe disposal first.
+function isDisposed(system: ParticleSystem): boolean {
+    const parent = system._parentSystem;
+    if (parent?._disposed) {
+        parent._onDispose?.();
+        return true;
+    }
     if (system._disposed) {
+        system._onDispose?.();
+        return true;
+    }
+    return false;
+}
+
+function beginParticleSystem(system: ParticleSystem): void {
+    if (isDisposed(system)) {
         return;
     }
     system._started = true;
@@ -221,7 +240,7 @@ export function isParticleSystemStarted(system: ParticleSystem): boolean {
  * (scene animation ratio for a live frame, or the pre-warm step offset).
  */
 export function animateParticleSystem(system: ParticleSystem, scaledRatio: number): void {
-    if (!system._started) {
+    if (isDisposed(system) || !system._started) {
         return;
     }
 
@@ -265,6 +284,7 @@ export function animateParticleSystem(system: ParticleSystem, scaledRatio: numbe
         system._started = false;
         if (system._disposeOnStop) {
             system._disposed = true;
+            system._onDispose?.();
         }
     }
     if (system._manualEmitCount === 0 && system._disposeOnStop) {

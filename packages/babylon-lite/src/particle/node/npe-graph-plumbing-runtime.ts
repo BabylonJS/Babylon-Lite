@@ -19,7 +19,7 @@ function cyclePath(stack: readonly number[], repeatedId: number): string {
 }
 
 function connectionRole(block: ParsedParticleBlock, input: ParsedParticleInput): ConnectionRole {
-    if (input.name === "particle") {
+    if (input.name === "particle" || (block.className === "ParticleTriggerBlock" && input.name === "input")) {
         return "particle flow";
     }
     if (input.name === "system" || input.name === "onStart" || input.name === "onEnd") {

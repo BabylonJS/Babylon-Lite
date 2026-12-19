@@ -20,10 +20,31 @@ export interface NpeTextureValue {
     readonly invertY: boolean;
     /** @internal Lazily populated only when a CPU texture consumer is present. */
     _content?: Promise<NpeTextureContent | null>;
+    /** @internal Decoded once for synchronous template replay. Null records an unavailable map. */
+    _pixels?: NpeTextureContent | null;
 }
 
 /** Scalar, vector, or colour value used by arithmetic particle blocks. */
 export type NpeValue = number | Vec3 | Color4 | Vec2;
+
+const TYPE_VECTOR2 = 0x0004;
+const TYPE_VECTOR3 = 0x0008;
+const TYPE_COLOR4 = 0x0080;
+
+/** Input blocks use numeric type tags; unconnected sockets use Babylon.js class names. */
+export function parseNpeComponents(type: number | string | undefined, values: readonly number[]): Vec2 | Vec3 | Color4 | undefined {
+    switch (type) {
+        case TYPE_VECTOR2:
+        case "BABYLON.Vector2":
+            return { x: values[0] ?? 0, y: values[1] ?? 0 };
+        case TYPE_VECTOR3:
+        case "BABYLON.Vector3":
+            return { x: values[0] ?? 0, y: values[1] ?? 0, z: values[2] ?? 0 };
+        case TYPE_COLOR4:
+        case "BABYLON.Color4":
+            return { r: values[0] ?? 0, g: values[1] ?? 0, b: values[2] ?? 0, a: values[3] ?? 1 };
+    }
+}
 
 /**
  * Reads a value for particle `i`. Scalars return a number; vectors and colours return a REUSED scratch

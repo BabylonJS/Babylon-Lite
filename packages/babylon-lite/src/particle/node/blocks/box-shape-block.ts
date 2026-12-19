@@ -10,9 +10,9 @@ import type { NpeBlockEvaluator } from "../npe-build.js";
  * birth position and direction. Emitter-local systems lazy-load the local-space path.
  */
 export const npeBlock: NpeBlockEvaluator = {
-    async build(block, ctx) {
+    build(block, ctx) {
         if (ctx.state.isLocal) {
-            return (await import("./box-shape-local.js")).boxShapeLocal.build(block, ctx);
+            return import("./box-shape-local.js").then((m) => m.boxShapeLocal.build);
         }
         const state = ctx.state;
         const system = state.system!;

@@ -40,4 +40,5 @@ export const NPE_EXTRA_BLOCKS: NpeBlockTable = {
     ParticleFloatToIntBlock: () => import("./blocks/particle-float-to-int-block.js"),
     ParticleVectorLengthBlock: () => import("./blocks/particle-vector-length-block.js"),
     ParticleLocalVariableBlock: () => import("./blocks/particle-local-variable-block.js"),
+    ParticleTriggerBlock: () => import("./blocks/particle-trigger-block.js"),
 };

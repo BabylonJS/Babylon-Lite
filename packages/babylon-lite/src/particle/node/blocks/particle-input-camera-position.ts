@@ -3,6 +3,9 @@ import type { ParticleSystem } from "../../particle-system.js";
 import type { SceneContext } from "../../../scene/scene.js";
 import { getNpeSceneSource } from "../npe-scene-source.js";
 import type { NpeGetter } from "../npe-value.js";
+import type { NpeInitializer } from "../npe-build.js";
+
+export const initialize: NpeInitializer = (block, ctx) => ctx.setOutput(block.id, "output", createCameraPositionGetter(ctx.state.system!, ctx.state.scene));
 
 /**
  * Build the `CameraPosition` system-source getter: the active camera's world position, or zero without a camera,

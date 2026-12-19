@@ -1,4 +1,29 @@
 import type { NpeTextureContent, NpeTextureValue } from "./npe-value.js";
+import type { NpeBuildContext } from "./npe-build.js";
+
+/** @internal Install decoded pixels immediately on replay, or await the shared decode on the initial build. */
+export function prepareNpeTexture(ctx: NpeBuildContext, source: NpeTextureValue, install: (content: NpeTextureContent) => void): void {
+    if (source._pixels !== undefined) {
+        if (source._pixels) {
+            install(source._pixels);
+        }
+        return;
+    }
+    ctx.addBuildPromise(
+        loadNpeTextureContent(source).then(
+            (content) => {
+                source._pixels = content;
+                if (content) {
+                    install(content);
+                }
+            },
+            () => {
+                // As for the original system, unavailable CPU maps leave the update disabled.
+                source._pixels = null;
+            }
+        )
+    );
+}
 
 /** Decode and cache the CPU RGBA content of a texture-valued NPE source. URLs with non-fetchable schemes resolve to null. */
 export function loadNpeTextureContent(source: NpeTextureValue): Promise<NpeTextureContent | null> {

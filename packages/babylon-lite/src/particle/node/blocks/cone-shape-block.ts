@@ -5,9 +5,9 @@ import type { NpeBlockEvaluator } from "../npe-build.js";
 
 /** `ConeShapeBlock` — cone sampling with directed or radial emission. */
 export const npeBlock: NpeBlockEvaluator = {
-    async build(block, ctx) {
+    build(block, ctx) {
         if (ctx.state.isLocal) {
-            return (await import("./cone-shape-local.js")).coneShapeLocal.build(block, ctx);
+            return import("./cone-shape-local.js").then((m) => m.coneShapeLocal.build);
         }
         const state = ctx.state;
         const system = state.system!;

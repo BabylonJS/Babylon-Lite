@@ -5,7 +5,7 @@ import type { Mat4, Mat4Storage, Vec3 } from "../../../math/types.js";
 import type { ParticleBuffer } from "../../particle-buffer.js";
 import type { NpeBlockEvaluator } from "../npe-build.js";
 import { getNpeSceneSource } from "../npe-scene-source.js";
-import { loadNpeTextureContent } from "../npe-texture-content.js";
+import { prepareNpeTexture } from "../npe-texture-content.js";
 import type { NpeTextureContent } from "../npe-value.js";
 
 /** Apply one screen-space flow-map sample to a particle direction. */
@@ -59,23 +59,16 @@ export const npeBlock: NpeBlockEvaluator = {
                 matrixReady = true;
             };
 
-            ctx.addBuildPromise(
-                loadNpeTextureContent(sourceValue)
-                    .then((content) => {
-                        if (!content) {
-                            return;
-                        }
-                        flowMap = content;
-                        const previous = system._prepareFrame;
-                        system._prepareFrame = previous
-                            ? () => {
-                                  previous();
-                                  prepareMatrix();
-                              }
-                            : prepareMatrix;
-                    })
-                    .catch(() => undefined)
-            );
+            prepareNpeTexture(ctx, sourceValue, (content) => {
+                flowMap = content;
+                const previous = system._prepareFrame;
+                system._prepareFrame = previous
+                    ? () => {
+                          previous();
+                          prepareMatrix();
+                      }
+                    : prepareMatrix;
+            });
         }
         system.updateSteps.push((i) => {
             if (!flowMap || !matrixReady) {
