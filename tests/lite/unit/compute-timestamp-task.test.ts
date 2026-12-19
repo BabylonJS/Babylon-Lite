@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import { createComputeBindingSet } from "../../../packages/babylon-lite/src/compute/compute-bindings";
@@ -29,6 +29,7 @@ type Command = ["pass", string, number | undefined] | ["dispatch", number] | ["r
 
 /** Fake device; mapped timestamp copies return `ticks` (nanoseconds). */
 function makeEngine(ticks: bigint[] = [], features: string[] = ["timestamp-query"]) {
+    const mappedTimestamps = new BigUint64Array(ticks).buffer;
     const submits: Command[][] = [];
     const buffers: GPUBuffer[] = [];
     const device = {
@@ -39,7 +40,7 @@ function makeEngine(ticks: bigint[] = [], features: string[] = ["timestamp-query
             const buffer = {
                 size: descriptor.size,
                 label: descriptor.label,
-                getMappedRange: () => new BigUint64Array(ticks).buffer,
+                getMappedRange: () => mappedTimestamps,
                 mapAsync: vi.fn(() => Promise.resolve()),
                 unmap: vi.fn(),
                 destroy: vi.fn(),
@@ -102,6 +103,10 @@ function timestampTask(...args: Parameters<typeof createComputeTimestampTask>) {
 }
 
 describe("compute timestamp tasks", () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
     it("write timestamps as empty passes around tasks and resolve them into the same submission", async () => {
         const { engine, submits } = makeEngine([1000n, 3000n, 4500n]);
         const query = createComputeTimestampQuery(engine, 4)!;
@@ -139,6 +144,21 @@ describe("compute timestamp tasks", () => {
             saturated: false,
         });
         expect(await readComputeTimestamps(query)).toBeNull();
+    });
+
+    it("preserves small offsets from large counter values without BigInt", async () => {
+        const start = 0x20_0000_ffff_ffffn;
+        const { engine } = makeEngine([start, start + 1n, start - 1n]);
+        vi.stubGlobal("BigUint64Array", undefined);
+        vi.stubGlobal("BigInt", undefined);
+        const query = createComputeTimestampQuery(engine, 3)!;
+        submitComputeTasks([timestampTask(query, "start"), timestampTask(query, "next"), timestampTask(query, "earlier", true)]);
+
+        expect((await readComputeTimestamps(query))?.marks).toEqual([
+            { name: "start", ms: 0 },
+            { name: "next", ms: 0.000001 },
+            { name: "earlier", ms: 0 },
+        ]);
     });
 
     it("count timestamps beyond capacity, start a new set per encoder, and reuse the readback copy", async () => {

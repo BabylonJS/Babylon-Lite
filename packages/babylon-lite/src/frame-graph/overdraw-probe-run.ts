@@ -52,6 +52,7 @@
 import type { Camera } from "../camera/camera.js";
 import { getViewMatrix } from "../camera/camera.js";
 import type { EngineContext } from "../engine/engine.js";
+import { gpuTimestampDelta } from "../engine/gpu-timestamp-readback.js";
 import type { DrawBinding } from "../render/renderable.js";
 import type { RenderTask } from "./render-task.js";
 
@@ -262,14 +263,14 @@ export async function _measureRenderTaskOverdrawCost(engine: EngineContext, task
         }
 
         await readBuffer.mapAsync(GPUMapMode.READ);
-        const ts = new BigUint64Array(readBuffer.getMappedRange());
+        const ts = new DataView(readBuffer.getMappedRange());
         const msA: number[] = [];
         const msB: number[] = [];
         const msC: number[] = [];
         for (let r = 0; r < repeats; r++) {
-            const a = Number(ts[r * 6 + 1]! - ts[r * 6]!) / 1e6;
-            const b = Number(ts[r * 6 + 3]! - ts[r * 6 + 2]!) / 1e6;
-            const c = Number(ts[r * 6 + 5]! - ts[r * 6 + 4]!) / 1e6;
+            const a = gpuTimestampDelta(ts, r * 6, r * 6 + 1) / 1e6;
+            const b = gpuTimestampDelta(ts, r * 6 + 2, r * 6 + 3) / 1e6;
+            const c = gpuTimestampDelta(ts, r * 6 + 4, r * 6 + 5) / 1e6;
             if (a > 0 && a < 1e3) {
                 msA.push(a);
             }
