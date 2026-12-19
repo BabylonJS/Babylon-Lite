@@ -1,6 +1,7 @@
 import type { EngineContext } from "../engine/engine.js";
 import { addFramePostSubmitHook } from "../engine/frame-post-submit.js";
 import { BU } from "../engine/gpu-flags.js";
+import { gpuTimestampDelta } from "../engine/gpu-timestamp-readback.js";
 import { setComputePassExecuteEnabled } from "../frame-graph/compute-pass.js";
 import type { ComputeTask } from "./compute-task.js";
 import { createComputeTask } from "./compute-task.js";
@@ -137,9 +138,8 @@ async function mapTimestamps(query: ComputeTimestampQuery, pending: PendingTimes
         await staging.mapAsync(GPUMapMode.READ, 0, names.length * 8);
         let marks: ComputeTimestamp[] = [];
         if (!pending.superseded) {
-            const ticks = new BigUint64Array(staging.getMappedRange(0, names.length * 8));
-            const first = ticks[0]!;
-            marks = names.map((name, index) => ({ name, ms: ticks[index]! > first ? Number(ticks[index]! - first) / 1e6 : 0 }));
+            const ticks = new DataView(staging.getMappedRange(0, names.length * 8));
+            marks = names.map((name, index) => ({ name, ms: Math.max(0, gpuTimestampDelta(ticks, 0, index)) / 1e6 }));
         }
         read = true;
         return { marks, dropped, saturated };
