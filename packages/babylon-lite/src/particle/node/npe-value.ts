@@ -27,6 +27,10 @@ export interface NpeTextureValue {
 /** Scalar, vector, or colour value used by arithmetic particle blocks. */
 export type NpeValue = number | Vec3 | Color4 | Vec2;
 
+export function numberOr(value: unknown, fallback: number): number {
+    return typeof value === "number" ? value : fallback;
+}
+
 const TYPE_VECTOR2 = 0x0004;
 const TYPE_VECTOR3 = 0x0008;
 const TYPE_COLOR4 = 0x0080;

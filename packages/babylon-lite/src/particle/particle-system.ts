@@ -113,6 +113,8 @@ export interface ParticleSystem {
     _doNoStart: boolean;
     /** @internal Live registrations propagate to sub-emitters. Manually stepped systems leave this unset. */
     _registerChild?: (scene: SceneContext, child: ParticleSystem) => void;
+    /** @internal SystemBlock triggers observe effective starts after pre-warm and stops before draining. */
+    _onLifecycle?: (starting: boolean, emitterPrepared: boolean) => void;
     /** @internal Release trigger ownership on disposal, including when a stopped system finishes draining. */
     _onDispose?: () => void;
     /** @internal A delayed start must not outlive the spawning system. */
@@ -223,11 +225,19 @@ function beginParticleSystem(system: ParticleSystem): void {
     for (let cycle = 0; cycle < system._preWarmCycles; cycle++) {
         animateParticleSystem(system, system._preWarmStepOffset);
     }
+    system._onLifecycle?.(true, system._preWarmCycles > 0);
 }
 
 /** Stop emission. Existing particles continue until they expire. */
 export function stopParticleSystem(system: ParticleSystem): void {
-    system._stopped = true;
+    stopEmission(system, false);
+}
+
+function stopEmission(system: ParticleSystem, emitterPrepared: boolean): void {
+    if (!system._stopped) {
+        system._onLifecycle?.(false, emitterPrepared);
+        system._stopped = true;
+    }
 }
 
 /** Whether emission is started. Stopped systems may still contain draining particles. */
@@ -271,7 +281,7 @@ export function animateParticleSystem(system: ParticleSystem, scaledRatio: numbe
     } else {
         system._actualFrame += scaledUpdateSpeed;
         if (system.targetStopDuration && system._actualFrame >= system.targetStopDuration) {
-            stopParticleSystem(system);
+            stopEmission(system, true);
         }
     }
 
@@ -288,7 +298,7 @@ export function animateParticleSystem(system: ParticleSystem, scaledRatio: numbe
         }
     }
     if (system._manualEmitCount === 0 && system._disposeOnStop) {
-        stopParticleSystem(system);
+        stopEmission(system, true);
     }
 }
 

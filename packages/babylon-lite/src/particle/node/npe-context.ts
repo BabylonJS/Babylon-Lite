@@ -5,7 +5,7 @@ import { createTranslationMat4 } from "../../math/create-translation-mat4.js";
 import type { ParsedParticleBlock, ParsedParticleInput } from "./npe-types.js";
 import type { ParticleBuffer } from "../particle-buffer.js";
 import { createParticleSystem, type ParticleEmitterInverse, type ParticleSystem } from "../particle-system.js";
-import { parseNpeComponents, type NpeGetter, type NpeTextureValue, type NpeValue } from "./npe-value.js";
+import { numberOr, parseNpeComponents, type NpeGetter, type NpeTextureValue, type NpeValue } from "./npe-value.js";
 
 export function isInputConnected(input: ParsedParticleInput | undefined): input is ParsedParticleInput & { targetBlockId: number; targetConnectionName: string } {
     return input?.targetBlockId != null && input.targetConnectionName != null;
@@ -23,6 +23,8 @@ export interface NpePlan {
     _textures: Map<string, NpeTextureValue>;
     /** @internal */
     _system?: ParticleSystem;
+    /** @internal Depth-first validation of particle and lifecycle template edges during this build. */
+    _triggerState?: "visiting" | "validated";
 }
 
 /** Parse a literal value serialized directly on an unconnected input. */
@@ -40,6 +42,8 @@ export interface NpeBuildState {
     capacity: number;
     emitter: Vec3;
     emitterWorldMatrix: Mat4;
+    /** @internal Read a live transform for a lifecycle event outside the frame update. */
+    _readEmitterMatrix?: () => Mat4;
     emitterInverseWorldMatrices?: ParticleEmitterInverse[];
     /** @internal Shared only by Loop-scope local-variable evaluators in this system build. */
     _localVariableLoopEpoch?: { value: number };
@@ -103,7 +107,7 @@ export function createNpeContext(
     buildPromises?: Promise<void>[]
 ): NpeBuildContext {
     const systemBlock = plan._root;
-    const capacity = typeof systemBlock.serialized.capacity === "number" ? systemBlock.serialized.capacity : 1000;
+    const capacity = numberOr(systemBlock.serialized.capacity, 1000);
     const system = createParticleSystem(capacity);
     if (systemBlock.name) {
         system.name = systemBlock.name;
