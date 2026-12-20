@@ -72,7 +72,11 @@ one-shot stop observers. The first stop consumes all armed firings, whether
 explicit, at `targetStopDuration`, or after manual emission with
 `disposeOnStop`. This happens before draining, not at final disposal. A
 stop before start or a repeated stop does not fire. A stop during pre-warm
-precedes the current start's notification.
+precedes the current start's notification. Even if pre-warm drains a
+`disposeOnStop` system, that completed start still fires its scene-owned
+burst: Babylon.js queues disposal until after the notification. A system
+already disposed before start cannot restart. Explicit disposal, unlike
+an emission stop, does not fire `onEnd`.
 
 Lifecycle clones snapshot the emitter's world translation at the event,
 not a particle position, and have no trigger delay or simultaneous limit.

@@ -15,7 +15,8 @@ export function withTriggers(block: ParsedParticleBlock, plans: ReadonlyMap<numb
         const source = getNpeSceneSource(ctx.state.scene);
         let armed = 0;
         system._onLifecycle = (starting, emitterPrepared) => {
-            if (!source.scene || system._disposed) {
+            // Start was accepted before pre-warm, which can drain and dispose the system before this notification.
+            if (!source.scene || (!starting && system._disposed)) {
                 return;
             }
             // Babylon.js installs a one-shot stop observer on every start, including restarts before a stop.

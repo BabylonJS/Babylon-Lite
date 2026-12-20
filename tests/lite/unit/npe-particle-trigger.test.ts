@@ -143,6 +143,21 @@ describe("SystemBlock lifecycle triggers", () => {
         disposeScene(scene);
     });
 
+    it("keeps the completed start burst when pre-warm drains the parent, but rejects a later restart", async () => {
+        const blocks = lifecycleBlocks(["onStart", "onEnd"], { preWarmCycles: 3, disposeOnStop: true });
+        blocks.find((block) => block.id === 1)!.updateSpeed = 0.5;
+        blocks.find((block) => block.id === 2)!.inputs = [{ name: "lifeTime", value: 0.5 }];
+        const { scene, parent } = await fixture(blocks);
+        startParticleSystem(parent);
+        expect(parent._disposed).toBe(true);
+        startParticleSystem(parent);
+        const children = getParticleSystems(scene);
+        expect(children.map((child) => child.name)).toEqual(["burst"]);
+        animateParticleSystem(children[0]!, 1);
+        expect(children[0]!.buffer.alive).toBe(1);
+        disposeScene(scene);
+    });
+
     it("preserves armed end bursts when a live emitter sample fails during stop", async () => {
         let x = 1;
         const { scene, parent } = await fixture(
