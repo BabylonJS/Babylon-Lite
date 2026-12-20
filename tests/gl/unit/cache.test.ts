@@ -59,6 +59,41 @@ describe("lite-gl context: lost/restored callbacks", () => {
         return { mock, canvas, engine };
     }
 
+    it("allocates notifications only for subscribed events and cannot reinstall them after disposal", () => {
+        const { engine } = makeEngine();
+        const cb = vi.fn();
+        offContextLost(engine, cb);
+        offContextRestored(engine, cb);
+        expect(engine._onLost).toBeUndefined();
+        expect(engine._onRestored).toBeUndefined();
+        onContextLost(engine, cb);
+        expect(engine._onRestored).toBeUndefined();
+        onContextRestored(engine, cb);
+        disposeGLEngine(engine);
+        onContextLost(engine, cb);
+        onContextRestored(engine, cb);
+        expect(engine._onLost).toBeUndefined();
+        expect(engine._onRestored).toBeUndefined();
+    });
+
+    it("dispatches a snapshot even when callbacks remove and add listeners", () => {
+        const { canvas, engine } = makeEngine();
+        const calls: string[] = [];
+        const original = () => calls.push("original");
+        const added = () => calls.push("added");
+        onContextRestored(engine, () => {
+            offContextRestored(engine, original);
+            onContextRestored(engine, added);
+        });
+        onContextRestored(engine, original);
+        fireLost(canvas);
+        fireRestored(canvas);
+        expect(calls).toEqual(["original"]);
+        fireLost(canvas);
+        fireRestored(canvas);
+        expect(calls).toEqual(["original", "added"]);
+    });
+
     it("fires onContextLost on loss and onContextRestored on restore", () => {
         const { canvas, engine } = makeEngine();
         let lost = 0;

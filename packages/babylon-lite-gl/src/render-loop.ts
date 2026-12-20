@@ -7,13 +7,10 @@ export function runRenderLoop(engine: GLEngineContext, fn: (dt: number) => void)
     if (engine._disposed) {
         return;
     }
-    // Install the resume hook on the context (no module-level side effects).
-    if (engine._scheduleFrame === null) {
-        engine._scheduleFrame = scheduleFrame;
-    }
     if (engine._loops.indexOf(fn) !== -1) {
         return;
     }
+    engine._scheduleFrame = scheduleFrame;
     engine._loops.push(fn);
     if (engine._rafId === 0 && !engine._isLost) {
         scheduleFrame(engine);

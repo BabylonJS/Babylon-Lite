@@ -1,7 +1,8 @@
-import { onContextRestored } from "./context.js";
+import { onContextLost, onContextRestored } from "./context.js";
 import type { GLEngineContext } from "./context.js";
 
-interface DepthBiasState {
+/** @internal */
+export interface DepthBiasState {
     factor: number;
     units: number;
     appliedFactor: number;
@@ -9,10 +10,6 @@ interface DepthBiasState {
     /** -1 unknown, 0 disabled, 1 enabled. */
     appliedEnabled: number;
 }
-
-// Allocated on first use, keyed weakly so it never extends engine lifetime and
-// consumers that never import this module carry no depth-bias state or code.
-let _states: WeakMap<GLEngineContext, DepthBiasState> | null = null;
 
 /**
  * Set the polygon depth offset for subsequent draws — the lite-gl equivalent of
@@ -29,23 +26,14 @@ export function setDepthBias(engine: GLEngineContext, factor: number, units: num
     if (engine._disposed) {
         return;
     }
-    const state = getOrCreateState(engine);
+    const state = (engine._depthBias ??= createDepthBiasState(engine));
     state.factor = factor;
     state.units = units;
     applyState(engine, state);
 }
 
-function getOrCreateState(engine: GLEngineContext): DepthBiasState {
-    let states = _states;
-    if (!states) {
-        states = _states = new WeakMap();
-    }
-    const state = states.get(engine);
-    if (state) {
-        return state;
-    }
+function createDepthBiasState(engine: GLEngineContext): DepthBiasState {
     const created: DepthBiasState = { factor: 0, units: 0, appliedFactor: NaN, appliedUnits: NaN, appliedEnabled: -1 };
-    states.set(engine, created);
     // NaN never equals a requested value, so the next enabled apply always
     // reissues polygonOffset even if a disabled apply has made the state known.
     const invalidate = (): void => {
@@ -55,8 +43,7 @@ function getOrCreateState(engine: GLEngineContext): DepthBiasState {
     (engine._stateCacheInvalidators ??= []).push(invalidate);
     // Invalidate on loss, not on restore: an app restore listener registered
     // before this one must reach GL even when it reapplies the same values.
-    // State is created once per engine, so no duplicate-registration check.
-    engine._onLost.push(invalidate);
+    onContextLost(engine, invalidate);
     onContextRestored(engine, () => applyState(engine, created));
     return created;
 }

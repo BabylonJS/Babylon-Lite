@@ -131,7 +131,7 @@ describe("lite-gl GPU frame time (#83)", () => {
         captureGPUFrameTime(engine, false);
         expect(mock.count("endQuery")).toBe(2);
         expect(mock.count("deleteQuery")).toBe(2);
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size).toBe(0);
 
         mock.clear();
         frame(engine);
@@ -149,7 +149,7 @@ describe("lite-gl GPU frame time (#83)", () => {
         const hooks = engine._frameHooks;
         captureGPUFrameTime(engine, true);
         expect(engine._frameHooks).toBe(hooks);
-        expect(engine._onLost).toHaveLength(1);
+        expect(engine._onLost?.callbacks.size).toBe(1);
     });
 
     it("drops the in-flight query on context loss and resumes after restore", () => {

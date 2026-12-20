@@ -91,6 +91,16 @@ describe("babylon-lite-gl bundle size ceilings", () => {
         return result.outputFiles[0]!.text;
     }
 
+    it("keeps automatic context recovery but drops listener dispatch without subscribers", async () => {
+        const engine = await bundleDrawEntry("createGLEngine, disposeGLEngine");
+        expect(engine).toContain("webglcontextlost");
+        expect(engine).toContain("webglcontextrestored");
+        expect(engine).toContain("preventDefault");
+        expect(engine).not.toContain("callback threw");
+        const subscribed = await bundleDrawEntry("createGLEngine, onContextLost, onContextRestored");
+        expect(subscribed).toContain("callback threw");
+    });
+
     it("keeps fullscreen quad allocations out of viewport-only bundles", async () => {
         const viewport = await bundleDrawEntry("setViewport");
         expect(viewport).toContain(".viewport(");
