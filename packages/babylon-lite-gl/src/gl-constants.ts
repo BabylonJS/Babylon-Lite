@@ -7,6 +7,8 @@ export const FLOAT: WebGL2RenderingContext["FLOAT"] = 0x1406;
 export const TRIANGLES: WebGL2RenderingContext["TRIANGLES"] = 0x0004;
 export const UNSIGNED_SHORT: WebGL2RenderingContext["UNSIGNED_SHORT"] = 0x1403;
 
+export const MAX_TEXTURE_SIZE: WebGL2RenderingContext["MAX_TEXTURE_SIZE"] = 0x0d33;
+export const MAX_COMBINED_TEXTURE_IMAGE_UNITS: WebGL2RenderingContext["MAX_COMBINED_TEXTURE_IMAGE_UNITS"] = 0x8b4d;
 export const TEXTURE_2D: WebGL2RenderingContext["TEXTURE_2D"] = 0x0de1;
 export const TEXTURE0: WebGL2RenderingContext["TEXTURE0"] = 0x84c0;
 export const TEXTURE_MIN_FILTER: WebGL2RenderingContext["TEXTURE_MIN_FILTER"] = 0x2801;

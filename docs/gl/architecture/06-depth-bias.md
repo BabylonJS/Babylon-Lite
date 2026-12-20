@@ -17,14 +17,14 @@ The function is explicitly re-exported from the package root and is a backend-ne
 
 ## Internal Architecture
 
-The module follows the alpha-to-coverage optional-state pattern ([01-alpha-to-coverage.md](01-alpha-to-coverage.md)). It owns a lazy `WeakMap<GLEngineContext, DepthBiasState>`; module import allocates nothing. Each state record holds the requested `factor` / `units`, the values last applied to the live context, and whether `POLYGON_OFFSET_FILL` is known to be enabled, disabled or unknown.
+The module creates `engine._depthBias` only on first use; module import allocates nothing. Each state record holds the requested `factor` / `units`, the values last applied to the live context, and whether `POLYGON_OFFSET_FILL` is known to be enabled, disabled or unknown.
 
 `setDepthBias` stores the request and applies it immediately:
 
 - `POLYGON_OFFSET_FILL` is enabled when either value is non-zero and disabled when both are zero; an unchanged capability state issues no call.
 - `gl.polygonOffset(factor, units)` is issued only while enabled and only when the values differ from the applied ones.
 
-Lost/disposed contexts receive no GL call. A lost context retains the request. The first state allocation appends an invalidator to the engine's `webglcontextlost` callbacks (state is created once per engine, so it skips `onContextLost`'s duplicate check) and registers an `onContextRestored` callback that reapplies the request. Invalidating on loss rather than on restore matters for app restore listeners registered before the first `setDepthBias`: they run first, and a call that reapplies the same values there must still reach GL. The first state allocation also appends a callback to the engine's lazily allocated `_stateCacheInvalidators`, so `wipeGLStateCache` makes the next setter reissue the capability and offset instead of trusting stale state.
+Lost/disposed contexts receive no GL call. A lost context retains the request. The first state allocation registers an invalidator via `onContextLost` and an `onContextRestored` callback that reapplies the request. Invalidating on loss rather than on restore matters for app restore listeners registered before the first `setDepthBias`: they run first, and a call that reapplies the same values there must still reach GL. The first state allocation also appends a callback to the engine's lazily allocated `_stateCacheInvalidators`, so `wipeGLStateCache` makes the next setter reissue the capability and offset instead of trusting stale state.
 
 The state is independent of the deferred blend / depth / stencil state in `GLState`: no other Lite-GL module touches polygon offset, so it stays in the optional module rather than the always-present state dispatcher. Apps reset it with `setDepthBias(engine, 0, 0)` after the biased draws.
 
@@ -54,7 +54,7 @@ unseen engine (no bias)
 ## Dependencies
 
 - `GLEngineContext` (type).
-- `onContextRestored` from the core context module, and the engine's internal `_onLost` callback list.
+- `onContextLost` and `onContextRestored` from the core context module.
 - WebGL2 core; no extension and no external dependency.
 
 ## Test Specification

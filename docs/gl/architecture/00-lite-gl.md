@@ -231,9 +231,9 @@ export interface GLEngineContext {
      *  the matching dispose function deletes them in expected O(1) time.
      *  Set iteration preserves creation order among surviving textures. */
     _textures: Set<GLTexture | GLTexture3D>;
-    /** Context-lost / restored callback lists. */
-    _onLost: (() => void)[];
-    _onRestored: (() => void)[];
+    /** Optional notifications, independent of automatic GPU resource recovery. */
+    _onLost?: ContextListeners;
+    _onRestored?: ContextListeners;
     /** True between `webglcontextlost` and `webglcontextrestored`. While true,
      *  every `setEffect*` / `bindTexture` / `drawEffect` is a no-op. */
     _isLost: boolean;
@@ -1809,6 +1809,15 @@ Babylon's silent rebuild behaviour. `createHostOwnedGLEngine` opts out:
 only the lost listener is installed, step 1 below is skipped, and the host must
 dispose/recreate the engine/resources. See §3.3.3 for retention exceptions.
 
+The DOM handlers and automatic replay do not depend on application listeners.
+`onContextLost` and `onContextRestored` each install a `ContextListeners`
+record on first registration: an insertion-ordered `Set` of callbacks and
+a dispatcher for that event. Internal features use the same registration API.
+Dispatch snapshots the set before calling anyone, so additions and removals
+take effect on the next event. Each exception is logged separately. Removing
+an unknown callback does not allocate. Disposal drops both records and later
+registrations are ignored.
+
 #### `webglcontextlost` handler
 
 1. `event.preventDefault()` — opt in to restore (automatic mode only).
@@ -1823,7 +1832,7 @@ dispose/recreate the engine/resources. See §3.3.3 for retention exceptions.
 5. For each `tex` in `engine._textures`: `tex.isReady=false`. Old `tex.handle`
    is dead.
 6. Stop the render loop (`cancelAnimationFrame(_rafId)`).
-7. Fire every callback in `engine._onLost`.
+7. Notify `engine._onLost` if installed.
 
 While `_isLost`, every public function checks the flag and returns early.
 The application's `onContextLost` callback may e.g. hide the canvas.
@@ -1845,8 +1854,10 @@ Installed only in automatic mode; opted-out engines remain lost permanently.
    call `tex._initializeParameters?.(engine)` while that fresh handle remains
    bound. Set `tex.isReady=true` once the replay completes.
 3. `engine._isLost = false`.
-4. Restart the render loop if it was active before loss.
-5. Fire every callback in `engine._onRestored`.
+4. Replay live render targets, then buffers, using the same ordered traversal
+   as effects. Restart the render loop if it was active before loss and still
+   has callbacks, using the scheduling hook installed by `runRenderLoop`.
+5. Notify `engine._onRestored` if installed.
 
 #### Correctness notes
 

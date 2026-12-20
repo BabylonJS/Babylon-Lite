@@ -83,6 +83,8 @@ describe("lite-gl: host-owned recovery", () => {
         mock.clear();
         fireRestored(canvas);
         expect(engine._isLost).toBe(false);
+        expect(engine._onLost).toBeUndefined();
+        expect(engine._onRestored).toBeUndefined();
         expect(mock.log).toEqual([
             { name: "createBuffer", args: [] },
             { name: "bindBuffer", args: [engine.gl.ARRAY_BUFFER, vb.handle] },
@@ -172,7 +174,7 @@ describe("lite-gl: host-owned recovery", () => {
         expect(vao._restore).toBeUndefined();
         expect(vao._bindings).toEqual([]);
         expect(sprite._restore).toBeUndefined();
-        expect(engine._onRestored).toEqual([]);
+        expect(engine._onRestored).toBeUndefined();
         useEffect(effect);
         mock.clear();
         drawMesh(vao);
