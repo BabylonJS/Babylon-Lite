@@ -158,6 +158,24 @@ describe("compat NPE lifecycle over the real Lite registrar", () => {
         expect(getSceneBillboardSystems(scene._lite)).toEqual([]);
     });
 
+    it("only an explicit stop fires an armed end burst, not disposal", async () => {
+        const scene = new Scene(new NullEngine());
+        const parent = { customType: "BABYLON.SystemBlock", inputs: [{ name: "onEnd", targetBlockId: 3, targetConnectionName: "system" }] };
+        const set = await NodeParticleSystemSet.Parse({
+            blocks: [
+                { ...parent, id: 1 },
+                { ...parent, id: 2 },
+                { customType: "BABYLON.SystemBlock", id: 3, name: "end", doNoStart: true },
+            ],
+        }).buildAsync(scene);
+        set.start();
+        set.systems[0]!.dispose();
+        expect(getParticleSystems(scene._lite)).toHaveLength(0);
+        set.systems[1]!.stop();
+        expect(getParticleSystems(scene._lite).map((system) => system.name)).toEqual(["end"]);
+        scene.dispose();
+    });
+
     it("dispose() cancels a pending delayed start, including its pre-warm", async () => {
         vi.useFakeTimers();
         const { set, system, lite } = await buildSystem({ startDelay: 100, preWarmCycles: 2 });

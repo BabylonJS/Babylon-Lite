@@ -37,11 +37,11 @@ export interface RegisterNodeParticleOptions {
  */
 export function registerNodeParticleSet(scene: SceneContext, set: NodeParticleSet, options: RegisterNodeParticleOptions = {}): void {
     for (const system of set.systems) {
-        registerSystem(scene, system, options.autoStart ?? true);
+        registerSystem(scene, system, options);
     }
 }
 
-function registerSystem(scene: SceneContext, system: ParticleSystem, autoStart = true): void {
+function registerSystem(scene: SceneContext, system: ParticleSystem, rootOptions?: RegisterNodeParticleOptions): void {
     // A scene listener can dispose the scene while an earlier system's billboard joins it.
     if (scene._z || system._disposed) {
         return;
@@ -53,7 +53,7 @@ function registerSystem(scene: SceneContext, system: ParticleSystem, autoStart =
         (system._registerBillboard ?? addBillboardSystemToScene)(scene, billboard);
     };
     // Children register during a frame. Publish their billboard only after the tick owns it, like a late texture.
-    if (system.texture && !system._parentSystem) {
+    if (system.texture && rootOptions) {
         attach();
     }
     if (scene._z) {
@@ -61,7 +61,7 @@ function registerSystem(scene: SceneContext, system: ParticleSystem, autoStart =
     }
 
     const systems = particleSystemList(scene);
-    if (system._parentSystem || !systems.includes(system)) {
+    if (!rootOptions || !systems.includes(system)) {
         systems.push(system);
     }
     system._registerChild = registerSystem;
@@ -105,7 +105,7 @@ function registerSystem(scene: SceneContext, system: ParticleSystem, autoStart =
     };
     scene._beforeRender.push(tick);
     // Pre-warm can spawn more systems. Their ticks must follow the parent.
-    if (autoStart) {
+    if (rootOptions?.autoStart ?? true) {
         startParticleSystem(system);
     }
 }

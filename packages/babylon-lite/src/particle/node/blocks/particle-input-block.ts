@@ -1,5 +1,5 @@
 import type { NpeBlockEvaluator } from "../npe-build.js";
-import { parseNpeComponents, type NpeGetter, type NpeValue } from "../npe-value.js";
+import { numberOr, parseNpeComponents, type NpeGetter, type NpeValue } from "../npe-value.js";
 import { makeContextualGetter } from "../npe-contextual.js";
 
 const TYPE_INT = 0x0001;
@@ -13,7 +13,7 @@ const SYS_CAMERA_POSITION = 4;
 const CTX_LOCAL_POSITION_UPDATED = 0x0018;
 
 function parseConstant(type: number, value: unknown): NpeValue {
-    return parseNpeComponents(type, Array.isArray(value) ? value : []) ?? (typeof value === "number" ? value : 0);
+    return parseNpeComponents(type, Array.isArray(value) ? value : []) ?? numberOr(value, 0);
 }
 
 /**
@@ -23,8 +23,8 @@ function parseConstant(type: number, value: unknown): NpeValue {
  */
 export const npeBlock: NpeBlockEvaluator = {
     build(block, ctx) {
-        const contextual = typeof block.serialized.contextualValue === "number" ? block.serialized.contextualValue : 0;
-        const systemSource = typeof block.serialized.systemSource === "number" ? block.serialized.systemSource : 0;
+        const contextual = numberOr(block.serialized.contextualValue, 0);
+        const systemSource = numberOr(block.serialized.systemSource, 0);
 
         let getter: NpeGetter;
         let isInt = false;
@@ -56,7 +56,7 @@ export const npeBlock: NpeBlockEvaluator = {
                     throw new Error(`NodeParticle: unsupported system source ${systemSource}`);
             }
         } else {
-            const type = typeof block.serialized.type === "number" ? block.serialized.type : TYPE_FLOAT;
+            const type = numberOr(block.serialized.type, TYPE_FLOAT);
             isInt = type === TYPE_INT;
             const constant = parseConstant(type, block.serialized.value);
             getter = () => constant;

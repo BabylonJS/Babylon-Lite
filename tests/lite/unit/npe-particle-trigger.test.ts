@@ -16,6 +16,14 @@ function link(name: string, targetBlockId: number, targetConnectionName = "outpu
     return { name, targetBlockId, targetConnectionName };
 }
 
+interface FixtureBlock {
+    id: number;
+    customType: string;
+    inputs: (ReturnType<typeof link> | { name: string; value: number })[];
+    startDelay?: number;
+    [key: string]: unknown;
+}
+
 function graphBlocks({
     count = 2,
     limit,
@@ -24,7 +32,7 @@ function graphBlocks({
     startDelay = 0,
     preWarmCycles = 0,
     target = 10,
-}: { count?: number; limit?: number; delay?: number; condition?: number; startDelay?: number; preWarmCycles?: number; target?: number } = {}) {
+}: { count?: number; limit?: number; delay?: number; condition?: number; startDelay?: number; preWarmCycles?: number; target?: number } = {}): FixtureBlock[] {
     return [
         { id: 1, customType: "SystemBlock", name: "parent", capacity: 10, manualEmitCount: count, updateSpeed: 0.25, preWarmCycles, inputs: [link("particle", 5)] },
         { id: 2, customType: "CreateParticleBlock", inputs: [{ name: "lifeTime", value: 10 }] },
@@ -67,10 +75,241 @@ async function fixture(blocks: object[], options: BuildNodeParticleOptions = { e
     return { scene, set, parent: set.systems.find((system) => system.name === "parent")!, template: set.systems.find((system) => system.name === "burst")! };
 }
 
+function lifecycleBlocks(events: ("onStart" | "onEnd")[], settings: { startDelay?: number; disposeOnStop?: boolean; preWarmCycles?: number } = {}): FixtureBlock[] {
+    const blocks = graphBlocks({ count: 1 });
+    const parent = blocks.find((block) => block.id === 1)!;
+    Object.assign(parent, settings);
+    parent.inputs = [link("particle", 4), ...events.map((name) => link(name, name === "onStart" ? 10 : 20, "system"))];
+    const burst = blocks.find((block) => block.id === 10)!;
+    return [...blocks.filter((block) => block.id !== 5), { ...burst, id: 20, name: "end", inputs: [link("particle", 12)] }];
+}
+
 afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+});
+
+describe("SystemBlock lifecycle triggers", () => {
+    it("fires once per effective start and consumes all armed end triggers on the first stop", async () => {
+        const { scene, parent, template } = await fixture(lifecycleBlocks(["onStart", "onEnd"]).reverse());
+        startParticleSystem(template);
+        stopParticleSystem(parent);
+        expect(getParticleSystems(scene)).toHaveLength(0);
+        startParticleSystem(parent);
+        startParticleSystem(parent);
+        const children = getParticleSystems(scene);
+        expect(children.map((child) => child.name)).toEqual(["burst", "burst"]);
+        stopParticleSystem(parent);
+        stopParticleSystem(parent);
+        expect(children.map((child) => child.name)).toEqual(["burst", "burst", "end", "end"]);
+        expect(children[2]!.buffer).not.toBe(children[3]!.buffer);
+        startParticleSystem(parent);
+        stopParticleSystem(parent);
+        expect(children.slice(4).map((child) => child.name)).toEqual(["burst", "end"]);
+        expect(scene._beforeRender).toHaveLength(0);
+        disposeScene(scene);
+    });
+
+    it("snapshots the current emitter at delayed start and stop without following it afterwards", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout"] });
+        let x = 1;
+        const { scene, parent } = await fixture(
+            lifecycleBlocks(["onStart", "onEnd"], { startDelay: 50 }),
+            withNodeParticleEmitterProvider(() => createTranslationMat4(x, 3, 4))
+        );
+        startParticleSystem(parent);
+        vi.advanceTimersByTime(49);
+        expect(getParticleSystems(scene)).toHaveLength(0);
+        x = 5;
+        vi.advanceTimersByTime(1);
+        x = 8;
+        stopParticleSystem(parent);
+        x = 13;
+        const children = getParticleSystems(scene);
+        for (const child of children) {
+            animateParticleSystem(child, 1);
+        }
+        expect(children.map((child) => child.buffer.posX[0])).toEqual([5, 8]);
+        disposeScene(scene);
+    });
+
+    it("runs the start notification after pre-warm and does not arm a stop retroactively", async () => {
+        const { scene, parent } = await fixture(lifecycleBlocks(["onStart", "onEnd"], { preWarmCycles: 1, disposeOnStop: true }));
+        startParticleSystem(parent);
+        expect(parent._stopped).toBe(true);
+        stopParticleSystem(parent);
+        expect(getParticleSystems(scene).map((child) => child.name)).toEqual(["burst"]);
+        disposeScene(scene);
+    });
+
+    it("keeps the completed start burst when pre-warm drains the parent, but rejects a later restart", async () => {
+        const blocks = lifecycleBlocks(["onStart", "onEnd"], { preWarmCycles: 3, disposeOnStop: true });
+        blocks.find((block) => block.id === 1)!.updateSpeed = 0.5;
+        blocks.find((block) => block.id === 2)!.inputs = [{ name: "lifeTime", value: 0.5 }];
+        const { scene, parent } = await fixture(blocks);
+        startParticleSystem(parent);
+        expect(parent._disposed).toBe(true);
+        startParticleSystem(parent);
+        const children = getParticleSystems(scene);
+        expect(children.map((child) => child.name)).toEqual(["burst"]);
+        animateParticleSystem(children[0]!, 1);
+        expect(children[0]!.buffer.alive).toBe(1);
+        disposeScene(scene);
+    });
+
+    it.each(["onStart", "onEnd"] as const)("skips %s replay if the emitter provider disposes the source", async (event) => {
+        const matrix = createTranslationMat4(1, 2, 3);
+        const provider = vi.fn(() => matrix);
+        const { scene, parent } = await fixture(lifecycleBlocks([event]), withNodeParticleEmitterProvider(provider));
+        if (event === "onEnd") {
+            startParticleSystem(parent);
+            startParticleSystem(parent);
+        }
+        provider.mockImplementationOnce(() => {
+            parent._disposed = true;
+            return matrix;
+        });
+        if (event === "onStart") {
+            startParticleSystem(parent);
+        } else {
+            stopParticleSystem(parent);
+        }
+        expect(parent._disposed).toBe(true);
+        expect(getParticleSystems(scene)).toHaveLength(0);
+        disposeScene(scene);
+    });
+
+    it("preserves armed end bursts when a live emitter sample fails during stop", async () => {
+        let x = 1;
+        const { scene, parent } = await fixture(
+            lifecycleBlocks(["onEnd"]),
+            withNodeParticleEmitterProvider(() => createTranslationMat4(x, 0, 0))
+        );
+        startParticleSystem(parent);
+        startParticleSystem(parent);
+        x = Number.NaN;
+        expect(() => stopParticleSystem(parent)).toThrow("finite 16-element matrix");
+        expect(getParticleSystems(scene)).toHaveLength(0);
+        x = 5;
+        stopParticleSystem(parent);
+        const children = getParticleSystems(scene);
+        for (const child of children) {
+            animateParticleSystem(child, 1);
+        }
+        expect(children.map((child) => child.buffer.posX[0])).toEqual([5, 5]);
+        disposeScene(scene);
+    });
+
+    it("spawns on target duration while the parent is still draining and ticks the child in the same frame", async () => {
+        const blocks = lifecycleBlocks(["onEnd"]);
+        const root = blocks.find((block) => block.id === 1)!;
+        root.inputs.push({ name: "targetStopDuration", value: 0.5 });
+        let calls = 0;
+        const { scene, parent, set } = await fixture(
+            blocks,
+            withNodeParticleEmitterProvider(() => createTranslationMat4(++calls, 0, 0))
+        );
+        registerNodeParticleSet(scene, set);
+        scene._update();
+        expect(getParticleSystems(scene)).toHaveLength(3);
+        scene._update();
+        expect(parent._stopped).toBe(true);
+        expect(parent.buffer.alive).toBe(1);
+        const end = getParticleSystems(scene)[3]!;
+        expect(end.name).toBe("end");
+        expect(end.buffer.alive).toBe(1);
+        expect(calls).toBe(3);
+        expect(end.buffer.posX[0]).toBe(3);
+        expect(getSceneBillboardSystems(scene).at(-1)!.count).toBe(1);
+        disposeScene(scene);
+    });
+
+    it("lets a delayed end burst outlive a self-disposing root, but not the scene", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout"] });
+        const blocks = lifecycleBlocks(["onEnd"], { disposeOnStop: true });
+        blocks.find((block) => block.id === 20)!.startDelay = 10;
+        const { scene, parent } = await fixture(blocks);
+        startParticleSystem(parent);
+        animateParticleSystem(parent, 1);
+        const end = getParticleSystems(scene)[0]!;
+        animateParticleSystem(parent, 40);
+        animateParticleSystem(parent, 1);
+        expect(parent._disposed).toBe(true);
+        vi.advanceTimersByTime(10);
+        animateParticleSystem(end, 1);
+        expect(end.buffer.alive).toBe(1);
+        disposeScene(scene);
+        expect(end._disposed).toBe(true);
+    });
+
+    it("replays nested lifecycle triggers independently on each clone", async () => {
+        const blocks = lifecycleBlocks(["onStart"]);
+        blocks.find((block) => block.id === 10)!.inputs.push(link("onEnd", 20, "system"));
+        const { scene, parent } = await fixture(blocks);
+        startParticleSystem(parent);
+        startParticleSystem(parent);
+        const children = getParticleSystems(scene);
+        for (const child of children) {
+            animateParticleSystem(child, 1);
+        }
+        expect(children.map((child) => child.name)).toEqual(["burst", "burst", "end", "end"]);
+        expect(children.map((child) => child.buffer.alive)).toEqual([1, 1, 1, 1]);
+        disposeScene(scene);
+    });
+
+    it("keeps an end burst alive when a particle trigger releases its own child", async () => {
+        const blocks = graphBlocks({ count: 1 });
+        const burst = blocks.find((block) => block.id === 10)!;
+        blocks.push({ ...burst, id: 20, name: "end", inputs: [...burst.inputs] });
+        burst.inputs.push(link("onEnd", 20, "system"));
+        const { scene, parent } = await fixture(blocks);
+        startParticleSystem(parent);
+        animateParticleSystem(parent, 1);
+        animateParticleSystem(parent, 1);
+        const children = getParticleSystems(scene);
+        const child = children[0]!;
+        animateParticleSystem(child, 1);
+        const end = children[1]!;
+        parent._disposed = true;
+        animateParticleSystem(parent, 1);
+        await Promise.resolve();
+        expect(child._disposed).toBe(true);
+        expect(getParticleSystems(scene)).toEqual([end]);
+        animateParticleSystem(end, 1);
+        expect(end.buffer.alive).toBe(1);
+        disposeScene(scene);
+    });
+
+    it("does not fire a scheduled start after scene disposal", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout"] });
+        const { scene, parent } = await fixture(lifecycleBlocks(["onStart", "onEnd"], { startDelay: 10 }));
+        startParticleSystem(parent);
+        disposeScene(scene);
+        vi.advanceTimersByTime(10);
+        stopParticleSystem(parent);
+        expect(getParticleSystems(scene)).toHaveLength(0);
+    });
+
+    it("rejects missing targets, wrong outputs and mixed or direct cycles before starting", async () => {
+        const invalid = lifecycleBlocks([]);
+        const root = invalid.find((block) => block.id === 1)!;
+        for (const input of [
+            { name: "onEnd", targetBlockId: 20 },
+            { name: "onStart", targetConnectionName: "system" },
+        ]) {
+            await expect(fixture([{ ...root, inputs: [...root.inputs, input] }, ...invalid.slice(1)])).rejects.toThrow("SystemBlock.system");
+        }
+        root.inputs.push(link("onStart", 99, "system"));
+        await expect(fixture(invalid)).rejects.toThrow("SystemBlock.system");
+        root.inputs[1] = link("onStart", 10, "output");
+        await expect(fixture(invalid)).rejects.toThrow("SystemBlock.system");
+        root.inputs[1] = link("onEnd", 1, "system");
+        await expect(fixture(invalid)).rejects.toThrow("sub-emitter cycle");
+        const mixed = graphBlocks();
+        mixed.find((block) => block.id === 10)!.inputs.push(link("onStart", 1, "system"));
+        await expect(fixture(mixed)).rejects.toThrow("sub-emitter cycle");
+    });
 });
 
 describe("ParticleTriggerBlock", () => {

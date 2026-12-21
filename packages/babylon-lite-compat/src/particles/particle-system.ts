@@ -199,9 +199,10 @@ export class ParticleSystem {
      * drawn again, and a billboard this handle drew (or has yet to draw) leaves the scene.
      */
     public dispose(): void {
-        this.stop();
         if (this._lite) {
+            // Babylon.js disposal does not notify stop observers.
             this._lite._disposed = true;
+            this.stop();
             this._lite._started = false;
             this._scene?._unregisterParticleSystem(this._lite);
         }

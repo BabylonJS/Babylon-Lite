@@ -3585,5 +3585,15 @@
         "description": "Six moving particles reach the same age threshold. A ParticleTriggerBlock with a four-system limit spawns four independent gold bursts at the updated particle positions. The inactive template never emits at the origin.",
         "tags": ["npe", "particles", "billboards"],
         "skipPerf": true
+    },
+    {
+        "id": 389,
+        "slug": "scene389-npe-system-triggers",
+        "name": "Scene 389 — NPE System Triggers",
+        "maxMad": 0.06,
+        "maxRawKB": 56.6,
+        "description": "A moving emitter leaves a violet trail between two bursts. SystemBlock.onStart launches cyan sparks at the left endpoint. At the target stop duration, onEnd launches gold sparks at the right endpoint while the trail is still visible. Both bursts stay anchored as the emitter moves on.",
+        "tags": ["npe", "particles", "billboards"],
+        "skipPerf": true
     }
 ]

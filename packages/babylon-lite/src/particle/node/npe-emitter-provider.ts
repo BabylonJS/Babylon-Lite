@@ -50,6 +50,8 @@ export function withNodeParticleEmitterProvider<T extends object = BuildNodePart
             const emitterWorldMatrix = allocateMat4();
             const emitterInverseWorldMatrices: ParticleEmitterInverse[] = [];
             state.emitterWorldMatrix = emitterWorldMatrix;
+            const readMatrix = () => sampleProvider(provider);
+            state._readEmitterMatrix = readMatrix;
             state.emitterInverseWorldMatrices = emitterInverseWorldMatrices;
             copyMatrix(initialMatrix, emitterWorldMatrix);
             mat4GetTranslationToRef(emitterWorldMatrix, emitter);
@@ -58,7 +60,7 @@ export function withNodeParticleEmitterProvider<T extends object = BuildNodePart
             let inverseScratch: Mat4 | undefined;
             const prepareFrame = system._prepareFrame;
             system._prepareFrame = () => {
-                copyMatrix(sampleProvider(provider), nextMatrix);
+                copyMatrix(readMatrix(), nextMatrix);
                 if (emitterInverseWorldMatrices.length) {
                     inverseScratch ??= allocateMat4();
                     invertMat4ToRefOrIdentity(nextMatrix, inverseScratch);
