@@ -43,9 +43,9 @@ export function onDispose(system: ParticleSystem, release: () => void): void {
 }
 
 /** Replay at a position snapshot. Only particle triggers own their children and limit their simultaneous count. */
-export function spawnSubEmitter(source: NpeSceneSource, parent: ParticleSystem, plan: NpePlan, emitter: Vec3, children?: Set<ParticleSystem>): void {
+export function spawnSubEmitter(source: NpeSceneSource, parent: ParticleSystem, plan: NpePlan, emitter: Vec3, children?: Set<ParticleSystem>, drainedDuringPreWarm = false): void {
     const scene = source.scene;
-    if (!scene || (children && parent._disposed)) {
+    if (!scene || (parent._disposed && !drainedDuringPreWarm)) {
         return;
     }
     const clone = createNpeContext(scene.surface.engine, scene, plan, emitter);

@@ -83,7 +83,10 @@ not a particle position, and have no trigger delay or simultaneous limit.
 An event inside an animation step or just after pre-warm reuses the sampled
 matrix; an explicit stop or a start without pre-warm reads the live provider.
 Validate the sample before consuming any armed firings, so a failed explicit
-stop can be retried after the provider recovers.
+stop can be retried after the provider recovers. Recheck disposal at each
+replay: a provider can dispose the source while returning a valid sample.
+Only a completed start whose `disposeOnStop` system drained during pre-warm
+may replay from a disposed source. A disposed scene always prevents replay.
 Unlike particle-trigger children, these belong to the scene independently
 of the firing system: Babylon.js ties their disposal to the graph block,
 not the parent system. In particular an end burst can outlive a root that

@@ -158,6 +158,28 @@ describe("SystemBlock lifecycle triggers", () => {
         disposeScene(scene);
     });
 
+    it.each(["onStart", "onEnd"] as const)("skips %s replay if the emitter provider disposes the source", async (event) => {
+        const matrix = createTranslationMat4(1, 2, 3);
+        const provider = vi.fn(() => matrix);
+        const { scene, parent } = await fixture(lifecycleBlocks([event]), withNodeParticleEmitterProvider(provider));
+        if (event === "onEnd") {
+            startParticleSystem(parent);
+            startParticleSystem(parent);
+        }
+        provider.mockImplementationOnce(() => {
+            parent._disposed = true;
+            return matrix;
+        });
+        if (event === "onStart") {
+            startParticleSystem(parent);
+        } else {
+            stopParticleSystem(parent);
+        }
+        expect(parent._disposed).toBe(true);
+        expect(getParticleSystems(scene)).toHaveLength(0);
+        disposeScene(scene);
+    });
+
     it("preserves armed end bursts when a live emitter sample fails during stop", async () => {
         let x = 1;
         const { scene, parent } = await fixture(

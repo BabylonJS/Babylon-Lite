@@ -15,8 +15,9 @@ export function withTriggers(block: ParsedParticleBlock, plans: ReadonlyMap<numb
         const source = getNpeSceneSource(ctx.state.scene);
         let armed = 0;
         system._onLifecycle = (starting, emitterPrepared) => {
-            // Start was accepted before pre-warm, which can drain and dispose the system before this notification.
-            if (!source.scene || (!starting && system._disposed)) {
+            // Only a start that finished draining during pre-warm may replay after automatic disposal.
+            const drainedDuringPreWarm = starting && emitterPrepared && system._disposeOnStop && system._stopped && !system._started;
+            if (!source.scene || (system._disposed && !drainedDuringPreWarm)) {
                 return;
             }
             // Babylon.js installs a one-shot stop observer on every start, including restarts before a stop.
@@ -30,7 +31,7 @@ export function withTriggers(block: ParsedParticleBlock, plans: ReadonlyMap<numb
                 for (let i = 0; i < count; i++) {
                     const position = { x: 0, y: 0, z: 0 };
                     mat4GetTranslationToRef(matrix, position);
-                    spawnSubEmitter(source, system, plan, position);
+                    spawnSubEmitter(source, system, plan, position, undefined, drainedDuringPreWarm);
                 }
             }
         };
