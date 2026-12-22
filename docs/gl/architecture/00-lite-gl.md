@@ -1332,11 +1332,12 @@ interface GLState {
     // matching setter runs (a runtime assignment — NOT a module-level side
     // effect). `applyGLStates` dispatches ONLY through these slots, so a category
     // whose setter is absent from a scene tree-shakes its reconciler (and its GL
-    // code) out of the bundle — a clear-only scene drops all four. See §4.2.1.
+    // code) out of the bundle — a clear-only scene drops all five. See §4.2.1.
     _flushBlend?: (engine: GLEngineContext) => void;
-    _flushDepthCull?: (engine: GLEngineContext) => void;
+    _flushDepth?: (engine: GLEngineContext) => void;
+    _flushCull?: (engine: GLEngineContext) => void;
     _flushStencil?: (engine: GLEngineContext) => void;
-    _setStencilBack?: (state: GLState, ops: GLStencilOpState) => void;
+    _setStencilBack?: (rs: Float64Array, ops: GLStencilOpState) => void;
     _flushColorMask?: (engine: GLEngineContext) => void;
 
     /** Lazy fullscreen quad — built on first drawEffect, then reused
@@ -1480,24 +1481,28 @@ unused category costs a scene nothing:
   `gl.*` and never touch the actual half. Omitted setter fields leave their
   desired slot untouched (merge-from-desired). Before the lazy two-sided upgrade,
   `setStencilState` writes one shared operation tuple and uses the compact
-  `gl.stencilOp` reconciler. After upgrade, its optional hook mirrors supplied op
-  fields to the back tuple. `setStencilOpSeparate` writes each supplied op field
+  `gl.stencilOp` reconciler. On upgrade, copy both the applied and pending
+  shared operation triples into the appended back slots before merging any
+  per-face changes. After a cache reset, repeat that initialization on the
+  first operation update, not on a mask- or test-only update. The optional
+  hook mirrors supplied shared op fields to the back tuple. Both setters use
+  the same field merge at the selected tuple offset. `setStencilOpSeparate` writes each supplied op field
   only to the selected face(s); omitted fields remain independently unchanged.
   First partial updates initialize the affected tuple(s) from WebGL's
   `KEEP/KEEP/KEEP` defaults.
 - **Per-category dispatch (tree-shakeable).** `applyGLStates(engine)` (the
   internal `apply-states.ts`, not exported from the barrel) owns NO reconciliation
   code — it is a tiny dispatcher. Each category's reconciler (`flushBlend` in
-  blend.ts; `flushDepthCull` / `flushStencil` / `flushColorMask` in
+  blend.ts; `flushDepth` / `flushCull` / `flushStencil` / `flushColorMask` in
   depth-stencil.ts) is INSTALLED onto a `_state._flush*` slot the first time its
   setter runs (a runtime assignment, not a module side effect). `applyGLStates`
   then just calls whichever slots are populated, in the fixed order
-  blend → depth+cull → stencil → colorMask (reproducing the old monolith's GL
+  blend → depth → cull → stencil → colorMask (reproducing the old monolith's GL
   call order). Because each reconciler is reachable ONLY through the engine-state
   slot its setter populates, a scene whose setter is absent tree-shakes that
   reconciler — and its GL code — out of the bundle: a clear-only scene like
-  `gl-scissor` ships none of the four and `applyGLStates` collapses to four cheap
-  "is it installed?" checks. Within stencil, `setStencilState` installs the
+  `gl-scissor` ships none of the five. Culling alone retains no depth calls
+  and vice versa. Within stencil, `setStencilState` installs the
   compact reconciler; only `setStencilOpSeparate` installs the two-sided one.
 - Each reconciler no-ops when `statesDirty` is false (or the context is
   lost/disposed — checked once in the dispatcher), otherwise issues only the GL

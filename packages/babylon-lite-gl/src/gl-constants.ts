@@ -7,6 +7,17 @@ export const FLOAT: WebGL2RenderingContext["FLOAT"] = 0x1406;
 export const TRIANGLES: WebGL2RenderingContext["TRIANGLES"] = 0x0004;
 export const UNSIGNED_SHORT: WebGL2RenderingContext["UNSIGNED_SHORT"] = 0x1403;
 
+export const COLOR_BUFFER_BIT: WebGL2RenderingContext["COLOR_BUFFER_BIT"] = 0x4000;
+export const DEPTH_BUFFER_BIT: WebGL2RenderingContext["DEPTH_BUFFER_BIT"] = 0x0100;
+export const STENCIL_BUFFER_BIT: WebGL2RenderingContext["STENCIL_BUFFER_BIT"] = 0x0400;
+export const DEPTH_TEST: WebGL2RenderingContext["DEPTH_TEST"] = 0x0b71;
+export const CULL_FACE: WebGL2RenderingContext["CULL_FACE"] = 0x0b44;
+export const STENCIL_TEST: WebGL2RenderingContext["STENCIL_TEST"] = 0x0b90;
+export const KEEP: WebGL2RenderingContext["KEEP"] = 0x1e00;
+export const FRONT: WebGL2RenderingContext["FRONT"] = 0x0404;
+export const BACK: WebGL2RenderingContext["BACK"] = 0x0405;
+export const FRONT_AND_BACK: WebGL2RenderingContext["FRONT_AND_BACK"] = 0x0408;
+
 export const MAX_TEXTURE_SIZE: WebGL2RenderingContext["MAX_TEXTURE_SIZE"] = 0x0d33;
 export const MAX_COMBINED_TEXTURE_IMAGE_UNITS: WebGL2RenderingContext["MAX_COMBINED_TEXTURE_IMAGE_UNITS"] = 0x8b4d;
 export const TEXTURE_2D: WebGL2RenderingContext["TEXTURE_2D"] = 0x0de1;

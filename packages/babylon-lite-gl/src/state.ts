@@ -147,22 +147,24 @@ export interface GLState {
      *  reconciliation work. */
     statesDirty: boolean;
     /* ─── Deferred render-state appliers (per-category, lazily installed) ──────
-     * Each category's reconciler (blend / depth+cull / stencil / color-mask) is
+     * Each category's reconciler (blend / depth / cull / stencil / color-mask) is
      * installed onto its slot the first time the matching setter runs — a runtime
      * assignment, NOT a module-level side effect. `applyGLStates` dispatches ONLY
      * through these slots, so the reconcilers (and their GL reconciliation code)
      * are reachable only when their setter is in the bundle: a scene that never
      * touches a category tree-shakes its reconciler out entirely (e.g. a clear-
-     * only scene drops all four). Left undefined until installed; never cleared on
+     * only scene drops all five). Left undefined until installed; never cleared on
      * context-lost (a post-restore setter re-installs idempotently). */
     /** @internal Blend reconciler (Babylon's `_alphaState`). */
     _flushBlend?: (engine: GLEngineContext) => void;
-    /** @internal Depth + cull reconciler (Babylon's `_depthCullingState`). */
-    _flushDepthCull?: (engine: GLEngineContext) => void;
+    /** @internal Depth reconciler. */
+    _flushDepth?: (engine: GLEngineContext) => void;
+    /** @internal Cull reconciler. */
+    _flushCull?: (engine: GLEngineContext) => void;
     /** @internal Stencil reconciler (Babylon's `_stencilState`). */
     _flushStencil?: (engine: GLEngineContext) => void;
     /** @internal Lazy hook that mirrors shared stencil operations to the back face. */
-    _setStencilBack?: (cache: GLState, state: { opFail?: GLenum; opZFail?: GLenum; opZPass?: GLenum }) => void;
+    _setStencilBack?: (rs: Float64Array, state: { opFail?: GLenum; opZFail?: GLenum; opZPass?: GLenum }) => void;
     /** @internal Color-write-mask reconciler (Babylon's `setColorWrite`). */
     _flushColorMask?: (engine: GLEngineContext) => void;
     /** Scissor-test enable tri-state (`-1` unset, `0` off, `1` on). */

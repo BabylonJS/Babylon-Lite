@@ -10,13 +10,13 @@
  * slots are populated — it owns NO reconciliation code itself.
  *
  * Why a dispatcher (not a monolith): the reconcilers (`flushBlend` in blend.ts;
- * `flushDepthCull` / `flushStencil` / `flushColorMask` in depth-stencil.ts) are
+ * `flushDepth` / `flushCull` / `flushStencil` / `flushColorMask` in depth-stencil.ts) are
  * reachable ONLY through the engine-state slots their setters populate, so a
  * category whose setter is absent from a scene tree-shakes its reconciler — and
  * its GL code — out of the bundle. A clear-only scene (e.g. `gl-scissor`) that
  * never touches blend/depth/stencil/color-mask therefore ships none of them;
- * `applyGLStates` collapses to four cheap "is it installed?" checks. The fixed
- * dispatch order (blend → depth+cull → stencil → color-mask) reproduces the
+ * `applyGLStates` collapses to five cheap "is it installed?" checks. The fixed
+ * dispatch order (blend → depth → cull → stencil → color-mask) reproduces the
  * former monolith's GL call order exactly.
  *
  * Each reconciler still issues only the `gl.*` calls that actually change and
@@ -36,7 +36,7 @@
 import type { GLEngineContext } from "./context.js";
 
 /**
- * Flush the deferred blend / depth+cull / stencil / color-mask state to GL by
+ * Flush the deferred blend / depth / cull / stencil / color-mask state to GL by
  * invoking each installed per-category reconciler in order. No-op on a
  * lost/disposed context or when nothing has been marked dirty since the last
  * flush. Reconcilers are installed lazily by their setters, so an uninstalled
@@ -50,17 +50,10 @@ export function applyGLStates(engine: GLEngineContext): void {
     if (engine._isLost || engine._disposed || !s.statesDirty) {
         return;
     }
-    if (s._flushBlend !== undefined) {
-        s._flushBlend(engine);
-    }
-    if (s._flushDepthCull !== undefined) {
-        s._flushDepthCull(engine);
-    }
-    if (s._flushStencil !== undefined) {
-        s._flushStencil(engine);
-    }
-    if (s._flushColorMask !== undefined) {
-        s._flushColorMask(engine);
-    }
+    s._flushBlend?.(engine);
+    s._flushDepth?.(engine);
+    s._flushCull?.(engine);
+    s._flushStencil?.(engine);
+    s._flushColorMask?.(engine);
     s.statesDirty = false;
 }

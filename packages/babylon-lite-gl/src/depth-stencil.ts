@@ -26,6 +26,7 @@ import type { GLClearOptions } from "./family.js";
 import type { GLRenderTarget } from "./render-target.js";
 import { validateFramebuffer } from "./framebuffer-validation.js";
 import { applyGLStates } from "./apply-states.js";
+import { COLOR_BUFFER_BIT, DEPTH_BUFFER_BIT, STENCIL_BUFFER_BIT, DEPTH_TEST, CULL_FACE, STENCIL_TEST, KEEP, FRONT, BACK, FRONT_AND_BACK } from "./gl-constants.js";
 import {
     RS_CLEAR_A,
     RS_CLEAR_B,
@@ -48,27 +49,6 @@ import {
     RS_STENCIL_TEST,
 } from "./state.js";
 
-// ── Clear bits (used by `clearEngine`).
-/** GL clear bits. */
-const COLOR_BUFFER_BIT = 0x4000;
-const DEPTH_BUFFER_BIT = 0x0100;
-const STENCIL_BUFFER_BIT = 0x0400;
-
-// ── Test-enable enums for the per-category reconcilers below.
-/** GL `gl.DEPTH_TEST`. */
-const DEPTH_TEST = 0x0b71;
-/** GL `gl.CULL_FACE`. */
-const CULL_FACE = 0x0b44;
-/** GL `gl.STENCIL_TEST`. */
-const STENCIL_TEST = 0x0b90;
-/** GL `gl.KEEP`. */
-const KEEP = 0x1e00;
-/** GL `gl.FRONT`. */
-const FRONT = 0x0404;
-/** GL `gl.BACK`. */
-const BACK = 0x0405;
-/** GL `gl.FRONT_AND_BACK`. */
-const FRONT_AND_BACK = 0x0408;
 // Two-sided mode appends actual slots 46..48 and desired slots 49..51 to the
 // compact 46-slot state array. Base indices remain unchanged.
 const BACK_OP_FAIL = 46;
@@ -145,24 +125,18 @@ function ensureStencilOpCacheInitialized(rs: Float64Array): void {
     if (rs[RS_STENCIL_OP_FAIL + RS_DESIRED] !== -1) {
         return;
     }
-    rs[RS_STENCIL_OP_FAIL + RS_DESIRED] = KEEP;
-    rs[RS_STENCIL_OP_ZFAIL + RS_DESIRED] = KEEP;
-    rs[RS_STENCIL_OP_ZPASS + RS_DESIRED] = KEEP;
+    rs[RS_STENCIL_OP_FAIL + RS_DESIRED] = rs[RS_STENCIL_OP_ZFAIL + RS_DESIRED] = rs[RS_STENCIL_OP_ZPASS + RS_DESIRED] = KEEP;
 }
 
-function setDesiredStencilOps(rs: Float64Array, state: GLStencilOpState): void {
-    if ((state.opFail ?? state.opZFail ?? state.opZPass) === undefined) {
-        return;
-    }
-    ensureStencilOpCacheInitialized(rs);
+function setDesiredStencilOps(rs: Float64Array, opIndex: number, state: GLStencilOpState): void {
     if (state.opFail !== undefined) {
-        rs[RS_STENCIL_OP_FAIL + RS_DESIRED] = state.opFail;
+        rs[opIndex] = state.opFail;
     }
     if (state.opZFail !== undefined) {
-        rs[RS_STENCIL_OP_ZFAIL + RS_DESIRED] = state.opZFail;
+        rs[opIndex + 1] = state.opZFail;
     }
     if (state.opZPass !== undefined) {
-        rs[RS_STENCIL_OP_ZPASS + RS_DESIRED] = state.opZPass;
+        rs[opIndex + 2] = state.opZPass;
     }
 }
 
@@ -175,8 +149,9 @@ function setStencilOps(rs: Float64Array, opIndex: number, fail: GLenum, zfail: G
 
 function resetStencilBack(rs: Float64Array): void {
     ensureStencilOpCacheInitialized(rs);
-    setStencilOps(rs, BACK_OP_FAIL, rs[RS_STENCIL_OP_FAIL]!, rs[RS_STENCIL_OP_ZFAIL]!, rs[RS_STENCIL_OP_ZPASS]!);
-    setStencilOps(rs, BACK_OP_FAIL + BACK_DESIRED, rs[RS_STENCIL_OP_FAIL + RS_DESIRED]!, rs[RS_STENCIL_OP_ZFAIL + RS_DESIRED]!, rs[RS_STENCIL_OP_ZPASS + RS_DESIRED]!);
+    // A shared update may still be pending when the faces first diverge.
+    rs.copyWithin(BACK_OP_FAIL, RS_STENCIL_OP_FAIL, RS_STENCIL_OP_ZPASS + 1);
+    rs.copyWithin(BACK_OP_FAIL + BACK_DESIRED, RS_STENCIL_OP_FAIL + RS_DESIRED, RS_STENCIL_OP_ZPASS + RS_DESIRED + 1);
 }
 
 function ensureStencilBackCacheInitialized(rs: Float64Array): void {
@@ -185,25 +160,10 @@ function ensureStencilBackCacheInitialized(rs: Float64Array): void {
     }
 }
 
-function setDesiredStencilBackOps(rs: Float64Array, state: GLStencilOpState): void {
-    if (state.opFail !== undefined) {
-        rs[BACK_OP_FAIL + BACK_DESIRED] = state.opFail;
-    }
-    if (state.opZFail !== undefined) {
-        rs[BACK_OP_ZFAIL + BACK_DESIRED] = state.opZFail;
-    }
-    if (state.opZPass !== undefined) {
-        rs[BACK_OP_ZPASS + BACK_DESIRED] = state.opZPass;
-    }
-}
-
 /** Mirror a shared stencil-op update to the lazily allocated back-face cache. */
-function mirrorSharedStencilOpsToBack(s: GLEngineContext["_state"], state: GLStencilOpState): void {
-    if ((state.opFail ?? state.opZFail ?? state.opZPass) === undefined) {
-        return;
-    }
-    ensureStencilBackCacheInitialized(s.rs);
-    setDesiredStencilBackOps(s.rs, state);
+function mirrorSharedStencilOpsToBack(rs: Float64Array, state: GLStencilOpState): void {
+    ensureStencilBackCacheInitialized(rs);
+    setDesiredStencilOps(rs, BACK_OP_FAIL + BACK_DESIRED, state);
 }
 
 /** Lazily install back-face storage and the two-sided reconciler. */
@@ -242,7 +202,7 @@ export function setDepthState(engine: GLEngineContext, state: GLDepthState): voi
     if (state.func !== undefined) {
         s.rs[RS_DEPTH_FUNC + RS_DESIRED] = state.func;
     }
-    s._flushDepthCull = flushDepthCull;
+    s._flushDepth = flushDepth;
     s.statesDirty = true;
 }
 
@@ -263,7 +223,7 @@ export function setCullState(engine: GLEngineContext, enabled: boolean, face?: G
     if (face !== undefined) {
         s.rs[RS_CULL_FACE + RS_DESIRED] = face;
     }
-    s._flushDepthCull = flushDepthCull;
+    s._flushCull = flushCull;
     s.statesDirty = true;
 }
 
@@ -281,33 +241,26 @@ export function setStencilState(engine: GLEngineContext, state: GLStencilState):
         return;
     }
     const s = engine._state;
+    const rs = s.rs;
     if (state.test !== undefined) {
-        s.rs[RS_STENCIL_TEST + RS_DESIRED] = state.test ? 1 : 0;
+        rs[RS_STENCIL_TEST + RS_DESIRED] = state.test ? 1 : 0;
     }
     if (state.func !== undefined) {
-        s.rs[RS_STENCIL_FUNC_FUNC + RS_DESIRED] = state.func;
+        rs[RS_STENCIL_FUNC_FUNC + RS_DESIRED] = state.func;
     }
     if (state.ref !== undefined) {
-        s.rs[RS_STENCIL_FUNC_REF + RS_DESIRED] = state.ref;
+        rs[RS_STENCIL_FUNC_REF + RS_DESIRED] = state.ref;
     }
     if (state.funcMask !== undefined) {
-        s.rs[RS_STENCIL_FUNC_MASK + RS_DESIRED] = state.funcMask;
+        rs[RS_STENCIL_FUNC_MASK + RS_DESIRED] = state.funcMask;
     }
     if (state.mask !== undefined) {
-        s.rs[RS_STENCIL_MASK + RS_DESIRED] = state.mask;
+        rs[RS_STENCIL_MASK + RS_DESIRED] = state.mask;
     }
-    s._setStencilBack?.(s, state);
     if ((state.opFail ?? state.opZFail ?? state.opZPass) !== undefined) {
-        ensureStencilOpCacheInitialized(s.rs);
-        if (state.opFail !== undefined) {
-            s.rs[RS_STENCIL_OP_FAIL + RS_DESIRED] = state.opFail;
-        }
-        if (state.opZFail !== undefined) {
-            s.rs[RS_STENCIL_OP_ZFAIL + RS_DESIRED] = state.opZFail;
-        }
-        if (state.opZPass !== undefined) {
-            s.rs[RS_STENCIL_OP_ZPASS + RS_DESIRED] = state.opZPass;
-        }
+        s._setStencilBack?.(rs, state);
+        ensureStencilOpCacheInitialized(rs);
+        setDesiredStencilOps(rs, RS_STENCIL_OP_FAIL + RS_DESIRED, state);
     }
     s._flushStencil ??= flushStencil;
     s.statesDirty = true;
@@ -339,10 +292,10 @@ export function setStencilOpSeparate(engine: GLEngineContext, face: GLenum, stat
     enableSeparateStencil(s);
     ensureStencilBackCacheInitialized(s.rs);
     if (face !== BACK) {
-        setDesiredStencilOps(s.rs, state);
+        setDesiredStencilOps(s.rs, RS_STENCIL_OP_FAIL + RS_DESIRED, state);
     }
     if (face !== FRONT) {
-        setDesiredStencilBackOps(s.rs, state);
+        setDesiredStencilOps(s.rs, BACK_OP_FAIL + BACK_DESIRED, state);
     }
     s.statesDirty = true;
 }
@@ -427,8 +380,7 @@ export function clearEngine(engine: GLEngineContext, options: GLClearOptions): v
  * and issues only the `gl.*` calls that changed, in the same order and with the
  * same elision rules as the former monolithic flush. */
 
-/** Reconcile depth + cull (Babylon's `_depthCullingState.apply`). @internal */
-function flushDepthCull(engine: GLEngineContext): void {
+function flushDepth(engine: GLEngineContext): void {
     const gl = engine.gl;
     const rs = engine._state.rs;
     const dTest = rs[RS_DEPTH_TEST + RS_DESIRED]!;
@@ -450,6 +402,11 @@ function flushDepthCull(engine: GLEngineContext): void {
         rs[RS_DEPTH_FUNC] = dFunc;
         gl.depthFunc(dFunc);
     }
+}
+
+function flushCull(engine: GLEngineContext): void {
+    const gl = engine.gl;
+    const rs = engine._state.rs;
     const dCull = rs[RS_CULL_ENABLED + RS_DESIRED]!;
     if (dCull !== rs[RS_CULL_ENABLED]) {
         rs[RS_CULL_ENABLED] = dCull;

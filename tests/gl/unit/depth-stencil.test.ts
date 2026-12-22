@@ -85,6 +85,26 @@ describe("lite-gl depth state", () => {
 });
 
 describe("lite-gl cull state", () => {
+    it("flushes depth before culling regardless of setter order and skips unchanged state", () => {
+        const { engine, mock } = makeEngine();
+        const gl = engine.gl;
+        mock.clear();
+        setCullState(engine, true, gl.BACK);
+        setDepthState(engine, { test: true, write: false });
+        applyGLStates(engine);
+        expect(mock.log).toEqual([
+            { name: "enable", args: [gl.DEPTH_TEST] },
+            { name: "depthMask", args: [false] },
+            { name: "enable", args: [gl.CULL_FACE] },
+            { name: "cullFace", args: [gl.BACK] },
+        ]);
+        mock.clear();
+        setDepthState(engine, { write: false });
+        setCullState(engine, true, gl.FRONT);
+        applyGLStates(engine);
+        expect(mock.log).toEqual([{ name: "cullFace", args: [gl.FRONT] }]);
+    });
+
     it("enables CULL_FACE + sets cullFace, cached", () => {
         const { mock, engine } = makeEngine();
         setCullState(engine, true, engine.gl.BACK);
@@ -109,6 +129,35 @@ describe("lite-gl stencil state", () => {
         expect(engine._state.rs).toHaveLength(46);
         setStencilOpSeparate(engine, engine.gl.BACK, { opZPass: engine.gl.DECR_WRAP });
         expect(engine._state.rs).toHaveLength(52);
+    });
+
+    it("distinguishes applied and pending shared ops when switching to separate faces before a flush", () => {
+        const { engine, mock } = makeEngine();
+        const gl = engine.gl;
+        setStencilState(engine, { opZPass: gl.INCR_WRAP });
+        applyGLStates(engine);
+        mock.clear();
+        setStencilState(engine, { opZPass: gl.ZERO });
+        setStencilOpSeparate(engine, gl.FRONT, { opZPass: gl.INCR_WRAP });
+        applyGLStates(engine);
+        expect(mock.log).toEqual([{ name: "stencilOpSeparate", args: [gl.BACK, gl.KEEP, gl.KEEP, gl.ZERO] }]);
+    });
+
+    it("seeds both faces on a shared partial update after a two-sided cache wipe", () => {
+        const { engine, mock } = makeEngine();
+        const gl = engine.gl;
+        setStencilOpSeparate(engine, gl.BACK, { opZPass: gl.DECR_WRAP });
+        applyGLStates(engine);
+        wipeGLStateCache(engine);
+        mock.clear();
+        setStencilState(engine, { mask: 0xffffffff });
+        applyGLStates(engine);
+        setStencilState(engine, { opFail: gl.ZERO });
+        applyGLStates(engine);
+        expect(mock.log).toEqual([
+            { name: "stencilMask", args: [0xffffffff] },
+            { name: "stencilOp", args: [gl.ZERO, gl.KEEP, gl.KEEP] },
+        ]);
     });
 
     it("applies the func triple as a unit and caches it", () => {
