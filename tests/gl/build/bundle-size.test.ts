@@ -120,24 +120,18 @@ describe("babylon-lite-gl bundle size ceilings", () => {
         expect(triangles).not.toMatch(/drawElements|createBuffer|bindBuffer/);
     });
 
+    it("tree-shakes depth and culling independently", async () => {
+        const cull = await bundleDrawEntry("setCullState, clearEngine");
+        expect(cull).toContain("cullFace(");
+        expect(cull).not.toMatch(/depthMask\(|depthFunc\(/);
+        const depth = await bundleDrawEntry("setDepthState, clearEngine");
+        expect(depth).toContain("depthMask(");
+        expect(depth).toContain("depthFunc(");
+        expect(depth).not.toContain("cullFace(");
+    });
+
     it("shared stencil consumers do not retain two-sided stencil code", async () => {
-        const result = await build({
-            stdin: {
-                contents: 'export { setStencilState } from "babylon-lite-gl";',
-                resolveDir: repoRoot,
-                sourcefile: "shared-stencil.ts",
-            },
-            bundle: true,
-            minify: true,
-            treeShaking: true,
-            format: "esm",
-            target: "esnext",
-            platform: "browser",
-            legalComments: "none",
-            alias: liteGlAlias,
-            write: false,
-        });
-        const output = result.outputFiles[0]!.text;
+        const output = await bundleDrawEntry("setStencilState");
         expect(output).toContain("stencilOp(");
         expect(output).not.toContain("stencilOpSeparate");
         expect(output).not.toContain("invalid face");
