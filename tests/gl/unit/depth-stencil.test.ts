@@ -131,6 +131,43 @@ describe("lite-gl stencil state", () => {
         expect(engine._state.rs).toHaveLength(52);
     });
 
+    it("applies a zero mask before clearing when its getter upgrades the stencil cache", () => {
+        const { engine, mock } = makeEngine();
+        const gl = engine.gl;
+        mock.clear();
+        setStencilState(engine, {
+            get mask() {
+                setStencilOpSeparate(engine, gl.FRONT, { opZPass: gl.INCR_WRAP });
+                return 0;
+            },
+        });
+        clearEngine(engine, { stencil: true });
+        expect(mock.log).toEqual([
+            { name: "stencilMask", args: [0] },
+            { name: "stencilOpSeparate", args: [gl.FRONT, gl.KEEP, gl.KEEP, gl.INCR_WRAP] },
+            { name: "stencilOpSeparate", args: [gl.BACK, gl.KEEP, gl.KEEP, gl.KEEP] },
+            { name: "clear", args: [gl.STENCIL_BUFFER_BIT] },
+        ]);
+    });
+
+    it("merges shared operations into both faces when a later operation getter upgrades the cache", () => {
+        const { engine, mock } = makeEngine();
+        const gl = engine.gl;
+        mock.clear();
+        setStencilState(engine, {
+            opFail: gl.ZERO,
+            get opZPass() {
+                setStencilOpSeparate(engine, gl.BACK, { opZFail: gl.DECR_WRAP });
+                return gl.INCR_WRAP;
+            },
+        });
+        applyGLStates(engine);
+        expect(mock.log).toEqual([
+            { name: "stencilOpSeparate", args: [gl.FRONT, gl.ZERO, gl.KEEP, gl.INCR_WRAP] },
+            { name: "stencilOpSeparate", args: [gl.BACK, gl.ZERO, gl.DECR_WRAP, gl.INCR_WRAP] },
+        ]);
+    });
+
     it("distinguishes applied and pending shared ops when switching to separate faces before a flush", () => {
         const { engine, mock } = makeEngine();
         const gl = engine.gl;

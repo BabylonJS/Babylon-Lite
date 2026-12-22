@@ -1337,7 +1337,7 @@ interface GLState {
     _flushDepth?: (engine: GLEngineContext) => void;
     _flushCull?: (engine: GLEngineContext) => void;
     _flushStencil?: (engine: GLEngineContext) => void;
-    _setStencilBack?: (rs: Float64Array, ops: GLStencilOpState) => void;
+    _setStencilBack?: (rs: Float64Array, opFail?: GLenum, opZFail?: GLenum, opZPass?: GLenum) => void;
     _flushColorMask?: (engine: GLEngineContext) => void;
 
     /** Lazy fullscreen quad — built on first drawEffect, then reused
@@ -1485,8 +1485,11 @@ unused category costs a scene nothing:
   shared operation triples into the appended back slots before merging any
   per-face changes. After a cache reset, repeat that initialization on the
   first operation update, not on a mask- or test-only update. The optional
-  hook mirrors supplied shared op fields to the back tuple. Both setters use
-  the same field merge at the selected tuple offset. `setStencilOpSeparate` writes each supplied op field
+  hook mirrors supplied shared op fields to the back tuple. Read each option
+  before selecting the destination array: a getter can trigger the first
+  two-sided update and replace `rs`. Read the three operation values once
+  before merging them into either face. Both setters use the same field
+  merge at the selected tuple offset. `setStencilOpSeparate` writes each supplied op field
   only to the selected face(s); omitted fields remain independently unchanged.
   First partial updates initialize the affected tuple(s) from WebGL's
   `KEEP/KEEP/KEEP` defaults.

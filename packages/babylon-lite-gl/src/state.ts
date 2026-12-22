@@ -164,7 +164,7 @@ export interface GLState {
     /** @internal Stencil reconciler (Babylon's `_stencilState`). */
     _flushStencil?: (engine: GLEngineContext) => void;
     /** @internal Lazy hook that mirrors shared stencil operations to the back face. */
-    _setStencilBack?: (rs: Float64Array, state: { opFail?: GLenum; opZFail?: GLenum; opZPass?: GLenum }) => void;
+    _setStencilBack?: (rs: Float64Array, opFail?: GLenum, opZFail?: GLenum, opZPass?: GLenum) => void;
     /** @internal Color-write-mask reconciler (Babylon's `setColorWrite`). */
     _flushColorMask?: (engine: GLEngineContext) => void;
     /** Scissor-test enable tri-state (`-1` unset, `0` off, `1` on). */

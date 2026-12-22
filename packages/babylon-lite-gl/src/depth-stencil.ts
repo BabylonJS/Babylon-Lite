@@ -120,6 +120,12 @@ export interface GLStencilOpState {
     opZPass?: GLenum;
 }
 
+function setStencilField(s: GLEngineContext["_state"], index: number, value: number | undefined): void {
+    if (value !== undefined) {
+        s.rs[index] = value;
+    }
+}
+
 /** Seed the shared desired op tuple with WebGL's KEEP defaults. */
 function ensureStencilOpCacheInitialized(rs: Float64Array): void {
     if (rs[RS_STENCIL_OP_FAIL + RS_DESIRED] !== -1) {
@@ -128,15 +134,15 @@ function ensureStencilOpCacheInitialized(rs: Float64Array): void {
     rs[RS_STENCIL_OP_FAIL + RS_DESIRED] = rs[RS_STENCIL_OP_ZFAIL + RS_DESIRED] = rs[RS_STENCIL_OP_ZPASS + RS_DESIRED] = KEEP;
 }
 
-function setDesiredStencilOps(rs: Float64Array, opIndex: number, state: GLStencilOpState): void {
-    if (state.opFail !== undefined) {
-        rs[opIndex] = state.opFail;
+function setDesiredStencilOps(rs: Float64Array, opIndex: number, opFail?: GLenum, opZFail?: GLenum, opZPass?: GLenum): void {
+    if (opFail !== undefined) {
+        rs[opIndex] = opFail;
     }
-    if (state.opZFail !== undefined) {
-        rs[opIndex + 1] = state.opZFail;
+    if (opZFail !== undefined) {
+        rs[opIndex + 1] = opZFail;
     }
-    if (state.opZPass !== undefined) {
-        rs[opIndex + 2] = state.opZPass;
+    if (opZPass !== undefined) {
+        rs[opIndex + 2] = opZPass;
     }
 }
 
@@ -161,9 +167,9 @@ function ensureStencilBackCacheInitialized(rs: Float64Array): void {
 }
 
 /** Mirror a shared stencil-op update to the lazily allocated back-face cache. */
-function mirrorSharedStencilOpsToBack(rs: Float64Array, state: GLStencilOpState): void {
+function mirrorSharedStencilOpsToBack(rs: Float64Array, opFail?: GLenum, opZFail?: GLenum, opZPass?: GLenum): void {
     ensureStencilBackCacheInitialized(rs);
-    setDesiredStencilOps(rs, BACK_OP_FAIL + BACK_DESIRED, state);
+    setDesiredStencilOps(rs, BACK_OP_FAIL + BACK_DESIRED, opFail, opZFail, opZPass);
 }
 
 /** Lazily install back-face storage and the two-sided reconciler. */
@@ -241,26 +247,21 @@ export function setStencilState(engine: GLEngineContext, state: GLStencilState):
         return;
     }
     const s = engine._state;
-    const rs = s.rs;
-    if (state.test !== undefined) {
-        rs[RS_STENCIL_TEST + RS_DESIRED] = state.test ? 1 : 0;
+    // A getter can enable two-sided stencil and replace s.rs before the write.
+    const test = state.test;
+    if (test !== undefined) {
+        s.rs[RS_STENCIL_TEST + RS_DESIRED] = test ? 1 : 0;
     }
-    if (state.func !== undefined) {
-        rs[RS_STENCIL_FUNC_FUNC + RS_DESIRED] = state.func;
-    }
-    if (state.ref !== undefined) {
-        rs[RS_STENCIL_FUNC_REF + RS_DESIRED] = state.ref;
-    }
-    if (state.funcMask !== undefined) {
-        rs[RS_STENCIL_FUNC_MASK + RS_DESIRED] = state.funcMask;
-    }
-    if (state.mask !== undefined) {
-        rs[RS_STENCIL_MASK + RS_DESIRED] = state.mask;
-    }
-    if ((state.opFail ?? state.opZFail ?? state.opZPass) !== undefined) {
-        s._setStencilBack?.(rs, state);
+    setStencilField(s, RS_STENCIL_FUNC_FUNC + RS_DESIRED, state.func);
+    setStencilField(s, RS_STENCIL_FUNC_REF + RS_DESIRED, state.ref);
+    setStencilField(s, RS_STENCIL_FUNC_MASK + RS_DESIRED, state.funcMask);
+    setStencilField(s, RS_STENCIL_MASK + RS_DESIRED, state.mask);
+    const { opFail, opZFail, opZPass } = state;
+    if (opFail !== undefined || opZFail !== undefined || opZPass !== undefined) {
+        const rs = s.rs;
+        s._setStencilBack?.(rs, opFail, opZFail, opZPass);
         ensureStencilOpCacheInitialized(rs);
-        setDesiredStencilOps(rs, RS_STENCIL_OP_FAIL + RS_DESIRED, state);
+        setDesiredStencilOps(rs, RS_STENCIL_OP_FAIL + RS_DESIRED, opFail, opZFail, opZPass);
     }
     s._flushStencil ??= flushStencil;
     s.statesDirty = true;
@@ -286,16 +287,17 @@ export function setStencilOpSeparate(engine: GLEngineContext, face: GLenum, stat
     if (face !== FRONT && face !== BACK && face !== FRONT_AND_BACK) {
         throw new Error("lite-gl: invalid face");
     }
-    if ((state.opFail ?? state.opZFail ?? state.opZPass) === undefined) {
+    const { opFail, opZFail, opZPass } = state;
+    if (opFail === undefined && opZFail === undefined && opZPass === undefined) {
         return;
     }
     enableSeparateStencil(s);
     ensureStencilBackCacheInitialized(s.rs);
     if (face !== BACK) {
-        setDesiredStencilOps(s.rs, RS_STENCIL_OP_FAIL + RS_DESIRED, state);
+        setDesiredStencilOps(s.rs, RS_STENCIL_OP_FAIL + RS_DESIRED, opFail, opZFail, opZPass);
     }
     if (face !== FRONT) {
-        setDesiredStencilOps(s.rs, BACK_OP_FAIL + BACK_DESIRED, state);
+        setDesiredStencilOps(s.rs, BACK_OP_FAIL + BACK_DESIRED, opFail, opZFail, opZPass);
     }
     s.statesDirty = true;
 }
