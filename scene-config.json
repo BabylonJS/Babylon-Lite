@@ -3587,6 +3587,16 @@
         "skipPerf": true
     },
     {
+        "id": 388,
+        "slug": "scene388-npe-sun",
+        "name": "Scene 388 — NPE Sun",
+        "maxMad": 0.25,
+        "maxRawKB": 88.2,
+        "description": "Babylon.js Sun preset converted to a Node Particle Editor graph. Three pre-warmed systems layer a stellar glow, flares and surface particles around an opaque emissive sphere.",
+        "tags": ["npe", "particles", "billboards"],
+        "skipPerf": true
+    },
+    {
         "id": 389,
         "slug": "scene389-npe-system-triggers",
         "name": "Scene 389 — NPE System Triggers",
@@ -3594,6 +3604,16 @@
         "maxRawKB": 56.6,
         "description": "A moving emitter leaves a violet trail between two bursts. SystemBlock.onStart launches cyan sparks at the left endpoint. At the target stop duration, onEnd launches gold sparks at the right endpoint while the trail is still visible. Both bursts stay anchored as the emitter moves on.",
         "tags": ["npe", "particles", "billboards"],
+        "skipPerf": true
+    },
+    {
+        "id": 390,
+        "slug": "scene390-npe-explosion",
+        "name": "Scene 390 — NPE Explosion",
+        "maxMad": 0.21,
+        "maxRawKB": 72.5,
+        "description": "Babylon.js Explosion preset converted to a Node Particle Editor graph. A flash, shockwave, fireball and debris start in sequence across three rendering groups. The shockwave and fireball use animated sprite sheets and MultiplyAdd blending.",
+        "tags": ["npe", "particles", "billboards", "blend-modes"],
         "skipPerf": true
     }
 ]
