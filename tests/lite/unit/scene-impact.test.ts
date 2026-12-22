@@ -209,7 +209,9 @@ describe("affected scene selection", () => {
             "scene383",
             "scene386",
             "scene387",
+            "scene388",
             "scene389",
+            "scene390",
         ]);
     });
 });

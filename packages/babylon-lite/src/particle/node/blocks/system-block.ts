@@ -9,7 +9,8 @@ import { numberOr } from "../npe-value.js";
  * graph installs a per-step getter. The lifecycle settings (manual emit count, pre-warm, start delay, doNoStart,
  * dispose-on-stop) are copied onto the system, and so are the render settings (billboard mode, translation pivot,
  * texture mask) that the particle billboard shader draws. A connected texture source loads as a build promise, so the
- * set is only ready once it settles.
+ * set is only ready once it settles. Babylon.js uses offset.y for ordinary particle UVs but 1 - offset.y for
+ * sprite sheets. Only sheets already match Lite's top-down billboard UVs, so they preserve the source upload flip.
  */
 export const npeBlock: NpeBlockEvaluator = {
     build(block, ctx) {
@@ -72,8 +73,7 @@ const initialize: NpeInitializer = (block, ctx) => {
                 // own lazy mipmap import, is tolerated below with image failures.
                 const { loadTexture2D } = await import("../../../texture/texture-2d.js");
                 try {
-                    // Lite's billboard V runs opposite to Babylon.js, so a block invertY of false maps to an upload flip.
-                    system.texture = await loadTexture2D(ctx.engine, texture.url, { invertY: !texture.invertY });
+                    system.texture = await loadTexture2D(ctx.engine, texture.url, { invertY: system._spriteSheet ? texture.invertY : !texture.invertY });
                 } catch {
                     // Texture failures do not prevent CPU simulation; billboard creation still requires a texture.
                 }

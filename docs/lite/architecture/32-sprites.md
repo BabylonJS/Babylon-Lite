@@ -633,6 +633,15 @@ centres the quad on the sprite's anchor. Frames are addressed by numeric index
 today. Named frames, clip animation, and TexturePacker metadata are roadmap
 additions and must land without adding bytes to numeric-index callers.
 
+For NPE billboards, `SystemBlock` chooses the raster upload flip before the
+grid atlas is created. Babylon.js uses `offset.y` for a single texture but
+`(1 - offset.y + row) * cellHeight / textureHeight` for a sprite sheet.
+Lite's top-down atlas already uses the latter convention. Preserve the source
+`invertY` for sheets and negate it for ordinary particle textures. Flipping
+each frame instead would leave the rows in the wrong order. Scene 390 covers
+an inverted 8x8 sheet alongside ordinary textures; scenes 276 and 359 use
+the non-inverted player sheet.
+
 ### Family 1 — `Sprite2DLayer` (foundation)
 
 ```typescript
