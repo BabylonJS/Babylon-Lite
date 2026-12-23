@@ -21,6 +21,8 @@ import { ensureSceneLightState } from "../../../packages/babylon-lite/src/render
 import type { GlowMaterialContext } from "../../../packages/babylon-lite/src/material/glow/glow-material";
 import { createGlowDraw, drawGlowMaterial, updateGlowDraw } from "../../../packages/babylon-lite/src/material/glow/glow-material";
 import { readGlowSurface } from "../../../packages/babylon-lite/src/material/glow/glow-source";
+import { enableThinInstanceDirectDraws } from "../../../packages/babylon-lite/src/mesh/enable-thin-instance-direct-draws";
+import { setThinInstanceDrawCount, setThinInstances } from "../../../packages/babylon-lite/src/mesh/thin-instance";
 
 function fixture(samples = 1) {
     const pass = {
@@ -616,6 +618,26 @@ describe("GlowPostProcessTask", () => {
         disposeGpuResourceRetirements(f.engine);
     });
 
+    it("re-records the emissive bundle when a direct thin-instance draw count changes", async () => {
+        for (const node of [false, true]) {
+            const f = fixture();
+            const mesh = f.mesh(node ? await parseNodeMaterialFromSnippet(f.engine, "", { json: nodeGraph(true, true), hasInstances: true }) : createStandardMaterial());
+            setThinInstances(mesh, new Float32Array(4 * 16), 4);
+            enableThinInstanceDirectDraws(mesh);
+            const task = createGlowPostProcessTask({ targetTexture: f.target }, f.engine, f.scene);
+            await task._preload!();
+            task.record();
+            task.execute!();
+            expect(f.bundle.drawIndexed.mock.calls.map((call) => call[1])).toEqual([4]);
+            setThinInstanceDrawCount(mesh, 2);
+            task.execute!();
+            expect(f.bundle.drawIndexedIndirect).not.toHaveBeenCalled();
+            expect(f.bundle.drawIndexed.mock.calls.map((call) => call[1])).toEqual([4, 2]);
+            task.dispose();
+            disposeGpuResourceRetirements(f.engine);
+        }
+    });
+
     it("does not publish a NodeMaterial glow program prepared after disposal", async () => {
         const f = fixture();
         f.mesh(await parseNodeMaterialFromSnippet(f.engine, "", { json: nodeGraph(true) }));
@@ -658,8 +680,8 @@ describe("GlowPostProcessTask", () => {
     });
 });
 
-/** Minimal NME graph: a world/view-projection vertex graph and a colour output, optionally with a glow output. */
-function nodeGraph(glow: boolean): Record<string, unknown> {
+/** Minimal NME graph: a world (or thin-instance) and view-projection vertex graph and a colour output, optionally with a glow output. */
+function nodeGraph(glow: boolean, instanced = false): Record<string, unknown> {
     const input = (id: number, name: string, extra: Record<string, unknown>) => ({
         customType: "BABYLON.InputBlock",
         id,
@@ -683,7 +705,9 @@ function nodeGraph(glow: boolean): Record<string, unknown> {
         alphaMode: 2,
         blocks: [
             input(1, "position", { mode: 1, type: 8 }),
-            input(2, "world", { mode: 0, type: 128, systemValue: 1 }),
+            instanced
+                ? { customType: "BABYLON.InstancesBlock", id: 2, name: "instances", inputs: [], outputs: [{ name: "output" }] }
+                : input(2, "world", { mode: 0, type: 128, systemValue: 1 }),
             transform(3, 1, 2),
             input(4, "viewProjection", { mode: 0, type: 128, systemValue: 4 }),
             transform(5, 3, 4),
