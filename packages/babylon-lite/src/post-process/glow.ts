@@ -1,6 +1,7 @@
 import type { Camera } from "../camera/camera.js";
 import { _applyCameraViewport, _cameraChangeKey, getProjectionMatrix } from "../camera/camera.js";
 import type { EngineContext } from "../engine/engine.js";
+import { _vis } from "../engine/engine.js";
 import type { RenderTarget } from "../engine/render-target.js";
 import { buildRenderTarget, createRenderTarget, disposeRenderTarget } from "../engine/render-target.js";
 import { F32 } from "../engine/typed-arrays.js";
@@ -168,6 +169,8 @@ export function createGlowPostProcessTask(config: GlowPostProcessTaskConfig, eng
     // Bumped by recording and by scene renderable changes: every draw then re-reads its source surface.
     let epoch = 0;
     let bundleEpoch = -1;
+    // Visibility epoch the bundle was recorded at; direct thin-instance count changes bump it too.
+    let bundleVis = NaN;
     let renderableVersion = NaN;
     // Floating-origin view epoch: mesh worlds are packed relative to the camera position.
     let view = 0;
@@ -492,7 +495,7 @@ export function createGlowPostProcessTask(config: GlowPostProcessTaskConfig, eng
             for (const draw of blended) {
                 order.push(draw);
             }
-            let stale = rebound || bundleEpoch !== epoch || order.length !== recorded.length;
+            let stale = rebound || bundleEpoch !== epoch || bundleVis !== _vis || order.length !== recorded.length;
             for (let i = 0; !stale && i < count; i++) {
                 stale = order[i] !== recorded[i];
             }
@@ -501,6 +504,7 @@ export function createGlowPostProcessTask(config: GlowPostProcessTaskConfig, eng
                 recorded = order;
                 order = previous;
                 bundleEpoch = epoch;
+                bundleVis = _vis;
                 bundles.length = 0;
                 if (count) {
                     recordBundle();
