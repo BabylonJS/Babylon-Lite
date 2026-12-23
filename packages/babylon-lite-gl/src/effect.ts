@@ -589,17 +589,11 @@ export function setEffectTexture(effect: GLEffect, samplerName: string, tex: GLT
  *  equivalent of Babylon's `Effect.getAttributeLocationByName`. Locations for
  *  declared `attributeNames` are resolved during finalization; this also serves
  *  the mesh / instancing path, where attribute names are not declared up-front.
- *  Returns `-1` when the attribute is absent (matching `gl.getAttribLocation`).
+ *  Returns `-1` for an unnamed or absent attribute (matching `gl.getAttribLocation`).
  *  @internal */
-export function getEffectAttributeLocation(effect: GLEffect, name: string): number {
-    const engine = effect._engine;
-    const cached = effect.attributeLocations[name];
-    if (cached !== undefined) {
-        return cached;
-    }
-    const loc = engine.gl.getAttribLocation(effect.program, name);
-    effect.attributeLocations[name] = loc;
-    return loc;
+export function getEffectAttributeLocation(effect: GLEffect, name: string | undefined): number {
+    const locations = effect.attributeLocations;
+    return name === undefined ? -1 : (locations[name] ??= effect._engine.gl.getAttribLocation(effect.program, name));
 }
 
 /* ────────────────────────────  internal helpers  ──────────────────────────── */

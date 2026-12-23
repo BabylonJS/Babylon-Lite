@@ -111,6 +111,15 @@ describe("babylon-lite-gl bundle size ceilings", () => {
         expect(fullscreen).toContain("drawElements");
     });
 
+    it("keeps handle deletion and element bindings out of vertex-only creation", async () => {
+        const vertex = await bundleDrawEntry("createVertexBuffer");
+        expect(vertex).toContain("bufferData");
+        expect(vertex).not.toMatch(/deleteBuffer|bindVertexArray|boundElementBuffer/);
+        const index = await bundleDrawEntry("createIndexBuffer");
+        expect(index).toContain("bindVertexArray");
+        expect(index).not.toMatch(/deleteBuffer|boundArrayBuffer/);
+    });
+
     it("tree-shakes indexed and non-indexed drawing independently", async () => {
         const indexed = await bundleDrawEntry("drawIndexed");
         expect(indexed).toContain("drawElements");
