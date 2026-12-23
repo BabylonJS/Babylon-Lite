@@ -15,8 +15,9 @@ import type { EngineContext } from "../../../packages/babylon-lite/src/engine/en
 import { createRenderTarget, type RenderTarget, type RenderTargetSignature } from "../../../packages/babylon-lite/src/engine/render-target";
 import { _installMeshBlendingGeometrySupport } from "../../../packages/babylon-lite/src/frame-graph/geometry-mesh-blending";
 import { createGeometryRendererTask, type GeometryRendererTaskConfig } from "../../../packages/babylon-lite/src/frame-graph/geometry-renderer-task";
+import { enableGeometryVelocity } from "../../../packages/babylon-lite/src/frame-graph/enable-geometry-velocity";
 import { _computeMeshFeatures } from "../../../packages/babylon-lite/src/material/mesh-features";
-import { GeometryTextureType } from "../../../packages/babylon-lite/src/frame-graph/geometry-types";
+import { GeometryTextureType, _geometryColorTargets } from "../../../packages/babylon-lite/src/frame-graph/geometry-types";
 import { buildNodeGeometryRenderable } from "../../../packages/babylon-lite/src/material/node/node-geometry-renderable";
 import { loadNodeBlockEmitterWithGeometry } from "../../../packages/babylon-lite/src/material/node/node-geometry-block-loader";
 import { createNodeGeometryMaterialView } from "../../../packages/babylon-lite/src/material/node/node-geometry-view";
@@ -39,15 +40,6 @@ import type { MeshRebuilder, MeshRebuildResources, Renderable } from "../../../p
 import { createSurfaceRenderTargetTexture } from "../../../packages/babylon-lite/src/texture/rtt-surface";
 import { disposeRenderTargetTexture } from "../../../packages/babylon-lite/src/texture/rtt";
 
-const gpuGlobals = globalThis as Omit<typeof globalThis, "GPUBufferUsage" | "GPUShaderStage" | "GPUTextureUsage"> & {
-    GPUBufferUsage?: { UNIFORM: number; COPY_DST: number; STORAGE: number };
-    GPUShaderStage?: { VERTEX: number; FRAGMENT: number };
-    GPUTextureUsage?: { RENDER_ATTACHMENT: number; TEXTURE_BINDING: number; COPY_SRC: number; COPY_DST: number };
-};
-
-gpuGlobals.GPUBufferUsage ??= { UNIFORM: 0x40, COPY_DST: 0x8, STORAGE: 0x80 } as unknown as GPUBufferUsage;
-gpuGlobals.GPUShaderStage ??= { VERTEX: 0x1, FRAGMENT: 0x2 } as unknown as GPUShaderStage;
-gpuGlobals.GPUTextureUsage ??= { RENDER_ATTACHMENT: 0x10, TEXTURE_BINDING: 0x4, COPY_SRC: 0x1, COPY_DST: 0x2 } as unknown as GPUTextureUsage;
 _installMeshBlendingGeometrySupport();
 function makeMockEngine(): EngineContext {
     const device = {
@@ -104,6 +96,48 @@ function makeMockEngine(): EngineContext {
 }
 
 describe("GeometryRendererTask", () => {
+    it("keeps explicitly enabled PBR velocity views local to their task", async () => {
+        const { createPbrMaterial } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-material");
+        const engine = makeMockEngine(),
+            scene = createSceneContext(engine) as SceneContext,
+            material = createPbrMaterial();
+        scene.meshes.push({ material } as Mesh);
+        const config = { textureDescriptions: [{ type: GeometryTextureType.LINEAR_VELOCITY }] };
+        const plain = createGeometryRendererTask(config, engine, scene),
+            extended = createGeometryRendererTask(config, engine, scene);
+        enableGeometryVelocity(extended);
+        await Promise.all([plain._preload!(), extended._preload!()]);
+        const viewConfig = { attachments: [GeometryTextureType.LINEAR_VELOCITY], emitColor: false };
+        expect(plain._createPbrGeometryView!(material, viewConfig)._geometryVelocity).toBeUndefined();
+        expect(extended._createPbrGeometryView!(material, viewConfig)._geometryVelocity).toBe(true);
+        await extended._preload!();
+        expect(plain._createPbrGeometryView!(material, viewConfig)._geometryVelocity).toBeUndefined();
+        expect(extended._createPbrGeometryView!(material, viewConfig)._geometryVelocity).toBe(true);
+        plain.dispose();
+        extended.dispose();
+    });
+    it("requires an explicit floating-point RGBA velocity attachment for previous depth", () => {
+        const engine = makeMockEngine(),
+            scene = createSceneContext(engine) as SceneContext;
+        for (const textureDescriptions of [
+            [{ type: GeometryTextureType.WORLD_POSITION }],
+            [{ type: GeometryTextureType.LINEAR_VELOCITY, format: "rg32float" as const }],
+            [{ type: GeometryTextureType.LINEAR_VELOCITY, format: "rgba8unorm" as const }],
+        ]) {
+            const task = createGeometryRendererTask({ textureDescriptions }, engine, scene);
+            expect(() => enableGeometryVelocity(task, { previousDepth: true })).toThrow(/velocity requires|velocity attachment/);
+            task.dispose();
+        }
+        const plain = createGeometryRendererTask({ textureDescriptions: [{ type: GeometryTextureType.LINEAR_VELOCITY }] }, engine, scene);
+        const extended = createGeometryRendererTask({ textureDescriptions: [{ type: GeometryTextureType.LINEAR_VELOCITY }] }, engine, scene);
+        enableGeometryVelocity(extended, { previousDepth: true });
+        expect(plain._paramsData![18]).toBe(0);
+        expect(extended._paramsData![18]).toBe(1);
+        expect(() => enableGeometryVelocity(extended, { previousDepth: true })).not.toThrow();
+        expect(() => enableGeometryVelocity(extended)).toThrow("different previous-depth contract");
+        plain.dispose();
+        extended.dispose();
+    });
     it("throws when textureDescriptions is empty", () => {
         const engine = makeMockEngine();
         const scene = createSceneContext(engine) as SceneContext;
@@ -1777,7 +1811,7 @@ describe("GeometryRendererTask", () => {
         _createPbrGeometryView: ((source: unknown, config: unknown) => { _buildGroup: { _rebuildSingle?: unknown } }) | null;
     };
 
-    type ForwardRenderable = { mesh?: LateMesh; _gen?: readonly [unknown, number, number, string, unknown] };
+    type ForwardRenderable = Pick<Renderable, "mesh" | "_gen">;
     type PbrContext = { _shadowLights: unknown[] };
     type PbrScene = { _pbrGeomContext?: PbrContext };
 
@@ -1896,7 +1930,7 @@ describe("GeometryRendererTask", () => {
         // pairs its new state with the old context — an instanced draw without the instance-matrix buffer.
         const { scene, internal, meshes } = await setupGeoTask(1);
         const { createPbrMaterial } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-material");
-        const { _computePbrMaterialFeatures } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-material-features");
+        const { _computePbrMaterialFeatures } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-flags");
         const material = createPbrMaterial() as unknown as { _buildGroup: never; _renderFeatures?: unknown };
         material._renderFeatures = _computePbrMaterialFeatures(material as never);
         const built = { ...(meshes[0] as unknown as Record<string, unknown>), material } as unknown as LateMesh;
@@ -1952,7 +1986,7 @@ describe("GeometryRendererTask", () => {
         const setup = await setupGeoTask(1, false, withForward ? "stub" : "none");
         const { scene, internal, meshes } = setup;
         const { createPbrMaterial } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-material");
-        const { _computePbrMaterialFeatures } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-material-features");
+        const { _computePbrMaterialFeatures } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-flags");
         const { createDirectionalLight } = await import("../../../packages/babylon-lite/src/light/directional-light");
         const material = createPbrMaterial() as unknown as { _buildGroup: never; _renderFeatures?: unknown };
         material._renderFeatures = _computePbrMaterialFeatures(material as never);
@@ -2096,66 +2130,6 @@ describe("GeometryRendererTask", () => {
         expect(internal._bound[0]).toBe(standard);
         expect(internal._bound[1]).not.toBe(pbr);
         expect(internal._bound[1]!._mesh).toBe(built);
-    });
-
-    it("keeps a PBR view's variants per forward context, so meshes on per-mesh and scene contexts do not recompose each other's", async () => {
-        // Several meshes of a never-built PBR group runtime-built in one drain, before the scene's first build
-        // completes: the first builds the group and publishes the scene context, every later one is built into
-        // the now-built group and keeps its OWN forward context (`_pbrMeshGeomContexts`) until the next full PBR
-        // rebuild. Driven by the real producers (material setter, processMaterialSwaps, markMeshRenderableDirty)
-        // and the real PBR forward and geometry builders.
-        const { scene, internal, meshes, engine, makeMesh } = await setupGeoTask(1, false, "stub");
-        const { createPbrMaterial } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-material");
-        const material = createPbrMaterial();
-        const pbr = [1, 2, 3].map((i) => makeMesh(i));
-        for (const mesh of pbr) {
-            addToScene(scene, mesh);
-            (mesh as unknown as { material: unknown }).material = material;
-        }
-        await processMaterialSwaps(scene);
-        scene._runtimeBuilds?._e();
-        const pbrScene = scene as unknown as { _pbrGeomContext: object; _pbrMeshGeomContexts: WeakMap<Mesh, object> };
-        expect(pbrScene._pbrMeshGeomContexts.has(pbr[0]!)).toBe(false);
-        expect(new Set(pbr.map((mesh) => pbrScene._pbrMeshGeomContexts.get(mesh) ?? pbrScene._pbrGeomContext)).size).toBe(3);
-
-        const state = internal as unknown as LateState;
-        internal.execute();
-        await state._lateLoad;
-        const gpu = probeGpu(engine);
-        internal.execute();
-        expect(internal._bound.map((b) => b._mesh)).toEqual([meshes[0], ...pbr]);
-        const firstSyncPipelines = gpu.createRenderPipeline.mock.calls.length;
-        const firstSyncModules = gpu.createShaderModule.mock.calls.length;
-        /** Per-mesh forward refresh of `refresh`, then a re-sync; returns the refreshed meshes bound again. */
-        const sync = async (refresh: Mesh[]): Promise<Mesh[]> => {
-            const before = [...internal._bound];
-            gpu.createShaderModule.mockClear();
-            gpu.createRenderPipeline.mockClear();
-            refresh.forEach(markMeshRenderableDirty);
-            await processMaterialSwaps(scene);
-            internal.execute();
-            // Every entry but the refreshed ones is carried.
-            internal._bound.forEach((entry, i) => expect(entry === before[i]).toBe(!refresh.includes(entry._mesh)));
-            return internal._bound.filter((entry) => refresh.includes(entry._mesh)).map((entry) => entry._mesh);
-        };
-
-        // A per-mesh refresh of the scene-context mesh, after the per-mesh contexts were composed last.
-        expect(await sync([pbr[0]!])).toEqual([pbr[0]]);
-        expect(gpu.createShaderModule).not.toHaveBeenCalled();
-        expect(gpu.createRenderPipeline).not.toHaveBeenCalled();
-        // ...of a per-mesh-context mesh right after it...
-        expect(await sync([pbr[1]!])).toEqual([pbr[1]]);
-        expect(gpu.createShaderModule).not.toHaveBeenCalled();
-        // ...and a batch refresh of all of them.
-        expect(await sync(pbr)).toEqual(pbr);
-        expect(gpu.createShaderModule).not.toHaveBeenCalled();
-        expect(gpu.createRenderPipeline).not.toHaveBeenCalled();
-
-        // The batch that first binds them composes one variant (one pipeline) per forward context, as their
-        // forward builds did: a variant is never shared across contexts. The three variants compose identical
-        // WGSL, so they share one vertex + fragment module pair.
-        expect(firstSyncPipelines).toBe(3);
-        expect(firstSyncModules).toBe(2);
     });
 
     it("still binds an off-scene PBR mesh of an explicit list against the scene-level context", async () => {
@@ -2653,6 +2627,68 @@ describe("GeometryRendererTask", () => {
 });
 
 describe("Mesh-blending geometry shader contracts", () => {
+    describe.each(["standard", "pbr"] as const)("%s geometry transparency", (family) => {
+        it.each([
+            ["opaque", 1, false, 1],
+            ["faded", 0.5, false, 0],
+            ["BLEND", 1, true, 0],
+        ] as const)("binds %s meshes in a pass without real color only when they write depth", async (_name, opacity, blend, bound) => {
+            const { createStandardMaterial } = await import("../../../packages/babylon-lite/src/material/standard/create-standard-material");
+            const { createPbrMaterial } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-material");
+            const { createTransformNode } = await import("../../../packages/babylon-lite/src/scene/transform-node");
+            const { setMeshOpacity } = await import("../../../packages/babylon-lite/src/mesh/opacity/mesh-opacity");
+            const engine = makeMockEngine();
+            Object.assign(engine._device.queue, { writeTexture: vi.fn() });
+            const scene = createSceneContext(engine, { defaultRenderTask: false }) as SceneContext;
+            const material = family === "standard" ? Object.assign(createStandardMaterial(), { alpha: blend ? 0.5 : 1 }) : createPbrMaterial({ alphaBlend: blend });
+            const mesh = Object.assign(createTransformNode("geometry-format"), {
+                material,
+                visible: true,
+                receiveShadows: false,
+                _gpu: { positionBuffer: {}, normalBuffer: {}, uvBuffer: {}, indexBuffer: {}, indexCount: 3, indexFormat: "uint16" },
+            }) as Mesh;
+            setMeshOpacity(mesh, opacity);
+            scene._groups.set(material._buildGroup, [mesh]);
+            if (family === "pbr") {
+                const { buildPbrRenderables } = await import("../../../packages/babylon-lite/src/material/pbr/pbr-renderable");
+                await buildPbrRenderables(scene, [mesh], undefined);
+            }
+            // Default r32float VIEW_DEPTH without float32-blendable: transparent meshes never blend geometry outputs.
+            const task = createGeometryRendererTask({ textureDescriptions: [{ type: GeometryTextureType.VIEW_DEPTH }], meshes: [mesh] }, engine, scene) as unknown as {
+                _preload(): Promise<void>;
+                record(): void;
+                dispose(): void;
+                _bound: unknown[];
+            };
+            try {
+                await task._preload();
+                expect(() => task.record()).not.toThrow();
+                expect(task._bound).toHaveLength(bound);
+            } finally {
+                task.dispose();
+            }
+        });
+    });
+
+    it("blends only the real color of a transparent geometry pipeline and validates its format", () => {
+        const engine = makeMockEngine();
+        const blend: GPUBlendState = {
+            color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+            alpha: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+        };
+        expect(_geometryColorTargets(["r32float", "r8uint", "rgba8unorm"], 2, blend, engine._device)).toEqual([
+            { format: "r32float", writeMask: 0 },
+            { format: "r8uint", writeMask: 0 },
+            { format: "rgba8unorm", blend },
+        ]);
+        expect(_geometryColorTargets(["r32float", "rgba8unorm"], 1, undefined, engine._device)).toEqual([{ format: "r32float" }, { format: "rgba8unorm" }]);
+        expect(() => _geometryColorTargets(["rgba8unorm", "rgba32float"], 1, blend, engine._device)).toThrow(
+            'Transparent geometry color output format "rgba32float" requires the float32-blendable WebGPU feature.'
+        );
+        (engine._device.features as Set<GPUFeatureName>).add("float32-blendable");
+        expect(_geometryColorTargets(["rgba32float"], 0, blend, engine._device)).toEqual([{ format: "rgba32float", blend }]);
+    });
+
     it("emits a u32 Standard tag output after the existing alpha/discard path", () => {
         const composed = composeStandardGeometryShader(HAS_DIFFUSE_TEXTURE, 0, [], [GeometryTextureType.VIEW_NORMAL, GeometryTextureType.MESH_BLEND_TAG]);
 
@@ -2733,7 +2769,7 @@ describe("Mesh-blending geometry shader contracts", () => {
         expect(composed._meshUboSpec._offsets.has("lc")).toBe(true);
     });
 
-    it("re-emits a Node geometry graph with an engine-owned u32 mesh-tag slot and geometry-safe additive blending", async () => {
+    it("re-emits a Node geometry graph with an engine-owned u32 mesh-tag slot and masks a transparent graph's geometry outputs", async () => {
         const engine = makeMockEngine();
         const graph = {
             blocks: [
@@ -2811,44 +2847,34 @@ describe("Mesh-blending geometry shader contracts", () => {
         const transparentResources: MeshRebuildResources = { _lifetimeDisposers: [] };
         const transparentRenderable = buildNodeGeometryRenderable(scene, mesh, transparentView, transparentResources);
         const createPipeline = vi.spyOn(engine._device, "createRenderPipeline");
-        expect(() =>
-            transparentRenderable.bind(engine, {
-                _colorFormat: "r32float",
-                _colorFormats: ["r32float", "rgba8unorm"],
-                _depthStencilFormat: "depth32float",
-                _depthCompare: "greater-equal",
-                _sampleCount: 1,
-            } as unknown as RenderTargetSignature)
-        ).toThrow(/float32-blendable/);
-
+        // r32float without float32-blendable: a transparent graph writes no geometry output, so nothing blends.
         transparentRenderable.bind(engine, {
-            _colorFormat: "r16float",
-            _colorFormats: ["r16float", "rgba8unorm"],
+            _colorFormat: "r32float",
+            _colorFormats: ["r32float", "rgba8unorm"],
             _depthStencilFormat: "depth32float",
             _depthCompare: "greater-equal",
             _sampleCount: 1,
         } as unknown as RenderTargetSignature);
         const transparentPipeline = createPipeline.mock.calls.at(-1)![0];
-        const geometryBlend = {
-            color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
-            alpha: { srcFactor: "one", dstFactor: "one", operation: "add" },
-        };
-        expect(transparentPipeline.fragment!.targets[0]).toEqual({ format: "r16float", blend: geometryBlend });
-        expect(transparentPipeline.fragment!.targets[1]).toEqual({ format: "rgba8unorm", blend: geometryBlend });
+        expect(transparentPipeline.fragment!.targets[0]).toEqual({ format: "r32float", writeMask: 0 });
+        expect(transparentPipeline.fragment!.targets[1]).toEqual({ format: "rgba8unorm", writeMask: 0 });
         expect(transparentPipeline.depthStencil!.depthWriteEnabled).toBe(false);
         transparentResources._lifetimeDisposers.forEach((dispose) => dispose());
 
+        // Without a real-color target a transparent graph draws nothing, so it is not bound, mesh tag included.
         const taggedTask = createGeometryRendererTask({ textureDescriptions: [{ type: GeometryTextureType.MESH_BLEND_TAG }], meshes: [mesh] }, engine, scene) as unknown as {
             _preload(): Promise<void>;
             record(): void;
             dispose(): void;
+            _bound: unknown[];
         };
         await taggedTask._preload();
-        expect(() => taggedTask.record()).toThrow(/transparent Node materials cannot write MESH_BLEND_TAG/);
+        expect(() => taggedTask.record()).not.toThrow();
+        expect(taggedTask._bound).toHaveLength(0);
         taggedTask.dispose();
     });
 
-    it("omits blend state only from the r8uint target in a transparent Standard MRT pipeline", async () => {
+    it("masks every geometry output of a transparent Standard MRT pipeline and blends only its real color", async () => {
         const { createStandardMaterial } = await import("../../../packages/babylon-lite/src/material/standard/create-standard-material");
         const engine = makeMockEngine();
         const scene = createSceneContext(engine, { defaultRenderTask: false }) as SceneContext;
@@ -2856,7 +2882,7 @@ describe("Mesh-blending geometry shader contracts", () => {
         material.alpha = 0.5;
         const view = createStandardGeometryMaterialView(material, {
             attachments: [GeometryTextureType.MESH_BLEND_TAG, GeometryTextureType.ALBEDO],
-            emitColor: false,
+            emitColor: true,
         });
         const mesh = {
             material,
@@ -2881,7 +2907,7 @@ describe("Mesh-blending geometry shader contracts", () => {
 
         renderable.bind(engine, {
             _colorFormat: "r8uint",
-            _colorFormats: ["r8uint", "rgba8unorm"],
+            _colorFormats: ["r8uint", "rgba8unorm", "rgba8unorm"],
             _depthStencilFormat: "depth32float",
             _depthCompare: "greater-equal",
             _sampleCount: 1,
@@ -2889,8 +2915,11 @@ describe("Mesh-blending geometry shader contracts", () => {
 
         const descriptor = createPipeline.mock.calls.at(-1)![0];
         const targets = descriptor.fragment!.targets as GPUColorTargetState[];
-        expect(targets[0]).toEqual({ format: "r8uint" });
-        expect(targets[1]).toMatchObject({ format: "rgba8unorm", blend: expect.any(Object) });
+        expect(targets[0]).toEqual({ format: "r8uint", writeMask: 0 });
+        expect(targets[1]).toEqual({ format: "rgba8unorm", writeMask: 0 });
+        expect(targets[2]).toMatchObject({ format: "rgba8unorm", blend: expect.any(Object) });
+        expect(targets[2]!.writeMask).toBeUndefined();
+        expect(descriptor.depthStencil!.depthWriteEnabled).toBe(false);
         resources._lifetimeDisposers.forEach((dispose) => dispose());
     });
 });

@@ -24,8 +24,8 @@ import { retireGpuResources } from "../engine/gpu-resource-retirement.js";
  *  retired permanently and `addToScene` throws if it is added back: its buffers may be gone, and
  *  releasing a second claim it no longer holds would free buffers a surviving sibling still
  *  renders with. Removing a mesh from one of SEVERAL scenes holding it is not a disposal, so
- *  re-adding it there is fine. Otherwise create a new mesh — and to hide a mesh temporarily, set
- *  `mesh.visible = false` (or `setSubtreeVisible`) instead of removing it.
+ *  re-adding it there is fine. Otherwise create a new mesh — and to hide a mesh temporarily, call
+ *  `setMeshVisible(mesh, false)` instead of removing it.
  *
  *  Standalone function for tree-shaking — only included when actually used. */
 export function removeFromScene(scene: SceneContext, entity: SceneEntity): void {
@@ -112,7 +112,7 @@ type _AssertTrue<T extends true> = T;
 declare const _removeMatchesAdd: _AssertTrue<_ParamsEqual<Parameters<typeof addToScene>, Parameters<typeof removeFromScene>>>;
 
 /** A merged (multi-mesh) renderable's draw packet, reachable from the per-mesh disposer that owns it.
- *  Mirrors the shape `material/shader/shader-renderable.ts` attaches and `scene-runtime-mesh-build.ts`
+ *  Mirrors the shape `material/shader/shader-renderable.ts` attaches and `scene-runtime-build-hooks.ts`
  *  detaches — kept as a local structural type so this module pulls in neither. */
 interface DetachablePacket {
     _disposed: boolean;
@@ -128,7 +128,7 @@ type DetachableDisposer = (() => void) & { p?: DetachablePacket };
  *  drawn while `_disposed` is false, so deferring the whole disposer would leave a removed mesh
  *  visible until the retirement fence resolves — a frame or more later. Marking the packet disposed
  *  and unlinking it from its owner list is pure CPU bookkeeping and safe to do mid-frame; only the
- *  actual GPU destruction has to wait. Twin of the detach in `scene-runtime-mesh-build.ts`. */
+ *  actual GPU destruction has to wait. Twin of the detach in `scene-runtime-build-hooks.ts`. */
 function retireMeshTeardown(scene: SceneContext, teardown: (() => void)[]): void {
     for (const dispose of teardown) {
         spliceOut(scene._disposables, dispose);

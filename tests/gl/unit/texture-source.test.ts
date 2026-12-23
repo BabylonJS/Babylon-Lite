@@ -37,6 +37,7 @@ describe("lite-gl createTextureFromSource", () => {
             { name: "pixelStorei", args: [gl.UNPACK_FLIP_Y_WEBGL, 0] },
             { name: "pixelStorei", args: [gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0] },
             { name: "pixelStorei", args: [gl.UNPACK_ALIGNMENT, 4] },
+            { name: "activeTexture", args: [gl.TEXTURE0] },
             { name: "bindTexture", args: [gl.TEXTURE_2D, tex.handle] },
             { name: "texImage2D", args: [gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source] },
             { name: "texParameteri", args: [gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR] },
@@ -48,7 +49,7 @@ describe("lite-gl createTextureFromSource", () => {
         expect(Array.from(engine._textures)).toEqual([tex]);
         expect(source.close).not.toHaveBeenCalled();
         mock.clear();
-        bindTexture(engine, 0, tex);
+        bindTexture(tex, 0);
         expect(mock.log).toEqual([]);
     });
 
@@ -70,6 +71,7 @@ describe("lite-gl createTextureFromSource", () => {
             { name: "pixelStorei", args: [gl.UNPACK_FLIP_Y_WEBGL, 1] },
             { name: "pixelStorei", args: [gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1] },
             { name: "pixelStorei", args: [gl.UNPACK_ALIGNMENT, 1] },
+            { name: "activeTexture", args: [gl.TEXTURE0] },
             { name: "bindTexture", args: [gl.TEXTURE_2D, tex.handle] },
             { name: "texImage2D", args: [gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source] },
             { name: "texParameteri", args: [gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST] },
@@ -98,12 +100,8 @@ describe("lite-gl createTextureFromSource", () => {
 
     it("resets previous unpack flags and selects unit zero after multi-sampler use", () => {
         const { mock, engine, gl } = setup();
-        const previous = createRawTexture(engine, null, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, {
-            invertY: true,
-            premultiplyAlpha: true,
-            unpackAlignment: 1,
-        });
-        bindTexture(engine, 3, previous);
+        const previous = createRawTexture(engine, null, 1, 1, { invertY: true, premultiplyAlpha: true, unpackAlignment: 1 });
+        bindTexture(previous, 3);
         mock.clear();
         const source = bitmap();
         const tex = createTextureFromSource(engine, source);
@@ -177,6 +175,7 @@ describe("lite-gl createTextureFromSource", () => {
             { name: "pixelStorei", args: [gl.UNPACK_FLIP_Y_WEBGL, 0] },
             { name: "pixelStorei", args: [gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0] },
             { name: "pixelStorei", args: [gl.UNPACK_ALIGNMENT, 4] },
+            { name: "activeTexture", args: [gl.TEXTURE0] },
             { name: "bindTexture", args: [gl.TEXTURE_2D, tex.handle] },
             { name: "texImage2D", args: [gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source] },
             { name: "texParameteri", args: [gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR] },
@@ -236,11 +235,11 @@ describe("lite-gl createTextureFromSource", () => {
         const { mock, canvas, engine, gl } = setup();
         const source = bitmap();
         const tex = createTextureFromSource(engine, source);
-        bindTexture(engine, 2, tex);
+        bindTexture(tex, 2);
         mock.clear();
-        disposeTexture(engine, tex);
-        disposeTexture(engine, tex);
-        bindTexture(engine, 0, tex);
+        disposeTexture(tex);
+        disposeTexture(tex);
+        bindTexture(tex, 0);
         expect(mock.log).toEqual([{ name: "deleteTexture", args: [tex.handle] }]);
         expect(engine._textures.size).toBe(0);
         expect(engine._state.boundTextures[0]).toBeNull();
@@ -272,6 +271,7 @@ describe("lite-gl createTextureFromSource", () => {
                 { name: "pixelStorei", args: [gl.UNPACK_FLIP_Y_WEBGL, 1] },
                 { name: "pixelStorei", args: [gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1] },
                 { name: "pixelStorei", args: [gl.UNPACK_ALIGNMENT, 8] },
+                { name: "activeTexture", args: [gl.TEXTURE0] },
                 { name: "bindTexture", args: [gl.TEXTURE_2D, tex.handle] },
                 { name: "texImage2D", args: [gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source] },
                 { name: "texParameteri", args: [gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST] },
@@ -323,6 +323,7 @@ describe("lite-gl createTextureFromSource", () => {
                 { name: "pixelStorei", args: [gl.UNPACK_FLIP_Y_WEBGL, 0] },
                 { name: "pixelStorei", args: [gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0] },
                 { name: "pixelStorei", args: [gl.UNPACK_ALIGNMENT, 4] },
+                { name: "activeTexture", args: [gl.TEXTURE0] },
                 { name: "bindTexture", args: [gl.TEXTURE_2D, tex.handle] },
                 { name: "texImage2D", args: [gl.TEXTURE_2D, 0, gl.RGBA8, 80, 40, 0, gl.RGBA, gl.UNSIGNED_BYTE, null] },
                 { name: "texParameteri", args: [gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR] },
@@ -367,6 +368,7 @@ describe("lite-gl createTextureFromSource", () => {
             { name: "pixelStorei", args: [gl.UNPACK_FLIP_Y_WEBGL, 0] },
             { name: "pixelStorei", args: [gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0] },
             { name: "pixelStorei", args: [gl.UNPACK_ALIGNMENT, 4] },
+            { name: "activeTexture", args: [gl.TEXTURE0] },
             { name: "bindTexture", args: [gl.TEXTURE_2D, tex.handle] },
             { name: "texImage2D", args: [gl.TEXTURE_2D, 0, gl.RGBA8, 64, 32, 0, gl.RGBA, gl.UNSIGNED_BYTE, null] },
             { name: "texParameteri", args: [gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR] },
@@ -411,7 +413,7 @@ describe("lite-gl createTextureFromSource", () => {
         const errors = vi.spyOn(console, "error").mockImplementation(() => {});
         const source = bitmap();
         const tex = createTextureFromSource(engine, source);
-        const later = createRawTexture(engine, null, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE);
+        const later = createRawTexture(engine, null, 1, 1);
         // ImageBitmap.close() reports 0x0 dimensions.
         Object.assign(source, { width: 0, height: 0 });
         fireLost(canvas);

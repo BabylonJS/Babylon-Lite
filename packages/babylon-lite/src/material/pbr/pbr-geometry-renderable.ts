@@ -33,7 +33,7 @@ import type { ComposedShader } from "../../shader/fragment-types.js";
 import { targetSignatureKey } from "../../engine/render-target-signature.js";
 import { REVERSE_DEPTH_COMPARE } from "../../engine/render-target.js";
 import { packMat4IntoF32 } from "../../math/pack-mat4-into-f32.js";
-import { _geometryOutputExtension } from "../../frame-graph/geometry-types.js";
+import { GeometryTextureType, _geometryOutputExtension, _geometryColorTargets } from "../../frame-graph/geometry-types.js";
 import {
     _computeMeshFeatures,
     MSH_HAS_INSTANCE_COLOR,
@@ -48,14 +48,17 @@ import { getSceneBindGroupLayout } from "../../render/scene-helpers.js";
 
 import type { PbrMaterialProps } from "./pbr-material.js";
 import { collectPbrBoundTextures } from "./collect-pbr-bound-textures.js";
-import { _computePbrMaterialFeatures } from "./pbr-material-features.js";
+import { _computePbrMaterialFeatures } from "./pbr-flags.js";
 import { PBR_HAS_ALPHA_BLEND, PBR_HAS_DOUBLE_SIDED, PBR_HAS_NORMAL_MAP, PBR2_HAS_UV2 } from "./pbr-flags.js";
-import { createPbrMeshBindGroup } from "./pbr-pipeline.js";
+import { createPbrMeshBindGroup, _pbrBindingIdentity, _createPbrBindingDisposers } from "./pbr-pipeline.js";
 import type { _PbrGeometryContext } from "./pbr-renderable.js";
 import { _writeMaterialData } from "./pbr-renderable.js";
 import type { PbrGeometryMaterialView } from "./pbr-geometry-view.js";
 import { composePbrGeometryShader, _ensurePbrGeometryExt } from "./pbr-geometry-output-shader.js";
 import { _setActivePbrGeometryAttachments } from "./pbr-geometry-view.js";
+import { pbrGeometryVelocity } from "./pbr-geometry-velocity-hooks.js";
+import type { PbrGeometryVelocity } from "./pbr-geometry-velocity.js";
+import { _rightHanded } from "#coordinate-system";
 
 /** Lazily-created singleton {@link MeshGroupBuilder} that geometry views point at
  *  via their overridden `_buildGroup`. The async builder body is unreachable —
@@ -170,8 +173,21 @@ export function buildPbrGeometryRenderable(scene: SceneContext, mesh: Mesh, view
     const receiveShadows = (meshFeatures & MSH_RECEIVE_SHADOWS) !== 0;
     const pluginIndex = source._pi ?? 0;
 
-    const variantKey = _variantKey(meshFeatures, lightMode, singleLightType, pluginIndex, mesh._gpu._vbKey ?? "");
-    const res = _ensureViewResources(view, engine, ctx, meshFeatures, lightMode, singleLightType, pluginIndex, variantKey, mesh._gpu._vbLayout, mesh._gpu._vbKey ?? "");
+    const sceneFeatures = ctx._sceneFeatures | (scene._lighting?._pbrFeatures?.(mesh) ?? 0);
+    const variantKey = `${sceneFeatures}:` + _variantKey(meshFeatures, lightMode, singleLightType, pluginIndex, mesh._gpu._vbKey ?? "");
+    const res = _ensureViewResources(
+        view,
+        engine,
+        ctx,
+        sceneFeatures,
+        meshFeatures,
+        lightMode,
+        singleLightType,
+        pluginIndex,
+        variantKey,
+        mesh._gpu._vbLayout,
+        mesh._gpu._vbKey ?? ""
+    );
     // The geometry pass composes its OWN variant, so it needs the mesh's exotic primitive state
     // stamped on separately (see ComposedShader._prim). `variantKey` folds in meshFeatures, whose
     // topology bits this mirrors, so a cached variant only ever sees one value here.
@@ -201,19 +217,26 @@ export function buildPbrGeometryRenderable(scene: SceneContext, mesh: Mesh, view
         meshUboU32![16] = meshUboU32![16]! | (extensionValue << 8);
     }
     const meshUBO = createUniformBuffer(engine, meshUboData);
+    let velocity: PbrGeometryVelocity | null = null;
     let materialUBO: GPUBuffer | null = null;
     let boundTextures: ReturnType<typeof collectPbrBoundTextures> = [];
     // Codes of the shared modules this renderable holds. Only a successful acquisition is recorded, so a
     // candidate rolled back after a failed compile releases exactly what it acquired.
     const heldModules: string[] = [];
     let perMeshDisposed = false;
+    const bindingDisposers = _createPbrBindingDisposers?.();
     const _disposePerMesh = (): void => {
         if (perMeshDisposed) {
             return;
         }
         perMeshDisposed = true;
+        bindingDisposers?.splice(0).forEach((dispose) => dispose());
         _releaseShaderModules(device, heldModules);
         meshUBO.destroy();
+        if (pbrGeometryVelocity) {
+            velocity?._dispose();
+            velocity = null;
+        }
         materialUBO?.destroy();
         for (const texture of boundTextures) {
             releaseTexture(texture);
@@ -223,6 +246,13 @@ export function buildPbrGeometryRenderable(scene: SceneContext, mesh: Mesh, view
     resources._lifetimeDisposers.push(_disposePerMesh);
     const vertModule = _acquireShaderModule(device, composed._vertexWGSL, heldModules);
     const fragModule = _acquireShaderModule(device, composed._fragmentWGSL, heldModules);
+    let bindingView = view;
+    if (pbrGeometryVelocity && view._geometryVelocity && view._geometryAttachments.includes(GeometryTextureType.LINEAR_VELOCITY)) {
+        velocity = pbrGeometryVelocity.createPbrGeometryVelocity(engine, mesh, meshUboData.subarray(0, 16), view._velocityExclusions);
+        bindingView = Object.create(view) as PbrGeometryMaterialView;
+        Object.defineProperty(bindingView, "_previousWorldUBO", { value: velocity._previousWorldUBO });
+        Object.defineProperty(bindingView, "_deformationVelocity", { value: velocity._deformationVelocity });
+    }
 
     // ── Material UBO ───────────────────────────────────────────────────
     const materialSpec = composed._materialUboSpec!;
@@ -240,11 +270,27 @@ export function buildPbrGeometryRenderable(scene: SceneContext, mesh: Mesh, view
     //    composePbr cache miss inside `createPbrMeshBindGroup` (none expected
     //    here, but defensive) sees the right attachments.
     const prev = _setActivePbrGeometryAttachments(view._geometryAttachments);
+    const previousVelocityView = pbrGeometryVelocity?.setActiveGeometryVelocityView(view);
     let materialBindGroupStatic: GPUBindGroup;
     try {
-        materialBindGroupStatic = createPbrMeshBindGroup(engine, _wrapBindings(res), composed, meshUBO, materialUBO, view as unknown as PbrMaterialProps, ctx._envTextures, mesh);
+        materialBindGroupStatic = createPbrMeshBindGroup(
+            engine,
+            _wrapBindings(res),
+            composed,
+            meshUBO,
+            materialUBO,
+            bindingView as unknown as PbrMaterialProps,
+            ctx._envTextures,
+            mesh,
+            undefined,
+            _pbrBindingIdentity?.(scene._lighting?._bindingId),
+            bindingDisposers
+        );
     } finally {
         _setActivePbrGeometryAttachments(prev);
+        if (pbrGeometryVelocity) {
+            pbrGeometryVelocity.setActiveGeometryVelocityView(previousVelocityView ?? null);
+        }
     }
 
     // ── Shadow bind group (group 2) ────────────────────────────────────
@@ -283,8 +329,9 @@ export function buildPbrGeometryRenderable(scene: SceneContext, mesh: Mesh, view
     const matScratch = new F32(materialSpec._totalBytes / 4);
 
     const _baseUpdate = (): void => {
+        const worldChanged = mesh.worldMatrixVersion !== _lastWorldVersion;
         const nextExtensionValue = extension ? extension.value(mesh) : extensionValue;
-        if (mesh.worldMatrixVersion !== _lastWorldVersion || scene.lights.length !== _lastLightsCount || nextExtensionValue !== extensionValue) {
+        if (worldChanged || scene.lights.length !== _lastLightsCount || nextExtensionValue !== extensionValue) {
             sortCenter[0] = mesh.worldMatrix[12]!;
             sortCenter[1] = mesh.worldMatrix[13]!;
             sortCenter[2] = mesh.worldMatrix[14]!;
@@ -297,6 +344,9 @@ export function buildPbrGeometryRenderable(scene: SceneContext, mesh: Mesh, view
             device.queue.writeBuffer(meshUBO, 0, meshUboData as Float32Array<ArrayBuffer>);
             _lastWorldVersion = mesh.worldMatrixVersion;
             _lastLightsCount = scene.lights.length;
+        }
+        if (pbrGeometryVelocity) {
+            velocity?._update(worldChanged);
         }
         if (source._uboVersion !== _lastUboVersion) {
             _lastUboVersion = source._uboVersion;
@@ -428,6 +478,7 @@ function _ensureViewResources(
     view: PbrGeometryMaterialView,
     engine: EngineContext,
     ctx: _PbrGeometryContext,
+    sceneFeatures: number,
     meshFeatures: number,
     lightMode: 0 | 1 | 2,
     singleLightType: string,
@@ -460,13 +511,13 @@ function _ensureViewResources(
 
     const features = view._renderFeatures.features;
     const features2 = view._renderFeatures.features2 ?? 0;
-    const sceneFeatures = ctx._sceneFeatures;
     const source = view.source as PbrMaterialProps;
     const uv2Mask = (source as { _uv2Mask?: number })._uv2Mask ?? 0;
 
     // Compose with the active-attachment scope set so the registered ext
     // sees the right list when contributing the geometry-params fragment.
     const prev = _setActivePbrGeometryAttachments(view._geometryAttachments);
+    const previousVelocityView = pbrGeometryVelocity?.setActiveGeometryVelocityView(view);
     let composed: ComposedShader;
     try {
         composed = composePbrGeometryShader(
@@ -487,6 +538,9 @@ function _ensureViewResources(
         );
     } finally {
         _setActivePbrGeometryAttachments(prev);
+        if (pbrGeometryVelocity) {
+            pbrGeometryVelocity.setActiveGeometryVelocityView(previousVelocityView ?? null);
+        }
     }
 
     const device = engine._device;
@@ -499,7 +553,7 @@ function _ensureViewResources(
     // The view's features have PBR_HAS_ALPHA_BLEND already stripped. Detect
     // alpha-blend from the SOURCE so transparent meshes get the right blend
     // pipeline state below.
-    const sourceFeatures = source._renderFeatures?.features ?? 0;
+    const sourceFeatures = (source._renderFeatures?.features ?? 0) | ((meshFeatures >>> 16) & PBR_HAS_ALPHA_BLEND);
     const alphaBlend = (sourceFeatures & PBR_HAS_ALPHA_BLEND) !== 0;
 
     const res: PbrGeometryViewResources = {
@@ -563,10 +617,7 @@ function _getOrCreateGeometryPipeline(
               alpha: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
           }
         : undefined;
-    const extension = _geometryOutputExtension && view._geometryAttachments.includes(_geometryOutputExtension.type) ? _geometryOutputExtension : null;
-    const colorTargets: GPUColorTargetState[] = formats.map((format) =>
-        extension ? extension.colorTarget(format, blendState, device) : blendState ? { format, blend: blendState } : { format }
-    );
+    const colorTargets = _geometryColorTargets(formats, view._geometryAttachments.length, blendState, device);
     const sourceFeatures = (view.source as PbrMaterialProps)._renderFeatures?.features ?? 0;
     const hasDoubleSided = (sourceFeatures & PBR_HAS_DOUBLE_SIDED) !== 0;
     // Match the forward pass: `topology`/`frontFace` left to their WebGPU defaults ("triangle-list",
@@ -576,6 +627,7 @@ function _getOrCreateGeometryPipeline(
     const primitive: GPUPrimitiveState = {
         cullMode: hasDoubleSided ? "none" : view._reverseCulling ? "front" : "back",
         ...res._composed._prim,
+        ...(_rightHanded && { frontFace: res._composed._prim?.frontFace === "cw" ? "ccw" : "cw" }),
     };
     const pipeline = device.createRenderPipeline({
         layout: res._pipelineLayout,
@@ -586,7 +638,8 @@ function _getOrCreateGeometryPipeline(
                   format: sig._depthStencilFormat,
                   depthCompare: sig._depthCompare ?? REVERSE_DEPTH_COMPARE,
                   // Disable depth-write for alpha-blended meshes so background
-                  // depth survives partially-transparent pixels. Matches the
+                  // depth survives partially-transparent pixels; they write no
+                  // geometry output either (`_geometryColorTargets`). Matches the
                   // Standard geometry-renderable behaviour.
                   depthWriteEnabled: !alphaBlend,
               }
@@ -601,7 +654,7 @@ function _getOrCreateGeometryPipeline(
 
 // ─── Helpers cribbed from pbr-renderable (no static cycle) ─────────────
 
-function _getPackedSingleLightType(lights: SceneContext["lights"], packedIndex: number): "hemispheric" | "directional" | "spot" | "point" {
+function _getPackedSingleLightType(lights: SceneContext["lights"], packedIndex: number): string {
     let packed = 0;
     for (const light of lights) {
         if (!light._writeLightUbo) {
@@ -609,7 +662,7 @@ function _getPackedSingleLightType(lights: SceneContext["lights"], packedIndex: 
         }
         if (packed === packedIndex) {
             const t = light.lightType;
-            return t === "hemispheric" || t === "directional" || t === "spot" ? t : "point";
+            return t;
         }
         packed++;
     }

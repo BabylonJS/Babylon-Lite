@@ -4,6 +4,7 @@ import { buildRenderTarget, type RenderTarget } from "../engine/render-target.js
 import type { SceneContext } from "../scene/scene-core.js";
 import { supportsMipmapFormat } from "../texture/mipmap-format.js";
 import { prepareMipmaps, recordPreparedMipmaps, type PreparedMipmapLevel } from "../texture/mipmap-preparation.js";
+import type { MipmapFilter } from "../texture/tent-mipmaps.js";
 import type { Texture2D } from "../texture/texture-2d.js";
 import { addPassDependencies } from "./pass.js";
 import type { Task } from "./task.js";
@@ -13,11 +14,16 @@ import { createTextureTaskPass } from "./texture-task-pass.js";
 export interface GenerateMipMapsTaskConfig<T extends RenderTarget | Texture2D = RenderTarget | Texture2D> {
     name?: string;
     targetTexture: T;
+    /** Downsampling kernel. Default: the 2×2 box, like Babylon.js. `tentMipmapFilter` keeps levels read between texels or
+     *  under camera motion free of grid artifacts and shimmer (e.g. rough screen-space reflections). */
+    filter?: MipmapFilter;
 }
 
 /** Regenerate an existing texture's mip chain in place without taking texture ownership. */
 export interface GenerateMipMapsTask<T extends RenderTarget | Texture2D = RenderTarget | Texture2D> extends Task {
     targetTexture: T;
+    /** Downsampling kernel, read when the frame graph is built. Default: the 2×2 box. */
+    filter?: MipmapFilter;
     readonly outputTexture: T;
 }
 
@@ -35,6 +41,7 @@ export function createGenerateMipMapsTask<T extends RenderTarget | Texture2D>(
         scene,
         _passes: [],
         targetTexture: config.targetTexture,
+        filter: config.filter,
         get outputTexture(): T {
             return task.targetTexture;
         },
@@ -107,7 +114,7 @@ export function createGenerateMipMapsTask<T extends RenderTarget | Texture2D>(
         }
         const levels: PreparedMipmapLevel[] = [];
         for (let layer = 0; layer < texture.depthOrArrayLayers; layer++) {
-            levels.push(...prepareMipmaps(engine, texture, layer));
+            levels.push(...(task.filter?._prepare ?? prepareMipmaps)(engine, texture, layer));
         }
         prepared = levels;
         boundTexture = texture;

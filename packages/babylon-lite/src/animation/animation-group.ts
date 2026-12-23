@@ -2,7 +2,7 @@
 // Stored on scene.animationGroups[]. Pure state interface.
 
 import type { EngineContext } from "../engine/engine.js";
-import type { AnimationClip, AnimationSampler, GltfAnimationData, NodeRest, SkeletonBinding } from "./types.js";
+import type { AnimationClip, AnimationSampler, GltfAnimationData, MorphBinding, NodeRest, SkeletonBinding } from "./types.js";
 import type { AnimationGroupMask } from "./animation-group-mask.js";
 import type { LiteMetadata } from "../metadata.js";
 import { PATH_POINTER, PATH_TRANSLATION, PATH_ROTATION, PATH_SCALE } from "./types.js";
@@ -35,7 +35,7 @@ export interface AnimationPropertyRuntimeTrack {
     readonly _afterWrite?: () => void;
 }
 export type AnimationPropertyMixer = readonly [readonly AnimationPropertyRuntimeTrack[], number, number, number, number?];
-export type AnimationGltfMixer = readonly [AnimationClip, readonly NodeRest[], readonly SkeletonBinding[]];
+export type AnimationGltfMixer = readonly [clip: AnimationClip, nodes: readonly NodeRest[], skeletons: readonly SkeletonBinding[], morphBindings?: readonly MorphBinding[]];
 export interface AnimationAdditiveMixer {
     readonly referenceTime: number;
 }
@@ -218,7 +218,7 @@ export function createAnimationGroups(animData: GltfAnimationData): AnimationGro
             _ctrl: ctrl,
             _stopped: !started,
         };
-        group._gltfMixer = [clip, nodes, skeletons];
+        group._gltfMixer = [clip, nodes, skeletons, morphBindings];
         return group;
     });
 }

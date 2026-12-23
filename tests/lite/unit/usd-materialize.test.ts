@@ -12,7 +12,7 @@ import { disposeUsd } from "../../../packages/babylon-lite/src/loader-usd/load-u
 import { materializeUsd } from "../../../packages/babylon-lite/src/loader-usd/usd-materialize";
 import { getContainerMeshes } from "../../../packages/babylon-lite/src/asset-container";
 import { createPbrMaterial, type PbrMaterialProps } from "../../../packages/babylon-lite/src/material/pbr/pbr-material";
-import { _computePbrMaterialFeatures } from "../../../packages/babylon-lite/src/material/pbr/pbr-material-features";
+import { _computePbrMaterialFeatures } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags";
 import { createPbrComposer } from "../../../packages/babylon-lite/src/material/pbr/pbr-compose";
 import { setPbrMetallicReflectance } from "../../../packages/babylon-lite/src/material/pbr/set-metallic-reflectance";
 import type { MaterialPlugin } from "../../../packages/babylon-lite/src/material/plugin/material-plugin";
@@ -332,6 +332,7 @@ describe("USD command materialization", () => {
         const meshes = getContainerMeshes(container);
         expect(meshes).toHaveLength(4);
         expect(meshes.every((mesh) => mesh.morphTargets?.count === 1)).toBe(true);
+        expect(meshes.every((mesh) => mesh.morphTargets?.names?.[0] === "Fixture")).toBe(true);
         expect(meshes[2]!.morphTargets).toBe(meshes[0]!.morphTargets);
         expect(meshes[3]!.morphTargets).toBe(meshes[1]!.morphTargets);
         expect(meshes[0]!.morphTargets!.targets[0]!.positions).toEqual(new Float32Array([0, 0, 0, 1, 0, 0, 1, 0, 0]));

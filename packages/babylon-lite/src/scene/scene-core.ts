@@ -7,6 +7,7 @@ import type { Mesh } from "../mesh/mesh.js";
 import { disposeMeshGpu } from "../mesh/mesh-dispose.js";
 import { registerMeshScene, unregisterMeshScene, enqueueMaterialSwap } from "./mesh-scene-registry.js";
 import { processMaterialSwaps } from "./scene-material-swap.js";
+import { getMaterialGroup } from "./scene-material-group.js";
 import type { AnimationGroup } from "../animation/animation-group.js";
 import { tickAnimation } from "../animation/animation-tick.js";
 import type { ShadowGenerator } from "../shadow/shadow-generator.js";
@@ -19,15 +20,25 @@ import type { EnvironmentRecoverySource } from "../loader-env/environment-recove
 import type { FrameGraph } from "../frame-graph/frame-graph.js";
 import { createFrameGraph, _appendTask } from "../frame-graph/frame-graph.js";
 import { _createAutomaticRenderTask } from "../frame-graph/render-task-base.js";
+import type { RenderTask } from "../frame-graph/render-task-base.js";
 import { _createDirectRenderTarget } from "../engine/render-target.js";
 import type { AssetContainer } from "../asset-container.js";
 import type { SceneLightGpuState } from "../render/scene-lights-ubo.js";
-import type { ClusteredLightContainer } from "../light/clustered.js";
+import type { ClusteredLightContainer, ClusteredLightGpuState } from "../light/clustered.js";
+import type { _LightCookieSceneState } from "../light/light-cookie.js";
 import type { FgRuntime } from "../flow-graph/runtime.js";
 import type { PickSource } from "../picking/pick-contributor.js";
 import type { ToneMapping } from "../material/pbr/tone-mapping.js";
 import type { FgEventBus } from "../flow-graph/event-bus.js";
+import type { ShaderFragment } from "../shader/fragment-types.js";
+import type { MeshLoDSceneRegistry } from "../mesh-lod/mesh-lod-scene.js";
+import type { Material } from "../material/material.js";
 import type { SceneChangeState } from "./scene-change.js";
+import type { SceneRenderableCollection } from "./scene-renderable-collection.js";
+import type { SceneLightingExtension } from "../light/lighting-extension.js";
+import type { ParticleSystem } from "../particle/particle-system.js";
+import type { PhysicsWorld } from "../physics/havok.js";
+import type { RenderTarget } from "../engine/render-target.js";
 
 /** Image processing configuration. */
 export interface ImageProcessingConfig {
@@ -82,6 +93,8 @@ export interface RuntimeSceneBuildHooks {
      *  re-dispatching through them would bind resources the rebuild is about to retire. */
     dropBase(builder: MeshGroupBuilder): void;
     wait(meshes: readonly Mesh[]): Promise<void>;
+    /** Snapshot of the tracked builds and the exclusive group rebuild in flight now. Read by `whenSceneBuildsComplete`. */
+    inFlight(): Promise<void>[];
     /** @internal */
     _e(clear?: boolean): void;
     /** @internal */
@@ -144,6 +157,8 @@ export function _setSceneDisposeHook(hook: (scene: SceneContext, cleanup: () => 
 
 /** Top-level scene context — pure state, no attached methods. */
 export interface SceneContext extends RenderingContext {
+    /** Factory-created default producer, absent when defaultRenderTask is false. */
+    readonly defaultRenderTask?: RenderTask;
     /** @internal */
     readonly _kind: "scene";
     /** Optional display name for tooling and diagnostics. */
@@ -157,7 +172,13 @@ export interface SceneContext extends RenderingContext {
     clearColor: GPUColorDict;
     camera: Camera | null;
     lights: LightBase[];
+    /** @internal Optional material-owned lighting contribution, installed by an explicit enabler. */
+    _lighting?: SceneLightingExtension;
     imageProcessing: ImageProcessingConfig;
+    /** @internal Optional final linear scene output consumed by trailing image processing. */
+    _outputTexture?: RenderTarget;
+    /** @internal Optional feature-owned hook around changes to the scene output pipeline. */
+    _outputPipelineChange?: (ready: boolean) => void;
 
     /** All meshes added to the scene (standard + PBR). */
     meshes: Mesh[];
@@ -211,8 +232,17 @@ export interface SceneContext extends RenderingContext {
     _sceneUboContributors?: ((data: Float32Array, scene: SceneContext) => void)[];
     /** @internal Per-frame callbacks run before rendering (animation, physics, etc.). */
     _beforeRender: ((deltaMs: number) => void)[];
+    /** @internal Scene whose swapchain output this overlay scene composites onto; set only by `createOverlayScene`. */
+    _overlayBase?: SceneContext;
+    /** @internal Particle discovery list, allocated lazily by registerNodeParticleSet. */
+    _particleSystems?: ParticleSystem[];
+    /** @internal Physics discovery list, allocated lazily by createHavokWorld. */
+    _physicsWorlds?: PhysicsWorld[];
     /** @internal Generic scene-membership subscribers. Allocated on first subscription. */
     _sceneChanges?: SceneChangeState;
+    /** @internal Custom-renderable collections (text, depth-hosted sprite layers, billboard systems), keyed by
+     *  family. Each is allocated by its family's first add or subscription; independent of generic membership. */
+    _renderableCollections?: Map<string, SceneRenderableCollection>;
     /** @internal Deferred builders — registered by loaders/factories, run once at startEngine(). */
     _deferredBuilders: (() => void | Promise<void>)[];
     /** @internal Mesh group registry — maps builder to its mesh list (internal bookkeeping). */
@@ -233,6 +263,12 @@ export interface SceneContext extends RenderingContext {
     _pendingTopologyRetirements?: (() => void)[];
     /** @internal Lazy runtime-build hooks; absent in scenes that never widen a material group post-build. */
     _runtimeBuilds?: RuntimeSceneBuildHooks;
+    /** @internal Latest material-swap drain that started asynchronous work (runtime mesh or thin-instance builds).
+     *  Covers the dynamic import before `_runtimeBuilds` tracks the builds. Read by `whenSceneBuildsComplete`. */
+    _swapDrain?: Promise<void>;
+    /** @internal Settles once every custom-renderable attachment started after the scene's first build has settled
+     *  (each such add chains onto the previous value; it never rejects). Read by `whenSceneBuildsComplete`. */
+    _renderableAttach?: Promise<void>;
     /** @internal True after scene disposal; used to abort asynchronous recovery/rebuild work. */
     _z?: boolean;
     /** @internal Temporary PBR transmission transaction sink used while rebuilding scene material groups. */
@@ -241,11 +277,17 @@ export interface SceneContext extends RenderingContext {
     // ─── Dispose infrastructure ────────────────────────────────
     /** @internal Shared cleanup callbacks (scene UBOs, lights UBOs, etc.). Registered by builders. */
     _disposables: (() => void)[];
+    /** @internal Non-throwing release that `disposeScene` runs before any disposer, so a throwing disposer cannot
+     *  skip it. Kept apart from `_disposables` so installing it never moves a rebuild's saved disposer boundary.
+     *  Installers chain onto the previous callback. */
+    _earlyDispose?: () => void;
     /** @internal Per-mesh cleanup callbacks (mesh UBOs, bind groups). For material swap + dispose. */
     _meshDisposables: Map<Mesh, (() => void)[]>;
     /** @internal Resource-usage observer called after add/reassignment and before removal teardown.
      *  Undefined material detaches a mesh's main-material usage. */
     _meshMaterialChange?: (mesh: Mesh, material?: Mesh["material"]) => void;
+    /** @internal Invalidates the fog-installed linear HDR material guard on mesh/material changes. */
+    _linearMaterialRevision?: number;
     /** @internal Meshes whose material was changed via setter — drained before each render frame. */
     _materialSwapQueue: Mesh[];
     /** @internal Monotonic counter bumped when the renderable list changes (add/remove/rebuild). */
@@ -257,12 +299,15 @@ export interface SceneContext extends RenderingContext {
     _materialEpoch: number;
     /** True once the initial deferred build (buildScene) has run. Meshes added after
      *  this point use either the per-frame rebuild drain or an isolated async build
-     *  when they widen the group's captured capabilities. */
+     *  when they widen the group's captured capabilities; custom renderables (text,
+     *  sprites, billboards) attach at once instead of joining the deferred builders. */
     /** @internal */
     _built: boolean;
     // ─── Stashed internal state (typed to avoid `as any` casts) ────
     /** @internal */
     _envTextures?: EnvironmentTextures;
+    /** @internal Standard output fragment for linear scene color, installed by enableLinearStandardMaterials. */
+    _stdLinearOutput?: ShaderFragment;
     /** @internal Loader metadata retained only while Scene recovery capture is enabled. */
     _envRecoverySource?: EnvironmentRecoverySource;
     /** @internal Scene-owned shared LightsUniforms UBO state (group 0 binding 1). */
@@ -277,6 +322,10 @@ export interface SceneContext extends RenderingContext {
 
     /** @internal Optional clustered point/spot-light container. Only populated by the clustered-light extension API. */
     _clusteredLightContainer?: ClusteredLightContainer;
+    /** @internal Light-cookie state, installed only by `enableLightCookie`. */
+    _lightCookies?: _LightCookieSceneState;
+    /** @internal Scene-owned clustered resources shared by material and volume consumers. */
+    _clusteredLightGpuState?: ClusteredLightGpuState;
     /** @internal Updates clustered light cells for the camera used by the current render pass. */
     _clusteredLightUpdater?: (camera: Camera | null | undefined, targetWidth: number, targetHeight: number) => void;
 
@@ -300,6 +349,12 @@ export interface SceneContext extends RenderingContext {
     _flowGraphPointerCleanup?: () => void;
     /** @internal Refreshes the explicitly enabled Flow Graph pointer bridge. */
     _flowGraphPointerRefresh?: () => void;
+    /** @internal Optional scene-owned MeshLoD registry. Populated lazily by the
+     *  MeshLoD feature's `addMeshLoDToScene`; absent (and zero-cost) for every scene
+     *  that never uses MeshLoD. */
+    _meshLoDRegistry?: MeshLoDSceneRegistry;
+    /** @internal Opt-in material rebuild work for scene-owned non-mesh renderables. */
+    _materialRebuild?: (matches: (material: Material) => boolean) => Promise<void>;
 }
 
 /** Options passed to the scene-context factory. */
@@ -407,7 +462,9 @@ export function createSceneContext(surface: SurfaceContext, options?: SceneConte
             ? _createDirectRenderTarget({ lbl: "scene-color", format: surface.format, dFormat: "depth24plus-stencil8", samples: surface.msaaSamples, size: surface })
             : surface.scRT;
         const depth = msaa ? undefined : _createDirectRenderTarget({ lbl: "scene-depth", dFormat: "depth24plus-stencil8", samples: 1, size: surface });
-        _appendTask(fg, _createAutomaticRenderTask({ name: "scene", rt, rst: msaa ? surface.scRT : undefined, depth }, eng, ctx));
+        const task = _createAutomaticRenderTask({ name: "scene", rt, rst: msaa ? surface.scRT : undefined, depth }, eng, ctx);
+        Object.assign(ctx, { defaultRenderTask: task });
+        _appendTask(fg, task);
     }
     ctx._disposables.push(() => fg.dispose());
     return ctx;
@@ -542,28 +599,7 @@ function joinMaterialGroup(ctx: SceneContext, mesh: Mesh): void {
     if (!build) {
         return;
     }
-    let group = ctx._groups.get(build);
-    if (!group) {
-        group = [] as SceneMeshGroup;
-        ctx._groups.set(build, group);
-        if (!ctx._built) {
-            ctx._deferredBuilders.push(async () => {
-                // Every mesh left this group before boot (re-materialed into another family or removed). Builders
-                // require at least one mesh, so drop the group unbuilt; a later join creates a fresh one.
-                if (!group![0]) {
-                    ctx._groups.delete(build);
-                    return;
-                }
-                const result = await build(ctx, group!);
-                ctx._renderables.push(...result.renderables);
-                group!.o = result.renderables;
-                if (result.updater) {
-                    ctx._uniformUpdaters.push(result.updater);
-                }
-                group!.r = result.rebuildSingle;
-            });
-        }
-    }
+    const group = getMaterialGroup(ctx, build);
     group.push(mesh);
     // Materialize this mesh's renderable through the per-frame material-swap drain when the boot-only
     // deferred builder won't cover it: either after the initial build (`_built`), or when joining a group
@@ -583,6 +619,7 @@ export function disposeScene(scene: SceneContext): void {
         return;
     }
     ctx._z = true;
+    ctx._earlyDispose?.();
     const lateCleanup = (_lateCleanup ??= new WeakMap());
     lateCleanup.set(ctx, () => 1);
     unregisterRenderingContext(ctx.surface, ctx);
@@ -637,6 +674,9 @@ export function disposeScene(scene: SceneContext): void {
 
 /** @internal Run all deferred builders (called by registerScene's boot step before the first frame). */
 export async function buildScene(scene: SceneContext): Promise<void> {
+    for (const light of scene.lights) {
+        light._validateLighting?.(scene._lighting);
+    }
     const ctx = scene as SceneContext;
     // A mesh added, then re-materialed before boot via the mesh.material setter (e.g. scene12 assigns each row's
     // material AFTER addToScene), is built by the deferred builders below with its FINAL material. Its queued swap
@@ -649,15 +689,19 @@ export async function buildScene(scene: SceneContext): Promise<void> {
         ctx._groups.forEach((group) => (group.length = 0));
         ctx.meshes.forEach((mesh) => joinMaterialGroup(ctx, mesh));
     }
-    while (ctx._deferredBuilders.length) {
-        const builders = ctx._deferredBuilders.splice(0);
-        // Promise.all treats synchronous void results as already resolved.
-        // eslint-disable-next-line @typescript-eslint/await-thenable
-        await Promise.all(builders.map((b) => b()));
-    }
-    // Build the renderables for any meshes that joined an already-built group mid-drain (queued above) before
-    // the first frame, instead of leaving them casting shadows but invisible in the color pass.
-    await processMaterialSwaps(ctx);
+    do {
+        while (ctx._deferredBuilders.length) {
+            const builders = ctx._deferredBuilders.splice(0);
+            // Promise.all treats synchronous void results as already resolved.
+            // eslint-disable-next-line @typescript-eslint/await-thenable
+            await Promise.all(builders.map((b) => b()));
+        }
+        // Build the renderables for any meshes that joined an already-built group mid-drain (queued above) before
+        // the first frame, instead of leaving them casting shadows but invisible in the color pass.
+        await processMaterialSwaps(ctx);
+        // Work queued during that await (a new material group, a custom renderable) still sees `_built` false, so
+        // nothing else would ever run it: drain again until no await is left before `_built` is set.
+    } while (ctx._deferredBuilders.length);
     _lateCleanup?.get(ctx)?.() || (ctx._runtimeBuilds?._e(), ctx._renderableVersion++, (ctx._built = true));
     // Light/shadow topology changed since the last build (hook installed by `removeFromScene`): re-run the
     // group builders so the baked light indices, light-count permutation and shadow bind groups match.
@@ -670,11 +714,18 @@ export function _installAsyncShaderPipelinePreparation(prepare: (scene: SceneCon
     _prepareShaderPipelines = prepare;
 }
 
+let _overlaySceneRegistered: ((scene: SceneContext) => void) | undefined;
+/** @internal Install overlay-scene handling that runs after any scene is inserted into its surface. */
+export function _installOverlaySceneRegistration(registered: (scene: SceneContext) => void): void {
+    _overlaySceneRegistered = registered;
+}
+
 /**
  * Register a scene with the engine. Builds deferred work, sorts renderables by order,
- * and adds the scene to its bound surface's render list in overlay order. The scene is
- * always attached to `scene.surface` (which equals the engine itself in the
- * single-canvas case).
+ * and adds the scene to its bound surface's render list. A scene clears its target unless
+ * it was created with `createOverlayScene`, in which case it composites over its base scene
+ * and is kept immediately after it. The scene is always attached to `scene.surface`
+ * (which equals the engine itself in the single-canvas case).
  */
 export async function registerScene(scene: SceneContext): Promise<void> {
     const ctx = scene;
@@ -691,11 +742,7 @@ export async function registerScene(scene: SceneContext): Promise<void> {
         await _prepareShaderPipelines(ctx);
     }
     ctx._frameGraph.build();
-    if (surface._renderingContexts[0]) {
-        const overlay = await import("./swapchain-overlay.js");
-        overlay.configureSwapchainOverlayScene(surface, ctx);
-    }
-    _lateCleanup?.get(ctx)?.() || registerRenderingContext(surface, ctx);
+    _lateCleanup?.get(ctx)?.() || (registerRenderingContext(surface, ctx) && _overlaySceneRegistered?.(ctx));
 }
 
 /**
@@ -719,11 +766,7 @@ export async function registerSceneWithShadowSupport(scene: SceneContext): Promi
         await _prepareShaderPipelines(ctx);
     }
     ctx._frameGraph.build();
-    if (surface._renderingContexts[0]) {
-        const overlay = await import("./swapchain-overlay.js");
-        overlay.configureSwapchainOverlayScene(surface, ctx);
-    }
-    _lateCleanup?.get(ctx)?.() || registerRenderingContext(surface, ctx);
+    _lateCleanup?.get(ctx)?.() || (registerRenderingContext(surface, ctx) && _overlaySceneRegistered?.(ctx));
 }
 
 const byOrder = (a: Renderable, b: Renderable): number => a.order - b.order;
@@ -742,5 +785,5 @@ async function ensureShadowTask(engine: EngineContext, scene: SceneContext): Pro
 /** Remove a previously-registered scene. Idempotent. Does not dispose scene resources.
  *  The scene is always removed from `scene.surface`. */
 export function unregisterScene(scene: SceneContext): void {
-    unregisterRenderingContext(scene.surface, scene as SceneContext);
+    unregisterRenderingContext(scene.surface, scene);
 }

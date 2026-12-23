@@ -104,12 +104,10 @@ Geometry tag invariants:
 - the complete MRT remains limited to eight color attachments;
 - its clear is exact unsigned integer zero;
 - its pipeline target has no blend state;
-- all other attachments retain their existing geometry blend behavior;
-- transparent meshes are included by default; callers can pass a filtered `meshes` array for opaque-only tags;
-- Standard and PBR alpha-tested geometry preserves discard coverage, but blended transparent tags remain order-dependent and can overwrite an underlying tag with zero;
-- alpha-blended geometry attachments must use a blendable format; 32-bit float attachments require `float32-blendable`, so callers without that feature should override `VIEW_DEPTH` to `r16float` or pass a filtered mesh list;
-- transparent Node materials are rejected when `MESH_BLEND_TAG` is requested because the graph's fragment alpha is not available to the geometry terminal; callers must filter them out;
-- ordinary transparent Node geometry always uses opacity/replacement blending for data attachments, even when the forward material uses additive color blending;
+- transparent meshes write no tag (nor any other geometry output, as they write no depth), so the tag always belongs to the surface the depth buffer holds;
+- Standard and PBR alpha-tested geometry preserves discard coverage;
+- cutouts faded via `setMeshOpacity` are transparent and emit no tag;
+- PBR, Standard, and Node geometry pipeline creation builds its targets through `_geometryColorTargets`, including when the tag extension is installed: geometry outputs of transparent meshes are masked (`writeMask: 0`) and unblended, and only a real-color output blends;
 - overlapping transparent layers remain caller-controlled and are not made order-independent by mesh blending.
 
 ### Mesh-blending configuration

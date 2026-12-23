@@ -8,12 +8,20 @@ import { computeUboLayout } from "./ubo-layout.js";
 import { SCENE_UBO_WGSL } from "./scene-uniforms.js";
 import { wgsl } from "./wgsl.js";
 import type { MeshVbLayout } from "../mesh/mesh.js";
+import { bindingExtension } from "./binding-extension.js";
 
 const STAGE_VERTEX = 0x1;
 const STAGE_FRAGMENT = 0x2;
 const VERTEX_SECTIONS = ["/*SU*/", "/*MU*/", "/*VI*/", "/*VO*/", "/*VD*/", "/*VP*/", "/*VH*/"] as const;
 const FRAGMENT_SECTIONS = ["/*SU*/", "/*MU*/", "/*FI*/", "/*HF*/", "/*FB*/"] as const;
 const MATERIAL_BINDING_GROUPS = ["mesh", "shadow"] as const;
+
+let textureViewDimension: ((textureType: string) => GPUTextureViewDimension | undefined) | null = null;
+
+/** @internal Extend texture-kind layout only from the feature that introduces it. */
+export function _installShaderTextureViewDimension(resolve: NonNullable<typeof textureViewDimension>): void {
+    textureViewDimension = resolve;
+}
 
 function replaceSections(template: string, markers: readonly string[], sections: readonly string[]): string {
     for (let index = 0; index < markers.length; index++) {
@@ -194,7 +202,15 @@ export function composeShader(template: ShaderTemplate, fragments: readonly Shad
         const entry: GPUBindGroupLayoutEntry = { binding: b, visibility: d._visibility };
         const bindingType = d._type;
         let qualifier = "";
-        let declarationType: string;
+        // Extension binding factories install their emitter before returning the typed declaration.
+        let declarationType!: string;
+        if (bindingExtension) {
+            const extension = bindingExtension(d, entry);
+            if (extension) {
+                qualifier = extension._qualifier;
+                declarationType = extension._declarationType;
+            }
+        }
         switch (bindingType._kind) {
             case "uniform-buffer":
                 entry.buffer = { type: "uniform" };
@@ -205,7 +221,9 @@ export function composeShader(template: ShaderTemplate, fragments: readonly Shad
                 const defaultSampleType = bindingType._textureType === "texture_depth_2d" ? "depth" : bindingType._textureType === "texture_2d<u32>" ? "uint" : "float";
                 entry.texture = {
                     sampleType: bindingType._sampleType ?? defaultSampleType,
-                    viewDimension: bindingType._textureType.includes("array") ? "2d-array" : bindingType._textureType.includes("cube") ? "cube" : "2d",
+                    viewDimension:
+                        textureViewDimension?.(bindingType._textureType) ??
+                        (bindingType._textureType.includes("array") ? "2d-array" : bindingType._textureType.includes("cube") ? "cube" : "2d"),
                 };
                 declarationType = bindingType._textureType;
                 break;

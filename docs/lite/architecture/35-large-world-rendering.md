@@ -45,18 +45,17 @@ export function getFloatingOriginOffset(scene: SceneContext): Vec3;
 
 ```typescript
 if (useFO) {
-    const [{ wrapRenderableForFO, lightFoVersion, applyLightFoOffset }, { makePackMeshWorld }] = await Promise.all([
+    const [{ wrapRenderableForFO, applyLightFoOffset }, { makePackMeshWorld }] = await Promise.all([
         import("../large-world/floating-origin.js"),
         import("../large-world/pack-mat4-with-offset.js"),
     ]);
     _wrapRenderableForFO = wrapRenderableForFO;
     _makePackMeshWorld = makePackMeshWorld;
-    _lightFoVersion = lightFoVersion;
     _applyLightFoOffset = applyLightFoOffset;
 }
 ```
 
-Each reference is stored on the engine (`engine._wrapRenderableForFO`, `_makePackMeshWorld`, `_lightFoVersion`, `_applyLightFoOffset`). Consumers reach them through optional chaining with a non-FO fallback, e.g. `engine._makePackMeshWorld?.(scene) ?? packMat4IntoF32`. Non-LWR engines leave every field undefined, so no consumer of the FO runtime imports the module statically. Tree-shakers drop it entirely from non-LWR bundles. Validated by `tests/parity/bundle-size.spec.ts` ceilings.
+Each reference is stored on the engine (`engine._wrapRenderableForFO`, `_makePackMeshWorld`, `_applyLightFoOffset`). Consumers reach them through optional chaining with a non-FO fallback, e.g. `engine._makePackMeshWorld?.(scene) ?? packMat4IntoF32`. The lights UBO applies the offset after packing and uploads only when the packed data changes, so a camera move alone refreshes positional lights without a separate camera-version hook. Non-LWR engines leave every field undefined, so no consumer of the FO runtime imports the module statically. Tree-shakers drop it entirely from non-LWR bundles. Validated by `tests/parity/bundle-size.spec.ts` ceilings.
 
 ### Reading the offset (`getFloatingOriginOffset`)
 

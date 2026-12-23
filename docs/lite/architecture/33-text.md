@@ -3,7 +3,8 @@
 > Package path: `packages/babylon-lite/src/text/`
 >
 > Slug-style GPU font rendering for Lite. Glyphs are stored as quadratic Bézier
-> outlines with a spatial-band index packed into two `rgba32float` textures, and
+> outlines in an `rgba32float` curve texture with a spatial-band index in an
+> `rg32uint` texture, and
 > drawn as instanced unit quads where the fragment shader resolves analytic
 > coverage from the curves intersecting each pixel's bands. The module is layered
 > so the lowest level (`GlyphStorage`) holds only outlines and atlases, the
@@ -132,9 +133,20 @@ export interface TextRenderable extends Renderable {
 }
 
 export function createTextRenderable(data: TextData, options?: TextRenderableOptions): TextRenderable;
-export function addTextRenderable(scene: SceneContext, renderable: TextRenderable): void;
+export function addTextRenderableToScene(scene: SceneContext, renderable: TextRenderable): void; // idempotent
+export function removeTextRenderableFromScene(scene: SceneContext, renderable: TextRenderable): boolean; // false when not a member
+export function getSceneTextRenderables(scene: SceneContext): readonly TextRenderable[]; // add-order snapshot
+export function onSceneTextRenderablesChanged(scene: SceneContext, listener: SceneRenderableChangeListener<TextRenderable>): () => void;
 export function disposeTextRenderable(renderable: TextRenderable): void;
 ```
+
+Scene membership is a custom-renderable collection (see
+[01-scene.md § Custom-renderable collections](01-scene.md#custom-renderable-collections)),
+separate from `addToScene` / `onSceneChange`. Removing a text renderable stops it
+drawing immediately and releases its GPU buffers after in-flight frames; its
+`TextData` stays caller-owned, and a re-added renderable recreates its GPU record
+(and its groups' bind groups) on the next build. A text renderable should belong
+to one scene at a time, because its draw bindings share one GPU record.
 
 A `TextRenderable` mirrors `Mesh`'s TRS surface (`position`, `rotation`,
 `rotationQuaternion`, `scaling`) and implements the standard `Renderable`
@@ -185,6 +197,7 @@ export function removeTextRendererLayer(tr: TextRenderer, layer: TextLayer): boo
 export function registerTextRenderer(tr: TextRenderer): void;
 export function unregisterTextRenderer(tr: TextRenderer): void;
 export function disposeTextRenderer(tr: TextRenderer): void;
+export function prepareTextPipeline(surface: SurfaceContext): Promise<void>;
 ```
 
 `TextRenderer` is a standalone `RenderingContext` (sibling of `SpriteRenderer`):
@@ -197,6 +210,11 @@ opacity may be mutated directly between frames.
 A scene that wants 2D HUD text on top of 3D uses `registerScene` first, then
 `createTextRenderer` + `registerTextRenderer` so the text pass runs after the
 scene's frame graph.
+
+The first text draw creates its render pipeline synchronously. With a cold driver
+shader cache that compile can delay the first text frame noticeably, so an app can
+call `prepareTextPipeline(surface)` during startup to compile the
+pipeline asynchronously ahead of time (see "Pipeline warm-up" below).
 
 ### Tier 4 — Default helpers (depend on `text-shaper`)
 
@@ -266,7 +284,7 @@ await startEngine(engine);
 ```
 
 For a 3D scene, swap the last three lines for `createTextRenderable(data)` +
-`addTextRenderable(scene, …)`; everything else is identical.
+`addTextRenderableToScene(scene, …)`; everything else is identical.
 
 ## Implementation
 
@@ -278,7 +296,7 @@ Each `GlyphStorage` curve-set owns a `SharedAtlas`:
 type SharedAtlas = {
     curveTexData: Float32Array; // rgba32float, width 4096, grows by row doubling
     curveTexelsUsed: number;
-    bandTexData: Float32Array; // rgba32float, width 4096, grows by row doubling
+    bandTexData: Uint32Array; // rg32uint (two components per texel), width 4096, grows by row doubling
     bandTexelsUsed: number;
     glyphSlots: Map<number, AtlasSlot>; // glyphId → curve start + band header location + band counts
     version: number; // monotonic, bumped per packAppendGlyph
@@ -289,7 +307,7 @@ type SharedAtlas = {
 The two textures are fixed-width `4096` and grow in row-doubling steps. Curve
 texels store quadratic control points (`p0`, `p1`, `p2` packed as two
 `vec4`s per curve); band texels store per-band headers (count + offset) followed
-by curve-index lists. Per-glyph metadata lives in `AtlasSlot` (curve start
+by curve-index lists, as integers (no float rounding in the shader). Per-glyph metadata lives in `AtlasSlot` (curve start
 texel, band header location, `(vBandCount, hBandCount)` for the fragment
 shader's transform).
 
@@ -422,6 +440,33 @@ with `ignoreDepth=false` share modules + bind group layout but get separate
 pipelines. Optional shader variants are supplied as already-compiled opaque module
 pairs by an opt-in feature; see "Variant module lifecycle" below.
 
+**Pipeline warm-up.** `prepareTextPipeline(surface)` builds the same descriptor the
+draw path builds (both go through one private `pipelineDescriptor` helper) for the
+configuration a `TextRenderer` on that surface uses — `surface.format`, `sampleCount` 1,
+no depth, no alpha-to-coverage — and compiles it with `createRenderPipelineAsync` into
+the same cache key the draw looks up. Taking the surface rather than a format keeps the
+key exact when an auxiliary surface renders to a different format than the primary one
+(for example an sRGB view). If a styling variant resolver is already installed, the
+variant pipeline for that key is compiled in parallel.
+
+In-flight compiles are kept per device cache and pipeline key in an optional
+`_pending` map, created on the first warm-up, so concurrent calls share one compile;
+an entry is removed when it settles, so a failed compile can be retried. When the
+async result arrives the key is filled only if it is still empty **and** the device's
+cache object is still the one the compile started with, so:
+
+- a draw that needed the pipeline first (and compiled it synchronously, as before)
+  keeps its pipeline — the async result is dropped;
+- a `clearTextPipelineCache` during the compile is not undone by a late result.
+
+The promise resolves only when, after every requested compile has settled, each key
+holds a pipeline in the cache of the engine's **current** device, whether from this
+compile or from a draw that won the race. The check runs once after the join, so device
+recovery that rebuilds the keys while the compiles are still settling counts as ready.
+It rejects when a compile fails, and when the cache was cleared or the device replaced
+during the compile and no draw has rebuilt the keys since. `TextRenderable` pipelines
+(depth, MSAA, alpha-to-coverage keys) are not prepared.
+
 Blend is fixed src-over:
 
 ```
@@ -432,7 +477,7 @@ alpha: src.a + (1 - src.a) * dst.a
 Topology is `triangle-list` (two triangles per glyph from a shared 6-vertex
 unit-quad buffer). The bind group has three entries: the `TextU` UBO (mvp +
 viewport + color) on binding 0, and the curve / band textures on bindings 1
-and 2 (both `texture_2d<f32>` as `unfilterable-float`).
+and 2 (`texture_2d<f32>` as `unfilterable-float` for curves, `texture_2d<u32>` as `uint` for bands).
 
 ### WGSL outline
 
@@ -468,7 +513,9 @@ The fragment stage (the fragment half of `shaders/slug-shader.ts`):
    to count signed crossings using the standard Loop-Blinn 3-bit root-code
    table (`0x2E74`). Early-exit when sorted-curve x/y is past the pixel.
 4. Accumulate signed coverage from h-bands and v-bands and average; clamp
-   to `[0, 1]`; multiply by `vColor`. Output the result.
+   to `[0, 1]`; multiply by `vColor`. Blended output is premultiplied by the
+   effective alpha (`color.a * coverage`); the alpha-to-coverage variant keeps
+   straight RGB and carries coverage in alpha only.
 
 The shader is independent of the layout / curve-extraction path — it consumes
 only the packed atlas + instance buffer.
@@ -576,8 +623,9 @@ outlines.
   pipeline key).
 - `render/renderable.ts` — `Renderable`, `DrawBinding`, `DrawUpdateContext`
   (TextRenderable contract).
-- `scene/scene-core.ts` — `addDeferredSceneRenderables` (`addTextRenderable`
-  attachment).
+- `scene/scene-renderable-collection.ts` — custom-renderable collection helpers
+  (`addTextRenderableToScene` / `removeTextRenderableFromScene` /
+  `getSceneTextRenderables` / `onSceneTextRenderablesChanged`).
 - `camera/camera.ts` — `getViewProjectionMatrix`,
   `getEffectiveAspectRatio` (TextRenderable per-frame MVP composition).
 - `math/observable-vec3.ts`, `math/observable-quat.ts`,
@@ -616,6 +664,14 @@ Unit tests live in `tests/lite/unit/`:
 - `text-color.test.ts` — covers per-glyph `PlacedGlyph.color` overriding the
   run's `defaultColor`, and `defaultColor` propagating to glyphs that omit
   their own color.
+- `text-pipeline-prepare.test.ts` — with a mocked device, `prepareTextPipeline`
+  fills the cache so the first `getOrCreateTextPipeline` creates no pipeline
+  synchronously; an auxiliary surface prepares its own render format, not the
+  primary one; a draw that runs before the async compile resolves keeps its
+  synchronous pipeline; concurrent calls share one compile; a failed compile
+  rejects and a later call retries; a cache clear or a device replacement during the compile rejects and leaves the result out of the current cache, while recovery that rebuilds both base and variant keys between the two compiles settling resolves; and an
+  installed styling variant is compiled alongside the base pipeline (module
+  isolation via `vi.resetModules()`).
 
 ## File inventory
 
@@ -627,10 +683,10 @@ Unit tests live in `tests/lite/unit/`:
 | `src/text/layout.ts`                         | `TextLayoutOptions` + `layoutText` — default LTR + word-wrap + align layout via `text-shaper.shape`.                                                                                                                                                                                                                                                                                                                                |
 | `src/text/text-data.ts`                      | `TextData` (branded) + `GlyphRun` + `PlacedGlyph` + `TextDataUpdate` + slot-allocator types. Public API: `createTextData` / `updateTextData` / `disposeTextData` and the per-instance allocator (addRun / removeRun / replaceRun / reset+compaction).                                                                                                                                                                               |
 | `src/text/default-text-data.ts`              | `DefaultTextData` (branded) + `createDefaultTextData` / `updateDefaultTextData` / `disposeDefaultTextData`; convenience layer composing layout + curve extraction + a private `GlyphStorage`.                                                                                                                                                                                                                                       |
-| `src/text/text-renderable.ts`                | `TextRenderable` + `createTextRenderable` / `addTextRenderable` / `disposeTextRenderable`; 3D `Renderable` implementation.                                                                                                                                                                                                                                                                                                          |
+| `src/text/text-renderable.ts`                | `TextRenderable` + `createTextRenderable` / `addTextRenderableToScene` / `disposeTextRenderable`; 3D `Renderable` implementation.                                                                                                                                                                                                                                                                                                   |
 | `src/text/text-renderer.ts`                  | `TextLayer` (2D pixel-space placement record) + `TextRenderer` (standalone `RenderingContext`) + their factories and the swapchain draw pass.                                                                                                                                                                                                                                                                                       |
 | `src/text/_gpu/text-textures.ts`             | `ensureSharedAtlasGpu`; lazy `rgba32float` texture create + version-gated upload + capacity grow. (Atlas teardown is inlined in `disposeGlyphStorage` to avoid a circular import.)                                                                                                                                                                                                                                                  |
-| `src/text/_gpu/text-pipeline.ts`             | `getOrCreateTextPipeline` / `getTextPipelineCache` / `clearTextPipelineCache` + the `TextPipelineVariant` seam; per-device bind group layout + base WGSL modules + per-target-key pipeline cache. Knows nothing about shader fragments and composes no WGSL.                                                                                                                                                                        |
+| `src/text/_gpu/text-pipeline.ts`             | `getOrCreateTextPipeline` / `getTextPipelineCache` / `clearTextPipelineCache` / `prepareTextPipeline` + the `TextPipelineVariant` seam; per-device bind group layout + base WGSL modules + per-target-key pipeline cache, with optional async warm-up. Knows nothing about shader fragments and composes no WGSL.                                                                                                                   |
 | `src/text/shaders/slug-shader.ts`            | **The single authoritative copy of the Slug WGSL.** Inline TypeScript template + `composeSlugShader(fragment)` — a deterministic builder that interpolates an optional `TextShaderFragment` into the base vertex/fragment source at named slots. Called with `null` for the base variant.                                                                                                                                           |
 | `src/text/shaders/text-shader-fragment.ts`   | Type-only module: `TextShaderFragment`, `TextVertexSlot`, `TextFragmentSlot`. Feature-agnostic — no font-weight (or any other feature's) semantics. Erased at build time.                                                                                                                                                                                                                                                           |
 | `src/text/set-font-weight-offset.ts`         | Opt-in feature entry point: `setFontWeightOffset(data, run, offset)`. Owns the per-run offset map, the interned draw-group keys, and the per-`GPUDevice` composed+compiled variant module pair; validates and resolves the run against its `TextData`, installs the `text-data` styling seam and the `text-pipeline` variant resolver on first effective call, then repacks the data through `updateTextData({ update: "reset" })`. |

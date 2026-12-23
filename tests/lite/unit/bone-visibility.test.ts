@@ -14,7 +14,8 @@ import type { AnimationGltfMixer, AnimationGroup } from "../../../packages/babyl
 import { enableAnimationBlending } from "../../../packages/babylon-lite/src/animation/weighted-gltf-mixer";
 import { INTERP_LINEAR, PATH_SCALE } from "../../../packages/babylon-lite/src/animation/types";
 import type { AnimationClip, NodeRest, SkeletonBinding, SkeletonData } from "../../../packages/babylon-lite/src/animation/types";
-import { enableBoneControl, setBoneScaling, setBoneVisible } from "../../../packages/babylon-lite/src/skeleton/bone-control";
+import { setBoneScaling, setBoneVisible } from "../../../packages/babylon-lite/src/skeleton/bone-control";
+import { enableBoneControl } from "../../../packages/babylon-lite/src/skeleton/enable-bone-control";
 import type { Bone, BoneOverride, Skeleton } from "../../../packages/babylon-lite/src/skeleton/bone-control";
 import { createAnimationController } from "../../../packages/babylon-lite/src/skeleton/skeleton-updater";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
@@ -67,7 +68,7 @@ function boneDiagonal(binding: SkeletonBinding): number[] {
 /** Minimal in-memory `Skeleton` over a shared override map, so the public setters can be
  *  exercised without a glTF load. `_bake` just records that it ran. */
 function createSkeleton(overrides: Map<number, BoneOverride>, bake: () => void = (): void => {}): { skeleton: Skeleton; bone: Bone } {
-    const bone: Bone = { name: JOINT_NAME, _nodeIndex: 0 };
+    const bone: Bone = { name: JOINT_NAME, parent: null, _nodeIndex: 0 };
     return { skeleton: { bones: [bone], _byName: new Map([[JOINT_NAME, bone]]), _overrides: overrides, _worldOverrides: new Map(), _bake: bake }, bone };
 }
 

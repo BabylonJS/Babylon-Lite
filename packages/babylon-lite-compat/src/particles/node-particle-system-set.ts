@@ -12,9 +12,9 @@
  * The compat wrapper bridges the two shapes: `Parse` / `ParseFromSnippetAsync` /
  * `ParseFromFileAsync` record the graph source and defer the single Lite call to
  * `buildAsync`, which returns a {@link ParticleSystemSet} wrapping the built Lite
- * `NodeParticleSet`. `ParticleSystemSet.start()` forwards to
- * `registerNodeParticleSet` (Lite owns all simulation + rendering); `dispose()`
- * stops emission via `stopParticleSystem`.
+ * `NodeParticleSet`. `ParticleSystemSet.start()` starts every system and forwards
+ * to `registerNodeParticleSet` (Lite owns all simulation + rendering); `dispose()`
+ * disposes every system, which then leaves the scene.
  *
  * The graph-authoring surface (programmatic blocks, `serialize`, `editAsync`,
  * `getBlockByName`) is **not** backed: Lite consumes a serialized graph and
@@ -22,11 +22,11 @@
  * (`ParticleSystemSet.systems[i]`) are backed — see {@link ParticleSystem}.
  */
 
-import { parseNodeParticleSetFromSnippet, registerNodeParticleSet, stopParticleSystem } from "babylon-lite";
+import { parseNodeParticleSetFromSnippet, registerNodeParticleSet, startParticleSystem } from "babylon-lite";
 import type { NodeParticleSet as LiteNodeParticleSet } from "babylon-lite";
 
 import type { Scene } from "../scene/scene.js";
-import { ParticleSystem } from "./particle-system.js";
+import type { ParticleSystem } from "./particle-system.js";
 import { unsupported } from "../error.js";
 
 /**
@@ -62,7 +62,7 @@ export class ParticleSystemSet {
         if (!this._systems) {
             const scene = this._scene;
             this._systems = this._lite.systems.map((s) => {
-                const system = ParticleSystem._fromLite(s, scene);
+                const system = scene._wrapParticleSystem(s);
                 // Wrappers materialized after set-level registration must not build a
                 // second billboard for a system Lite already renders.
                 if (this._started) {
@@ -75,17 +75,20 @@ export class ParticleSystemSet {
     }
 
     /**
-     * Babylon.js `ParticleSystemSet.start()` — begin all systems. Forwards to Lite
-     * `registerNodeParticleSet`, which renders each system as a camera-facing
-     * billboard and advances it once per frame. Idempotent.
+     * Babylon.js `ParticleSystemSet.start()` — begin all systems. Like Babylon.js, every system starts now (pre-warm
+     * and any start delay included); Lite `registerNodeParticleSet` then renders each as a camera-facing billboard and
+     * advances it once per frame. Idempotent.
      *
-     * Per-system wrapper state (`systems[i].particleTexture`) is pushed onto the
-     * backing Lite systems first, so the standard
-     * `set.systems[i].particleTexture = texture; set.start()` sequence renders with
-     * the assigned texture rather than the graph's. Registration is deferred to
-     * engine start (`scene._deferAdd`, which runs after the scene's pending texture
-     * loads settle) because a compat `Texture` resolves its GPU handle
-     * asynchronously and Lite's billboard build needs it.
+     * Each system's billboard builds from its latest loaded `particleTexture`, read as the set registers, so the standard
+     * `set.systems[i].particleTexture = texture; set.start()` sequence renders with the assigned texture rather than
+     * the graph's (see {@link ParticleSystem.particleTexture}). Before engine startup registers the scene, registration
+     * waits for it (`scene._beforeLiteRegistration`), queued with standalone `start()` billboard requests so the scene
+     * attaches them in start order, from its final startup state, after every `SpriteManager` billboard attached before
+     * registration (Babylon.js draws sprites before particles). The set then draws every member, so a startup snapshot a
+     * member drew earlier in that registration (a scene listener can start the set after it) is removed first. These
+     * steps act on the systems Lite registers, through the scene's wrapper for each, so editing the public `systems`
+     * array does not change them. Nothing is registered on a disposed scene, including one a scene listener disposes
+     * while the set takes over.
      */
     public start(): void {
         if (this._started || !this._lite || !this._scene) {
@@ -94,31 +97,65 @@ export class ParticleSystemSet {
         this._started = true;
         const scene = this._scene;
         const lite = this._lite;
-        // Claim billboard rendering synchronously so an already-scheduled per-system
-        // build (from `systems[i].start()`) is skipped when the deferred adds flush.
-        for (const system of this._systems ?? []) {
-            system._releaseBillboardToSet();
-        }
-        scene._deferAdd(() => {
-            for (const system of this._systems ?? []) {
-                system._bindTexture();
+        // Look up each registered system's wrapper when a step runs: a wrapper built later is included, a disposed one
+        // has left the scene and is skipped, and a queued step holds no wrapper.
+        const forEachWrapper = (action: (system: ParticleSystem) => void): void => {
+            for (const system of lite.systems) {
+                const wrapper = scene._particleSystemWrapper(system);
+                if (wrapper) {
+                    action(wrapper);
+                }
             }
-            registerNodeParticleSet(scene._lite, lite, { autoStart: true });
-        });
+        };
+        // Claim billboard rendering synchronously so a per-system snapshot requested by
+        // `systems[i].start()` is skipped when the scene registers.
+        forEachWrapper((system) => system._releaseBillboardToSet());
+        for (const system of lite.systems) {
+            startParticleSystem(system);
+        }
+        const register = (): void => {
+            if (scene._disposed) {
+                return;
+            }
+            forEachWrapper((system) => system._bindTexture());
+            registerNodeParticleSet(scene._lite, lite, { autoStart: false });
+        };
+        const registerAtStartup = (): void => {
+            forEachWrapper((system) => system._removeBillboard());
+            register();
+        };
+        if (!scene._beforeLiteRegistration(registerAtStartup)) {
+            scene._deferAdd(register);
+        }
     }
 
     /**
-     * Babylon.js `ParticleSystemSet.dispose()` — stop the systems. Lite exposes no
-     * unregister for an already-registered billboard system, so this stops emission
-     * on every built system (via `stopParticleSystem`); the last-emitted particles
-     * finish their lifetime.
+     * Babylon.js `ParticleSystemSet.dispose()` — dispose every built system: each stops, and a registered system is
+     * never animated or drawn again and leaves the scene after the next frame. A scene listener that throws during one
+     * system's removal does not stop the others: every system is disposed and `systems` is cleared before the first
+     * error is rethrown. The set then holds no reference to the `systems` handles.
      */
     public dispose(): void {
         if (!this._lite) {
             return;
         }
-        for (const system of this._lite.systems) {
-            stopParticleSystem(system);
+        const systems = this.systems;
+        let failed = false;
+        let firstError: unknown;
+        // Iterate a snapshot: a removal listener may edit the public `systems` array, which must not skip a member.
+        for (const system of systems.slice()) {
+            try {
+                system.dispose();
+            } catch (error) {
+                if (!failed) {
+                    failed = true;
+                    firstError = error;
+                }
+            }
+        }
+        systems.length = 0;
+        if (failed) {
+            throw firstError;
         }
     }
 }
@@ -160,6 +197,7 @@ export class NodeParticleSystemSet {
         const set = new ParticleSystemSet();
         set._lite = liteSet;
         set._scene = scene;
+        void set.systems;
         return set;
     }
 

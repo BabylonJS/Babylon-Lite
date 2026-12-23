@@ -1,7 +1,18 @@
 // Babylon Lite — Public API
 // Tree-shakable: import only what you use.
 
+// ─── Standalone browser input ─────────────────────────────────────────
+export { createKeyboardInput, isKeyboardKeyDown, disposeKeyboardInput } from "./input/keyboard-input.js";
+export type { KeyboardInput } from "./input/keyboard-input.js";
+export { createPointerInput, resetPointerInput, disposePointerInput } from "./input/pointer-input.js";
+export type { PointerInput } from "./input/pointer-input.js";
+export { readGamepad } from "./input/gamepad-input.js";
+export type { GamepadState, GamepadButtonState } from "./input/gamepad-input.js";
+
 // ─── Core ────────────────────────────────────────────────────────────
+export { createDevice } from "./engine/device.js";
+export { disposeDevice } from "./engine/device-dispose.js";
+export type { DeviceContext, DeviceOptions } from "./engine/device.js";
 export {
     createEngine,
     startEngine,
@@ -15,15 +26,16 @@ export {
     setGpuTimingEnabled,
     isGpuTimingSupported,
 } from "./engine/engine.js";
+export { moveRenderingContext } from "./engine/rendering-context-order.js";
 export { createEngineWithFeatures } from "./compute/compute-engine-features.js";
 export type { EngineFeatureOptions } from "./compute/compute-engine-features.js";
 // Device-level signals and capabilities, so applications never need the GPUDevice itself.
-export { onEngineGpuError, onEngineDeviceLost, getEngineLimits, hasEngineFeature } from "./engine/engine-gpu-events.js";
-export type { EngineGpuErrorCallback, EngineDeviceLostCallback } from "./engine/engine-gpu-events.js";
+export { onEngineGpuError, onEngineDeviceLost, captureEngineGpuErrors, getEngineAdapterInfo, getEngineLimits, hasEngineFeature } from "./engine/engine-gpu-events.js";
+export type { EngineGpuErrorCallback, EngineDeviceLostCallback, EngineGpuErrorCapture } from "./engine/engine-gpu-events.js";
 export { disposeEngine } from "./engine/engine-dispose.js";
 export { waitForGpuResourceRetirements } from "./engine/gpu-resource-retirement.js";
 export { VERSION } from "./engine/version.js";
-export type { EngineContext, EngineOptions, RenderCanvas, RenderingContext } from "./engine/engine.js";
+export type { EngineContext, EngineOptions, EngineDeviceOptions, RenderCanvas, RenderingContext } from "./engine/engine.js";
 export { createNullEngine, stepScene, runHeadlessSteps } from "./engine/null-engine.js";
 export type { NullEngineOptions } from "./engine/null-engine.js";
 export { setRenderTaskGpuTimingEnabled, isRenderTaskGpuTimingSupported, getRenderTaskGpuTimings, measureRenderTaskOverdrawCost } from "./engine/gpu-task-timing.js";
@@ -52,11 +64,16 @@ export {
     registerSceneWithShadowSupport,
     unregisterScene,
 } from "./scene/scene.js";
+export { whenSceneBuildsComplete } from "./scene/scene-builds-complete.js";
+// Opt-in scene overlays: composite a scene onto an explicit base scene on the same surface.
+export { createOverlayScene } from "./scene/overlay-scene.js";
+export type { OverlaySceneOptions } from "./scene/overlay-scene.js";
 export { markMeshRenderableDirty } from "./scene/mesh-scene-registry.js";
 export type { SceneContextOptions, SceneEntity, SceneChangeEvent, SceneChangeListener } from "./scene/scene.js";
+export type { SceneRenderableChangeEvent, SceneRenderableChangeListener } from "./scene/scene-renderable-collection.js";
 export { setFog, setClipPlane } from "./scene/scene-ubo-extras.js";
 export { setEnvironmentBlur } from "./scene/set-environment-blur.js";
-export { setEnvironmentRotation } from "./scene/set-environment-rotation.js";
+export { setEnvironmentRotation, setEnvironmentLightingRotation, setEnvironmentSkyboxRotation } from "./scene/set-environment-rotation.js";
 export { getFloatingOriginOffset } from "./large-world/floating-origin.js";
 
 // Opt-in full error messages. By default Babylon-Lite throws compact coded errors to keep bundles
@@ -83,8 +100,8 @@ export type { MeshBlendingTag, MeshBlendRadiusDefinition, MeshBlendRadiusDefinit
 // RenderTask, and user tasks can render offscreen RTTs, overlays, etc.
 export { getFrameGraph } from "./scene/scene.js";
 export type { FrameGraph } from "./frame-graph/frame-graph.js";
-export { buildFrameGraphTask } from "./frame-graph/frame-graph.js";
-export { addRenderPass, addTask, addTaskAtStart, addTaskBefore, addTaskAfter } from "./frame-graph/frame-graph-actions.js";
+export { buildFrameGraphTask, getFrameGraphTasks } from "./frame-graph/frame-graph.js";
+export { addRenderPass, addTask, addTaskAtStart, addTaskBefore, addTaskAfter, removeTask } from "./frame-graph/frame-graph-actions.js";
 export {
     createFrameGraphContext,
     registerFrameGraphContext,
@@ -98,12 +115,14 @@ export type { Pass, RenderPassExecuteFunc } from "./frame-graph/pass.js";
 export { addPassDependencies } from "./frame-graph/pass.js";
 export type { RenderPass } from "./frame-graph/render-pass.js";
 export type { RenderTask, RenderTaskConfig } from "./frame-graph/render-task.js";
-export { createRenderTask, addMeshToTask, removeMeshFromTask } from "./frame-graph/render-task.js";
-export type { DepthPyramid, DepthPyramidOptions, DepthPyramidReduce, DepthPyramidTaskOptions } from "./frame-graph/depth-pyramid.js";
+export { createRenderTask, addMeshToTask, addMeshesToTask, removeMeshFromTask, removeMeshesFromTask } from "./frame-graph/render-task.js";
+export type { DepthPyramid, DepthPyramidOptions, DepthPyramidReduce, DepthPyramidRenderTargetTaskOptions, DepthPyramidTaskOptions } from "./frame-graph/depth-pyramid.js";
 export { createDepthPyramid, createDepthPyramidTask } from "./frame-graph/depth-pyramid.js";
 export { createImageProcessingTask } from "./frame-graph/image-processing-task.js";
 export type { ImageProcessingSource, ImageProcessingTaskConfig } from "./frame-graph/image-processing-task.js";
 export type { PostProcessTask, PostProcessTaskSettings, PostProcessAlphaMode, PostProcessSamplingMode } from "./frame-graph/post-process-task.js";
+export { createCustomPostProcessTask } from "./post-process/custom.js";
+export type { CustomPostProcessTaskConfig } from "./post-process/custom.js";
 export { createMeshBlendRadiusDefinition, createMeshBlendingPostProcessTask, MeshBlendDebugMode, MeshBlendDepthType, MeshBlendQuality } from "./post-process/mesh-blending.js";
 export type { MeshBlendingPostProcessTask, MeshBlendingPostProcessTaskConfig } from "./post-process/mesh-blending.js";
 export { createCopyToTextureTask } from "./frame-graph/copy-to-texture-task.js";
@@ -112,9 +131,13 @@ export { createClearTextureTask } from "./frame-graph/clear-texture-task.js";
 export type { ClearTextureTask, ClearTextureTaskConfig } from "./frame-graph/clear-texture-task.js";
 export { createGenerateMipMapsTask } from "./frame-graph/generate-mipmaps-task.js";
 export type { GenerateMipMapsTask, GenerateMipMapsTaskConfig } from "./frame-graph/generate-mipmaps-task.js";
+export { tentMipmapFilter } from "./texture/tent-mipmaps.js";
+export type { MipmapFilter } from "./texture/tent-mipmaps.js";
 export { createDepthResolveTask } from "./frame-graph/depth-resolve-task.js";
 export type { DepthResolveTaskConfig } from "./frame-graph/depth-resolve-task.js";
 export { createGeometryRendererTask } from "./frame-graph/geometry-renderer-task.js";
+export { enableGeometryVelocity } from "./frame-graph/enable-geometry-velocity.js";
+export type { GeometryVelocityOptions } from "./frame-graph/enable-geometry-velocity.js";
 export type { GeometryRendererTask, GeometryRendererTaskConfig, GeometryRendererTextureDescription } from "./frame-graph/geometry-renderer-task.js";
 export { GeometryTextureType } from "./frame-graph/geometry-types.js";
 export type { ShadowTask } from "./frame-graph/shadow-task.js";
@@ -135,6 +158,46 @@ export { acquireTexture } from "./resource/texture-acquire.js";
 export { releaseTexture } from "./resource/texture-release.js";
 export { enableSceneTransmission, enableRenderTaskTransmission } from "./frame-graph/transmission.js";
 export type { TransmissionOptions, SceneColorGrab } from "./frame-graph/transmission.js";
+export { splitLinearSceneTasks } from "./frame-graph/linear-scene-tasks.js";
+export type { LinearSceneTasks } from "./frame-graph/linear-scene-tasks.js";
+export { createMsaaResolveTask } from "./frame-graph/msaa-resolve-task.js";
+export type { MsaaResolveTask, MsaaResolveTaskConfig } from "./frame-graph/msaa-resolve-task.js";
+export { enableVolumetricFog, disposeVolumetricFog } from "./volumetric-fog/volumetric-fog.js";
+export { enableVolumetricFogTransparency } from "./volumetric-fog/volumetric-fog-transparent.js";
+export { enableVolumetricFogSunAttenuation } from "./volumetric-fog/volumetric-fog-sun-attenuation.js";
+export { enableVolumetricFogLights } from "./volumetric-fog/volumetric-fog-lights.js";
+export { enableVolumetricFogShadowControls } from "./volumetric-fog/volumetric-fog-shadow-controls.js";
+export type { VolumetricFogShadowControls } from "./volumetric-fog/volumetric-fog-shadow-controls.js";
+export { enableVolumetricFogColorField } from "./volumetric-fog/volumetric-fog-color-field.js";
+export type { VolumetricFogColorField } from "./volumetric-fog/volumetric-fog-color-field.js";
+export { enableVolumetricFogEmissionField } from "./volumetric-fog/volumetric-fog-emission.js";
+export type { VolumetricFogEmissionField } from "./volumetric-fog/volumetric-fog-emission.js";
+export { enableVolumetricFogEnvironmentAmbient } from "./volumetric-fog/volumetric-fog-environment.js";
+export type { VolumetricFogEnvironmentAmbient } from "./volumetric-fog/volumetric-fog-environment.js";
+export type { VolumetricFogField } from "./volumetric-fog/volumetric-fog-medium.js";
+export { enableVolumetricFogFarField } from "./volumetric-fog/volumetric-fog-far-field.js";
+export { enableVolumetricFogSelfShadowing } from "./volumetric-fog/volumetric-fog-self-shadow.js";
+export { enableLinearStandardMaterials } from "./material/standard/std-linear-output.js";
+export type { VolumetricFogSelfShadowing } from "./volumetric-fog/volumetric-fog-self-shadow.js";
+export type { VolumetricFogFarField } from "./volumetric-fog/volumetric-fog-far-field.js";
+export { enableVolumetricFogClusteredLights } from "./volumetric-fog/volumetric-fog-clustered.js";
+export type { VolumetricFogClusteredLightOptions } from "./volumetric-fog/volumetric-fog-clustered.js";
+export type { VolumetricFogLight, VolumetricFogLightSource } from "./volumetric-fog/volumetric-fog-lights.js";
+export type { VolumetricFog, VolumetricFogOptions, VolumetricFogDensitySource, VolumetricFogDepthMapping } from "./volumetric-fog/volumetric-fog.js";
+export { createFogVolume } from "./volumetric-fog/fog-volume.js";
+export type {
+    FogVolume,
+    FogVolumeOptions,
+    FogVolumeShape,
+    FogVolumeBounds,
+    FogVolumeDensitySource,
+    FogVolumeBlendMode,
+    FogVolumeDensityMask,
+} from "./volumetric-fog/fog-volume.js";
+export { createFogVolumeDensityTexture, createFogVolumeNoiseData } from "./volumetric-fog/fog-volume-texture.js";
+export { enableVolumetricFogVolumes } from "./volumetric-fog/volumetric-fog-volumes.js";
+export { createVolumetricFogDustTask } from "./volumetric-fog/volumetric-fog-dust.js";
+export type { VolumetricFogDustOptions, VolumetricFogDustTask } from "./volumetric-fog/volumetric-fog-dust.js";
 export { enableRenderTaskMeshRefresh } from "./frame-graph/render-task-mesh-refresh.js";
 
 // ─── Fullscreen Effects ─────────────────────────────────────────────
@@ -160,9 +223,11 @@ export { createCircleOfConfusionPostProcessTask } from "./post-process/circle-of
 export type { CircleOfConfusionPostProcessTask, CircleOfConfusionPostProcessTaskConfig } from "./post-process/circle-of-confusion.js";
 export { createBloomPostProcessTask } from "./post-process/bloom.js";
 export type { BloomPostProcessTask, BloomPostProcessTaskConfig } from "./post-process/bloom.js";
+export { createGlowPostProcessTask } from "./post-process/glow.js";
+export type { GlowPostProcessTask, GlowPostProcessTaskConfig, GlowColor, GlowEmissiveColorSelector, GlowEmissiveTextureSelector } from "./post-process/glow.js";
 export { createDepthOfFieldPostProcessTask, DepthOfFieldBlurLevel } from "./post-process/depth-of-field.js";
 export type { DepthOfFieldPostProcessTask, DepthOfFieldPostProcessTaskConfig } from "./post-process/depth-of-field.js";
-export { createTaaPostProcessTask } from "./post-process/taa.js";
+export { createTaaPostProcessTask, getTaaJitterToRef } from "./post-process/taa.js";
 export type { TaaPostProcessTask, TaaPostProcessTaskConfig } from "./post-process/taa.js";
 export { createSmaaPostProcessTask } from "./post-process/smaa.js";
 export type { SmaaPostProcessTask, SmaaPostProcessTaskConfig } from "./post-process/smaa.js";
@@ -170,6 +235,26 @@ export { createScreenSpaceContactShadowsPostProcessTask } from "./post-process/s
 export type { ScreenSpaceContactShadowsPostProcessTask, ScreenSpaceContactShadowsPostProcessTaskConfig } from "./post-process/screen-space-contact-shadows.js";
 export { createScreenSpaceGlobalIlluminationPostProcessTask } from "./post-process/screen-space-global-illumination.js";
 export type { ScreenSpaceGlobalIlluminationPostProcessTask, ScreenSpaceGlobalIlluminationPostProcessTaskConfig } from "./post-process/screen-space-global-illumination.js";
+export { createScreenSpaceAmbientOcclusionPostProcessTask } from "./post-process/screen-space-ambient-occlusion.js";
+export type { ScreenSpaceAmbientOcclusionPostProcessTask, ScreenSpaceAmbientOcclusionPostProcessTaskConfig } from "./post-process/screen-space-ambient-occlusion.js";
+export { attachSceneSsaoPipeline, createSceneSsaoPipeline, detachSceneSsaoPipeline, disposeSceneSsaoPipeline } from "./post-process/scene-ssao.js";
+export type { SceneSsaoPipeline, SceneSsaoPipelineOptions } from "./post-process/scene-ssao.js";
+export { createSsaoTask } from "./post-process/ssao.js";
+export { enableSsaoTaa } from "./post-process/ssao/ssao-taa.js";
+export type { SsaoTask, SsaoTaskConfig, SsaoQuality } from "./post-process/ssao.js";
+export { enablePbrSsao } from "./post-process/ssao/ssao-pbr.js";
+export { resetSsaoTemporal } from "./post-process/ssao/ssao-temporal.js";
+export type { SsaoTemporalOptions, SsaoTemporalSettings } from "./post-process/ssao/ssao-temporal.js";
+export { enableSsaoMotionPruning } from "./post-process/ssao/ssao-motion-pruning.js";
+export type { SsaoMotionPruningSettings } from "./post-process/ssao/ssao-motion-pruning.js";
+export { enableSsaoHalfResolution } from "./post-process/ssao/ssao-half-resolution.js";
+export type { SsaoHalfResolutionSettings } from "./post-process/ssao/ssao-half-resolution.js";
+export { createScreenSpaceReflectionTask } from "./post-process/screen-space-reflections.js";
+export type { ScreenSpaceReflectionEnvironment, ScreenSpaceReflectionTask, ScreenSpaceReflectionTaskConfig } from "./post-process/screen-space-reflections.js";
+export { enableScreenSpaceReflectionReducedResolution } from "./post-process/screen-space-reflections-reduced-resolution.js";
+export type { ScreenSpaceReflectionReducedResolutionSettings } from "./post-process/screen-space-reflections-reduced-resolution.js";
+export { createScreenSpaceReflectionCompositeTask, createEnvironmentSpecularTextureDescription } from "./post-process/screen-space-reflection-composite.js";
+export type { ScreenSpaceReflectionCompositeTask, ScreenSpaceReflectionCompositeTaskConfig } from "./post-process/screen-space-reflection-composite.js";
 
 // ─── Camera ──────────────────────────────────────────────────────────
 export { createArcRotateCamera } from "./camera/arc-rotate.js";
@@ -237,10 +322,16 @@ export type { MotionController, XrMotionControllerProfileOptions } from "./xr/xr
 export { createHemisphericLight } from "./light/hemispheric.js";
 export type { HemisphericLight } from "./light/hemispheric.js";
 export { createPointLight } from "./light/point-light.js";
+export { createRectAreaLight } from "./light/rect-area-light.js";
+export type { RectAreaLight } from "./light/rect-area-light.js";
+export { enableRectAreaLights } from "./light/enable-rect-area-lights.js";
+export { processAreaLightTexture } from "./light/process-area-light-texture.js";
 export { createDirectionalLight } from "./light/directional-light.js";
 export { createSpotLight } from "./light/spot-light.js";
 export { setLightIntensity } from "./light/set-light-intensity.js";
 export { setLightDiffuseColor } from "./light/set-light-diffuse-color.js";
+export { enableLightCookie, disableLightCookie } from "./light/light-cookie.js";
+export type { LightCookie, LightCookieLight, LightCookieOptions } from "./light/light-cookie.js";
 export type {
     ClusteredLightContainer,
     ClusteredLightContainerOptions,
@@ -367,6 +458,12 @@ export type { ComputeIndirectDispatchOptions } from "./compute/compute-indirect-
 export { createComputePipelineVariant, prepareComputePipelineVariant, createComputeVariantDispatch } from "./compute/compute-pipeline-variant.js";
 export type { ComputePipelineVariant, ComputePipelineConstants, ComputeVariantDispatchOptions } from "./compute/compute-pipeline-variant.js";
 export { createComputeTask, addComputeDispatch, removeComputeDispatch, prepareComputeTask, submitComputeTasks } from "./compute/compute-task.js";
+export { submitComputeTasksWithMappedReadback, submitComputeTasksWithReadback } from "./compute/compute-task-readback.js";
+export type { MappedComputeReadback } from "./compute/compute-task-readback.js";
+export { createStorageBufferClearTask, setStorageBufferClearTaskRanges } from "./compute/storage-buffer-clear-task.js";
+export type { StorageBufferClear } from "./compute/storage-buffer-clear-task.js";
+export { createComputeTimestampQuery, createComputeTimestampTask, readComputeTimestamps, disposeComputeTimestampQuery } from "./compute/compute-timestamp-task.js";
+export type { ComputeTimestamp, ComputeTimestamps, ComputeTimestampQuery } from "./compute/compute-timestamp-task.js";
 export type { ComputeTask } from "./compute/compute-task.js";
 export { createComputeOneShot, armComputeOneShot, disposeComputeOneShot } from "./compute/compute-one-shot.js";
 export type { ComputeOneShot } from "./compute/compute-one-shot.js";
@@ -452,11 +549,14 @@ export { createStandardNoColorMaterialView } from "./material/standard/no-color-
 export { enableStandardSkeleton, enableStandardUvOffset } from "./material/standard/enable-standard-mesh-features.js";
 export { enableStandardVertexColors } from "./material/standard/enable-standard-vertex-colors.js";
 export { setStandardBumpTexture } from "./material/standard/set-std-bump.js";
+export { setStandardParallaxOcclusion } from "./material/standard/set-std-parallax-occlusion.js";
 export { setStandardEmissiveTexture } from "./material/standard/set-std-emissive.js";
 export { setStandardSpecularTexture } from "./material/standard/set-std-specular.js";
 export { setStandardAmbientTexture } from "./material/standard/set-std-ambient.js";
 export { setStandardLightmapTexture } from "./material/standard/set-std-lightmap.js";
 export { setStandardOpacityTexture } from "./material/standard/set-std-opacity.js";
+export { setStandardSoftTransparentShadow } from "./material/standard/set-std-soft-transparent-shadow.js";
+export { setNodeSoftTransparentShadow } from "./material/node/set-node-soft-transparent-shadow.js";
 export { setStandardReflectionTexture } from "./material/standard/set-std-reflection.js";
 export { setStandardReflectionCubeTexture } from "./material/standard/set-std-cube-reflection.js";
 export {
@@ -470,10 +570,13 @@ export {
     getStandardReflectionCubeTexture,
 } from "./material/standard/standard-material-accessors.js";
 export { enableMirroredMeshes } from "./mesh/enable-mirrored-meshes.js";
+export { setMeshOpacity, getMeshOpacity } from "./mesh/opacity/mesh-opacity.js";
 export { createPbrMaterial } from "./material/pbr/pbr-material.js";
 export { setShadowOnly } from "./material/pbr/set-shadow-only.js";
 export type { ShadowOnlyOptions } from "./material/pbr/set-shadow-only.js";
 export { setPbrClearCoat } from "./material/pbr/set-clearcoat.js";
+export { setPbrParallaxOcclusion } from "./material/pbr/set-parallax-occlusion.js";
+export type { ParallaxOcclusionProps } from "./material/parallax/parallax-occlusion.js";
 export { setPbrSheen } from "./material/pbr/set-sheen.js";
 export { setPbrIridescence } from "./material/pbr/set-iridescence.js";
 export { setPbrUnlit } from "./material/pbr/set-unlit.js";
@@ -483,6 +586,7 @@ export { setPbrAnisotropy } from "./material/pbr/set-anisotropy.js";
 export { setPbrGammaAlbedo } from "./material/pbr/set-gamma-albedo.js";
 export { setPbrSkybox } from "./material/pbr/set-skybox.js";
 export { setPbrAlphaCutoff } from "./material/pbr/set-alpha-cutoff.js";
+export { setPbrSoftTransparentShadow } from "./material/pbr/set-soft-transparent-shadow.js";
 export { setPbrTransmission } from "./material/pbr/set-transmission.js";
 export { setPbrDispersion } from "./material/pbr/set-dispersion.js";
 export { setPbrEmissive } from "./material/pbr/set-emissive.js";
@@ -504,6 +608,7 @@ export {
 } from "./material/pbr/pbr-material-accessors.js";
 export type { PbrShadowOnly } from "./material/pbr/pbr-material-accessors.js";
 export { enablePbrLightmap, setPbrLightmap } from "./material/pbr/enable-pbr-lightmap.js";
+export { enableBentNormals } from "./material/pbr/fragments/bent-normal-fragment.js";
 export type { PbrLightmapOptions } from "./material/pbr/enable-pbr-lightmap.js";
 export {
     clearPbrLocalEnvironment,
@@ -709,9 +814,13 @@ export { enableMaterialTracking } from "./material/observable-material.js";
 
 // ─── Loaders ─────────────────────────────────────────────────────────
 export { loadGltf } from "./loader-gltf/load-gltf.js";
+export { setGltfNeuralTextureOptions } from "./loader-gltf/gltf-neural-texture-options.js";
+export type { NeuralTextureOptions } from "./loader-gltf/neural-types.js";
 export { loadUsd, disposeUsd } from "./loader-usd/load-usd.js";
 export type { LoadUsdOptions, UsdAssetContainer, UsdBinaryInput, UsdDiagnostics, UsdProgress, UsdStatistics, UsdTimings } from "./loader-usd/usd-types.js";
 export { enableGltfCameras } from "./loader-gltf/gltf-feature-camera.js";
+export { enableGltfSpzCompression } from "./loader-gltf/gltf-feature-spz-compression.js";
+export type { GltfSpzCompressionOptions } from "./loader-gltf/gltf-feature-spz-compression.js";
 export { enableGltfCpuTangents } from "./loader-gltf/gltf-feature-cpu-tangents.js";
 export type { AssetContainer } from "./asset-container.js";
 export { getContainerMeshes } from "./asset-container.js";
@@ -729,12 +838,15 @@ export type { KhrInteractivityRuntimeValueSnapshot } from "./loader-gltf/khr-int
 // use it); only these tiny setters are statically reachable from the entry point.
 export { setDracoBaseUrl } from "./loader-gltf/draco-decode.js";
 export { setMeshoptBaseUrl } from "./loader-gltf/meshopt-decode.js";
+// ─── Exporters ───────────────────────────────────────────────────────
+export { exportSceneAsGlb } from "./export-gltf/export-gltf.js";
 // ─── Hierarchy ───────────────────────────────────────────────────────
 export type { IWorldMatrixProvider, IParentable } from "./scene/parentable.js";
 export { setParent } from "./scene/set-parent.js";
 export { createTransformNode, cloneTransformNode } from "./scene/transform-node.js";
 export type { TransformNode } from "./scene/transform-node.js";
 export type { SceneNode } from "./scene/scene-node.js";
+export { createSceneNodeFromMatrix } from "./scene/scene-node.js";
 export { loadBabylon } from "./loader-babylon/load-babylon.js";
 export { loadEnvironment } from "./loader-env/load-env.js";
 export { computeProceduralSkySunColor, loadProceduralSkyEnvironment, updateProceduralSkyEnvironment } from "./loader-env/procedural-sky-environment.js";
@@ -745,6 +857,10 @@ export { loadHdrEnvironment } from "./loader-hdr/load-hdr.js";
 export { loadTexture2D, cloneTexture2D } from "./texture/texture-2d.js";
 export { loadCubeTexture } from "./texture/cube-texture.js";
 export type { CubeTexture } from "./texture/cube-texture.js";
+export { disposePrefilteredCubeTexture, prefilterCubeTexture } from "./texture/prefilter-cube-texture.js";
+export type { PrefilterCubeTextureOptions } from "./texture/prefilter-cube-texture.js";
+export { getTextureReadbackInfo, readTexturePixelsRGBA8 } from "./texture/texture-pixel-readback.js";
+export type { TextureReadbackInfo, TextureReadbackOptions, TextureReadbackResult } from "./texture/texture-pixel-readback.js";
 export { loadSkybox } from "./loader-skybox/load-skybox.js";
 export { loadSplat } from "./loader-splat/load-splat.js";
 export { loadSOG } from "./loader-splat/load-sog.js";
@@ -770,6 +886,7 @@ export type { LinearDepthMaterialOptions } from "./render/linear-depth-material.
 export { createEsmDirectionalShadowGenerator } from "./shadow/esm-directional-shadow-generator.js";
 export { createPcfSpotlightShadowGenerator } from "./shadow/pcf-spotlight-shadow-generator.js";
 export { createPcfDirectionalShadowGenerator } from "./shadow/pcf-directional-shadow-generator.js";
+export { enablePcfReceiverPlaneBias } from "./shadow/pcf-receiver-plane-bias.js";
 export { createCsmDirectionalShadowGenerator, getCsmReceiverTexture, onCsmReceiverUpdate } from "./shadow/csm-directional-shadow-generator.js";
 export { enableCsmStaticCache } from "./shadow/enable-csm-static-cache.js";
 export { createCsmRefitGate } from "./shadow/csm-refit-gate.js";
@@ -777,6 +894,7 @@ export { enableMorphTargetShadows } from "./shadow/enable-morph-target-shadows.j
 export { enableSkeletonShadows } from "./shadow/enable-skeleton-shadows.js";
 export { setShadowTaskCasterMeshes, setShadowCasterMaxCascade } from "./frame-graph/shadow-inputs.js";
 export { setShadowGeneratorEnabled } from "./shadow/shadow-enabled.js";
+export { isShadowGeneratorReady, whenShadowGeneratorReady } from "./shadow/shadow-ready.js";
 export { setShadowCasterMaterial } from "./material/set-shadow-caster-material.js";
 
 // ─── Animation ───────────────────────────────────────────────────────
@@ -803,8 +921,8 @@ export {
 } from "./animation/easing.js";
 export type { AnimationEasing } from "./animation/easing.js";
 // Opt-in bone control for skinned models (near-zero bundle cost unless enableBoneControl is called).
+export { enableBoneControl } from "./skeleton/enable-bone-control.js";
 export {
-    enableBoneControl,
     getBoneByName,
     setBonePosition,
     setBoneRotationQuaternion,
@@ -814,9 +932,11 @@ export {
     setBoneWorldPoseDeferred,
     bakeSkeleton,
     clearBoneOverride,
+    getMeshSkeleton,
 } from "./skeleton/bone-control.js";
 export type { Skeleton, Bone } from "./skeleton/bone-control.js";
 export { enableBoneControlForSkinnedAssets } from "./skeleton/bone-control-hooks.js";
+export { resetSkeletonToRest } from "./skeleton/compat-skeleton.js";
 export { createAnimationGroups, playAnimation, pauseAnimation, stopAnimation, goToFrame } from "./animation/animation-group.js";
 export { runFrameInterpolation } from "./animation/frame-interpolation.js";
 export type { FrameInterpolationStep } from "./animation/frame-interpolation.js";
@@ -841,9 +961,13 @@ export {
 } from "./animation/animation-manager.js";
 export { addAnimationGroup, addAnimationGroups, getAnimationGroups, removeAnimationGroup } from "./animation/animation-group-task.js";
 export { createPropertyAnimationClip, createPropertyAnimationGroup } from "./animation/property-animation.js";
+export { evaluateAnimationTrack, getAnimationGroupTracks, setAnimationTrackKeys } from "./animation/animation-curve-editing.js";
+export type { AnimationCurveKey, AnimationCurveTrack, SetAnimationTrackKeysOptions } from "./animation/animation-curve-editing.js";
 export type { AnimationTask, AnimationTaskCategoryHandler, AnimationTaskOptions, AnimationTaskUpdate } from "./animation/animation-manager.js";
 export { createMorphTargets, setMorphTargetWeights } from "./morph/create-morph-targets.js";
+export { adoptMeshMorphTargets, releaseMorphTargets, retainMorphTargets, shareMeshMorphTargets, setMorphTargetWeight } from "./morph/compat-morph-targets.js";
 export type { MorphTargetData } from "./animation/types.js";
+export { enableUnsupportedGltfMaterialExtension } from "./loader-gltf/gltf-feature-unsupported-extension.js";
 export { bakeVat, bakeVatMany, prepareVat, prepareVatMany, createVatBakeResult, createVatBakeResults, attachVat } from "./vat/vat-baker.js";
 export { setVatInstanceStorage, setVatTime } from "./vat/vat-baker.js";
 export type { VatBakeResult, PreparedVatBakeResult, VatBakeOptions, VatBakeTarget, VatClip, VatHandle } from "./vat/vat-baker.js";
@@ -862,7 +986,8 @@ export { crossVec3 } from "./math/cross-vec3.js";
 export { lengthVec3 } from "./math/length-vec3.js";
 export { negateVec3 } from "./math/negate-vec3.js";
 export { lerpVec3 } from "./math/lerp-vec3.js";
-export { sampleHermiteSpline, sampleCatmullRomSpline } from "./math/curve-splines.js";
+export { inverseLerp } from "./math/inverse-lerp.js";
+export { sampleHermiteSpline, sampleCatmullRomSpline, sampleArcThroughThreePoints } from "./math/curve-splines.js";
 export { expDampFactor, dampScalar, lerpAngleShortest } from "./math/damp.js";
 export {
     addVec3InPlace,
@@ -886,15 +1011,21 @@ export { setMat4Translation } from "./math/set-mat4-translation.js";
 export { createIdentityMat4 } from "./math/create-identity-mat4.js";
 export { createScalingMat4 } from "./math/create-scaling-mat4.js";
 export { composeMat4 } from "./math/compose-mat4.js";
+export { composeMat4IntoBuffer } from "./math/compose-mat4-into-buffer.js";
 export { invertMat4 } from "./math/invert-mat4.js";
+export { tryInvertMat4ToRef } from "./math/invert-mat4-to-ref.js";
 export { multiplyMat4 } from "./math/multiply-mat4.js";
+export { multiplyMat4IntoBuffer } from "./math/multiply-mat4-into-buffer.js";
 export { createLookAtMat4LH } from "./math/create-look-at-mat4-lh.js";
+export { writeLookAtMat4LHIntoBuffer } from "./math/write-look-at-mat4-lh-into-buffer.js";
+export { transformCoordinatesToRef, transformNormalToRef } from "./math/mat4-transform.js";
 export { createPerspectiveMat4LH } from "./math/create-perspective-mat4-lh.js";
 export { createMat4FromQuat, writeMat4FromQuatIntoBuffer } from "./math/create-mat4-from-quat.js";
 export { createQuatFromRotationMat4 } from "./math/create-quat-from-rotation-mat4.js";
 export { writeQuatFromRotationMat4IntoRef } from "./math/write-quat-from-rotation-mat4-into-ref.js";
 export { createQuatFromLookDirectionRH } from "./math/create-quat-from-look-direction-rh.js";
 export { writeMat4FromLookDirectionLHIntoBuffer, writeMat4FromLookDirectionRHIntoBuffer } from "./math/write-mat4-from-look-direction-into-buffer.js";
+export { _getGaussianPointSplattingPackedShBytesPerSplat, _hasGaussianPointSplattingProjectedDepth } from "./math/gaussian-point-splatting-compat-helpers.js";
 export { decomposeMat4 } from "./math/decompose-mat4.js";
 export type { DecomposedTransform } from "./math/decompose-mat4.js";
 export { maximizeMat4InPlace } from "./math/maximize-mat4-in-place.js";
@@ -911,10 +1042,12 @@ export {
 } from "./math/spherical.js";
 export type { SphericalCoordinates } from "./math/spherical.js";
 export { scaleBoundsFromCenterToRef } from "./math/scale-bounds-from-center-to-ref.js";
+export { slerpVec3ToRef } from "./math/slerp-vec3-to-ref.js";
 export type { Vec2, Bounds2D, Vec3, Vec3Tuple, Vec4, Color3, Color4, Mat4, Quat } from "./math/types.js";
 export type { Aabb } from "./math/aabb.js";
 export { computeAabb } from "./math/aabb.js";
 export { eulerXYZToQuatTuple, quatToEulerXYZTuple } from "./math/quat-euler.js";
+export { quatToBabylonEulerToRef, quatToBabylonAlphaBetaGammaToRef } from "./math/quat-babylon-euler.js";
 export type { GltfMetadata, LiteMetadata } from "./metadata.js";
 
 // ─── Color ───────────────────────────────────────────────────────────
@@ -1042,6 +1175,26 @@ export { CAP_NONE, CAP_START, CAP_END, CAP_ALL } from "./mesh/create-tube.js";
 // ─── Picking ─────────────────────────────────────────────────────────
 export { createGpuPicker, pickAsync, disposePicker } from "./picking/gpu-picker.js";
 export type { GpuPicker, PickDiscardRule, PickIgnore, PickOptions, PickVertexDataAttribute } from "./picking/gpu-picker.js";
+export {
+    clampGaussianSplattingGpuSortKeyBits,
+    getGaussianSplattingGpuSortPassCount,
+    getGaussianSplattingGpuSortPaddedCount,
+    packGaussianSplattingGpuSortIntervals,
+    computeGaussianSplattingGpuSortDepthCoefficients,
+    computeGaussianSplattingGpuSortDepthRange,
+    computeGaussianSplattingGpuSortKeyScale,
+    decodeGaussianSplattingGpuSortSogMean,
+    getGaussianSplattingGpuSorterMaxSplatCount,
+} from "./compat/gaussian-splatting-gpu-sort-helpers.js";
+export {
+    divideTextureProcessConstants,
+    transmissionFractionConstants,
+    transmissionScatterToSingleScatterAlbedoConstants,
+    multiScatterToSingleScatterAlbedoConstants,
+    singleScatterToMultiScatterAlbedoConstants,
+    thinWalledScatterWeightConstants,
+} from "./compat/texture-processing-constants.js";
+export type { CompatColor4 } from "./compat/texture-processing-constants.js";
 export type { PickingInfo } from "./picking/picking-info.js";
 export { enableDetailedPicking } from "./picking/detailed-picking.js";
 export { getPickedNormal, getPickedUV } from "./picking/picking-helpers.js";
@@ -1118,9 +1271,15 @@ export type { SpritePickInfo } from "./sprite/picking/pick-sprite-2d.js";
 export { pickSprite2D } from "./sprite/picking/pick-sprite-2d.js";
 export type { BillboardPickInfo } from "./sprite/picking/pick-billboard.js";
 export { pickBillboardSprite } from "./sprite/picking/pick-billboard.js";
-export { addDepthHostedSpriteLayer } from "./sprite/sprite-scene.js";
+export {
+    addDepthHostedSpriteLayerToScene,
+    removeDepthHostedSpriteLayerFromScene,
+    getSceneDepthHostedSpriteLayers,
+    onSceneDepthHostedSpriteLayersChanged,
+} from "./sprite/sprite-scene.js";
 // ─── World-space billboards ────────────────────────────────────────
 export type {
+    BillboardSpriteSystem,
     FacingBillboardSpriteSystem,
     AxisLockedBillboardSpriteSystem,
     BillboardSpriteSystemOptions,
@@ -1152,7 +1311,7 @@ export {
     getBillboardSpriteHandleIndex,
     isBillboardSpriteHandleAlive,
 } from "./sprite/billboard-sprite-handle.js";
-export { addFacingBillboardSystem, addAxisLockedBillboardSystem } from "./sprite/billboard-scene.js";
+export { addBillboardSystemToScene, removeBillboardSystemFromScene, getSceneBillboardSystems, onSceneBillboardSystemsChanged } from "./sprite/billboard-scene.js";
 // ─── Sprite Animation (Optional) ─────────────────────────────────────
 export type {
     SpriteAnimationBinding,
@@ -1203,9 +1362,9 @@ export { buildNodeParticleSetWithEmitterProvider, withNodeParticleEmitterProvide
 export { buildNodeParticleSetWithNoiseTextures } from "./particle/node/npe-noise.js";
 export { buildNodeParticleSetWithTextureUpdates } from "./particle/node/npe-texture-updates.js";
 export type { ParticleSystem } from "./particle/particle-system.js";
-export { animateParticleSystem, startParticleSystem, stopParticleSystem } from "./particle/particle-system.js";
+export { animateParticleSystem, startParticleSystem, stopParticleSystem, isParticleSystemStarted } from "./particle/particle-system.js";
 export type { RegisterNodeParticleOptions } from "./particle/particle-scene.js";
-export { registerNodeParticleSet } from "./particle/particle-scene.js";
+export { registerNodeParticleSet, getParticleSystems } from "./particle/particle-scene.js";
 export { createParticleBillboard, syncParticleBillboard } from "./particle/particle-billboard.js";
 export type { ParticleSprite2DBridge, ParticleSprite2DBridgeOptions, RegisterNodeParticleSet2DOptions, NodeParticleSet2DBinding } from "./particle/particle-sprite-2d.js";
 export { createParticleSprite2DBridge, syncParticleSprite2DBridge, registerNodeParticleSet2D, disposeNodeParticleSet2DBinding } from "./particle/particle-sprite-2d.js";
@@ -1229,7 +1388,14 @@ export { createTextData, updateTextData, disposeTextData } from "./text/text-dat
 export type { DefaultTextData } from "./text/default-text-data.js";
 export { createDefaultTextData, updateDefaultTextData, disposeDefaultTextData } from "./text/default-text-data.js";
 export type { TextRenderableOptions, TextRenderable } from "./text/text-renderable.js";
-export { createTextRenderable, disposeTextRenderable, addTextRenderable } from "./text/text-renderable.js";
+export {
+    createTextRenderable,
+    disposeTextRenderable,
+    addTextRenderableToScene,
+    removeTextRenderableFromScene,
+    getSceneTextRenderables,
+    onSceneTextRenderablesChanged,
+} from "./text/text-renderable.js";
 export type { TextLayer, TextLayerOptions, TextRenderer, TextRendererOptions } from "./text/text-renderer.js";
 export {
     createTextLayer,
@@ -1241,14 +1407,41 @@ export {
     unregisterTextRenderer,
     disposeTextRenderer,
 } from "./text/text-renderer.js";
+export { prepareTextPipeline } from "./text/_gpu/text-pipeline.js";
 export { setFontWeightOffset } from "./text/set-font-weight-offset.js";
 export { loadFontWeightOffset } from "./text/load-font-weight-offset.js";
 
 // ─── Physics ─────────────────────────────────────────────────────────
 export {
     createHavokWorld,
+    getPhysicsWorlds,
+    getPhysicsBodies,
+    getPhysicsConstraints,
+    getPhysicsBodyWorld,
+    getPhysicsBodyPrestepType,
+    getPhysicsBodyShape,
+    getPhysicsBodyMassPropertiesToRef,
+    getPhysicsBodyLinearDamping,
+    setPhysicsBodyLinearDamping,
+    getPhysicsBodyAngularDamping,
+    setPhysicsBodyAngularDamping,
+    getPhysicsBodyGravityFactor,
+    setPhysicsBodyGravityFactor,
+    getPhysicsBodyLinearVelocityToRef,
+    getPhysicsBodyAngularVelocityToRef,
+    getPhysicsShapeType,
+    getPhysicsShapeParameters,
+    getPhysicsShapeMaterialToRef,
+    getPhysicsShapeFilterMembershipMask,
+    getPhysicsShapeFilterCollideMask,
+    getPhysicsShapeDensity,
+    getPhysicsShapeChildCount,
+    isPhysicsConstraintEnabled,
+    setPhysicsConstraintEnabled,
     enableHavokFloatingOrigin,
     enableHavokThinInstancePhysics,
+    type HavokThinInstancePhysicsOptions,
+    enableHavokParentedPhysics,
     createPhysicsBody,
     getPhysicsBodyInstanceCount,
     createPhysicsShape,
@@ -1303,6 +1496,7 @@ export type {
     PhysicsConstraint,
     PhysicsShapeOptions,
     PhysicsShapeParameters,
+    PhysicsShapeMaterial,
     PhysicsAggregateOptions,
     PhysicsMassProperties,
     PhysicsRotationAxis,
@@ -1317,7 +1511,15 @@ export { setPhysicsBodyCollisionEventsEnabled, onPhysicsCollision } from "./phys
 export type { PhysicsCollisionInfo } from "./physics/havok-collision.js";
 export { setPhysicsShapeIsTrigger, onPhysicsTrigger, onPhysicsTriggerBodies } from "./physics/havok-trigger.js";
 export type { PhysicsTriggerBodyInfo, PhysicsTriggerInfo } from "./physics/havok-trigger.js";
-export { createPhysicsViewer, showPhysicsBody, showPhysicsConstraint, hidePhysicsBody, disposePhysicsViewer } from "./physics/physics-viewer.js";
+export {
+    createPhysicsViewer,
+    showPhysicsBody,
+    showPhysicsConstraint,
+    hidePhysicsBody,
+    getPhysicsConstraintDebug,
+    hidePhysicsConstraint,
+    disposePhysicsViewer,
+} from "./physics/physics-viewer.js";
 export type { PhysicsViewer, PhysicsViewerOptions, PhysicsConstraintDebug } from "./physics/physics-viewer.js";
 export {
     createPhysicsCharacterController,
@@ -1452,6 +1654,41 @@ export {
     tickFlowGraph,
 } from "./flow-graph/index.js";
 
+// ─── MeshLoD (opt-in, tree-shakable) ─────────────────────────────────
+// Clustered level-of-detail streaming for large static meshes. Importing the
+// facade has no side effects and pulls in no runtime/decoder/material chunks;
+// those load only when loadMeshLoD is first called, so non-MeshLoD scenes fetch
+// zero MeshLoD bytes.
+export {
+    loadMeshLoD,
+    createMeshLoDInstance,
+    addMeshLoDToScene,
+    removeMeshLoDFromScene,
+    setMeshLoDScreenSpaceError,
+    setMeshLoDCacheBudget,
+    setMeshLoDStreamingPaused,
+    setMeshLoDDebugView,
+    setMeshLoDSelectionMode,
+    getMeshLoDDiagnostics,
+    disposeMeshLoDAsset,
+    isMeshLoDError,
+} from "./mesh-lod/mesh-lod.js";
+export type {
+    MeshLoDSource,
+    MeshLoDAssetState,
+    MeshLoDSelectionMode,
+    MeshLoDDebugView,
+    MeshLoDRequestOptions,
+    MeshLoDLoadOptions,
+    MeshLoDMetadata,
+    MeshLoDDiagnostics,
+    MeshLoDAsset,
+    MeshLoDInstanceOptions,
+    MeshLoDInstance,
+    MeshLoDError,
+    MeshLoDErrorCode,
+} from "./mesh-lod/mesh-lod.js";
+
 // Accessibility (optional scene descriptions, roles, and ARIA attributes).
 export {
     createAccessibilityTree,
@@ -1477,3 +1714,35 @@ export {
 export type { SceneAccessibility, SceneAccessibilityOptions } from "./accessibility/scene-accessibility.js";
 export { createSceneHtmlTwin, disposeSceneHtmlTwin } from "./accessibility/scene-html-twin.js";
 export type { SceneHtmlTwin, SceneHtmlTwinOptions } from "./accessibility/scene-html-twin.js";
+
+// Optional pure-JavaScript navigation, independently loaded alongside Recast.
+export type {
+    NavcatManager,
+    NavcatNode,
+    NavcatFilter,
+    NavcatOptions,
+    NavcatLocation,
+    NavcatNearestResult,
+    NavcatPathPoint,
+    NavcatPathResult,
+    NavcatPathOptions,
+    NavcatRaycastResult,
+    NavcatMoveResult,
+    NavcatConnectionOptions,
+    NavcatConnection,
+    NavcatGeometry,
+    NavcatBuildOptions,
+    NavcatDebugGeometry,
+    NavcatDebugOptions,
+} from "./navigation/navcat-types.js";
+export { createNavcatManager, replaceNavcatMesh, exportNavcatMesh, setNavcatFilter, disposeNavcatManager } from "./navigation/navcat.js";
+export { findNavcatNearestPoly, findNavcatPath, raycastNavcat, moveAlongNavcatSurface } from "./navigation/navcat-queries.js";
+export { extractNavcatGeometry } from "./navigation/navcat-geometry.js";
+export { generateNavcatMesh } from "./navigation/navcat-generation.js";
+export { addNavcatConnection, removeNavcatConnection, isNavcatConnectionConnected } from "./navigation/navcat-connections.js";
+export { createNavcatDebugGeometry } from "./navigation/navcat-debug.js";
+export { enableGaussianPointSplatting, disableGaussianPointSplatting } from "./gaussian-point-splatting/gaussian-point-splatting.js";
+export type { GaussianPointSplatting, GaussianPointSplattingProgress, GaussianPointSplattingOptions } from "./gaussian-point-splatting/gaussian-point-splatting.js";
+// Opt-in point-light shadows, appended last so existing bundles keep their export order.
+export { createPcfPointLightShadowGenerator } from "./shadow/pcf-point-light-shadow-generator.js";
+export type { PcfPointLightShadowGeneratorConfig } from "./shadow/pcf-point-light-shadow-generator.js";

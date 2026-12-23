@@ -1,12 +1,16 @@
 import type { Mesh } from "../mesh/mesh.js";
 import { createCylinder, createDisc, createMeshFromData, updateMeshPositions } from "../mesh/mesh-factories.js";
-import { addToScene, type SceneContext } from "../scene/scene-core.js";
+import { _hasSceneChangeHook, _runSceneChange, addToScene, type SceneContext } from "../scene/scene-core.js";
 import { removeFromScene } from "../scene/scene-remove.js";
-import type { Vec3 } from "../math/types.js";
+import type { Mat4Storage, Quat, Vec3 } from "../math/types.js";
+import { multiplyMat4IntoBuffer } from "../math/multiply-mat4-into-buffer.js";
+import { composeMat4IntoBuffer } from "../math/compose-mat4-into-buffer.js";
 import { createStandardMaterial } from "../material/standard/create-standard-material.js";
-import type { PhysicsBody, PhysicsWorld } from "./havok.js";
+import type { PhysicsBody, PhysicsWorld, PhysicsConstraint } from "./havok.js";
 import { getPhysicsBodyDebugGeometry } from "./havok.js";
 import { createPhysicsDebugLineMaterial } from "./physics-debug-line-material.js";
+import type { HavokQTransform } from "./havok-parented-bodies.js";
+import { writeRigidRotation } from "./rigid-pose.js";
 
 /** Options used when creating a physics debug viewer. */
 export interface PhysicsViewerOptions {
@@ -25,6 +29,10 @@ export interface PhysicsViewer {
     /** @internal */
     readonly _constraintMeshes: Mesh[];
     /** @internal */
+    readonly _constraintKeys: PhysicsConstraintDebug[];
+    /** @internal */
+    readonly _constraintGroups: Mesh[][];
+    /** @internal */
     readonly _constraintLines: ConstraintLine[];
     /** @internal */
     readonly _constraintDisks: ConstraintDisk[];
@@ -34,6 +42,8 @@ export interface PhysicsViewer {
     readonly _color: readonly [number, number, number, number];
     /** @internal */
     readonly _update: () => void;
+    /** @internal */
+    _updateConstraints?: (viewer: PhysicsViewer) => void;
     /** @internal */
     _registered: boolean;
 }
@@ -92,6 +102,8 @@ export function createPhysicsViewer(scene: SceneContext, world: PhysicsWorld, op
         _bodies: [],
         _meshes: [],
         _constraintMeshes: [],
+        _constraintKeys: [],
+        _constraintGroups: [],
         _constraintLines: [],
         _constraintDisks: [],
         _constraintArrowheads: [],
@@ -104,8 +116,40 @@ export function createPhysicsViewer(scene: SceneContext, world: PhysicsWorld, op
     return viewer;
 }
 
+/**
+ * Cached viewer data for a constraint. Repeated calls return the identical object.
+ * Creation options are immutable; omitted pivots default to body-local zero.
+ * No native calls are made, including after constraint release.
+ */
+export function getPhysicsConstraintDebug(constraint: PhysicsConstraint): PhysicsConstraintDebug {
+    return (constraint._debug ??= {
+        bodyA: constraint.bodyA,
+        bodyB: constraint.bodyB,
+        type: constraint.type,
+        pivotA: constraint.options.pivotA ?? { x: 0, y: 0, z: 0 },
+        pivotB: constraint.options.pivotB ?? { x: 0, y: 0, z: 0 },
+        axisA: constraint.options.axisA,
+        axisB: constraint.options.axisB,
+        perpAxisA: constraint.options.perpAxisA,
+        perpAxisB: constraint.options.perpAxisB,
+    });
+}
+
 /** Shows a simplified Physics V2 constraint overlay: local axes (with arrowheads) plus angular-limit disks. */
 export function showPhysicsConstraint(viewer: PhysicsViewer, constraint: PhysicsConstraintDebug): Mesh[] {
+    if (viewer._constraintKeys.includes(constraint)) {
+        return [];
+    }
+    let meshes: Mesh[] = [];
+    // Defer scene-change listeners until the key and full mesh group are registered.
+    batchSceneChanges(viewer.scene, () => {
+        meshes = addConstraintMeshes(viewer, constraint);
+    });
+    return meshes;
+}
+
+function addConstraintMeshes(viewer: PhysicsViewer, constraint: PhysicsConstraintDebug): Mesh[] {
+    const meshStart = viewer._constraintMeshes.length;
     const axisLen = 0.4;
     const diskRadius = 0.6;
     const axisA = constraint.axisA ?? { x: 1, y: 0, z: 0 };
@@ -146,12 +190,64 @@ export function showPhysicsConstraint(viewer: PhysicsViewer, constraint: Physics
         viewer._constraintMeshes.push(mesh);
         addToScene(viewer.scene, mesh);
     }
+    viewer._constraintKeys.push(constraint);
+    viewer._constraintGroups.push(viewer._constraintMeshes.slice(meshStart));
+    viewer._updateConstraints = updateConstraints;
     registerViewerUpdate(viewer);
     return meshes;
 }
 
-/** Shows a Havok Physics V2 body as a wireframe debug mesh. */
+/**
+ * Hide a previously shown constraint by its stable debug object, returning whether it was shown.
+ * Makes no native calls; safe after constraint release, body removal, or world disposal.
+ */
+export function hidePhysicsConstraint(viewer: PhysicsViewer, constraint: PhysicsConstraintDebug): boolean {
+    const index = viewer._constraintKeys.indexOf(constraint);
+    if (index < 0) {
+        return false;
+    }
+    const group = viewer._constraintGroups[index]!;
+    // Commit all bookkeeping before removing meshes so reentrant listeners see a consistent viewer.
+    viewer._constraintKeys.splice(index, 1);
+    viewer._constraintGroups.splice(index, 1);
+    for (const mesh of group) {
+        viewer._constraintMeshes.splice(viewer._constraintMeshes.indexOf(mesh), 1);
+    }
+    for (const entries of [viewer._constraintLines, viewer._constraintDisks, viewer._constraintArrowheads]) {
+        for (let i = entries.length - 1; i >= 0; i--) {
+            if (group.includes(entries[i]!.mesh)) {
+                entries.splice(i, 1);
+            }
+        }
+    }
+    if (viewer._constraintKeys.length === 0) {
+        viewer._updateConstraints = undefined;
+    }
+    unregisterViewerUpdateIfEmpty(viewer);
+    batchSceneChanges(viewer.scene, () => {
+        for (const mesh of group) {
+            removeFromScene(viewer.scene, mesh);
+        }
+    });
+    return true;
+}
+
+function batchSceneChanges(scene: SceneContext, mutation: () => void): void {
+    if (_hasSceneChangeHook()) {
+        _runSceneChange(scene, mutation);
+    } else {
+        mutation();
+    }
+}
+
+/**
+ * Shows a Havok Physics V2 body as a wireframe debug mesh.
+ * The returned mesh must remain unparented; its position and rotation are world-space.
+ */
 export function showPhysicsBody(viewer: PhysicsViewer, body: PhysicsBody): Mesh | null {
+    if (body._world._disposed || !body._world._bodies.includes(body)) {
+        return null;
+    }
     for (let i = 0; i < viewer._bodies.length; i++) {
         if (viewer._bodies[i] === body) {
             return null;
@@ -194,16 +290,21 @@ export function hidePhysicsBody(viewer: PhysicsViewer, body: PhysicsBody): boole
 
 /** Disposes all physics debug meshes and unregisters the viewer update hook. */
 export function disposePhysicsViewer(viewer: PhysicsViewer): void {
-    while (viewer._bodies.length > 0) {
-        hidePhysicsBody(viewer, viewer._bodies[0]!);
-    }
-    while (viewer._constraintMeshes.length > 0) {
-        removeFromScene(viewer.scene, viewer._constraintMeshes.pop()!);
-    }
+    // Commit all bookkeeping before removing meshes so reentrant listeners see an empty viewer.
+    const meshes = viewer._meshes.splice(0).concat(viewer._constraintMeshes.splice(0));
+    viewer._bodies.length = 0;
     viewer._constraintLines.length = 0;
     viewer._constraintDisks.length = 0;
     viewer._constraintArrowheads.length = 0;
+    viewer._constraintKeys.length = 0;
+    viewer._constraintGroups.length = 0;
+    viewer._updateConstraints = undefined;
     unregisterViewerUpdate(viewer);
+    batchSceneChanges(viewer.scene, () => {
+        for (const mesh of meshes) {
+            removeFromScene(viewer.scene, mesh);
+        }
+    });
 }
 
 function registerViewerUpdate(viewer: PhysicsViewer): void {
@@ -215,7 +316,7 @@ function registerViewerUpdate(viewer: PhysicsViewer): void {
 }
 
 function unregisterViewerUpdateIfEmpty(viewer: PhysicsViewer): void {
-    if (viewer._bodies.length === 0 && viewer._constraintLines.length === 0 && viewer._constraintDisks.length === 0 && viewer._constraintArrowheads.length === 0) {
+    if (viewer._bodies.length === 0 && !viewer._updateConstraints) {
         unregisterViewerUpdate(viewer);
     }
 }
@@ -232,25 +333,69 @@ function unregisterViewerUpdate(viewer: PhysicsViewer): void {
 }
 
 function updatePhysicsViewer(viewer: PhysicsViewer): void {
-    for (let i = 0; i < viewer._bodies.length; i++) {
-        copyBodyTransform(viewer._bodies[i]!, viewer._meshes[i]!);
+    const poses = (viewerPoses = poseCache ??= new Map());
+    try {
+        for (let i = 0; i < viewer._bodies.length; i++) {
+            copyBodyTransform(viewer._bodies[i]!, viewer._meshes[i]!);
+        }
+        viewer._updateConstraints?.(viewer);
+    } finally {
+        // Constraint markers created outside the update use node poses.
+        poses.clear();
+        viewerPoses = null;
     }
-    for (let i = 0; i < viewer._constraintLines.length; i++) {
-        updateConstraintLine(viewer, viewer._constraintLines[i]!);
+}
+
+function updateConstraints(viewer: PhysicsViewer): void {
+    for (const line of viewer._constraintLines) {
+        updateConstraintLine(viewer, line);
     }
-    for (let i = 0; i < viewer._constraintDisks.length; i++) {
-        updateConstraintDisk(viewer._constraintDisks[i]!);
+    for (const disk of viewer._constraintDisks) {
+        updateConstraintDisk(disk);
     }
-    for (let i = 0; i < viewer._constraintArrowheads.length; i++) {
-        updateConstraintArrowhead(viewer._constraintArrowheads[i]!);
+    for (const arrowhead of viewer._constraintArrowheads) {
+        updateConstraintArrowhead(arrowhead);
     }
 }
 
 function copyBodyTransform(body: PhysicsBody, mesh: Mesh): void {
-    const node = body.node;
-    mesh.position.set(node.position.x, node.position.y, node.position.z);
-    mesh.rotationQuaternion.set(node.rotationQuaternion.x, node.rotationQuaternion.y, node.rotationQuaternion.z, node.rotationQuaternion.w);
-    mesh.scaling.set(1, 1, 1);
+    _copyPhysicsBodyPose(body, mesh);
+}
+
+let poseCache: Map<PhysicsBody, HavokQTransform | null> | null = null;
+/** Simulated poses read during the current viewer update, so a body shared by its debug mesh and
+ *  constraint markers is read from Havok once. `null` outside an update. */
+let viewerPoses: Map<PhysicsBody, HavokQTransform | null> | null = null;
+
+/** Native simulated pose in world space, or `null` for a removed body or disposed world. */
+function readSimulatedPose(body: PhysicsBody): HavokQTransform | null {
+    const cached = viewerPoses?.get(body);
+    if (cached !== undefined) {
+        return cached;
+    }
+    const world = body._world;
+    let pose: HavokQTransform | null = null;
+    if (!world._disposed && !body._removed) {
+        const transform = world._hknp.HP_Body_GetQTransform(world._thin?.instance(body, 0) ?? body._hkBody)[1];
+        const p = transform[0]!;
+        const origin = body._region?.origin;
+        pose = [[p[0]! + (origin?.x ?? 0), p[1]! + (origin?.y ?? 0), p[2]! + (origin?.z ?? 0)], transform[1]!];
+    }
+    viewerPoses?.set(body, pose);
+    return pose;
+}
+
+/** @internal Copies the authoritative simulated position and rotation; the caller's scale is kept. */
+export function _copyPhysicsBodyPose(body: PhysicsBody, mesh: Mesh): boolean {
+    const transform = readSimulatedPose(body);
+    if (!transform) {
+        return false;
+    }
+    const p = transform[0]!;
+    const q = transform[1]!;
+    mesh.position.set(p[0]!, p[1]!, p[2]!);
+    mesh.rotationQuaternion.set(q[0]!, q[1]!, q[2]!, q[3]!);
+    return true;
 }
 
 function createLineListIndices(triangleIndices: Uint32Array): Uint32Array {
@@ -313,11 +458,11 @@ function createConstraintDiskMesh(viewer: PhysicsViewer, body: PhysicsBody, pivo
 
 function createConstraintLineMesh(viewer: PhysicsViewer, color: [number, number, number, number], name: string, a: ConstraintEndpoint, b: ConstraintEndpoint): Mesh {
     const positions = new Float32Array(6);
-    writeEndpoint(positions, 0, a);
-    writeEndpoint(positions, 3, b);
+    const anchor = writeConstraintLinePositions(positions, a, b);
     const normals = new Float32Array(positions.length);
     const indices = new Uint32Array([0, 1]);
     const mesh = createMeshFromData(viewer.scene.surface.engine, name, positions, normals, indices);
+    mesh.position.set(anchor.x, anchor.y, anchor.z);
     mesh.material = createPhysicsDebugLineMaterial(color);
     mesh.pickable = false;
     mesh.renderOrder = 1000;
@@ -326,14 +471,46 @@ function createConstraintLineMesh(viewer: PhysicsViewer, color: [number, number,
 }
 
 function updateConstraintLine(viewer: PhysicsViewer, line: ConstraintLine): void {
-    writeEndpoint(line.positions, 0, line.a);
-    writeEndpoint(line.positions, 3, line.b);
+    const anchor = writeConstraintLinePositions(line.positions, line.a, line.b);
+    line.mesh.position.set(anchor.x, anchor.y, anchor.z);
     updateMeshPositions(viewer.scene.surface.engine, line.mesh, line.positions);
 }
 
+let rigidScratch: Float64Array | null = null;
+let rigidQuat: Quat | null = null;
+
+/** World pose of the simulated rigid frame that Havok constraint pivots/axes are expressed in.
+ *  Ordinary bodies use the native Havok pose during viewer updates, else the node world pose with
+ *  unit scale (as written to Havok); thin bodies use instance 0 (carrier × instance matrix) with
+ *  scale stripped. Show/hide paths stay JS-only. */
+function rigidMatrix(body: PhysicsBody): Float64Array {
+    const m = (rigidScratch ??= new Float64Array(16));
+    const node = body.node as Mesh;
+    const thin = body._world._thin?.count(body) !== undefined ? node.thinInstances : null;
+    if (!thin || thin.count === 0) {
+        const pose = (viewerPoses && readSimulatedPose(body)) || body._world._parent?.read(node);
+        if (pose) {
+            const [p, q] = pose;
+            composeMat4IntoBuffer(m, 0, p[0]!, p[1]!, p[2]!, q[0]!, q[1]!, q[2]!, q[3]!, 1, 1, 1);
+            return m;
+        }
+        const p = node.position;
+        const q = node.rotationQuaternion;
+        composeMat4IntoBuffer(m, 0, p.x, p.y, p.z, q.x, q.y, q.z, q.w, 1, 1, 1);
+        return m;
+    }
+    const carrier = node.worldMatrix;
+    multiplyMat4IntoBuffer(m, 0, carrier as unknown as Mat4Storage, 0, thin.matrices, 0);
+    const q = (rigidQuat ??= { x: 0, y: 0, z: 0, w: 1 });
+    writeRigidRotation(m, 0, q);
+    composeMat4IntoBuffer(m, 0, m[12]!, m[13]!, m[14]!, q.x, q.y, q.z, q.w, 1, 1, 1);
+    return m;
+}
+
 function updateConstraintDisk(disk: ConstraintDisk): void {
-    const p = localToWorld(disk.endpoint.body.node.worldMatrix, disk.endpoint.pivot);
-    const axis = normalize(transformDirection(disk.endpoint.body.node.worldMatrix, disk.axis));
+    const m = rigidMatrix(disk.endpoint.body);
+    const p = localToWorld(m, disk.endpoint.pivot);
+    const axis = normalize(transformDirection(m, disk.axis));
     disk.mesh.position.set(p.x, p.y, p.z);
     const q = quatFromZTo(axis);
     disk.mesh.rotationQuaternion.set(q.x, q.y, q.z, q.w);
@@ -341,17 +518,20 @@ function updateConstraintDisk(disk: ConstraintDisk): void {
 
 function updateConstraintArrowhead(arrowhead: ConstraintArrowhead): void {
     const tip = endpointWorld(arrowhead.endpoint);
-    const axis = arrowhead.endpoint.axis ? normalize(transformDirection(arrowhead.endpoint.body.node.worldMatrix, arrowhead.endpoint.axis)) : { x: 0, y: 1, z: 0 };
+    const axis = arrowhead.endpoint.axis ? normalize(transformDirection(rigidMatrix(arrowhead.endpoint.body), arrowhead.endpoint.axis)) : { x: 0, y: 1, z: 0 };
     arrowhead.mesh.position.set(tip.x, tip.y, tip.z);
     const q = quatFromYTo(axis);
     arrowhead.mesh.rotationQuaternion.set(q.x, q.y, q.z, q.w);
 }
 
-function writeEndpoint(out: Float32Array, offset: number, endpoint: ConstraintEndpoint): void {
-    const p = endpointWorld(endpoint);
-    out[offset] = p.x;
-    out[offset + 1] = p.y;
-    out[offset + 2] = p.z;
+/** The first vertex stays at local zero; keep the absolute anchor out of float32 vertex storage. */
+function writeConstraintLinePositions(out: Float32Array, a: ConstraintEndpoint, b: ConstraintEndpoint): Vec3 {
+    const anchor = endpointWorld(a);
+    const end = endpointWorld(b);
+    out[3] = end.x - anchor.x;
+    out[4] = end.y - anchor.y;
+    out[5] = end.z - anchor.z;
+    return anchor;
 }
 
 function endpointWorld(endpoint: ConstraintEndpoint): Vec3 {
@@ -362,7 +542,7 @@ function endpointWorld(endpoint: ConstraintEndpoint): Vec3 {
               z: endpoint.pivot.z + endpoint.axis.z * (endpoint.axisLength ?? 1),
           }
         : endpoint.pivot;
-    return localToWorld(endpoint.body.node.worldMatrix, pivot);
+    return localToWorld(rigidMatrix(endpoint.body), pivot);
 }
 
 function localToWorld(m: ArrayLike<number>, p: Vec3): Vec3 {

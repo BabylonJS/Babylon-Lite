@@ -11,6 +11,11 @@ import { createCsmDirectionalShadowGenerator, getCsmReceiverTexture, onCsmReceiv
 import { enableCsmStaticCache } from "../../../packages/babylon-lite/src/shadow/enable-csm-static-cache.js";
 import { createEsmDirectionalShadowGenerator, getEsmShadowTaskResources } from "../../../packages/babylon-lite/src/shadow/esm-directional-shadow-generator.js";
 import { setShadowGeneratorEnabled } from "../../../packages/babylon-lite/src/shadow/shadow-enabled.js";
+import { isShadowGeneratorReady, whenShadowGeneratorReady } from "../../../packages/babylon-lite/src/shadow/shadow-ready.js";
+import { rebuildSceneShadowGenerators } from "../../../packages/babylon-lite/src/shadow/shadow-recovery.js";
+import { setShadowTaskCasterMeshes } from "../../../packages/babylon-lite/src/frame-graph/shadow-inputs.js";
+import { createShadowTask } from "../../../packages/babylon-lite/src/frame-graph/shadow-task.js";
+import type { Mesh } from "../../../packages/babylon-lite/src/mesh/mesh.js";
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
 
 interface FakeResource {
@@ -277,5 +282,41 @@ describe("device-lost shadow recovery", () => {
         expect(generator._shadowTaskState).toBeUndefined();
         expect(disposeTask).toHaveBeenCalledOnce();
         expect(frameGraphBuild).toHaveBeenCalledOnce();
+    });
+
+    it("keeps readiness waiters on the registered casters until they are prepared again on the new device", async () => {
+        const engine = makeEngine(makeDevice(1));
+        const light = createDirectionalLight([0, -1, 0], 1);
+        const generator = createCsmDirectionalShadowGenerator(engine, light, { mapSize: 256, numCascades: 2 });
+        light.shadowGenerator = generator;
+        const scene = { lights: [light], shadowGenerators: [generator] } as unknown as SceneContext;
+        // Installs the shared caster preloader that parks the set and tracks each preparation.
+        createShadowTask(engine, scene);
+        // Each caster-view import is released by hand.
+        const releases: (() => void)[] = [];
+        generator._preloadShadowTask = vi.fn(() => new Promise<void>((resolve) => releases.push(resolve)));
+
+        setShadowTaskCasterMeshes(generator, [{} as Mesh]);
+        const ready = vi.fn();
+        const waiting = whenShadowGeneratorReady(generator).then(ready);
+
+        engine._device = makeDevice(2);
+        await rebuildSceneShadowGenerators(engine, scene);
+
+        // Recovery prepares the registered casters again: the waiter now follows that real preparation.
+        expect(generator._preloadShadowTask).toHaveBeenCalledTimes(2);
+        await Promise.resolve();
+        expect(ready).not.toHaveBeenCalled();
+        expect(isShadowGeneratorReady(generator)).toBe(false);
+
+        // The pre-loss import landing does not make the generator ready: the new preparation is still loading.
+        releases[0]!();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(ready).not.toHaveBeenCalled();
+        expect(isShadowGeneratorReady(generator)).toBe(false);
+
+        releases[1]!();
+        await waiting;
+        expect(isShadowGeneratorReady(generator)).toBe(true);
     });
 });

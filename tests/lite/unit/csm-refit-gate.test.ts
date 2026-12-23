@@ -4,6 +4,7 @@ import { createCsmRefitGate, type CsmRefitCaster } from "../../../packages/babyl
 
 interface MutableCaster extends CsmRefitCaster {
     worldMatrixVersion: number;
+    _visVersion?: number;
 }
 
 function update(gate: ReturnType<typeof createCsmRefitGate<MutableCaster>>, nowMs = 0) {
@@ -61,6 +62,22 @@ describe("CSM refit gate", () => {
         expect(gate.update(0, -1, 0, 3, false, false, onPromote, onDemote)).toEqual({ refit: true, renderDynamic: true });
         expect(onPromote).toHaveBeenCalledWith(caster);
         expect(gate.isDynamic(caster)).toBe(true);
+    });
+
+    it("promotes a static caster whose visibility changed", () => {
+        const caster: MutableCaster = { worldMatrixVersion: 1 };
+        const onPromote = vi.fn();
+        const gate = createCsmRefitGate<MutableCaster>({ refitAngle: 0.05, refitMaxIntervalMs: 0, demoteQuietFrames: 2 });
+
+        gate.syncCasters([caster]);
+        expect(gate.update(0, -1, 0, 0, false, false, onPromote, () => undefined).refit).toBe(true);
+        expect(gate.update(0, -1, 0, 1, false, false, onPromote, () => undefined).refit).toBe(false);
+        expect(gate.update(0, -1, 0, 2, false, false, onPromote, () => undefined).refit).toBe(true);
+        expect(gate.isDynamic(caster)).toBe(false);
+
+        caster._visVersion = 1;
+        expect(gate.update(0, -1, 0, 3, false, false, onPromote, () => undefined)).toEqual({ refit: true, renderDynamic: true });
+        expect(onPromote).toHaveBeenCalledWith(caster);
     });
 
     it("forces a refit after angular drift or the configured wall-time interval", () => {

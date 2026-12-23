@@ -88,6 +88,10 @@ export interface GLBlendState {
 const FUNC_ADD = 0x8006;
 /** GL `gl.BLEND`. */
 const BLEND = 0x0be2;
+const SRC_ALPHA: WebGL2RenderingContext["SRC_ALPHA"] = 0x0302;
+const ONE_MINUS_SRC_ALPHA: WebGL2RenderingContext["ONE_MINUS_SRC_ALPHA"] = 0x0303;
+const ONE: WebGL2RenderingContext["ONE"] = 1;
+const ZERO: WebGL2RenderingContext["ZERO"] = 0;
 
 /**
  * Set the GL blend state to match Babylon's `setAlphaMode(mode)` exactly.
@@ -108,19 +112,18 @@ export function setBlendMode(engine: GLEngineContext, mode: GLBlendMode): void {
     if (engine._isLost || engine._disposed) {
         return;
     }
-    const gl = engine.gl;
     switch (mode) {
         case GLBlendMode.DISABLE:
             disableBlend(engine);
             return;
         case GLBlendMode.ADD:
-            applyBlend(engine, gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE, FUNC_ADD, FUNC_ADD);
+            applyBlend(engine, SRC_ALPHA, ONE, ZERO, ONE, FUNC_ADD, FUNC_ADD);
             return;
         case GLBlendMode.ALPHA:
-            applyBlend(engine, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE, FUNC_ADD, FUNC_ADD);
+            applyBlend(engine, SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ONE, FUNC_ADD, FUNC_ADD);
             return;
         case GLBlendMode.PREMULTIPLIED:
-            applyBlend(engine, gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE, FUNC_ADD, FUNC_ADD);
+            applyBlend(engine, ONE, ONE_MINUS_SRC_ALPHA, ONE, ONE, FUNC_ADD, FUNC_ADD);
             return;
     }
 }
@@ -131,7 +134,7 @@ export function setBlendMode(engine: GLEngineContext, mode: GLBlendMode): void {
  * `setAlphaBlendFunctionParameters` + `setAlphaEquationParameters`.
  *
  * Supports every WebGL2 blend equation, including `MIN`, `MAX`,
- * `FUNC_SUBTRACT` and `FUNC_REVERSE_SUBTRACT` (used by ShapeBuilder's darken /
+ * `FUNC_SUBTRACT` and `FUNC_REVERSE_SUBTRACT` (e.g. for darken /
  * cutout blend modes). Records the desired config (flushed by `applyGLStates`
  * before the next draw); at flush time the enable flag, the equation and the func
  * are each cached independently, so a redundant state is fully elided and only

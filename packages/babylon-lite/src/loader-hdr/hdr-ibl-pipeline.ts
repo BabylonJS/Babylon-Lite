@@ -1,29 +1,21 @@
 /**
  * HDR IBL Pipeline (GPU compute)
  *
- * GPU compute shaders for equirect→cubemap conversion,
- * importance-sampled GGX cubemap prefiltering, and BRDF LUT generation.
+ * GPU compute shaders for equirect→cubemap conversion and BRDF LUT generation; the GGX prefiltering is
+ * `prefilterCubeTexture`'s.
  */
 
 import { F32, U32 } from "../engine/typed-arrays.js";
 import { TU } from "../engine/gpu-flags.js";
 import type { HdrImage } from "./hdr-parser.js";
 import type { EngineContext } from "../engine/engine.js";
-import { getBilinearSampler } from "../resource/samplers.js";
 import { createUniformBuffer } from "../resource/uniform-buffer.js";
-import { createEmptyUniformBuffer } from "../resource/empty-uniform-buffer.js";
+import type { CubeTexture } from "../texture/cube-texture.js";
+import { prefilterCubeTexture } from "../texture/prefilter-cube-texture.js";
+// Re-exported for the lazily imported HDR recovery path, so the environment-recovery chunk does not import the prefilter.
+export { PREFILTER_LOD_GENERATION_SCALE } from "../texture/prefilter-cube-texture.js";
 import equirectToCubeWGSL from "../../shaders/hdr-equirect-to-cube.compute.wgsl?raw";
-import prefilterCubeWGSL from "../../shaders/hdr-prefilter-cube.compute.wgsl?raw";
 import brdfLutWGSL from "../../shaders/hdr-brdf-lut.compute.wgsl?raw";
-
-/** Babylon.js' default mapping from GGX alpha to prefiltered cubemap LOD. */
-export const HDR_LOD_GENERATION_SCALE = 0.8;
-
-let _prefilteredEnvironmentExtraUsage = 0;
-/** @internal Enable copying HDR environments into opt-in local probe arrays. */
-export function _enableHdrEnvironmentCopySource(): void {
-    _prefilteredEnvironmentExtraUsage = TU.COPY_SRC;
-}
 
 export function equirectToCubemapGPU(engine: EngineContext, hdr: HdrImage, faceSize: number): GPUTexture {
     const device = engine._device;
@@ -83,71 +75,13 @@ export function equirectToCubemapGPU(engine: EngineContext, hdr: HdrImage, faceS
     return cubeTex;
 }
 
-// ─── Cubemap Prefiltering (GPU Compute, Importance-Sampled GGX) ─────────────
+// ─── Cubemap Prefiltering ───────────────────────────────────────────────────
 
-export function prefilterCubemapGPU(engine: EngineContext, srcCube: GPUTexture, faceSize: number, mipCount: number): GPUTexture {
-    const device = engine._device;
-    const dstCube = device.createTexture({
-        size: { width: faceSize, height: faceSize, depthOrArrayLayers: 6 },
-        mipLevelCount: mipCount,
-        format: "rgba16float",
-        usage: TU.TEXTURE_BINDING | TU.STORAGE_BINDING | TU.COPY_DST | _prefilteredEnvironmentExtraUsage,
-    });
-
-    const srcCubeView = srcCube.createView({ dimension: "cube" });
-    const srcSampler = getBilinearSampler(engine);
-
-    const pipeline = device.createComputePipeline({
-        layout: "auto",
-        compute: { module: device.createShaderModule({ code: prefilterCubeWGSL }), entryPoint: "main" },
-    });
-
-    const paramsBuffer = createEmptyUniformBuffer(engine, 16);
-
-    // LOD 0: exact texel copy (no bilinear resampling) to match BJS
-    {
-        const copyEnc = device.createCommandEncoder();
-        copyEnc.copyTextureToTexture({ texture: srcCube }, { texture: dstCube, mipLevel: 0 }, { width: faceSize, height: faceSize, depthOrArrayLayers: 6 });
-        device.queue.submit([copyEnc.finish()]);
-    }
-
-    // LODs 1+: importance-sampled GGX prefilter
-    for (let mip = 1; mip < mipCount; mip++) {
-        const mipSize = faceSize >> mip;
-        if (mipSize < 1) {
-            break;
-        }
-
-        device.queue.writeBuffer(paramsBuffer, 0, new U32([faceSize, mip, mipCount, faceSize]));
-
-        const dstView = dstCube.createView({
-            baseMipLevel: mip,
-            mipLevelCount: 1,
-        });
-
-        const bindGroup = device.createBindGroup({
-            layout: pipeline.getBindGroupLayout(0),
-            entries: [
-                { binding: 0, resource: srcCubeView },
-                { binding: 1, resource: srcSampler },
-                { binding: 2, resource: dstView },
-                { binding: 3, resource: { buffer: paramsBuffer } },
-            ],
-        });
-
-        // One submit per mip ensures params buffer is consumed before next writeBuffer
-        const encoder = device.createCommandEncoder();
-        const pass = encoder.beginComputePass();
-        pass.setPipeline(pipeline);
-        pass.setBindGroup(0, bindGroup);
-        pass.dispatchWorkgroups(Math.ceil(mipSize / 8), Math.ceil(mipSize / 8), 6);
-        pass.end();
-        device.queue.submit([encoder.finish()]);
-    }
-
-    srcCube.destroy();
-    paramsBuffer.destroy();
-    return dstCube;
+/** GGX-prefilter the linear equirect cube (mip 0 copied exactly) and destroy it. */
+export function prefilterHdrCubemap(engine: EngineContext, source: GPUTexture): GPUTexture {
+    const specular = prefilterCubeTexture(engine, { _texture: source, _view: source.createView({ dimension: "cube" }) } as CubeTexture, { gammaSpace: false })._texture;
+    source.destroy();
+    return specular;
 }
 
 // ─── BRDF LUT ───────────────────────────────────────────────────────────────

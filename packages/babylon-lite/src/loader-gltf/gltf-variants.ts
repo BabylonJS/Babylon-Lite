@@ -30,7 +30,8 @@ export async function loadVariantMaterials(
     engine: EngineContext,
     exts: GltfFeature[],
     runMatExts: GltfMaterialFeatureRunner,
-    wrapTex: TextureWrapFn = identityTexWrap
+    wrapTex: TextureWrapFn = identityTexWrap,
+    samplerFor?: (texInfo: unknown) => GPUSampler
 ): Promise<MaterialVariantData> {
     const generateMipmaps: GenerateMipmapsFn = (await import("../texture/generate-mipmaps.js")).generateMipmaps;
 
@@ -42,6 +43,13 @@ export async function loadVariantMaterials(
         addressModeV: "repeat",
         maxAnisotropy: 4,
     });
+
+    // The core fast path accepts LINEAR/repeat, but variants must still clamp those
+    // explicit non-mipmapped samplers to level zero.
+    if (!samplerFor && json.samplers?.some((entry: { minFilter?: number }) => entry.minFilter === 9729)) {
+        const { makeSamplerFor } = await import("./gltf-sampler-desc.js");
+        samplerFor = makeSamplerFor(engine, json, sampler);
+    }
 
     const matCache: Promise<GltfMaterialData>[] = [];
     const imageCache: GltfImageCache = [];
@@ -56,8 +64,8 @@ export async function loadVariantMaterials(
             const img = await fetchImg(texInfo);
             return img ? wrapTex(uploadTex(engine, img, sRGB, sampler, generateMipmaps), texInfo) : undefined;
         },
-        _uploadImage(bitmap, sRGB) {
-            return uploadTex(engine, bitmap, sRGB, sampler, generateMipmaps);
+        _uploadImage(bitmap, sRGB, texInfo) {
+            return wrapTex(uploadTex(engine, bitmap, sRGB, samplerFor?.(texInfo) ?? sampler, generateMipmaps), texInfo);
         },
     };
     const getMat = (matIdx: number): Promise<GltfMaterialData> => {
@@ -72,12 +80,12 @@ export async function loadVariantMaterials(
                 // Material features first: a factor fallback for a slot they supply would be
                 // displaced in assembly and leak, so the builder skips it.
                 const layers = await runMatExts(gltfMat, exts, extCtx);
-                const tex = buildDefaultPbrTexturesExt(engine, gltfMat, sampler, generateMipmaps, getCachedTex, wrapTex, layers);
+                const tex = buildDefaultPbrTexturesExt(engine, gltfMat, sampler, generateMipmaps, getCachedTex, wrapTex, layers, samplerFor);
                 const props = assemblePbrPropsExt(gltfMat, tex, layers);
                 // UV-transform and emissive are opt-in — see the matching gates in load-gltf.ts.
                 // Order matters: uv-transform registers its ext first, as it did when both lived
                 // inside assemblePbrPropsExt.
-                await applyGltfUvTransform(props, tex);
+                await applyGltfUvTransform(props);
                 // Opt-in PBR features decided from the glTF material data — shared with
                 // load-gltf.ts so a variant material can't silently lose one.
                 await applyGltfOptInPbrFeatures(props, gltfMat);

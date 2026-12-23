@@ -4,8 +4,11 @@ import type { Vec3 } from "../../../math/types.js";
 import type { NpeBlockEvaluator } from "../npe-build.js";
 
 /** `ConeShapeBlock` — cone sampling with directed or radial emission. */
-export const coneShapeBlock: NpeBlockEvaluator = {
+export const npeBlock: NpeBlockEvaluator = {
     build(block, ctx) {
+        if (ctx.state.isLocal) {
+            return import("./cone-shape-local.js").then((m) => m.coneShapeLocal.build);
+        }
         const state = ctx.state;
         const system = state.system!;
         const buffer = state.buffer!;

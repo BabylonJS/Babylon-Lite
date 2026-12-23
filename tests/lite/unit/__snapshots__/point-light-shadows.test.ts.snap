@@ -1,0 +1,89 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`point-light shadow receivers > Standard/PBR receivers sample a point-light slot with its generator's cube-face algorithm next to ESM/PCF slots 1`] = `
+"struct shadowInfo_0Uniforms { lightMatrix: mat4x4<f32>, depthValues: vec4<f32>, shadowsInfo: vec4<f32> };
+
+fn computeShadowPCF_0(posFromLight: vec4<f32>, depthMetric: f32, darkness: f32, mapSz: f32, invMapSz: f32) -> f32 {
+let clipSpace = posFromLight.xyz / posFromLight.w;
+let uv = vec2<f32>(0.5 * clipSpace.x + 0.5, 0.5 - 0.5 * clipSpace.y);
+if (depthMetric < 0.0 || depthMetric > 1.0 || uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { return 1.0; }
+let depthRef = clamp(clipSpace.z, 0.0, 1.0);
+var tc = uv * mapSz + 0.5;
+let st = fract(tc);
+let base = (floor(tc) - 0.5) * invMapSz;
+let uvw0 = 4.0 - 3.0 * st;
+let uvw1 = vec2<f32>(7.0);
+let uvw2 = 1.0 + 3.0 * st;
+let u = vec3<f32>((3.0 - 2.0 * st.x) / uvw0.x - 2.0, (3.0 + st.x) / uvw1.x, st.x / uvw2.x + 2.0) * invMapSz;
+let v = vec3<f32>((3.0 - 2.0 * st.y) / uvw0.y - 2.0, (3.0 + st.y) / uvw1.y, st.y / uvw2.y + 2.0) * invMapSz;
+var sh = 0.0;
+sh += uvw0.x * uvw0.y * textureSampleCompareLevel(shadowTex_0, shadowComp_0, base + vec2<f32>(u[0], v[0]), depthRef);
+sh += uvw1.x * uvw0.y * textureSampleCompareLevel(shadowTex_0, shadowComp_0, base + vec2<f32>(u[1], v[0]), depthRef);
+sh += uvw2.x * uvw0.y * textureSampleCompareLevel(shadowTex_0, shadowComp_0, base + vec2<f32>(u[2], v[0]), depthRef);
+sh += uvw0.x * uvw1.y * textureSampleCompareLevel(shadowTex_0, shadowComp_0, base + vec2<f32>(u[0], v[1]), depthRef);
+sh += uvw1.x * uvw1.y * textureSampleCompareLevel(shadowTex_0, shadowComp_0, base + vec2<f32>(u[1], v[1]), depthRef);
+sh += uvw2.x * uvw1.y * textureSampleCompareLevel(shadowTex_0, shadowComp_0, base + vec2<f32>(u[2], v[1]), depthRef);
+sh += uvw0.x * uvw2.y * textureSampleCompareLevel(shadowTex_0, shadowComp_0, base + vec2<f32>(u[0], v[2]), depthRef);
+sh += uvw1.x * uvw2.y * textureSampleCompareLevel(shadowTex_0, shadowComp_0, base + vec2<f32>(u[1], v[2]), depthRef);
+sh += uvw2.x * uvw2.y * textureSampleCompareLevel(shadowTex_0, shadowComp_0, base + vec2<f32>(u[2], v[2]), depthRef);
+sh /= 144.0;
+return mix(darkness, 1.0, sh);
+}
+struct shadowInfo_2Uniforms { lightMatrix: mat4x4<f32>, depthValues: vec4<f32>, shadowsInfo: vec4<f32> };
+
+fn computeShadowOmni_2(d: vec3<f32>, depthValues: vec2<f32>, info: vec4<f32>) -> f32 {
+let a = abs(d);
+var layer = 0;
+var l: vec3<f32>;
+if (a.x >= a.y && a.x >= a.z) {
+layer = select(1, 0, d.x > 0.0);
+l = vec3<f32>(select(d.z, -d.z, d.x > 0.0), d.y, a.x);
+} else if (a.y >= a.z) {
+layer = select(3, 2, d.y > 0.0);
+l = vec3<f32>(d.x, select(d.z, -d.z, d.y > 0.0), a.y);
+} else {
+layer = select(5, 4, d.z > 0.0);
+l = vec3<f32>(select(-d.x, d.x, d.z > 0.0), d.y, a.z);
+}
+let uv = vec2<f32>(0.5 + info.w * l.x / l.z, 0.5 - info.w * l.y / l.z);
+let depthRef = clamp(depthValues.x + depthValues.y / l.z, 0.0, 0.99999994);
+var sh = 0.0;
+if (info.z < 2.0) {
+sh = textureSampleCompareLevel(shadowTex_2, shadowComp_2, uv, layer, depthRef);
+} else {
+let mapSz = info.y;
+let invMapSz = 1.0 / mapSz;
+let tc = uv * mapSz + 0.5;
+let st = fract(tc);
+let base = (floor(tc) - 0.5) * invMapSz;
+if (info.z < 4.0) {
+let uvw0 = 3.0 - 2.0 * st;
+let uvw1 = 1.0 + 2.0 * st;
+let u = vec2<f32>((2.0 - st.x) / uvw0.x - 1.0, st.x / uvw1.x + 1.0) * invMapSz;
+let v = vec2<f32>((2.0 - st.y) / uvw0.y - 1.0, st.y / uvw1.y + 1.0) * invMapSz;
+sh += uvw0.x * uvw0.y * textureSampleCompareLevel(shadowTex_2, shadowComp_2, base + vec2<f32>(u[0], v[0]), layer, depthRef);
+sh += uvw1.x * uvw0.y * textureSampleCompareLevel(shadowTex_2, shadowComp_2, base + vec2<f32>(u[1], v[0]), layer, depthRef);
+sh += uvw0.x * uvw1.y * textureSampleCompareLevel(shadowTex_2, shadowComp_2, base + vec2<f32>(u[0], v[1]), layer, depthRef);
+sh += uvw1.x * uvw1.y * textureSampleCompareLevel(shadowTex_2, shadowComp_2, base + vec2<f32>(u[1], v[1]), layer, depthRef);
+sh /= 16.0;
+} else {
+let uvw0 = 4.0 - 3.0 * st;
+let uvw1 = vec2<f32>(7.0);
+let uvw2 = 1.0 + 3.0 * st;
+let u = vec3<f32>((3.0 - 2.0 * st.x) / uvw0.x - 2.0, (3.0 + st.x) / uvw1.x, st.x / uvw2.x + 2.0) * invMapSz;
+let v = vec3<f32>((3.0 - 2.0 * st.y) / uvw0.y - 2.0, (3.0 + st.y) / uvw1.y, st.y / uvw2.y + 2.0) * invMapSz;
+sh += uvw0.x * uvw0.y * textureSampleCompareLevel(shadowTex_2, shadowComp_2, base + vec2<f32>(u[0], v[0]), layer, depthRef);
+sh += uvw1.x * uvw0.y * textureSampleCompareLevel(shadowTex_2, shadowComp_2, base + vec2<f32>(u[1], v[0]), layer, depthRef);
+sh += uvw2.x * uvw0.y * textureSampleCompareLevel(shadowTex_2, shadowComp_2, base + vec2<f32>(u[2], v[0]), layer, depthRef);
+sh += uvw0.x * uvw1.y * textureSampleCompareLevel(shadowTex_2, shadowComp_2, base + vec2<f32>(u[0], v[1]), layer, depthRef);
+sh += uvw1.x * uvw1.y * textureSampleCompareLevel(shadowTex_2, shadowComp_2, base + vec2<f32>(u[1], v[1]), layer, depthRef);
+sh += uvw2.x * uvw1.y * textureSampleCompareLevel(shadowTex_2, shadowComp_2, base + vec2<f32>(u[2], v[1]), layer, depthRef);
+sh += uvw0.x * uvw2.y * textureSampleCompareLevel(shadowTex_2, shadowComp_2, base + vec2<f32>(u[0], v[2]), layer, depthRef);
+sh += uvw1.x * uvw2.y * textureSampleCompareLevel(shadowTex_2, shadowComp_2, base + vec2<f32>(u[1], v[2]), layer, depthRef);
+sh += uvw2.x * uvw2.y * textureSampleCompareLevel(shadowTex_2, shadowComp_2, base + vec2<f32>(u[2], v[2]), layer, depthRef);
+sh /= 144.0;
+}
+}
+return mix(info.x, 1.0, sh);
+}"
+`;

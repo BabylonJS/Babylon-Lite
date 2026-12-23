@@ -12,6 +12,7 @@ import { acquireTexture } from "../resource/texture-acquire.js";
 import { getOrCreateSampler } from "../resource/texture-sampler-pool.js";
 import type { EngineContext } from "../engine/engine.js";
 import type { PixelsTexture2DOptions } from "./pixels-texture.js";
+import type { AreaLightImage } from "../light/area-light-image.js";
 
 /** A loaded 2D texture: the GPU texture, its default view and sampler, pixel
  *  dimensions, and an optional per-texture UV transform. This is the public
@@ -46,12 +47,15 @@ export interface Texture2D {
     _uvTransformDisabled?: true;
     /** @internal Retained source for opt-in device-lost recovery. */
     _recoverySource?: Texture2DRecoverySource;
+    /** @internal Processed emitter identity; ordinary clones preserve this image provenance. */
+    _areaLightImage?: AreaLightImage;
 }
 
 export type Texture2DRecoverySource =
     | { kind: "url"; url: string; opts: Texture2DOptions }
     | { kind: "solid"; rgba: readonly [number, number, number, number] }
     | { kind: "bitmap"; bitmap: ImageBitmap | null; srgb: boolean; mipMaps: boolean; fallback?: Uint8Array }
+    | { kind: "generated"; rebuild: (engine: EngineContext) => Texture2D | Promise<Texture2D> }
     | {
           /** Factory-owned decoded image retained only while opt-in device-lost recovery is active. */
           kind: "external";
@@ -66,7 +70,10 @@ export type Texture2DRecoverySource =
       }
     | {
           kind: "pixels";
-          data: Uint8Array;
+          /** Packed RGBA8 mirror of the texture. `null` while the texture is still all zeros (created
+           *  without data and never written), so an empty atlas page retains no CPU copy until its first
+           *  regional write allocates one. */
+          data: Uint8Array | null;
           width: number;
           height: number;
           options: PixelsTexture2DOptions;

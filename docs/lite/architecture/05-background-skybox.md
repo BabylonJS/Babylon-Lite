@@ -103,13 +103,13 @@ export async function loadEnvironment(
     scene: SceneContext,
     url: string,
     options: {
-        brdfUrl: string;
+        brdfUrl?: string; // Defaults to the bundled pre-baked PNG
         groundTextureUrl?: string;
         skipSkybox?: boolean;
         skipGround?: boolean;
         skyboxUrl?: string;
         skyboxSize?: number;
-    }
+    } = {}
 ): Promise<EnvironmentTextures>;
 ```
 

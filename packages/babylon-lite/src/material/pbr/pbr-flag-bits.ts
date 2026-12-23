@@ -5,8 +5,15 @@ export const PBR_HAS_ALPHA_TEST = 1 << 3;
 export const PBR_HAS_TONEMAP = 1 << 4;
 /** Scene has fog enabled (scene.fog != null). A scene-feature bit (threaded via
  *  sceneFeatures), gating the PBR fog blend + calcFogFactor helper into the shader.
- *  Compile-time gated so non-fog PBR scenes stay byte-identical. */
+ *  Compile-time gated so non-fog PBR scenes stay byte-identical.
+ *  Material features bit 5 is separately reserved by parallax-occlusion-fragment.ts. */
 export const PBR_HAS_FOG = 1 << 5;
+// PBR_HAS_ENV / PBR_HAS_TONEMAP / PBR_HAS_FOG live only in `sceneFeatures`.
+// Their material `features` bits are extension-local:
+//   1<<2  PBR_HAS_SOFT_TRANSPARENT_SHADOW  (soft-transparent-shadow-fragment.ts)
+//   1<<4  PBR_HAS_BENT_NORMAL  (bent-normal-fragment.ts)
+//   1<<5  PBR_HAS_PARALLAX_OCCLUSION  (parallax-occlusion-fragment.ts)
+// Scene bits 1<<6 and 1<<7 are rect-area-light-local (rect-area-light-fragment.ts).
 export const PBR_HAS_ALPHA_BLEND = 1 << 6;
 export const PBR_HAS_SPEC_GLOSS = 1 << 7;
 export const PBR_HAS_DOUBLE_SIDED = 1 << 8;
@@ -52,7 +59,7 @@ export const PBR2_HAS_REFLECTANCE_FACTORS = 1 << 10;
 export const PBR2_HAS_UV2 = 1 << 11;
 /** Material multiplies textured albedo by a non-default glTF baseColorFactor. */
 export const PBR2_HAS_BASE_COLOR_FACTOR = 1 << 12;
-// 1<<13 is sheen-local; 1<<14 is refraction-local.
+// 1<<13 is sheen-local; 1<<14 is the linear-output bit in both the refraction and fog fallback fragments.
 /** Material view runs the fragment shader but declares no color output. */
 export const PBR2_NO_COLOR_OUTPUT = 1 << 15;
 /** Material view runs discard/clip logic and writes exponential shadow-map color. */

@@ -1,6 +1,7 @@
 import type { EngineContext } from "./engine.js";
 import type { RenderTask } from "../frame-graph/render-task.js";
 import type { OverdrawCostMeasure } from "../frame-graph/overdraw-probe-run.js";
+import { makeTimingSnapshot } from "./gpu-task-timing-snapshot.js";
 
 export type { OverdrawCostMeasure };
 
@@ -9,7 +10,7 @@ export type RenderTaskGpuTimingStatus = "unsupported" | "disabled" | "pending" |
 
 /** GPU time measured for one frame-graph task in one rendered frame. */
 export interface RenderTaskGpuTiming {
-    /** Execution-order index within the measured frame. Useful when several tasks share the same name. */
+    /** Execution-order index within `tasks` or `scopes`, counted separately. Useful when names repeat. */
     readonly index: number;
     /** The task's existing frame-graph label (`Task.name`, e.g. `"shadow"`, `"scene"`, `"post-process"`). */
     readonly name: string;
@@ -30,11 +31,15 @@ export interface RenderTaskGpuTimings {
     /** Measured tasks in frame execution order. Empty until `status === "available"`.
      * Tasks that issue no render or compute pass are omitted because standard WebGPU timestamps attach to passes. */
     readonly tasks: readonly RenderTaskGpuTiming[];
+    /** Nested GPU intervals, excluded from `tasks` to avoid double-counting. Absent when none were recorded. */
+    readonly scopes?: readonly RenderTaskGpuTiming[];
     /** Elapsed GPU time from the earliest measured task begin to the latest measured task end.
      * Task intervals may overlap on the GPU, so summing `tasks[].durationMs` can overcount this total. */
     readonly totalDurationMs: number;
     /** Number of tasks skipped in that frame because the profiler's query-set capacity was exceeded. */
     readonly droppedTaskCount: number;
+    /** Number of nested scopes skipped for query capacity, when nonzero. */
+    readonly droppedScopeCount?: number;
     /** Readback failure message when `status === "error"`. */
     readonly error?: string;
 }
@@ -125,18 +130,4 @@ export async function setRenderTaskGpuTimingEnabled(engine: EngineContext, enabl
 export async function measureRenderTaskOverdrawCost(engine: EngineContext, task: RenderTask, options?: { repeats?: number }): Promise<OverdrawCostMeasure> {
     const { _measureRenderTaskOverdrawCost } = await import("../frame-graph/overdraw-probe-run.js");
     return _measureRenderTaskOverdrawCost(engine, task, options);
-}
-
-/** @internal */
-export function makeTimingSnapshot(
-    status: RenderTaskGpuTimingStatus,
-    supported: boolean,
-    enabled: boolean,
-    frameIndex: number,
-    tasks: readonly RenderTaskGpuTiming[],
-    droppedTaskCount: number,
-    totalDurationMs: number,
-    error?: string
-): RenderTaskGpuTimings {
-    return { status, supported, enabled, frameIndex, tasks, totalDurationMs, droppedTaskCount, error };
 }

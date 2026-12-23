@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createGLEngine, wipeGLStateCache } from "../../../packages/babylon-lite-gl/src/context";
 import {
     setDepthState,
@@ -11,6 +11,7 @@ import {
 } from "../../../packages/babylon-lite-gl/src/depth-stencil";
 import { applyGLStates } from "../../../packages/babylon-lite-gl/src/apply-states";
 import { createRenderTarget, disposeRenderTarget, resizeRenderTarget, bindRenderTarget } from "../../../packages/babylon-lite-gl/src/render-target";
+import { setFramebufferValidation } from "../../../packages/babylon-lite-gl/src/framebuffer-validation";
 import { createMockCanvas, createMockGL, fireLost, fireRestored, type MockCall, type MockGL } from "./_lite-gl-mock";
 
 function makeEngine() {
@@ -84,6 +85,26 @@ describe("lite-gl depth state", () => {
 });
 
 describe("lite-gl cull state", () => {
+    it("flushes depth before culling regardless of setter order and skips unchanged state", () => {
+        const { engine, mock } = makeEngine();
+        const gl = engine.gl;
+        mock.clear();
+        setCullState(engine, true, gl.BACK);
+        setDepthState(engine, { test: true, write: false });
+        applyGLStates(engine);
+        expect(mock.log).toEqual([
+            { name: "enable", args: [gl.DEPTH_TEST] },
+            { name: "depthMask", args: [false] },
+            { name: "enable", args: [gl.CULL_FACE] },
+            { name: "cullFace", args: [gl.BACK] },
+        ]);
+        mock.clear();
+        setDepthState(engine, { write: false });
+        setCullState(engine, true, gl.FRONT);
+        applyGLStates(engine);
+        expect(mock.log).toEqual([{ name: "cullFace", args: [gl.FRONT] }]);
+    });
+
     it("enables CULL_FACE + sets cullFace, cached", () => {
         const { mock, engine } = makeEngine();
         setCullState(engine, true, engine.gl.BACK);
@@ -108,6 +129,72 @@ describe("lite-gl stencil state", () => {
         expect(engine._state.rs).toHaveLength(46);
         setStencilOpSeparate(engine, engine.gl.BACK, { opZPass: engine.gl.DECR_WRAP });
         expect(engine._state.rs).toHaveLength(52);
+    });
+
+    it("applies a zero mask before clearing when its getter upgrades the stencil cache", () => {
+        const { engine, mock } = makeEngine();
+        const gl = engine.gl;
+        mock.clear();
+        setStencilState(engine, {
+            get mask() {
+                setStencilOpSeparate(engine, gl.FRONT, { opZPass: gl.INCR_WRAP });
+                return 0;
+            },
+        });
+        clearEngine(engine, { stencil: true });
+        expect(mock.log).toEqual([
+            { name: "stencilMask", args: [0] },
+            { name: "stencilOpSeparate", args: [gl.FRONT, gl.KEEP, gl.KEEP, gl.INCR_WRAP] },
+            { name: "stencilOpSeparate", args: [gl.BACK, gl.KEEP, gl.KEEP, gl.KEEP] },
+            { name: "clear", args: [gl.STENCIL_BUFFER_BIT] },
+        ]);
+    });
+
+    it("merges shared operations into both faces when a later operation getter upgrades the cache", () => {
+        const { engine, mock } = makeEngine();
+        const gl = engine.gl;
+        mock.clear();
+        setStencilState(engine, {
+            opFail: gl.ZERO,
+            get opZPass() {
+                setStencilOpSeparate(engine, gl.BACK, { opZFail: gl.DECR_WRAP });
+                return gl.INCR_WRAP;
+            },
+        });
+        applyGLStates(engine);
+        expect(mock.log).toEqual([
+            { name: "stencilOpSeparate", args: [gl.FRONT, gl.ZERO, gl.KEEP, gl.INCR_WRAP] },
+            { name: "stencilOpSeparate", args: [gl.BACK, gl.ZERO, gl.DECR_WRAP, gl.INCR_WRAP] },
+        ]);
+    });
+
+    it("distinguishes applied and pending shared ops when switching to separate faces before a flush", () => {
+        const { engine, mock } = makeEngine();
+        const gl = engine.gl;
+        setStencilState(engine, { opZPass: gl.INCR_WRAP });
+        applyGLStates(engine);
+        mock.clear();
+        setStencilState(engine, { opZPass: gl.ZERO });
+        setStencilOpSeparate(engine, gl.FRONT, { opZPass: gl.INCR_WRAP });
+        applyGLStates(engine);
+        expect(mock.log).toEqual([{ name: "stencilOpSeparate", args: [gl.BACK, gl.KEEP, gl.KEEP, gl.ZERO] }]);
+    });
+
+    it("seeds both faces on a shared partial update after a two-sided cache wipe", () => {
+        const { engine, mock } = makeEngine();
+        const gl = engine.gl;
+        setStencilOpSeparate(engine, gl.BACK, { opZPass: gl.DECR_WRAP });
+        applyGLStates(engine);
+        wipeGLStateCache(engine);
+        mock.clear();
+        setStencilState(engine, { mask: 0xffffffff });
+        applyGLStates(engine);
+        setStencilState(engine, { opFail: gl.ZERO });
+        applyGLStates(engine);
+        expect(mock.log).toEqual([
+            { name: "stencilMask", args: [0xffffffff] },
+            { name: "stencilOp", args: [gl.ZERO, gl.KEEP, gl.KEEP] },
+        ]);
     });
 
     it("applies the func triple as a unit and caches it", () => {
@@ -395,17 +482,17 @@ describe("lite-gl render-target stencil opt-in (generateRenderTargetStencil)", (
     it("default → packed DEPTH24_STENCIL8 on DEPTH_STENCIL_ATTACHMENT, replacing the core depth-only buffer", () => {
         const { mock, engine } = makeRTEngine();
         const gl = engine.gl;
-        const rt = createRenderTarget(engine, { width: 64, height: 64, generateDepthBuffer: true });
+        const rt = createRenderTarget(engine, 64, 64, { generateDepthBuffer: true });
         const depthOnly = rt._depthStencil;
         mock.clear();
-        generateRenderTargetStencil(engine, rt);
+        generateRenderTargetStencil(rt);
         // The packed buffer replaced (deleted) the core depth-only renderbuffer.
         expect(callsNamed(mock, "deleteRenderbuffer").map((c) => c.args[0])).toContain(depthOnly);
         const store = callsNamed(mock, "renderbufferStorage");
         expect(store).toHaveLength(1);
         expect(store[0]?.args[1]).toBe(gl.DEPTH24_STENCIL8);
         expect(callsNamed(mock, "framebufferRenderbuffer")[0]?.args[1]).toBe(gl.DEPTH_STENCIL_ATTACHMENT);
-        // Completeness is validated; the field now holds the packed buffer.
+        // The default path validates the stencil attachment once.
         expect(mock.count("checkFramebufferStatus")).toBe(1);
         expect(rt._depthStencil).not.toBeNull();
         expect(rt._depthStencil).not.toBe(depthOnly);
@@ -414,9 +501,9 @@ describe("lite-gl render-target stencil opt-in (generateRenderTargetStencil)", (
     it("{ depth: false } → stencil-only STENCIL_INDEX8 on STENCIL_ATTACHMENT", () => {
         const { mock, engine } = makeRTEngine();
         const gl = engine.gl;
-        const rt = createRenderTarget(engine, { width: 64, height: 64 });
+        const rt = createRenderTarget(engine, 64, 64);
         mock.clear();
-        generateRenderTargetStencil(engine, rt, { depth: false });
+        generateRenderTargetStencil(rt, { depth: false });
         const store = callsNamed(mock, "renderbufferStorage");
         expect(store).toHaveLength(1);
         expect(store[0]?.args[1]).toBe(gl.STENCIL_INDEX8);
@@ -429,8 +516,8 @@ describe("lite-gl render-target stencil opt-in (generateRenderTargetStencil)", (
     it("installs a rebuild hook that re-creates the packed buffer on context restore", () => {
         const { mock, canvas, engine } = makeRTEngine();
         const gl = engine.gl;
-        const rt = createRenderTarget(engine, { width: 64, height: 64, generateDepthBuffer: true });
-        generateRenderTargetStencil(engine, rt);
+        const rt = createRenderTarget(engine, 64, 64, { generateDepthBuffer: true });
+        generateRenderTargetStencil(rt);
         expect(rt._rebuildDepthStencil).toBeDefined();
         fireLost(canvas);
         mock.clear();
@@ -445,10 +532,10 @@ describe("lite-gl render-target stencil opt-in (generateRenderTargetStencil)", (
     it("the hook rebuilds the packed buffer at the NEW size on resize", () => {
         const { mock, engine } = makeRTEngine();
         const gl = engine.gl;
-        const rt = createRenderTarget(engine, { width: 64, height: 64, generateDepthBuffer: true });
-        generateRenderTargetStencil(engine, rt);
+        const rt = createRenderTarget(engine, 64, 64, { generateDepthBuffer: true });
+        generateRenderTargetStencil(rt);
         mock.clear();
-        resizeRenderTarget(engine, rt, 128, 128);
+        resizeRenderTarget(rt, 128, 128);
         const packed = callsNamed(mock, "renderbufferStorage").filter((c) => c.args[1] === gl.DEPTH24_STENCIL8);
         expect(packed.length).toBeGreaterThanOrEqual(1);
         expect(packed[packed.length - 1]?.args[2]).toBe(128);
@@ -458,32 +545,32 @@ describe("lite-gl render-target stencil opt-in (generateRenderTargetStencil)", (
 
     it("is a no-op on a disposed target", () => {
         const { mock, engine } = makeRTEngine();
-        const rt = createRenderTarget(engine, { width: 64, height: 64 });
-        disposeRenderTarget(engine, rt);
+        const rt = createRenderTarget(engine, 64, 64);
+        disposeRenderTarget(rt);
         mock.clear();
-        generateRenderTargetStencil(engine, rt);
+        generateRenderTargetStencil(rt);
         expect(mock.count("createRenderbuffer")).toBe(0);
     });
 
     it("is a no-op on a lost context", () => {
         const { mock, canvas, engine } = makeRTEngine();
-        const rt = createRenderTarget(engine, { width: 64, height: 64 });
+        const rt = createRenderTarget(engine, 64, 64);
         fireLost(canvas);
         mock.clear();
-        generateRenderTargetStencil(engine, rt);
+        generateRenderTargetStencil(rt);
         expect(mock.count("createRenderbuffer")).toBe(0);
     });
 
     it("is state-neutral — restores the previously-bound draw target after attaching", () => {
         const { mock, engine } = makeRTEngine();
-        const other = createRenderTarget(engine, { width: 32, height: 32 });
-        const rt = createRenderTarget(engine, { width: 64, height: 64, generateDepthBuffer: true });
+        const other = createRenderTarget(engine, 32, 32);
+        const rt = createRenderTarget(engine, 64, 64, { generateDepthBuffer: true });
         // Make another RT the active draw target, then add stencil to `rt`.
-        bindRenderTarget(engine, other);
+        bindRenderTarget(other);
         const prevFb = engine._state.boundFramebuffer;
         expect(prevFb).toBe(other._framebuffer);
         mock.clear();
-        generateRenderTargetStencil(engine, rt);
+        generateRenderTargetStencil(rt);
         // The helper must NOT leave rt's FBO bound — the caller's target is restored.
         expect(engine._state.boundFramebuffer).toBe(prevFb);
         const binds = callsNamed(mock, "bindFramebuffer");
@@ -493,7 +580,7 @@ describe("lite-gl render-target stencil opt-in (generateRenderTargetStencil)", (
     it("deletes the new renderbuffer and restores the binding when the framebuffer is incomplete", () => {
         const { mock, engine } = makeRTEngine();
         const gl = engine.gl;
-        const rt = createRenderTarget(engine, { width: 64, height: 64 }); // no depth/stencil yet
+        const rt = createRenderTarget(engine, 64, 64); // no depth/stencil yet
         expect(rt._depthStencil).toBeNull();
         const prevFb = engine._state.boundFramebuffer;
         mock.clear();
@@ -501,7 +588,7 @@ describe("lite-gl render-target stencil opt-in (generateRenderTargetStencil)", (
         const origCheck = gl.checkFramebufferStatus;
         gl.checkFramebufferStatus = () => 0x8cd6; // FRAMEBUFFER_INCOMPLETE_ATTACHMENT
         try {
-            expect(() => generateRenderTargetStencil(engine, rt)).toThrow(/incomplete/);
+            expect(() => generateRenderTargetStencil(rt)).toThrow(/incomplete/);
         } finally {
             gl.checkFramebufferStatus = origCheck;
         }
@@ -517,14 +604,14 @@ describe("lite-gl render-target stencil opt-in (generateRenderTargetStencil)", (
     it("rolls back to the core depth buffer when a with-depth attach is incomplete", () => {
         const { mock, engine } = makeRTEngine();
         const gl = engine.gl;
-        const rt = createRenderTarget(engine, { width: 64, height: 64, generateDepthBuffer: true });
+        const rt = createRenderTarget(engine, 64, 64, { generateDepthBuffer: true });
         const coreDepth = rt._depthStencil;
         expect(coreDepth).not.toBeNull();
         mock.clear();
         const origCheck = gl.checkFramebufferStatus;
         gl.checkFramebufferStatus = () => 0x8cd6; // FRAMEBUFFER_INCOMPLETE_ATTACHMENT
         try {
-            expect(() => generateRenderTargetStencil(engine, rt)).toThrow(/incomplete/);
+            expect(() => generateRenderTargetStencil(rt)).toThrow(/incomplete/);
         } finally {
             gl.checkFramebufferStatus = origCheck;
         }
@@ -539,5 +626,88 @@ describe("lite-gl render-target stencil opt-in (generateRenderTargetStencil)", (
         expect(reattach.length).toBeGreaterThanOrEqual(1);
         // A failed first opt-in must not install the resize/restore hook.
         expect(rt._rebuildDepthStencil).toBeUndefined();
+    });
+
+    it.each([false, true])("validation enabled=%s preserves stencil commit/release ordering through resize and restore", (enabled) => {
+        const { mock, canvas, engine } = makeRTEngine();
+        const gl = engine.gl;
+        const rt = createRenderTarget(engine, 32, 32, { generateDepthBuffer: true });
+        const oldDepth = rt._depthStencil;
+        setFramebufferValidation(engine, enabled);
+        mock.clear();
+        generateRenderTargetStencil(rt);
+        expect(mock.log.filter((call) => ["framebufferRenderbuffer", "checkFramebufferStatus", "deleteRenderbuffer"].includes(call.name))).toEqual([
+            { name: "framebufferRenderbuffer", args: [gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.RENDERBUFFER, rt._depthStencil] },
+            ...(enabled ? [{ name: "checkFramebufferStatus", args: [gl.FRAMEBUFFER] }] : []),
+            { name: "deleteRenderbuffer", args: [oldDepth] },
+        ]);
+        mock.clear();
+        resizeRenderTarget(rt, 64, 32);
+        expect(mock.count("checkFramebufferStatus")).toBe(enabled ? 2 : 0);
+        expect(rt._depthStencil).not.toBeNull();
+        const oldPacked = rt._depthStencil;
+        fireLost(canvas);
+        mock.clear();
+        fireRestored(canvas);
+        expect(mock.count("checkFramebufferStatus")).toBe(enabled ? 2 : 0);
+        expect(rt.isReady).toBe(true);
+        expect(rt._depthStencil).not.toBe(oldPacked);
+        // The temporary core depth is released once after the packed replacement
+        // is attached; the live packed attachment is retained.
+        expect(mock.count("deleteRenderbuffer")).toBe(1);
+        expect(callsNamed(mock, "deleteRenderbuffer").some((call) => call.args[0] === rt._depthStencil)).toBe(false);
+    });
+
+    it("rolls back an attachment exception raised before validation", () => {
+        const { mock, engine } = makeRTEngine();
+        const rt = createRenderTarget(engine, 32, 32, { generateDepthBuffer: true });
+        const oldDepth = rt._depthStencil;
+        const storage = vi.spyOn(engine.gl, "renderbufferStorage").mockImplementationOnce(() => {
+            throw new Error("storage failed");
+        });
+        mock.clear();
+        try {
+            expect(() => generateRenderTargetStencil(rt)).toThrow("storage failed");
+            expect(mock.count("checkFramebufferStatus")).toBe(0);
+            expect(mock.count("deleteRenderbuffer")).toBe(1);
+            expect(rt._depthStencil).toBe(oldDepth);
+            expect(rt._rebuildDepthStencil).toBeUndefined();
+            expect(engine._state.boundFramebuffer).toBeNull();
+        } finally {
+            storage.mockRestore();
+        }
+    });
+
+    it("restore cleans up the live packed buffer exactly once when the final core validation fails", () => {
+        const { mock, canvas, engine } = makeRTEngine();
+        const gl = engine.gl;
+        const rt = createRenderTarget(engine, 32, 32, { generateDepthBuffer: true });
+        generateRenderTargetStencil(rt);
+        fireLost(canvas);
+        mock.clear();
+        const check = vi.spyOn(gl, "checkFramebufferStatus").mockReturnValueOnce(gl.FRAMEBUFFER_COMPLETE).mockReturnValueOnce(0x8cdd);
+        const error = vi.spyOn(console, "error").mockImplementation(() => {});
+        try {
+            fireRestored(canvas);
+            expect(check).toHaveBeenCalledTimes(2);
+            expect(error).toHaveBeenCalledExactlyOnceWith(
+                "lite-gl: render target restore failed",
+                expect.objectContaining({ message: "lite-gl: render target framebuffer incomplete (status 0x8cdd)" })
+            );
+            const attached = callsNamed(mock, "framebufferRenderbuffer").map((call) => call.args[3]);
+            const deleted = callsNamed(mock, "deleteRenderbuffer").map((call) => call.args[0]);
+            expect(attached).toHaveLength(2);
+            expect(deleted).toHaveLength(2);
+            expect(deleted[0]).toBe(attached[0]);
+            expect(deleted[1]).toBe(attached[1]);
+            expect(rt._depthStencil).toBeNull();
+            expect(rt._framebuffer).toBeNull();
+            expect(rt.isReady).toBe(false);
+            expect(mock.count("deleteFramebuffer")).toBe(1);
+            expect(mock.count("deleteTexture")).toBe(1);
+        } finally {
+            check.mockRestore();
+            error.mockRestore();
+        }
     });
 });

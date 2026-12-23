@@ -14,19 +14,6 @@ function value(mesh: Mesh): number {
     return resolveMeshBlendingTag(mesh);
 }
 
-function colorTarget(format: GPUTextureFormat, blend: GPUBlendState | undefined, device: GPUDevice): GPUColorTargetState {
-    if (!blend || format === "r8uint") {
-        return { format };
-    }
-    if (format.endsWith("uint") || format.endsWith("sint")) {
-        throw new Error(`Transparent geometry output cannot blend integer format "${format}".`);
-    }
-    if (format.endsWith("32float") && !device.features.has("float32-blendable")) {
-        throw new Error(`Transparent geometry output format "${format}" requires the float32-blendable WebGPU feature or a blendable format override.`);
-    }
-    return { format, blend };
-}
-
 function isZeroColor(value: GPUColor): boolean {
     if (Symbol.iterator in Object(value)) {
         const components = Array.from(value as Iterable<number>);
@@ -106,14 +93,6 @@ export function _installMeshBlendingGeometrySupport() {
             wgsl`out.meshBlendTag${index} = ${(features & PBR_HAS_ALPHA_TEST) !== 0 ? "mesh.lc >> 8u" : "select(0u, mesh.lc >> 8u, alpha * material.materialAlpha > 0.4)"};`,
         nodeWrite: (index) => wgsl`out.meshBlendTag${index} = u32(meshU.receivesShadow.x);`,
         value,
-        colorTarget,
-        validateNode(material) {
-            if (material._needsAlphaBlending) {
-                throw new Error(
-                    "GeometryRendererTask: transparent Node materials cannot write MESH_BLEND_TAG because their graph alpha is unavailable to the geometry terminal. Exclude transparent meshes or omit the tag attachment."
-                );
-            }
-        },
     } satisfies GeometryOutputExtension;
     _extension = extension;
     _installGeometryOutputExtension(extension);

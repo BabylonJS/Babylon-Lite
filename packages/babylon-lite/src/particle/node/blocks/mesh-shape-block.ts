@@ -11,8 +11,11 @@ interface CachedVertexData {
 }
 
 /** `MeshShapeBlock` — sample cached triangle geometry and interpolate its vertex data. */
-export const meshShapeBlock: NpeBlockEvaluator = {
+export const npeBlock: NpeBlockEvaluator = {
     build(block, ctx) {
+        if (ctx.state.isLocal) {
+            return import("./mesh-shape-local.js").then((m) => m.meshShapeLocal.build);
+        }
         const cached = block.serialized.cachedVertexData as CachedVertexData | undefined;
         const positions = cached?.positions;
         const indices = cached?.indices;

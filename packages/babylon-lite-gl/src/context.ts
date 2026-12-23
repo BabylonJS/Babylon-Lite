@@ -2,7 +2,15 @@ import type { GLEffect } from "./effect.js";
 import type { GLTexture } from "./texture.js";
 import type { GLTexture3D } from "./texture-3d.js";
 import type { GLRenderTarget } from "./render-target.js";
+import type { GLPerfCounter } from "./gpu-frame-time.js";
+import type { DepthBiasState } from "./depth-bias.js";
+import { MAX_TEXTURE_SIZE, MAX_COMBINED_TEXTURE_IMAGE_UNITS } from "./gl-constants.js";
 import { createGLState, resetGLState, resetGLStateCache, type GLState } from "./state.js";
+
+interface ContextListeners {
+    callbacks: Set<() => void>;
+    fire: () => void;
+}
 
 /**
  * Minimal shape of a context-restorable GL buffer (vertex / index), kept local
@@ -18,7 +26,25 @@ export interface GLManagedBuffer {
     /** @internal */
     _deleteGpu: (gl: WebGL2RenderingContext) => void;
     /** @internal */
-    _restore: (engine: GLEngineContext) => void;
+    _restore?: (engine: GLEngineContext) => void;
+    /** Retained upload source, absent when replay is disabled or disposed. @internal */
+    _data?: ArrayBufferView;
+}
+
+/**
+ * Per-frame begin / end hooks installed by opt-in modules (currently only
+ * `captureGPUFrameTime`). Invoked by the render loop around its callbacks, or
+ * by manual `beginFrame` / `endFrame` calls. Kept local so the context type
+ * carries no runtime dependency on the tree-shakeable timing module.
+ * @internal
+ */
+export interface GLFrameHooks {
+    /** @internal */
+    _begin: () => void;
+    /** @internal */
+    _end: () => void;
+    /** Releases any GL resources owned by the hooks. @internal */
+    _dispose: () => void;
 }
 
 /** Constructor options forwarded to `canvas.getContext('webgl2', …)`. */
@@ -116,18 +142,13 @@ export interface GLEngineContext {
      */
     _state: GLState;
     /**
-     * Live effect registry — populated by `createEffect`, removed by
-     * `disposeEffect`. Used by the context-restored protocol to rebuild
-     * programs.
-     * @internal
-     */
-    _effects: GLEffect[];
-    /**
      * Per-engine effect cache keyed by source descriptor (vertex+fragment
      * source, defines, attribute/uniform/sampler names). `createEffect` returns
      * (and ref-counts) the cached `GLEffect` when an identical descriptor is
      * requested, so identical shaders share ONE WebGLProgram — letting
      * `useEffect`'s current-program cache elide redundant `gl.useProgram`.
+     * Its values double as the live registry for loss, restore and disposal:
+     * one entry per program, in creation order.
      * @internal
      */
     _effectCache: Map<string, GLEffect>;
@@ -149,7 +170,7 @@ export interface GLEngineContext {
     /**
      * The render target currently bound for drawing (`bindRenderTarget`), or
      * `null` for the default canvas framebuffer. Tracked so that leaving a
-     * mipmapped target (`bindRenderTarget(engine, null)` or switching to
+     * mipmapped target (`restoreDefaultFramebuffer(engine)` or switching to
      * another target) can regenerate its mip chain — mirroring Babylon's
      * auto-mipmap on `unBindFramebuffer`. Reset to `null` on context-lost.
      * @internal
@@ -164,15 +185,19 @@ export interface GLEngineContext {
      */
     _buffers: GLManagedBuffer[];
     /** @internal */
-    _onLost: (() => void)[];
+    _onLost?: ContextListeners;
     /** @internal */
-    _onRestored: (() => void)[];
+    _onRestored?: ContextListeners;
     /**
-     * True between `webglcontextlost` and `webglcontextrestored`. While
-     * true, every `setEffect*` / `bindTexture` / `drawEffect` is a no-op.
+     * True after `webglcontextlost` until automatic recovery completes, or
+     * permanently when recovery is disabled. While true, every `setEffect*` /
+     * `bindTexture` / `drawEffect` is a no-op.
      * @internal
      */
     _isLost: boolean;
+    /** Host-owned recovery policy, set only by `createHostOwnedGLEngine`;
+     *  not cached GL state. @internal */
+    _noRestore?: true;
     /**
      * True once the context has been disposed; subsequent calls become no-ops.
      * @internal
@@ -190,23 +215,40 @@ export interface GLEngineContext {
      * so we can resume it from the restored handler.
      * @internal
      */
-    _wasLoopActive: boolean;
+    _wasLoopActive?: boolean;
     /**
      * Installed by `runRenderLoop` on first call. Lets the context-restored
      * handler resume a loop without a circular runtime import from render-loop.
-     * Null if the render-loop module is tree-shaken out.
+     * Absent if the render-loop module is tree-shaken out.
      * @internal
      */
-    _scheduleFrame: ((engine: GLEngineContext) => void) | null;
+    _scheduleFrame?: (engine: GLEngineContext) => void;
+    /** Installed on first use of setDepthBias. @internal */
+    _depthBias?: DepthBiasState;
     /** Optional feature-owned state-cache invalidators. Allocated lazily by the first feature that needs one.
      * @internal */
     _stateCacheInvalidators?: (() => void)[];
+    /** Frame hooks installed while `captureGPUFrameTime(engine, true)` is active.
+     * @internal */
+    _frameHooks?: GLFrameHooks;
+    /** GPU frame-time counter, created lazily by `getGPUFrameTimeCounter`.
+     * @internal */
+    _gpuFrameTime?: GLPerfCounter;
+    /** Set by `setFramebufferValidation(engine, false)` to skip framebuffer
+     * completeness checks. Configuration, not cached GL state: retained across
+     * cache wipes/restores.
+     * @internal */
+    _skipFramebufferValidation?: boolean;
+    /** Sample count of the canvas drawing buffer, queried lazily by `presentRenderTarget`.
+     * @internal */
+    _canvasSamples?: number;
 }
 
 /** Acquire a WebGL2 context on the canvas and build the pure-state handle.
  *  Accepts an `HTMLCanvasElement` or an `OffscreenCanvas` (worker render paths —
  *  e.g. the Lottie player — which size the drawing buffer via `setGLEngineSize`).
- *  Throws if WebGL2 is unsupported. */
+ *  Throws if WebGL2 is unsupported. Resources recover automatically after
+ *  context loss; use `createHostOwnedGLEngine` when the host recreates instead. */
 export function createGLEngine(canvas: HTMLCanvasElement | OffscreenCanvas, options?: GLEngineOptions): GLEngineContext {
     const o = options ?? {};
     const attrs: WebGLContextAttributes = {
@@ -235,28 +277,58 @@ export function createGLEngine(canvas: HTMLCanvasElement | OffscreenCanvas, opti
         _loops: [],
         _prevNow: 0,
         _state: createGLState(caps.maxTextureUnits),
-        _effects: [],
         _effectCache: new Map(),
         _textures: new Set(),
         _renderTargets: [],
         _currentRenderTarget: null,
         _buffers: [],
-        _onLost: [],
-        _onRestored: [],
         _isLost: false,
         _disposed: false,
-        _lostHandler: () => {},
-        _restoredHandler: () => {},
-        _wasLoopActive: false,
-        _scheduleFrame: null,
+        _lostHandler: (e: Event) => handleContextLost(engine, e),
+        _restoredHandler: () => handleContextRestored(engine),
     };
 
-    engine._lostHandler = (e: Event) => handleContextLost(engine, e);
-    engine._restoredHandler = () => handleContextRestored(engine);
     canvas.addEventListener("webglcontextlost", engine._lostHandler as EventListener, false);
     canvas.addEventListener("webglcontextrestored", engine._restoredHandler, false);
 
     return engine;
+}
+
+/**
+ * Create an engine whose context-loss recovery is owned by the host, matching
+ * ThinEngine's `doNotHandleContextLost: true`. Same canvas/options contract as
+ * {@link createGLEngine}, except:
+ * - `webglcontextlost` still stops rendering, marks the engine lost and fires
+ *   `onContextLost` callbacks, but never calls `preventDefault()`, so the
+ *   browser does not restore the context; `onContextRestored` never fires;
+ * - resources created on this engine retain no CPU replay sources (buffer
+ *   data, texture pixels, sprite indices) and install no restore hooks,
+ *   saving memory. Effects still keep their public `options` (including the
+ *   shader sources) and source-derived cache key, which serve readiness
+ *   diagnostics and effect deduplication rather than replay.
+ *
+ * After a loss the engine stays lost: dispose it and recreate the engine and
+ * every resource (on a fresh canvas or once the host has a new context).
+ *
+ * @param canvas - An `HTMLCanvasElement` or `OffscreenCanvas`.
+ * @param options - WebGL2 context attributes, as for {@link createGLEngine}.
+ * @returns The engine. Throws if WebGL2 is unsupported.
+ */
+export function createHostOwnedGLEngine(canvas: HTMLCanvasElement | OffscreenCanvas, options?: GLEngineOptions): GLEngineContext {
+    const engine = createGLEngine(canvas, options);
+    engine._noRestore = true;
+    canvas.removeEventListener("webglcontextlost", engine._lostHandler as EventListener, false);
+    canvas.removeEventListener("webglcontextrestored", engine._restoredHandler, false);
+    engine._lostHandler = () => handleContextLost(engine);
+    canvas.addEventListener("webglcontextlost", engine._lostHandler as EventListener, false);
+    return engine;
+}
+
+function cancelFrame(engine: GLEngineContext): void {
+    if (engine._rafId !== 0) {
+        cancelAnimationFrame(engine._rafId);
+        engine._rafId = 0;
+    }
 }
 
 /** Stops the render loop, removes DOM listeners, releases all known effects
@@ -267,11 +339,10 @@ export function disposeGLEngine(engine: GLEngineContext): void {
         return;
     }
     engine._disposed = true;
-    if (engine._rafId !== 0) {
-        cancelAnimationFrame(engine._rafId);
-        engine._rafId = 0;
-    }
+    cancelFrame(engine);
     engine._loops.length = 0;
+    engine._frameHooks?._dispose();
+    engine._frameHooks = undefined;
     engine.canvas.removeEventListener("webglcontextlost", engine._lostHandler as EventListener, false);
     engine.canvas.removeEventListener("webglcontextrestored", engine._restoredHandler, false);
 
@@ -279,17 +350,17 @@ export function disposeGLEngine(engine: GLEngineContext): void {
     const textures = Array.from(engine._textures);
     engine._textures.clear();
     // Iterate snapshots — dispose paths can mutate the live registries.
-    const effects = engine._effects.slice();
+    const effects = Array.from(engine._effectCache.values());
     for (const eff of effects) {
         if (!eff._disposed) {
             eff._disposed = true;
             eff.isReady = false;
+            eff._onCompiled = undefined;
             gl.deleteProgram(eff.program);
             gl.deleteShader(eff._vs);
             gl.deleteShader(eff._fs);
         }
     }
-    engine._effects.length = 0;
     engine._effectCache.clear();
     for (const tex of textures) {
         // The snapshot contains live textures only. Force-delete every handle,
@@ -314,14 +385,14 @@ export function disposeGLEngine(engine: GLEngineContext): void {
         if (!buf._disposed) {
             buf._disposed = true;
             buf._deleteGpu(gl);
+            buf._data = buf._restore = undefined;
         }
     }
     engine._buffers.length = 0;
 
     resetGLState(engine._state);
     engine._currentRenderTarget = null;
-    engine._onLost.length = 0;
-    engine._onRestored.length = 0;
+    engine._onLost = engine._onRestored = undefined;
     engine._stateCacheInvalidators?.splice(0);
 }
 
@@ -388,19 +459,78 @@ export function setGLEngineSize(engine: GLEngineContext, width: number, height: 
  * skip the state changes needed to re-establish the scope, producing corrupted
  * output. Owned GPU resources (the shared quad, render targets, meshes,
  * effects, textures) are preserved — only the cached "current GL state" is
- * reset. Mirrors Babylon's `Engine.wipeCaches()`.
+ * reset. Mirrors Babylon's `Engine.wipeCaches(bruteForce)`.
+ *
+ * After a wipe the VAO / framebuffer bindings are UNKNOWN (not assumed to be
+ * the defaults), so the next mesh / render-target call rebinds them even if the
+ * host left its own objects bound. The current program is forgotten: call
+ * `useEffect` again before drawing.
+ *
+ * `bruteForce` additionally normalizes, with raw GL calls, state lite-gl relies
+ * on but never caches, back to WebGL2 defaults: the default VAO with every
+ * vertex attribute array disabled, sampler objects unbound from every texture
+ * unit, no `PIXEL_PACK` / `PIXEL_UNPACK` buffer, zero pack / unpack row and
+ * skip layout, browser-default unpack colorspace conversion, `frontFace(CCW)`,
+ * `depthRange(0, 1)`, `clearDepth(1)`, `clearStencil(0)`, `blendColor(0, 0, 0, 0)`
+ * and `POLYGON_OFFSET_FILL` / `RASTERIZER_DISCARD` / `SAMPLE_COVERAGE` /
+ * `SAMPLE_ALPHA_TO_COVERAGE` disabled. Use it when the host may leave arbitrary
+ * state behind (it costs roughly `MAX_VERTEX_ATTRIBS + maxTextureUnits + 20`
+ * GL calls); per-draw hand-offs with a known host should prefer the plain wipe
+ * plus targeted resets.
  *
  * No-op while the context is lost or the engine is disposed.
+ *
+ * @param engine - The engine.
+ * @param bruteForce - Also normalize untracked GL state (see above). Default `false`.
  */
-export function wipeGLStateCache(engine: GLEngineContext): void {
+export function wipeGLStateCache(engine: GLEngineContext, bruteForce = false): void {
     if (engine._disposed || engine._isLost) {
         return;
     }
-    resetGLStateCache(engine._state);
+    const s = engine._state;
+    resetGLStateCache(s);
+    // Brute force disables every attribute array below; a plain wipe leaves
+    // host-enabled arrays unknown (ThinEngine's `_mustWipeVertexAttributes`).
+    s._unknownAttribs = !bruteForce;
     const invalidators = engine._stateCacheInvalidators;
     if (invalidators) {
         for (const invalidate of invalidators) {
             invalidate();
+        }
+    }
+    if (bruteForce) {
+        const gl = engine.gl;
+        gl.bindVertexArray(null);
+        s.boundVao = null;
+        const attribs = gl.getParameter(gl.MAX_VERTEX_ATTRIBS) as number;
+        for (let i = 0; i < attribs; i++) {
+            gl.disableVertexAttribArray(i);
+        }
+        for (let u = 0; u < s.boundTextures.length; u++) {
+            gl.bindSampler(u, null);
+        }
+        gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        for (const p of [
+            gl.UNPACK_ROW_LENGTH,
+            gl.UNPACK_IMAGE_HEIGHT,
+            gl.UNPACK_SKIP_PIXELS,
+            gl.UNPACK_SKIP_ROWS,
+            gl.UNPACK_SKIP_IMAGES,
+            gl.PACK_ROW_LENGTH,
+            gl.PACK_SKIP_PIXELS,
+            gl.PACK_SKIP_ROWS,
+        ]) {
+            gl.pixelStorei(p, 0);
+        }
+        gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
+        gl.frontFace(gl.CCW);
+        gl.depthRange(0, 1);
+        gl.clearDepth(1);
+        gl.clearStencil(0);
+        gl.blendColor(0, 0, 0, 0);
+        for (const cap of [gl.POLYGON_OFFSET_FILL, gl.RASTERIZER_DISCARD, gl.SAMPLE_COVERAGE, gl.SAMPLE_ALPHA_TO_COVERAGE]) {
+            gl.disable(cap);
         }
     }
 }
@@ -413,6 +543,16 @@ export function getRenderWidth(engine: GLEngineContext): number {
 /** Drawing-buffer height in physical pixels (`canvas.height`). */
 export function getRenderHeight(engine: GLEngineContext): number {
     return engine.canvas.height;
+}
+
+/** Number of live sampled textures managed by the context. */
+export function getTextureCount(engine: GLEngineContext): number {
+    return engine._textures.size;
+}
+
+/** Current drawing target, or null for the canvas framebuffer. */
+export function getCurrentRenderTarget(engine: GLEngineContext): GLRenderTarget | null {
+    return engine._currentRenderTarget;
 }
 
 /** Current hardware-scaling factor — drawing-buffer = clientSize × dpr / level. */
@@ -435,42 +575,54 @@ export function getRenderingCanvas(engine: GLEngineContext): HTMLCanvasElement |
     return engine.canvas;
 }
 
+function createContextListeners(name: "onLost" | "onRestored"): ContextListeners {
+    const callbacks = new Set<() => void>();
+    return {
+        callbacks,
+        fire: () => {
+            // A listener can unsubscribe itself or register another during dispatch.
+            for (const cb of Array.from(callbacks)) {
+                try {
+                    cb();
+                } catch (err) {
+                    console.error(`lite-gl: ${name} callback threw`, err);
+                }
+            }
+        },
+    };
+}
+
 /** Register a `webglcontextlost` callback. Duplicate registrations are ignored. */
 export function onContextLost(engine: GLEngineContext, cb: () => void): void {
-    if (engine._onLost.indexOf(cb) === -1) {
-        engine._onLost.push(cb);
+    if (!engine._disposed) {
+        (engine._onLost ??= createContextListeners("onLost")).callbacks.add(cb);
     }
 }
 
 /** Remove a previously-registered context-lost callback. */
 export function offContextLost(engine: GLEngineContext, cb: () => void): void {
-    const i = engine._onLost.indexOf(cb);
-    if (i !== -1) {
-        engine._onLost.splice(i, 1);
-    }
+    engine._onLost?.callbacks.delete(cb);
 }
 
-/** Register a `webglcontextrestored` callback. Duplicate registrations are ignored. */
+/** Register an automatic `webglcontextrestored` callback. Never fires on an
+ *  engine from `createHostOwnedGLEngine`. Duplicate registrations are ignored. */
 export function onContextRestored(engine: GLEngineContext, cb: () => void): void {
-    if (engine._onRestored.indexOf(cb) === -1) {
-        engine._onRestored.push(cb);
+    if (!engine._disposed) {
+        (engine._onRestored ??= createContextListeners("onRestored")).callbacks.add(cb);
     }
 }
 
 /** Remove a previously-registered context-restored callback. */
 export function offContextRestored(engine: GLEngineContext, cb: () => void): void {
-    const i = engine._onRestored.indexOf(cb);
-    if (i !== -1) {
-        engine._onRestored.splice(i, 1);
-    }
+    engine._onRestored?.callbacks.delete(cb);
 }
 
 /* ─────────────────────────  internal: loss / restore  ───────────────────── */
 
-function handleContextLost(engine: GLEngineContext, e: Event): void {
+function handleContextLost(engine: GLEngineContext, e?: Event): void {
     // Opt-in to restore. Without preventDefault() the browser will NOT fire
-    // webglcontextrestored later.
-    e.preventDefault();
+    // webglcontextrestored later. Host-owned engines pass no event.
+    e?.preventDefault();
     if (engine._isLost || engine._disposed) {
         return;
     }
@@ -478,15 +630,11 @@ function handleContextLost(engine: GLEngineContext, e: Event): void {
     // `tick` clears `_rafId` while callbacks run, so a loss event delivered in
     // that window still represents an active loop when callbacks remain.
     engine._wasLoopActive = engine._loops.length > 0;
-    if (engine._rafId !== 0) {
-        cancelAnimationFrame(engine._rafId);
-        engine._rafId = 0;
-    }
+    cancelFrame(engine);
     resetGLState(engine._state);
     engine._currentRenderTarget = null;
-    for (const eff of engine._effects) {
+    for (const eff of engine._effectCache.values()) {
         eff.isReady = false;
-        eff._samplersAssigned = false;
         eff.uniformLocations = {};
         eff.attributeLocations = {};
         // Clear value caches so the first frame after restore re-uploads
@@ -500,12 +648,13 @@ function handleContextLost(engine: GLEngineContext, e: Event): void {
         tex._wasReady = tex.isReady;
         tex.isReady = false;
     }
-    const cbs = engine._onLost.slice();
-    for (const cb of cbs) {
-        try {
-            cb();
-        } catch (err) {
-            console.error("lite-gl: onLost callback threw", err);
+    engine._onLost?.fire();
+}
+
+function restoreResources(engine: GLEngineContext, resources: Iterable<GLEffect | GLRenderTarget | GLManagedBuffer>): void {
+    for (const resource of resources) {
+        if (!resource._disposed) {
+            resource._restore!(engine);
         }
     }
 }
@@ -515,11 +664,7 @@ function handleContextRestored(engine: GLEngineContext): void {
         return;
     }
     Object.assign(engine.caps, queryCaps(engine.gl));
-    for (const eff of engine._effects) {
-        if (!eff._disposed) {
-            eff._restore(engine);
-        }
-    }
+    restoreResources(engine, engine._effectCache.values());
     for (const tex of engine._textures) {
         if (!tex._disposed) {
             const newHandle = engine.gl.createTexture();
@@ -539,28 +684,13 @@ function handleContextRestored(engine: GLEngineContext): void {
     // Render targets rebuild their own color texture + FBO + renderbuffer AFTER
     // the standalone texture replay above (an RT's color texture is owned by the
     // RT, not the `_textures` registry).
-    for (const rt of engine._renderTargets) {
-        if (!rt._disposed) {
-            rt._restore(engine);
-        }
-    }
+    restoreResources(engine, engine._renderTargets);
     // Mesh buffers re-upload their retained CPU data into fresh GL buffers.
-    for (const buf of engine._buffers) {
-        if (!buf._disposed) {
-            buf._restore(engine);
-        }
+    restoreResources(engine, engine._buffers);
+    if (engine._wasLoopActive && engine._loops.length > 0) {
+        engine._scheduleFrame?.(engine);
     }
-    if (engine._wasLoopActive && engine._loops.length > 0 && engine._scheduleFrame !== null) {
-        engine._scheduleFrame(engine);
-    }
-    const cbs = engine._onRestored.slice();
-    for (const cb of cbs) {
-        try {
-            cb();
-        } catch (err) {
-            console.error("lite-gl: onRestored callback threw", err);
-        }
-    }
+    engine._onRestored?.fire();
 }
 
 function queryCaps(gl: WebGL2RenderingContext): GLEngineCaps {
@@ -571,8 +701,8 @@ function queryCaps(gl: WebGL2RenderingContext): GLEngineCaps {
     const colorBufferHalfFloat = gl.getExtension("EXT_color_buffer_half_float") !== null;
     const floatLinear = gl.getExtension("OES_texture_float_linear") !== null;
     return {
-        maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
-        maxTextureUnits: gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) as number,
+        maxTextureSize: gl.getParameter(MAX_TEXTURE_SIZE) as number,
+        maxTextureUnits: gl.getParameter(MAX_COMBINED_TEXTURE_IMAGE_UNITS) as number,
         parallelShaderCompile: parallelExt,
         textureFloatRender: colorBufferFloat,
         textureFloatLinearFiltering: floatLinear,

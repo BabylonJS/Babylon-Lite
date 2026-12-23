@@ -17,7 +17,7 @@ import { multiplyMat4IntoBuffer } from "../../math/multiply-mat4-into-buffer.js"
 import type { UboSpec } from "../../shader/fragment-types.js";
 import type { ShaderAttributeName, ShaderMaterial, ShaderUniformType } from "./shader-material.js";
 import type { ShaderPipelineBindings } from "./shader-pipeline.js";
-import { _isShaderSystemUniform } from "./shader-material.js";
+import { _isShaderSystemUniform } from "./shader-system-dependencies.js";
 import { getOrCreateShaderPipeline, getOrCreateShaderPipelineBindings } from "./shader-pipeline.js";
 import type { UniformCopyBatch } from "../../render/uniform-copy-batch.js";
 import { _attributeInfo, _getShaderVbSupport, type ShaderRenderPass, type ShaderVbLayout } from "./shader-vb-support.js";
@@ -33,6 +33,7 @@ import {
     shaderSystemDependencies,
     shaderSystemDependency,
 } from "./shader-system-dependencies.js";
+import { _rightHanded } from "#coordinate-system";
 
 type UniformBatchFactory = (signature: RenderTargetSignature) => UniformCopyBatch;
 
@@ -225,7 +226,7 @@ export async function buildShaderGroup(scene: SceneContext, meshes: Mesh[]): Pro
         cull,
         _resolveShaderMeshVertexLayout,
         _asyncPipelineRegistrar
-            ? (mesh, material, hasColor, vertexLayout) => _asyncPipelineRegistrar!(scene, material, mesh, hasColor ? "thin-instances-color" : "thin-instances", vertexLayout)
+            ? (key, material, hasColor, vertexLayout) => _asyncPipelineRegistrar!(scene, material, key, hasColor ? "thin-instances-color" : "thin-instances", vertexLayout)
             : undefined
     );
 }
@@ -268,37 +269,47 @@ function buildMaterialRenderables(
     const bindings = getOrCreateShaderPipelineBindings(engine, material);
     ensureCustomUbo(engine, material, bindings.customSpec);
     const packets = meshes.map((mesh, index) => createPacket(scene, material, bindings.systemSpec, mesh, resources, missing?.[index]));
-    if (material.needAlphaBlending) {
-        return packets.map((packet) =>
-            createTransparentRenderable(
-                scene,
-                material,
-                packet,
-                isOverride,
-                getUniformBatch,
-                vbRender?._forMesh(material, bindings, packet.mesh, packet._vertexMask ?? 0) ?? undefined
-            )
-        );
-    }
-    // One opaque renderable resolves ONE pipeline for all its packets, so meshes that
-    // describe their own vertex packing cannot share it with tightly-packed ones.
-    const buildOpaque = (group: readonly ShaderPacket[]): Renderable =>
-        createOpaqueRenderable(
+    const build = (group: readonly ShaderPacket[], transparent?: boolean): Renderable =>
+        createShaderRenderable(
             scene,
             material,
             group,
             isOverride,
             getUniformBatch,
-            vbRender?._forMesh(material, bindings, group[0]!.mesh, group[0]!._vertexMask ?? 0) ?? undefined
+            vbRender?._forMesh(material, bindings, group[0]!.mesh, group[0]!._vertexMask ?? 0) ?? undefined,
+            transparent
         );
+    if (material.needAlphaBlending) {
+        return packets.map((packet) => build([packet], true));
+    }
+    if (_rightHanded) {
+        // Right-handed glTF geometry keeps glTF's own winding (no mirroring root), unlike procedural
+        // meshes, so the two cannot share one opaque pipeline.
+        const cw: ShaderPacket[] = [];
+        const ccw: ShaderPacket[] = [];
+        for (const packet of packets) {
+            (((packet.mesh as Mesh & { _primitiveFeatures?: number })._primitiveFeatures ?? 0) & (1 << 11) ? ccw : cw).push(packet);
+        }
+        if (ccw.length && cw.length) {
+            return [cw, ccw].flatMap((part) => {
+                const groups = vbRender?._group(part);
+                return groups ? Array.from(groups, (group) => build(group)) : [build(part)];
+            });
+        }
+    }
+    // One opaque renderable resolves ONE pipeline for all its packets, so meshes that
+    // describe their own vertex packing cannot share it with tightly-packed ones.
     const groups = vbRender?._group(packets);
-    return groups ? Array.from(groups, buildOpaque) : [buildOpaque(packets)];
+    return groups ? Array.from(groups, (group) => build(group)) : [build(packets)];
 }
 
 function createPacket(scene: SceneContext, material: ShaderMaterial, systemSpec: UboSpec, mesh: Mesh, resources?: MeshRebuildResources, vertexMask?: number): ShaderPacket {
     const engine = scene.surface.engine;
     const systemData = new F32(systemSpec._totalBytes / 4);
     systemUniformWriter(systemData, systemSpec, material, mesh, scene.camera, engine.canvas.width || 1, engine.canvas.height || 1);
+    if (_rightHanded !== null) {
+        _toRightHandedShaderSystemUniforms(systemData, systemSpec._offsets);
+    }
     const systemUBO = createUniformBuffer(engine, systemData, "shader-system-ubo");
     const packet: ShaderPacket = {
         mesh,
@@ -326,15 +337,20 @@ function isPacketInactive(packet: ShaderPacket, material: ShaderMaterial, isOver
     return !!packet._disposed || (!isOverride && packet.mesh.material !== material);
 }
 
-function createOpaqueRenderable(
+/** Build the renderable drawing `packets`. Opaque renderables may merge several packets behind one
+ *  pipeline; a transparent one wraps exactly one packet, skips all work while that packet is inactive,
+ *  and tracks its mesh's world position for back-to-front sorting. */
+function createShaderRenderable(
     scene: SceneContext,
     material: ShaderMaterial,
     packets: readonly ShaderPacket[],
     isOverride: boolean,
     getUniformBatch?: UniformBatchFactory,
-    asyncVertexLayout?: ShaderAsyncVertexLayout
+    asyncVertexLayout?: ShaderAsyncVertexLayout,
+    transparent?: boolean
 ): Renderable {
-    let order = packets.length === 1 ? (packets[0]!.mesh.renderOrder ?? 100) : Infinity;
+    const first = packets[0]!;
+    let order = packets.length === 1 ? (first.mesh.renderOrder ?? (transparent ? 200 : 100)) : Infinity;
     // Only merged renderables (>1 mesh) can outlive an individual packet's mesh,
     // so give those packets a back-reference enabling disposal-time compaction.
     if (packets.length > 1) {
@@ -343,7 +359,20 @@ function createOpaqueRenderable(
             order = Math.min(order, packet.mesh.renderOrder ?? 100);
         }
     }
+    const sortCenter: [number, number, number] | undefined = transparent ? [0, 0, 0] : undefined;
+    const syncSortCenter = (): void => {
+        if (sortCenter) {
+            const m = first.mesh.worldMatrix as unknown as ArrayLike<number>;
+            sortCenter[0] = m[12]!;
+            sortCenter[1] = m[13]!;
+            sortCenter[2] = m[14]!;
+        }
+    };
+    syncSortCenter();
     const update = (context: DrawUpdateContext, uniformBatch?: UniformCopyBatch): void => {
+        if (sortCenter && isPacketInactive(first, material, isOverride)) {
+            return;
+        }
         updateCustomUbo(scene.surface.engine, material, uniformBatch);
         for (const packet of packets) {
             if (isPacketInactive(packet, material, isOverride)) {
@@ -351,11 +380,12 @@ function createOpaqueRenderable(
             }
             updatePacket(scene, material, packet, context, uniformBatch);
         }
+        syncSortCenter();
     };
     const draw = (pass: ShaderRenderPass, engine: EngineContext): number => {
         let draws = 0;
         for (const packet of packets) {
-            if (isPacketInactive(packet, material, isOverride) || packet.mesh.visible === false) {
+            if (isPacketInactive(packet, material, isOverride) || (!transparent && packet.mesh.visible === false)) {
                 continue;
             }
             drawPacket(pass, engine, material, packet);
@@ -365,55 +395,19 @@ function createOpaqueRenderable(
     };
     const r: Renderable = {
         order,
-        isTransparent: false,
+        isTransparent: !!transparent,
+        _transmissive: transparent && material.transmissive,
         _direct: _externalTextureResolver?.active(material) ?? false,
-        mesh: packets.length === 1 ? packets[0]!.mesh : undefined,
-        bind(eng, sig) {
-            return createShaderBinding(eng, sig, material, r, update, draw, getUniformBatch, asyncVertexLayout);
-        },
-    };
-    _asyncPipelineRegistrar?.(scene, material, r, undefined, asyncVertexLayout);
-    return r;
-}
-
-function createTransparentRenderable(
-    scene: SceneContext,
-    material: ShaderMaterial,
-    packet: ShaderPacket,
-    isOverride: boolean,
-    getUniformBatch?: UniformBatchFactory,
-    asyncVertexLayout?: ShaderAsyncVertexLayout
-): Renderable {
-    const wm = packet.mesh.worldMatrix as unknown as ArrayLike<number>;
-    const sortCenter: [number, number, number] = [wm[12]!, wm[13]!, wm[14]!];
-    const update = (context: DrawUpdateContext, uniformBatch?: UniformCopyBatch): void => {
-        if (isPacketInactive(packet, material, isOverride)) {
-            return;
-        }
-        updateCustomUbo(scene.surface.engine, material, uniformBatch);
-        updatePacket(scene, material, packet, context, uniformBatch);
-        const m = packet.mesh.worldMatrix as unknown as ArrayLike<number>;
-        sortCenter[0] = m[12]!;
-        sortCenter[1] = m[13]!;
-        sortCenter[2] = m[14]!;
-    };
-    const draw = (pass: ShaderRenderPass, engine: EngineContext): number => {
-        if (isPacketInactive(packet, material, isOverride)) {
-            return 0;
-        }
-        drawPacket(pass, engine, material, packet);
-        return 1;
-    };
-    const r: Renderable = {
-        order: packet.mesh.renderOrder ?? 200,
-        isTransparent: true,
-        _transmissive: material.transmissive,
-        mesh: packet.mesh,
+        mesh: packets.length === 1 ? first.mesh : undefined,
         _worldCenter: sortCenter,
         bind(eng, sig) {
             return createShaderBinding(eng, sig, material, r, update, draw, getUniformBatch, asyncVertexLayout);
         },
     };
+    if (_rightHanded && ((first.mesh as Mesh & { _primitiveFeatures?: number })._primitiveFeatures ?? 0) & (1 << 11)) {
+        // Every packet here shares the winding (see `buildMaterialRenderables`): key its pipeline apart.
+        (r as Renderable & { _ccw?: 1 })._ccw = 1;
+    }
     _asyncPipelineRegistrar?.(scene, material, r, undefined, asyncVertexLayout);
     return r;
 }
@@ -432,7 +426,14 @@ function createShaderBinding(
     const uniformBatch = getUniformBatch?.(signature);
     return {
         renderable,
-        pipeline: getOrCreateShaderPipeline(engine, signature, material, bindings, vertexLayout?._key, vertexLayout?._vbs),
+        pipeline: getOrCreateShaderPipeline(
+            engine,
+            signature,
+            material,
+            bindings,
+            _rightHanded && (renderable as Renderable & { _ccw?: 1 })._ccw ? `${vertexLayout?._key ?? ""}|ccw` : vertexLayout?._key,
+            vertexLayout?._vbs
+        ),
         _updateBatches: uniformBatch ? [uniformBatch] : undefined,
         update: (context) => update(context, uniformBatch),
         draw: (pass) => draw(pass, engine),
@@ -472,6 +473,9 @@ function updatePacket(scene: SceneContext, material: ShaderMaterial, packet: Sha
             packet._lastAlphaCutoff !== alphaCutoff
         ) {
             systemUniformWriter(packet.systemData, state._shaderBindings!.systemSpec, material, packet.mesh, camera, context.targetWidth, context.targetHeight);
+            if (_rightHanded !== null) {
+                _toRightHandedShaderSystemUniforms(packet.systemData, state._shaderBindings!.systemSpec._offsets);
+            }
             if (uniformBatch) {
                 uniformBatch.queue(packet.systemUBO, packet.systemData);
             } else {
@@ -809,6 +813,26 @@ function writeSystemUniforms(data: Float32Array, spec: UboSpec, material: Shader
             data[f + 1] = targetHeight;
         } else if (dependency & ALPHA_CUTOFF) {
             data[f] = material._uniformValues.get("alphaCutoff")?.value[0] ?? 0.4;
+        }
+    }
+}
+
+/** @internal Turn the `view`, `worldView` and `projection` ShaderMaterial system uniforms into Babylon.js's
+ *  right-handed matrices, in place: the engine's view is `Sz·V_RH` and its projection `P_RH·Sz`, so the
+ *  view-side ones get their third row negated and the projection its third column. Products such as
+ *  `viewProjection` already match and are left alone. Right-handed builds only; applied after whichever
+ *  system writer is installed, so the cached writer needs no seam of its own. */
+export function _toRightHandedShaderSystemUniforms(data: Float32Array, offsets: Iterable<readonly [string, number]>): void {
+    for (const [name, offset] of offsets) {
+        const f = offset / 4;
+        if (name === "view" || name === "worldView") {
+            for (let c = 0; c < 16; c += 4) {
+                data[f + c + 2] = -data[f + c + 2]!;
+            }
+        } else if (name === "projection") {
+            for (let r = 8; r < 12; r++) {
+                data[f + r] = -data[f + r]!;
+            }
         }
     }
 }

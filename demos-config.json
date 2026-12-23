@@ -1,5 +1,28 @@
 [
     {
+        "slug": "neural-texture",
+        "name": "Neural Texture Comparison",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/881909ba06e6fb040ff7cd3df7f218e1bab7472e/textures/lite/demo-neural-texture.jpg",
+        "description": "Compare the original, KTX2 and neural-texture versions of five glTF assets, with load-time compute baking, runtime neural sampling, authored close-ups and diff/split diagnostics. Port of playground PV2IKD#7.",
+        "tags": ["compute", "texture", "pbr", "showcase"],
+        "mobile": false
+    },
+    {
+        "slug": "volumetric-fog",
+        "name": "Volumetric Fog",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/d6d73ba841e1c37d9439a2dc5903c6209ad2ceaf/textures/lite/demo-volumetric-fog.jpg",
+        "description": "Froxel-based volumetric fog on WebGPU compute: shadowed light shafts from PCF and cascaded shadow maps, height fog, local fog volumes with 3D-noise density, temporal reprojection, fog self-shadowing, colored and emissive fog, and stained-glass light cookies.",
+        "tags": ["fog", "lighting", "showcase"],
+        "mobile": false
+    },
+    {
+        "slug": "navcat",
+        "name": "Navcat Navigation",
+        "description": "Query an offline-baked pure-JavaScript navmesh, compare filtered routes, inspect debug geometry, and dispose/reload the backend. No generator, crowd, Recast or Wasm is loaded by this demo.",
+        "tags": ["navigation", "showcase"],
+        "mobile": true
+    },
+    {
         "slug": "ocean",
         "name": "Ocean",
         "description": "A GPU spectral ocean driven by Babylon Lite compute tasks: JONSWAP spectrum generation, time-dependent amplitudes, multi-stage 2D inverse FFT, and a displaced water surface. Port of Playground YX6IB8#758.",
@@ -16,8 +39,16 @@
     {
         "slug": "trogir-streaming",
         "name": "Trogir Gaussian Splat Streaming",
-        "description": "Stream Paolo Tosolini’s public Trogir capture while Babylon Lite draws a coarse shared Gaussian-splat representation first, then refines visible detail under live screen-error and splat-budget controls. An asset-root override supports local or alternate hosted copies.",
+        "description": "Stream Paolo Tosolini’s public Trogir capture with live detail controls, optional point sampling and accumulation settings, and an FPS counter. An asset-root override supports local or alternate hosted copies.",
         "tags": ["showcase", "gaussian splatting", "streaming"],
+        "mobile": false
+    },
+    {
+        "slug": "ambient-occlusion",
+        "name": "Ambient Occlusion",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/6d2691d223b46b0218c51b159ee5a5ccbe0123bc/textures/lite/demo-ambient-occlusion.jpg",
+        "description": "XeGTAO ambient occlusion with full- or half-resolution estimation, full-resolution temporal reconstruction, and PBR diffuse environment lighting integration. Compare contact occlusion, animated skin/morph meshes, normal inputs, AO-only output, and independent direct/emissive contributions.",
+        "tags": ["effect", "lighting", "pbr", "showcase"],
         "mobile": false
     },
     {
@@ -32,6 +63,14 @@
         "name": "Screen-Space Effects",
         "description": "Interactive contact shadows and one-bounce screen-space global illumination running as composable Babylon Lite frame-graph tasks. Toggle each effect independently while the camera moves to inspect temporal reprojection, disocclusion handling, and colored light bleed.",
         "tags": ["effect", "lighting", "showcase"],
+        "mobile": false
+    },
+    {
+        "slug": "screen-space-reflections",
+        "name": "Screen-Space Reflections",
+        "thumbnailUrl": "https://raw.githubusercontent.com/BabylonJS/Assets/7f559549ff480cc140197086980602c3b8395fc3/textures/lite/demo-screen-space-reflections.jpg",
+        "description": "Diagnostic view of Babylon Lite's opt-in Hi-Z reflection tracer over a polished metallic floor, scored against an exact mirrored-camera ground truth. Inspect the composite, error classification, reflection buffer and hit confidence while tuning ray steps, distance, thickness, edge fade, and roughness; the chess scene (Khronos glTF \"A Beautiful Game\", CC BY 4.0) composites reflections into PBR materials with image-based lighting through the engine's PBR composite.",
+        "tags": ["effect", "lighting"],
         "mobile": false
     },
     {
@@ -129,6 +168,13 @@
         "description": "Animated, stylized glTF diorama: a frog enjoying a candle-lit bath surrounded by water and plants, slowly orbiting under a studio HDR environment for PBR lighting. The Draco-compressed model's animation groups auto-play on load. \"Bath Day\" by StanSt (https://sketchfab.com/stanst), CC BY 4.0.",
         "tags": ["showcase"],
         "mobile": true
+    },
+    {
+        "slug": "mesh-lod",
+        "name": "MeshLoD Statue",
+        "description": "Experimental MeshLoD streaming: a 311k-triangle photogrammetry statue served as three range-addressable .mlod primitives through Babylon Lite's opt-in MeshLoD path. GPU compute selects meshlets by screen-space error and streams only the pages the current view needs, refining from a tiny always-resident coarse fallback up to full detail. Live diagnostics, debug views, and simulated bandwidth/latency let you watch selection, streaming, residency, and coarse fallback react to the camera. \"Harvard-Yenching Institute statue\" by Alexandre Tokovinine (https://sketchfab.com/tokovinin3d), CC BY 4.0.",
+        "tags": ["gltf", "streaming", "showcase"],
+        "mobile": false
     },
     {
         "slug": "sandblox",

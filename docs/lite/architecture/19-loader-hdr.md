@@ -42,7 +42,8 @@ export function computeSHFromEquirect(data: Float32Array, width: number, height:
 ```typescript
 // hdr-ibl-pipeline.ts
 export function equirectToCubemapGPU(device: GPUDevice, hdr: HdrImage, faceSize: number): GPUTexture;
-export function prefilterCubemapGPU(device: GPUDevice, srcCube: GPUTexture, faceSize: number, mipCount: number): GPUTexture;
+export function prefilterHdrCubemap(engine: EngineContext, source: GPUTexture): GPUTexture; // prefilterCubeTexture, then destroys `source`
+export { PREFILTER_LOD_GENERATION_SCALE } from "../texture/prefilter-cube-texture.js"; // 0.8, for the lazy recovery path
 export function generateBrdfLut(device: GPUDevice): GPUTexture;
 ```
 
@@ -119,31 +120,25 @@ GPU compute shader converts equirectangular panorama to 6-face cubemap.
 - Creates `equirectTex` (rgba32float), `paramBuf` (16B uniform) — both destroyed after dispatch
 - `cubeTex` returned to caller
 
-### Stage 4: Cubemap Prefiltering — `prefilterCubemapGPU()`
+### Stage 4: Cubemap Prefiltering — `prefilterHdrCubemap()`
 
-Importance-sampled GGX prefiltering for IBL specular cubemap, matching BJS `HDRFiltering`.
+Importance-sampled GGX prefiltering for the IBL specular cubemap, delegated to the shared
+`prefilterCubeTexture(engine, cube, { gammaSpace: false })` (specified in
+`55-screen-space-reflections.md`, "Prefiltered environment cube"); the source cube is destroyed
+once the work is queued.
 
-**Input**: Source cubemap from Stage 3
-**Output**: `rgba16float` cube texture with `mipCount` mip levels
+**Input**: Source cubemap from Stage 3 (linear `rgba16float`, one mip, `COPY_SRC` usage)
+**Output**: `rgba16float` cube texture with `floor(log2(faceSize)) + 1` mip levels
 
-**Algorithm per mip level**:
+- **LOD 0**: exact texel copy via `copyTextureToTexture` — matches BJS, which samples the unfiltered faces at roughness 0.
+- **LODs 1+**: `α = min(2^(mip / 0.8) / faceSize, 1)`; 1024 Hammersley GGX samples per texel (the source has no mips, so
+  every sample reads mip 0), weighted by N·L. Texel directions follow the WebGPU cube-face convention, the one the
+  hardware uses to sample the source and the result, so every mip is oriented like LOD 0 whatever face layout Stage 3
+  wrote. (The former dedicated shader addressed LODs 1+ with the face corners of Stage 3 while sampling with the hardware
+  convention, so its filtered mips were rotated relative to LOD 0.)
+- One command encoder for all mips; one uniform buffer per mip, destroyed after submission.
 
-- **LOD 0**: Exact texel copy (no bilinear resampling) via `copyTextureToTexture` — matches BJS behavior
-- **LODs 1+**: For each texel:
-    1. Compute direction `N` from face corners (same parameterization as Stage 3)
-    2. `alphaG = 2^(mipLevel / 0.8) / srcSize` — roughness parameter for this mip
-    3. Build tangent frame from `N`
-    4. 1024 importance samples using Hammersley sequence:
-        - `ξ₀ = i / 1024`, `ξ₁ = radicalInverseVdC(i)`
-        - GGX half-vector: `H = importanceSampleGGX(ξ₀, ξ₁, alphaG)`
-        - Reflect to get light direction: `L = 2(N·H)H - N`
-        - PDF-based LOD: `sampleLod = 0.5 * log2(omegaS / omegaP) + 1.0`
-        - Accumulate: `result += textureSampleLevel(srcCube, L, sampleLod).rgb * NdotL`
-    5. Normalize by total NdotL weight
-
-**One GPU submit per mip level** to ensure params buffer is consumed before next `writeBuffer`.
-
-**Resources**: Source cubemap destroyed after prefiltering. Params buffer destroyed.
+**Resources**: Source cubemap destroyed after prefiltering.
 
 ### Stage 5: BRDF LUT — `generateBrdfLut()`
 
@@ -178,7 +173,7 @@ computeSHFromEquirect() → Float32Array(27) irradiance SH
 equirectToCubemapGPU() → GPUTexture (rgba16float cube, mip 0 only)
      │
      ▼
-prefilterCubemapGPU() → GPUTexture (rgba16float cube, all mips, GGX-filtered)
+prefilterHdrCubemap() → GPUTexture (rgba16float cube, all mips, GGX-filtered)
      │
      ▼
 generateBrdfLut() → GPUTexture (rgba16float 256×256)
@@ -242,15 +237,15 @@ The loader is a one-shot async function. No persistent state beyond:
 
 ## Babylon.js Equivalence Map
 
-| Babylon.js                              | Babylon Lite                           |
-| --------------------------------------- | -------------------------------------- |
-| `HDRCubeTexture`                        | `loadHdrEnvironment()`                 |
-| `HDRTools.RGBE_ReadPixels`              | `parseRGBE()` → `decodeScanline()`     |
-| `CubeMapToSphericalPolynomialTools`     | `computeSHFromEquirect()`              |
-| `panoramaToCubemap.ts` face corners     | `CORNERS` const array in WGSL          |
-| `HDRFiltering` (importance-sampled GGX) | `prefilterCubemapGPU()` compute shader |
-| `BRDFTextureTools.GetBRDFTexture`       | `generateBrdfLut()` compute shader     |
-| `EnvironmentTextureTools`               | `assembleEnvironmentTextures()`        |
+| Babylon.js                              | Babylon Lite                                                          |
+| --------------------------------------- | --------------------------------------------------------------------- |
+| `HDRCubeTexture`                        | `loadHdrEnvironment()`                                                |
+| `HDRTools.RGBE_ReadPixels`              | `parseRGBE()` → `decodeScanline()`                                    |
+| `CubeMapToSphericalPolynomialTools`     | `computeSHFromEquirect()`                                             |
+| `panoramaToCubemap.ts` face corners     | `CORNERS` const array in WGSL                                         |
+| `HDRFiltering` (importance-sampled GGX) | `prefilterCubeTexture()` compute shader (via `prefilterHdrCubemap()`) |
+| `BRDFTextureTools.GetBRDFTexture`       | `generateBrdfLut()` compute shader                                    |
+| `EnvironmentTextureTools`               | `assembleEnvironmentTextures()`                                       |
 
 ## Dependencies
 

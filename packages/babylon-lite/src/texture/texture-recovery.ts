@@ -150,6 +150,15 @@ function recoverCapturedSampler(engine: EngineContext, tex: Texture2D): GPUSampl
 }
 
 async function rebuildFromSource(engine: EngineContext, tex: Texture2D, source: Texture2DRecoverySource): Promise<void> {
+    if (source.kind === "generated") {
+        const rebuilt = await source.rebuild(engine);
+        tex.texture = rebuilt.texture;
+        tex.view = rebuilt.view;
+        tex.sampler = rebuilt.sampler;
+        tex.width = rebuilt.width;
+        tex.height = rebuilt.height;
+        return;
+    }
     if (source.kind === "url") {
         const rebuilt = await rebuildUrlTexture2D(engine, source.url, source.opts);
         tex.texture = rebuilt.texture;
@@ -185,12 +194,14 @@ async function rebuildFromSource(engine: EngineContext, tex: Texture2D, source: 
             format: options.srgb ? "rgba8unorm-srgb" : "rgba8unorm",
             usage: TU.TEXTURE_BINDING | TU.COPY_DST,
         });
-        engine._device.queue.writeTexture(
-            { texture },
-            source.data as Uint8Array<ArrayBuffer>,
-            { bytesPerRow: source.width * 4, rowsPerImage: source.height },
-            { width: source.width, height: source.height }
-        );
+        if (source.data) {
+            engine._device.queue.writeTexture(
+                { texture },
+                source.data as Uint8Array<ArrayBuffer>,
+                { bytesPerRow: source.width * 4, rowsPerImage: source.height },
+                { width: source.width, height: source.height }
+            );
+        }
         tex.texture = texture;
         tex.view = texture.createView();
         tex.sampler = getOrCreateSampler(engine, {

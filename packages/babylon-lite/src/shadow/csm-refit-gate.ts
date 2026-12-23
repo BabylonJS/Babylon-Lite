@@ -25,6 +25,8 @@
 export interface CsmRefitCaster {
     readonly worldMatrixVersion: number;
     readonly thinInstances?: { readonly _version: number } | null | undefined;
+    /** @internal Visibility version bumped by `setSubtreeVisible`. */
+    readonly _visVersion?: number;
 }
 
 /** Options for {@link createCsmRefitGate}. */
@@ -87,7 +89,7 @@ export interface CsmRefitGate<M extends CsmRefitCaster> {
 }
 
 interface CasterSlot {
-    /** Version sum (worldMatrixVersion + thin-instance version) seen last frame. */
+    /** Version sum (worldMatrixVersion + thin-instance and visibility versions) seen last frame. */
     _last: number;
     _dynamic: boolean;
     /** Consecutive frames without a version change; only meaningful while dynamic. */
@@ -95,9 +97,9 @@ interface CasterSlot {
 }
 
 function casterVersion(caster: CsmRefitCaster): number {
-    // Same formula as `casterVersionSum`: bitwise coercion maps a missing thin-instance
-    // version to zero without a branch.
-    return caster.worldMatrixVersion + ~~(caster.thinInstances?._version as number);
+    // Same formula as `casterVersionSum`: bitwise coercion maps missing thin-instance and
+    // visibility versions to zero without a branch.
+    return caster.worldMatrixVersion + ~~(caster.thinInstances?._version as number) + ~~(caster._visVersion as number);
 }
 
 /** Create a refit gate. One instance per CSM generator task state. */

@@ -28,13 +28,14 @@ function _indexFor(plugins: readonly MaterialPlugin[]): number {
     let index = map.get(sig);
     if (index === undefined) {
         index = _allocatePbrPluginIndex();
-        _registerPbrPluginFragment(index, buildPluginFragment(plugins, index, false)._fragment);
+        _registerPbrPluginFragment(index, buildPluginFragment(plugins, index)._fragment);
         map.set(sig, index);
     }
     return index;
 }
 
-const pbrPluginExt: PbrExt = {
+/** @internal The ordinary bridge is also the starting point for an explicitly installed decorator. */
+export const pbrPluginExt: PbrExt = {
     id: "plugin",
     phase: "fragment",
     detect(mat) {

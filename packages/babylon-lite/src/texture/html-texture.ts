@@ -7,16 +7,18 @@
  * browser to lay out and paint an arbitrary styled DOM subtree — a `<div>`, a
  * form, an SVG — directly into the texture.
  *
- * The native path is a single GPU copy with no CPU readback:
- * `device.queue.copyElementImageToTexture({ source: element }, …)`. It requires
- * the source element to be a **direct child of the rendering canvas**, the canvas
- * to have `layoutSubtree = true`, and the copy to run inside a `paint` event — so
- * updates are paint-event-driven, never a `requestAnimationFrame` loop.
+ * The native path is a single GPU draw with no CPU readback:
+ * `device.queue.drawElementImageToTexture({ source: element }, { texture, size })`.
+ * It requires the source element to be a `drawable` descendant of the rendering
+ * canvas, the canvas to opt into drawable content (`content="drawable"`), and the
+ * draw to run inside a `paint` event — so updates are paint-event-driven, never a
+ * `requestAnimationFrame` loop. Chrome 150–154 builds (legacy
+ * `copyElementImageToTexture` + `layoutSubtree`) are still detected and used.
  *
  * @example
  * ```ts
- * import { createHtmlTexture, disposeHtmlTexture, whenHtmlTextureReady } from "babylon-lite";
- * import { createStandardMaterial, setStandardEmissiveTexture } from "babylon-lite";
+ * import { createHtmlTexture, disposeHtmlTexture, whenHtmlTextureReady } from "@babylonjs/lite";
+ * import { createStandardMaterial, setStandardEmissiveTexture } from "@babylonjs/lite";
  *
  * const panel = document.createElement("div");
  * panel.style.cssText = "width:512px;height:512px;background:#1e293b;color:#fff;font:24px sans-serif;padding:24px";
@@ -33,10 +35,16 @@
  * disposeHtmlTexture(tex);
  * ```
  *
- * The HTML-in-Canvas API is Chrome-Canary-only (behind
+ * The HTML-in-Canvas API is experimental in Chrome (origin trial, or
  * `chrome://flags/#canvas-draw-element`). When it is unavailable, an optional
  * SVG `<foreignObject>` fallback rasterises a *static* snapshot instead — enough
  * for text/label panels — unless `useSvgFallback: false` is set.
+ *
+ * For live, interactive HTML textures in browsers without native support, load the
+ * {@link https://www.npmjs.com/package/@underglass/html-in-canvas-polyfill | @underglass/html-in-canvas-polyfill}
+ * before creating the texture. It installs the current API shape, so the native
+ * path is used unchanged (no-op where the browser is already native). Polyfilled
+ * snapshots are asynchronous and may trail DOM changes by a few frames.
  *
  * Every export is a free function with zero module-level side effects, so an app
  * that never creates an HTML texture strips the whole feature (and its fallback).
@@ -54,31 +62,56 @@ import { wgsl } from "../shader/wgsl.js";
 declare const htmlTexture2DBrand: unique symbol;
 
 /**
- * Minimal surface of the experimental WICG HTML-in-Canvas GPU-upload call. The
+ * Minimal surface of the experimental WICG HTML-in-Canvas GPU-upload calls. The
  * IDL is mid-flight, so it is declared locally (not as an ambient/global
  * augmentation) to keep the feature self-contained and add no project-wide types.
  * @internal
  */
 interface HtmlInCanvasQueue {
-    copyElementImageToTexture(
-        source: { source: Element; sx?: number; sy?: number; swidth?: number; sheight?: number },
-        destination: { destination: { texture: GPUTexture }; width?: number; height?: number }
-    ): void;
+    /** Current shape (Chrome 155+). */
+    drawElementImageToTexture?(source: { source: Element }, destination: { texture: GPUTexture; size: { width: number; height: number } }): void;
+    /** Legacy shape (Chrome 150–154), removed by later builds. */
+    copyElementImageToTexture?(source: { source: Element }, destination: { destination: { texture: GPUTexture }; width: number; height: number }): void;
 }
 
 /** A rendering canvas that opts its DOM subtree into layout + paint capture. The
  *  WICG surface is declared structurally (not as an `HTMLCanvasElement` extension)
  *  so it stays self-contained regardless of the ambient DOM lib. @internal */
 interface HtmlInCanvasHost {
-    layoutSubtree: boolean;
+    /** Current opt-in (Chrome 155+): `"fallback"` (default) or `"drawable"`. */
+    content?: string;
+    /** Legacy opt-in (Chrome 150–154). */
+    layoutSubtree?: boolean;
     requestPaint?: () => void;
+    getAttribute(name: string): string | null;
+    setAttribute(name: string, value: string): void;
+    removeAttribute(name: string): void;
     addEventListener(type: "paint", listener: (ev: Event) => void): void;
     removeEventListener(type: "paint", listener: (ev: Event) => void): void;
 }
 
 interface HtmlInCanvasHostRef {
     count: number;
-    previousLayoutSubtree: HtmlInCanvasHost["layoutSubtree"] | undefined;
+    /** Opt-in property the host supports. */
+    key: "content" | "layoutSubtree";
+    /** Host state before the first HTML texture opted it in: the raw `content`
+     *  attribute (null when absent), or the legacy `layoutSubtree` value. */
+    previous: string | boolean | null | undefined;
+}
+
+/** Hosting state of an element shared by every live HTML texture built from it. */
+interface HtmlTextureElementRef {
+    count: number;
+    /** Canvas hosting the element; every texture sharing it must render there. */
+    host: HTMLCanvasElement;
+    /** Original parent to restore the element to once no texture hosts it. */
+    parent: Node | null;
+    /** Original next sibling, to restore the element's position. */
+    nextSibling: Node | null;
+    /** Original `inert` state. */
+    inert: boolean;
+    /** Whether the element already had the `drawable` attribute. */
+    drawable: boolean;
 }
 
 /** A `paint` event carrying the set of elements that changed since the last paint. @internal */
@@ -98,12 +131,6 @@ export interface HtmlTexture2D extends DynamicTexture2D {
     _element: HTMLElement;
     /** @internal The rendering canvas hosting the element for capture. */
     _host: HTMLCanvasElement;
-    /** @internal Original parent to restore the element to on dispose. */
-    _prevParent: Node | null;
-    /** @internal Original next-sibling to restore the element's position. */
-    _prevNextSibling: Node | null;
-    /** @internal Original `inert` state to restore on dispose. */
-    _prevInert: boolean;
     /** @internal Attached `paint` listener (native path), or null. */
     _paint: ((ev: Event) => void) | null;
     /** @internal Desired upright orientation (Y-up) of the sampled result. */
@@ -114,6 +141,8 @@ export interface HtmlTexture2D extends DynamicTexture2D {
     _useSvgFallback: boolean;
     /** @internal One-shot: force the next paint to upload regardless of the change filter. */
     _forceNext: boolean;
+    /** @internal Consecutive paints whose upload found no paint record for the element. */
+    _uploadAttempts: number;
     /** @internal True while this texture has hosted its element under the canvas. */
     _hosted: boolean;
     /** @internal Set once {@link disposeHtmlTexture} has run. */
@@ -145,7 +174,8 @@ export interface HtmlTexture2DOptions extends DynamicTexture2DOptions {
     /** Present the sampled result upright under Lite's Y-up convention. Baked into
      *  the texture pixels (a GPU V-flip on the native path, an upload `flipY` on the
      *  SVG fallback), so it is correct in any material slot. Set `false` to keep the
-     *  element's native top-row-first orientation. Default true. */
+     *  element's native top-row-first orientation — required when the texture feeds
+     *  a `Sprite2D` atlas, whose cell rects use a top-left origin. Default true. */
     invertY?: boolean;
     /** Fall back to an SVG `<foreignObject>` static snapshot when the native
      *  HTML-in-Canvas API is unavailable. Default true. */
@@ -154,7 +184,8 @@ export interface HtmlTexture2DOptions extends DynamicTexture2DOptions {
 
 /** True if the engine's WebGPU device exposes the native HTML-in-Canvas upload. */
 export function isHtmlInCanvasSupported(engine: EngineContext): boolean {
-    return typeof (engine._device.queue as unknown as Partial<HtmlInCanvasQueue>).copyElementImageToTexture === "function";
+    const queue = engine._device.queue as unknown as HtmlInCanvasQueue;
+    return typeof queue.drawElementImageToTexture === "function" || typeof queue.copyElementImageToTexture === "function";
 }
 
 /**
@@ -163,6 +194,14 @@ export function isHtmlInCanvasSupported(engine: EngineContext): boolean {
  * texture is allocated blank, and — on the native path — a `paint` listener is
  * attached so the texture tracks the element. Reads as transparent black until
  * the first paint uploads.
+ *
+ * The element is marked `drawable`, so on the native path its whole subtree is
+ * captured except descendants that the application itself marks `drawable`:
+ * per the HTML-in-Canvas spec those are separate drawable subtrees and are left
+ * out of this texture.
+ *
+ * Several textures may share one element only when they render into the same
+ * canvas; creating a texture from an element hosted by another canvas throws.
  *
  * @param engine - Engine context (must render into a DOM canvas, not an `OffscreenCanvas`).
  * @param element - The DOM element to rasterise.
@@ -174,6 +213,11 @@ export function createHtmlTexture(engine: EngineContext, element: HTMLElement, o
         throw new Error("createHtmlTexture: requires a DOM canvas rendering surface (HTML-in-Canvas is unavailable on OffscreenCanvas).");
     }
     const supportsNativeHtmlTexture = isHtmlInCanvasSupported(engine);
+    const hostsElement = supportsNativeHtmlTexture || (options.useSvgFallback ?? true);
+    const owner = htmlTextureElementRefs?.get(element)?.host;
+    if (hostsElement && owner && owner !== host) {
+        throw new Error("createHtmlTexture: the element is already hosted by another canvas; textures can share an element only within one canvas.");
+    }
 
     const width = options.width ?? (element.offsetWidth || 256);
     const height = options.height ?? (element.offsetHeight || 256);
@@ -196,14 +240,12 @@ export function createHtmlTexture(engine: EngineContext, element: HTMLElement, o
 
     tex._element = element;
     tex._host = host;
-    tex._prevParent = element.parentNode;
-    tex._prevNextSibling = element.nextSibling;
-    tex._prevInert = element.inert;
     tex._paint = null;
     tex._invertY = options.invertY ?? true;
     tex._autoUpdate = options.autoUpdate ?? true;
     tex._useSvgFallback = options.useSvgFallback ?? true;
     tex._forceNext = false;
+    tex._uploadAttempts = 0;
     tex._hosted = false;
     tex._disposed = false;
     tex._flipSrc = null;
@@ -213,13 +255,14 @@ export function createHtmlTexture(engine: EngineContext, element: HTMLElement, o
     tex._rejectReady = rejectReady;
     tex._readyState = "pending";
 
-    if (supportsNativeHtmlTexture || tex._useSvgFallback) {
-        // Host the element only when an update path exists. `layoutSubtree` opts
-        // the canvas's DOM descendants into layout + paint; `inert` stops the
-        // subtree from stealing pointer/keyboard input from the camera controls.
+    if (hostsElement) {
+        // Host the element only when an update path exists. The host opt-in lays
+        // out the canvas's DOM descendants, `drawable` marks this element's subtree
+        // for snapshotting, and `inert` stops it from stealing pointer/keyboard
+        // input from the camera controls. Both opt-ins are reference-counted, so
+        // textures sharing a canvas or an element keep them until the last dispose.
         acquireHtmlInCanvasHost(host as unknown as HtmlInCanvasHost);
-        element.inert = true;
-        host.appendChild(element);
+        acquireHtmlTextureElement(host, element);
         tex._hosted = true;
     }
 
@@ -246,7 +289,31 @@ export function createHtmlTexture(engine: EngineContext, element: HTMLElement, o
                     return;
                 }
             }
-            updateHtmlTexture(engine, tex);
+            try {
+                updateHtmlTexture(engine, tex);
+                tex._uploadAttempts = 0;
+            } catch (error) {
+                // A newly hosted element has no paint record until a later rendering
+                // update ("No cached paint record for element"). That failure, and any
+                // failure before the first upload, is retried on a bounded number of
+                // paints whatever `autoUpdate` is, then rejects readiness.
+                const missingRecord = (error as Error | null)?.name === "InvalidStateError";
+                if (!missingRecord && tex._readyState !== "pending") {
+                    // A refresh failure after the first upload stays visible to the page.
+                    throw error;
+                }
+                if (++tex._uploadAttempts < MAX_HTML_UPLOAD_ATTEMPTS) {
+                    tex._forceNext = true;
+                    (host as unknown as HtmlInCanvasHost).requestPaint?.();
+                    return;
+                }
+                tex._uploadAttempts = 0;
+                failFirstUpload(tex, error);
+                // Report a persistent first-upload failure once, when retries run out.
+                if (!missingRecord) {
+                    throw error;
+                }
+            }
         };
         tex._paint = onPaint;
         host.addEventListener("paint", onPaint);
@@ -262,14 +329,19 @@ export function createHtmlTexture(engine: EngineContext, element: HTMLElement, o
     return tex;
 }
 
-/** Resolve when the texture's first native or SVG upload succeeds. */
+/** Resolve when the texture's first native or SVG upload succeeds. A failed first
+ *  native upload (such as a newly hosted element's transient "No cached paint
+ *  record") is retried quietly on up to 8 paints, even with `autoUpdate: false`,
+ *  before the promise rejects; a persistent non-paint-record error is then also
+ *  thrown once from that last paint. It also rejects when no upload path exists
+ *  or the texture is disposed first. */
 export function whenHtmlTextureReady(tex: HtmlTexture2D): Promise<void> {
     return tex._ready;
 }
 
 /**
  * Upload the current pixels of the hosted element into the texture. On the native
- * path this is a single `copyElementImageToTexture` and **must run inside a paint
+ * path this is a single `drawElementImageToTexture` and **must run inside a paint
  * event** — normally the internal paint listener calls it; call
  * {@link requestHtmlTextureUpdate} to trigger a refresh from application code.
  * When the native API is unavailable it rasterises the SVG fallback (async).
@@ -282,18 +354,15 @@ export function updateHtmlTexture(engine: EngineContext, tex: HtmlTexture2D, inv
     if (tex._disposed) {
         return;
     }
-    const queue = engine._device.queue as unknown as Partial<HtmlInCanvasQueue>;
-    if (typeof queue.copyElementImageToTexture === "function") {
-        // `copyElementImageToTexture` captures the element top-row-first, which is
-        // upside-down under Lite's Y-up UV convention. When an upright result is
-        // wanted (the default) the capture goes into a staging texture and is
-        // V-flipped into the final texture; otherwise it is copied straight in.
+    if (isHtmlInCanvasSupported(engine)) {
+        // The native draw captures the element top-row-first, which is upside-down
+        // under Lite's Y-up UV convention. When an upright result is wanted (the
+        // default) the capture goes into a staging texture and is V-flipped into
+        // the final texture; otherwise it is drawn straight in.
+        const target = invertY ? ensureFlipSource(engine, tex) : tex.texture;
+        drawElementToTexture(engine, tex._element, target, tex.width, tex.height);
         if (invertY) {
-            const src = ensureFlipSource(engine, tex);
-            queue.copyElementImageToTexture({ source: tex._element }, { destination: { texture: src }, width: tex.width, height: tex.height });
-            flipVertical(engine, src, tex.texture);
-        } else {
-            queue.copyElementImageToTexture({ source: tex._element }, { destination: { texture: tex.texture }, width: tex.width, height: tex.height });
+            flipVertical(engine, target, tex.texture);
         }
         if (tex.texture.mipLevelCount > 1) {
             generateMipmaps(engine, tex.texture);
@@ -329,8 +398,9 @@ export function requestHtmlTextureUpdate(engine: EngineContext, tex: HtmlTexture
 }
 
 /**
- * Detach the paint listener, restore the hosted element to its original DOM
- * position and `inert` state, and release the GPU texture.
+ * Detach the paint listener and release the GPU texture. Once no other live
+ * HTML texture uses the element, restore its original DOM position, `inert`
+ * state and `drawable` attribute.
  *
  * @param tex - Target texture from {@link createHtmlTexture}.
  */
@@ -347,15 +417,7 @@ export function disposeHtmlTexture(tex: HtmlTexture2D): void {
     }
 
     if (tex._hosted) {
-        const element = tex._element;
-        if (element.parentNode === tex._host) {
-            if (tex._prevParent) {
-                tex._prevParent.insertBefore(element, tex._prevNextSibling);
-            } else {
-                tex._host.removeChild(element);
-            }
-        }
-        element.inert = tex._prevInert;
+        releaseHtmlTextureElement(tex._host, tex._element);
         releaseHtmlInCanvasHost(tex._host as unknown as HtmlInCanvasHost);
         tex._hosted = false;
     }
@@ -367,17 +429,40 @@ export function disposeHtmlTexture(tex: HtmlTexture2D): void {
     releaseTexture(tex);
 }
 
+/** Paints without a paint record before a pending first upload rejects. */
+const MAX_HTML_UPLOAD_ATTEMPTS = 8;
+
 let htmlInCanvasHostRefs: WeakMap<HtmlInCanvasHost, HtmlInCanvasHostRef> | null = null;
+let htmlTextureElementRefs: WeakMap<HTMLElement, HtmlTextureElementRef> | null = null;
+
+/** Draw the element's latest paint snapshot into `texture`, using the current
+ *  `drawElementImageToTexture` or the legacy `copyElementImageToTexture` shape. */
+function drawElementToTexture(engine: EngineContext, element: Element, texture: GPUTexture, width: number, height: number): void {
+    const queue = engine._device.queue as unknown as HtmlInCanvasQueue;
+    if (typeof queue.drawElementImageToTexture === "function") {
+        queue.drawElementImageToTexture({ source: element }, { texture, size: { width, height } });
+    } else {
+        queue.copyElementImageToTexture!({ source: element }, { destination: { texture }, width, height });
+    }
+}
 
 function acquireHtmlInCanvasHost(host: HtmlInCanvasHost): void {
     const refs = (htmlInCanvasHostRefs ??= new WeakMap());
     let ref = refs.get(host);
     if (!ref) {
-        ref = { count: 0, previousLayoutSubtree: (host as Partial<HtmlInCanvasHost>).layoutSubtree };
+        // Chrome 155+ reflects `content` on the canvas; older builds use `layoutSubtree`.
+        // Save the raw `content` attribute: its reflected value reads "fallback"
+        // even when the attribute is absent.
+        const key = "content" in host ? "content" : "layoutSubtree";
+        ref = { count: 0, key, previous: key === "content" ? host.getAttribute("content") : host.layoutSubtree };
         refs.set(host, ref);
     }
     ref.count++;
-    host.layoutSubtree = true;
+    if (ref.key === "content") {
+        host.content = "drawable";
+    } else {
+        host.layoutSubtree = true;
+    }
 }
 
 function releaseHtmlInCanvasHost(host: HtmlInCanvasHost): void {
@@ -391,12 +476,57 @@ function releaseHtmlInCanvasHost(host: HtmlInCanvasHost): void {
     }
 
     // Restore the host's paint-capture mode when the last HTML texture is gone.
-    if (ref.previousLayoutSubtree === undefined) {
-        delete (host as Partial<HtmlInCanvasHost>).layoutSubtree;
+    if (ref.key === "content") {
+        if (ref.previous === null) {
+            host.removeAttribute("content");
+        } else {
+            host.setAttribute("content", ref.previous as string);
+        }
+    } else if (ref.previous === undefined) {
+        delete host.layoutSubtree;
     } else {
-        host.layoutSubtree = ref.previousLayoutSubtree;
+        host.layoutSubtree = ref.previous as boolean;
     }
     htmlInCanvasHostRefs?.delete(host);
+}
+
+function acquireHtmlTextureElement(host: HTMLCanvasElement, element: HTMLElement): void {
+    const refs = (htmlTextureElementRefs ??= new WeakMap());
+    let ref = refs.get(element);
+    if (!ref) {
+        ref = { count: 0, host, parent: element.parentNode, nextSibling: element.nextSibling, inert: element.inert, drawable: element.hasAttribute("drawable") };
+        refs.set(element, ref);
+        element.setAttribute("drawable", "");
+        element.inert = true;
+        host.appendChild(element);
+    }
+    ref.count++;
+}
+
+function releaseHtmlTextureElement(host: HTMLCanvasElement, element: HTMLElement): void {
+    const ref = htmlTextureElementRefs?.get(element);
+    if (!ref || --ref.count > 0) {
+        return;
+    }
+
+    // Restore the element's DOM position and opt-ins when the last texture using it is gone.
+    // HTML-in-Canvas polyfills may relocate canvas children into a sibling host
+    // element while still reporting the canvas as their `parentElement`, so test
+    // that (not `parentNode`) and detach through the physical `parentNode` rather than
+    // the canvas. `element.remove()` is avoided: a `<form>` control named "remove"
+    // shadows it.
+    if (element.parentElement === host) {
+        if (ref.parent) {
+            ref.parent.insertBefore(element, ref.nextSibling);
+        } else {
+            element.parentNode?.removeChild(element);
+        }
+    }
+    element.inert = ref.inert;
+    if (!ref.drawable) {
+        element.removeAttribute("drawable");
+    }
+    htmlTextureElementRefs?.delete(element);
 }
 
 /** Rasterise the element via an SVG `<foreignObject>` snapshot and upload it.
@@ -463,7 +593,7 @@ function loadSvgSnapshot(element: HTMLElement, width: number, height: number): P
 }
 
 // ── Native-path vertical flip ───────────────────────────────────────────────
-// `copyElementImageToTexture` has no `flipY` option, so an upright result is baked
+// `drawElementImageToTexture` has no `flipY` option, so an upright result is baked
 // with a fullscreen-triangle render pass that samples the staging capture with an
 // inverted V. Resources are lazily built and cached per device (mirrors
 // generate-mipmaps), so an app that never creates an HTML texture bundles none of it.

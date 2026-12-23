@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { GlyphCurves } from "../../../packages/babylon-lite/src/text/glyph-storage";
 import type { GlyphRun } from "../../../packages/babylon-lite/src/text/text-data";
-import { createTextData, TEXT_INSTANCE_FLOATS, TEXT_STYLE_FLOATS, updateTextData } from "../../../packages/babylon-lite/src/text/text-data";
+import { createTextData, disposeTextData, TEXT_INSTANCE_FLOATS, TEXT_STYLE_FLOATS, updateTextData } from "../../../packages/babylon-lite/src/text/text-data";
 import { createGlyphStorage } from "../../../packages/babylon-lite/src/text/glyph-storage";
 
 function makeGlyph(glyphId: number): GlyphCurves {
@@ -299,6 +299,33 @@ describe("updateTextData replaceRun", () => {
         expect(data.runs[1]).toBe(next);
         expect(data._groups.length).toBe(2);
         expect(data._groups[data._runRecords.get(next)!._groupIdx]!._curveSetId).toBe("g");
+    });
+
+    it("keeps the dirty range inside the instances when moving every run to another curve set empties a group", () => {
+        const data = createTextData(makeStorage(), [run("f", 0), run("f", 10)]);
+        data._dirtyStart = data._dirtyEnd = 0; // as after an upload
+
+        updateTextData(data, { update: "replaceRun", previous: 0, run: run("g", 0, [1, 1]) });
+        updateTextData(data, { update: "replaceRun", previous: 1, run: run("g", 10, [1, 1]) });
+
+        expect(data._groups.map((g) => g._curveSetId)).toEqual(["g"]);
+        expect(data._instanceCount).toBe(4);
+        expect(data._dirtyEnd).toBeLessThanOrEqual(data._instanceCount);
+        expect([0, 1, 2, 3].map((i) => instanceAnchorX(data, i))).toEqual([0, 1, 10, 11]);
+    });
+});
+
+describe("disposeTextData", () => {
+    it("clears the pending dirty range so a repopulated block uploads only its new instances", () => {
+        const data = createTextData(makeStorage(), [run("f", 0)]);
+        data._dirtyStart = data._dirtyEnd = 0; // as after an upload
+        updateTextData(data, { update: "addRun", run: run("f", 10, [1, 2, 3, 4]) });
+
+        disposeTextData(data);
+        updateTextData(data, { update: "addRun", run: run("f", 0, [1]) });
+
+        expect(data._instanceCount).toBe(1);
+        expect(data._dirtyEnd).toBeLessThanOrEqual(data._instanceCount);
     });
 });
 

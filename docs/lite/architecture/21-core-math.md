@@ -64,6 +64,24 @@ export interface Quat {
 }
 ```
 
+### Scalar Functions
+
+```typescript
+export function inverseLerp(a: number, b: number, value: number): number;
+```
+
+The [bounded inverse interpolation contract](inverse-lerp.md) defines endpoint order, saturation, degenerate intervals, and compatibility forwarding.
+
+### Curve Sampling Functions (`curve-splines.ts`)
+
+```typescript
+export function sampleHermiteSpline(p1: Vec3, t1: Vec3, p2: Vec3, t2: Vec3, segmentCount: number): Vec3[];
+export function sampleCatmullRomSpline(points: readonly Vec3[], pointsPerSegment: number, closed?: boolean): Vec3[];
+export function sampleArcThroughThreePoints(first: Vec3, second: Vec3, third: Vec3, steps?: number, closed?: boolean, fullCircle?: boolean): Vec3[];
+```
+
+`sampleArcThroughThreePoints` uses the Babylon.js `Curve3.ArcThru3Points` signature, defaults, and endpoint identity behavior: collinear inputs return no points, `closed` appends the original first point, and full circles begin and end with separate exact copies of `first`. Lite intentionally terminates partial arcs by the ordered angular sweep through the second point rather than Babylon.js's endpoint-proximity test, so an ordinary arc can retain a final interior sample that Babylon.js omits; for example, angles `0`, `0.55`, and `1.1` with `steps = 2` include the samples at `0`, `0.5`, `1.0`, and the exact endpoint at `1.1` radians. Full circles use equal segments for positive integer `steps` and return one point for zero steps. Positive fractional values add samples at each whole-number index below `steps` and then close directly to `first`, so values below one retain a two-point closing path. Sampling is bounded to 65,536 points and rejects invalid or excessive resolutions.
+
 ### Vec3 Functions (`vec3.ts`)
 
 ```typescript
@@ -122,6 +140,48 @@ export function createMat4FromQuat(qx: number, qy: number, qz: number, qw: numbe
 /** Write a rotation matrix from a quaternion into an existing matrix buffer. */
 export function writeMat4FromQuatIntoBuffer<T extends Float32Array | Float64Array>(out: T, qx: number, qy: number, qz: number, qw: number): T;
 
+// --- Allocation-free kernels over caller-owned storage ---
+// Sources accept a library `Mat4` or a raw `Float32Array`/`Float64Array`; destinations are raw
+// typed arrays the caller owns, so per-frame math allocates nothing and keeps the storage precision.
+
+/** dst[d..d+16] = a[i..i+16] * b[j..j+16] (same order as `multiplyMat4`). `dst` may alias `a` or `b` at the same offset. */
+export function multiplyMat4IntoBuffer(
+    dst: Float32Array | Float64Array,
+    d: number,
+    a: Mat4 | Float32Array | Float64Array,
+    i: number,
+    b: Mat4 | Float32Array | Float64Array,
+    j: number
+): void;
+
+/** Write the same TRS matrix as `composeMat4` into dst[off..off+16]. */
+export function composeMat4IntoBuffer(
+    dst: Float32Array | Float64Array,
+    off: number,
+    tx: number,
+    ty: number,
+    tz: number,
+    qx: number,
+    qy: number,
+    qz: number,
+    qw: number,
+    sx: number,
+    sy: number,
+    sz: number
+): void;
+
+/** Inverse into `result` (may alias `input`). Returns false on relative singularity or a non-finite inverse; `result` is then unspecified.
+ *  Success is judged in double precision before storing: extreme scales can underflow/overflow F32 `result` storage, and an unscaled
+ *  determinant underflows for very small matrices (e.g. `1e-100 * I`). Use F64 `result` storage when such scales matter. */
+export function tryInvertMat4ToRef(input: Mat4 | Float32Array | Float64Array, result: Float32Array | Float64Array): boolean;
+
+/** Write the same view matrix as `createLookAtMat4LH` into `out`, overwriting all 16 elements (identity on degenerate input). */
+export function writeLookAtMat4LHIntoBuffer(out: Float32Array | Float64Array, eye: Vec3, target: Vec3, up: Vec3): void;
+
+/** Transform a point (with perspective divide) or a direction (upper 3x3 only) by `m` into `out`. */
+export function transformCoordinatesToRef(x: number, y: number, z: number, m: Mat4 | Float32Array | Float64Array, out: Vec3): void;
+export function transformNormalToRef(x: number, y: number, z: number, m: Mat4 | Float32Array | Float64Array, out: Vec3): void;
+
 /** Compose TRS (translation * rotation * scale) into a single Mat4. */
 export function composeMat4(tx: number, ty: number, tz: number, qx: number, qy: number, qz: number, qw: number, sx: number, sy: number, sz: number): Mat4;
 
@@ -159,31 +219,31 @@ export function packedSrgbToLinearRgba(packed: number, alpha?: number): readonly
 ### Barrel Export (`index.ts`)
 
 The internal math barrel (`math/index.ts`) aggregates commonly used math functions, including internal helpers such as `Mat4Storage`, `writePerspectiveMat4LHIntoBuffer`, `packMat4IntoF32`, and `shToPolynomial`.
-The public root API exports the public-safe subset: vector/matrix constructors and operations, AABB helpers, color conversion helpers, and the public math types.
+The public root API exports the public-safe subset: vector/matrix constructors and operations, the allocation-free matrix kernels listed above, AABB helpers, color conversion helpers, and the public math types. Public kernel signatures spell out `Float32Array | Float64Array` instead of the internal `Mat4Storage` alias. `writePerspectiveMat4LHIntoBuffer` stays internal: it writes only the five non-zero cells of a reverse-Z projection, so it relies on a zero-initialized destination.
 Both barrels use `normalizeVec3(v)` for objects and `normalizeVec3TupleOrUp(x, y, z, epsilon?)` for scalar input and a tuple result. Object normalization, including `ToRef` and `InPlace` with their default settings, returns zero when the length is at or below `1e-10`. The tuple helper deliberately retains its `[0, 1, 0]` fallback.
 
 ### Breaking math API migration
 
 Import public APIs from `@babylonjs/lite`, not internal math paths. The old names are removed rather than retained as compatibility aliases.
 
-| Previous API | Replacement |
-| --- | --- |
-| `normalizeVec3Object(v)` | `normalizeVec3(v)` |
-| `normalizeVec3(x, y, z, epsilon?)` | `normalizeVec3TupleOrUp(x, y, z, epsilon?)` |
+| Previous API                                | Replacement                                                |
+| ------------------------------------------- | ---------------------------------------------------------- |
+| `normalizeVec3Object(v)`                    | `normalizeVec3(v)`                                         |
+| `normalizeVec3(x, y, z, epsilon?)`          | `normalizeVec3TupleOrUp(x, y, z, epsilon?)`                |
 | `subVec3`, `subVec3ToRef`, `subVec3InPlace` | `subtractVec3`, `subtractVec3ToRef`, `subtractVec3InPlace` |
-| `mat4Identity` | `createIdentityMat4` |
-| `mat4Translation` | `createTranslationMat4` |
-| `mat4Scale` | `createScalingMat4` |
-| `mat4LookAtLH` | `createLookAtMat4LH` |
-| `mat4PerspectiveLH` | `createPerspectiveMat4LH` |
-| `mat4Compose`, `mat4Decompose` | `composeMat4`, `decomposeMat4` |
-| `mat4Multiply`, `mat4Invert` | `multiplyMat4`, `invertMat4` |
-| `mat4FromQuat` | `createMat4FromQuat` |
-| `mat4FromQuatInto` | `writeMat4FromQuatIntoBuffer` |
-| `quatFromRotationMatrix` | `createQuatFromRotationMat4` |
-| `quatFromLookDirectionRH` | `createQuatFromLookDirectionRH` |
-| `eulerToQuat` | `eulerXYZToQuatTuple` |
-| `quatToEulerXYZ` | `quatToEulerXYZTuple` |
+| `mat4Identity`                              | `createIdentityMat4`                                       |
+| `mat4Translation`                           | `createTranslationMat4`                                    |
+| `mat4Scale`                                 | `createScalingMat4`                                        |
+| `mat4LookAtLH`                              | `createLookAtMat4LH`                                       |
+| `mat4PerspectiveLH`                         | `createPerspectiveMat4LH`                                  |
+| `mat4Compose`, `mat4Decompose`              | `composeMat4`, `decomposeMat4`                             |
+| `mat4Multiply`, `mat4Invert`                | `multiplyMat4`, `invertMat4`                               |
+| `mat4FromQuat`                              | `createMat4FromQuat`                                       |
+| `mat4FromQuatInto`                          | `writeMat4FromQuatIntoBuffer`                              |
+| `quatFromRotationMatrix`                    | `createQuatFromRotationMat4`                               |
+| `quatFromLookDirectionRH`                   | `createQuatFromLookDirectionRH`                            |
+| `eulerToQuat`                               | `eulerXYZToQuatTuple`                                      |
+| `quatToEulerXYZ`                            | `quatToEulerXYZTuple`                                      |
 
 Quaternion conversions retain scalar inputs and tuple results. `createMat4FromQuat` retains four scalar inputs. Buffer kernels retain destination-first calls and operate directly on F32/F64 storage; matrix constructors continue to use the configured allocator. Internal matrix writers previously named `ToRef` now explicitly use `IntoBuffer`, without wrappers or changed argument order.
 
@@ -237,19 +297,19 @@ New matrices are allocated via `allocateMat4()` from `_matrix-allocator.ts`, whi
 | Function                 | Formula                                                                |
 | ------------------------ | ---------------------------------------------------------------------- |
 | `addVec3(a, b)`          | `{ x: a.x+b.x, y: a.y+b.y, z: a.z+b.z }`                               |
-| `subtractVec3(a, b)`          | `{ x: a.x-b.x, y: a.y-b.y, z: a.z-b.z }`                               |
+| `subtractVec3(a, b)`     | `{ x: a.x-b.x, y: a.y-b.y, z: a.z-b.z }`                               |
 | `scaleVec3(v, s)`        | `{ x: v.x*s, y: v.y*s, z: v.z*s }`                                     |
 | `dotVec3(a, b)`          | `a.x*b.x + a.y*b.y + a.z*b.z`                                          |
 | `crossVec3(a, b)`        | `{ x: a.y*b.z - a.z*b.y, y: a.z*b.x - a.x*b.z, z: a.x*b.y - a.y*b.x }` |
 | `lengthVec3(v)`          | `√(v.x² + v.y² + v.z²)`                                                |
-| `normalizeVec3(v)`       | `v * (1/length)`, returns zero if `length <= 1e-10` |
+| `normalizeVec3(v)`       | `v * (1/length)`, returns zero if `length <= 1e-10`                    |
 | `negateVec3(v)`          | `{ x: -v.x, y: -v.y, z: -v.z }`                                        |
 | `lerpVec3(a, b, t)`      | `{ x: a.x+(b.x-a.x)*t, y: a.y+(b.y-a.y)*t, z: a.z+(b.z-a.z)*t }`       |
 | `writeVec3(out, off, v)` | `out[off]=v.x; out[off+1]=v.y; out[off+2]=v.z`                         |
 
 ### multiplyMat4(a, b)
 
-Standard column-major 4×4 matrix multiplication:
+Standard column-major 4×4 matrix multiplication, `out = a * b`. Transforming a point by the result applies `b` first, then `a`, so the Babylon.js equivalent is `b.multiply(a)` (or `b.multiplyToRef(a, out)`).
 
 ```
 for col in 0..3:
@@ -372,30 +432,36 @@ result[15] = 1
 
 ## Babylon.js Equivalence Map
 
-| Babylon Lite                    | Babylon.js                                           |
-| ------------------------------- | ---------------------------------------------------- |
-| `Vec3` interface                | `BABYLON.Vector3` class                              |
-| `Vec4` interface                | `BABYLON.Vector4` class                              |
-| `Color3` interface              | `BABYLON.Color3` class                               |
-| `Color4` interface              | `BABYLON.Color4` class                               |
-| `Mat4` (Float32Array)           | `BABYLON.Matrix` (Float32Array `_m`)                 |
-| `Quat` interface                | `BABYLON.Quaternion` class                           |
-| `vec3(x,y,z)`                   | `new BABYLON.Vector3(x,y,z)`                         |
-| `addVec3(a,b)`                  | `a.add(b)`                                           |
-| `subtractVec3(a,b)`                  | `a.subtract(b)`                                      |
-| `crossVec3(a,b)`                | `BABYLON.Vector3.Cross(a,b)`                         |
-| `normalizeVec3(v)`              | `BABYLON.Vector3.Normalize(v)`                       |
-| `createIdentityMat4()`                | `BABYLON.Matrix.Identity()`                          |
-| `multiplyMat4(a,b)`             | `a.multiply(b)`                                      |
-| `createLookAtMat4LH(eye,target,up)`   | `BABYLON.Matrix.LookAtLH(eye,target,up)`             |
-| `createPerspectiveMat4LH(fov,ar,n,f)` | `BABYLON.Matrix.PerspectiveFovLH(fov,ar,n,f)`        |
-| `invertMat4(m)`                 | `m.invert()` / `BABYLON.Matrix.Invert(m)`            |
-| `createMat4FromQuat(qx,qy,qz,qw)`     | `BABYLON.Matrix.FromQuaternion(q)`                   |
-| `writeMat4FromQuatIntoBuffer(out,...)`     | `BABYLON.Matrix.FromQuaternionToRef(q,out)`          |
-| `composeMat4(t,r,s)`            | `BABYLON.Matrix.Compose(scale,rotation,translation)` |
-| Column-major layout             | Column-major layout (same)                           |
-| Left-handed                     | Left-handed (same)                                   |
-| Depth [0,1]                     | Depth [0,1] for WebGPU                               |
+| Babylon Lite                                                 | Babylon.js                                            |
+| ------------------------------------------------------------ | ----------------------------------------------------- |
+| `Vec3` interface                                             | `BABYLON.Vector3` class                               |
+| `Vec4` interface                                             | `BABYLON.Vector4` class                               |
+| `Color3` interface                                           | `BABYLON.Color3` class                                |
+| `Color4` interface                                           | `BABYLON.Color4` class                                |
+| `Mat4` (Float32Array)                                        | `BABYLON.Matrix` (Float32Array `_m`)                  |
+| `Quat` interface                                             | `BABYLON.Quaternion` class                            |
+| `vec3(x,y,z)`                                                | `new BABYLON.Vector3(x,y,z)`                          |
+| `addVec3(a,b)`                                               | `a.add(b)`                                            |
+| `subtractVec3(a,b)`                                          | `a.subtract(b)`                                       |
+| `crossVec3(a,b)`                                             | `BABYLON.Vector3.Cross(a,b)`                          |
+| `normalizeVec3(v)`                                           | `BABYLON.Vector3.Normalize(v)`                        |
+| `createIdentityMat4()`                                       | `BABYLON.Matrix.Identity()`                           |
+| `multiplyMat4(a,b)`                                          | `b.multiply(a)`                                       |
+| `createLookAtMat4LH(eye,target,up)`                          | `BABYLON.Matrix.LookAtLH(eye,target,up)`              |
+| `createPerspectiveMat4LH(fov,ar,n,f)`                        | `BABYLON.Matrix.PerspectiveFovLH(fov,ar,n,f)`         |
+| `invertMat4(m)`                                              | `m.invert()` / `BABYLON.Matrix.Invert(m)`             |
+| `createMat4FromQuat(qx,qy,qz,qw)`                            | `BABYLON.Matrix.FromQuaternion(q)`                    |
+| `writeMat4FromQuatIntoBuffer(out,...)`                       | `BABYLON.Matrix.FromQuaternionToRef(q,out)`           |
+| `multiplyMat4IntoBuffer(dst,0,a,0,b,0)`                      | `b.multiplyToRef(a, dst)`                             |
+| `composeMat4IntoBuffer(dst,0,tx,ty,tz,qx,qy,qz,qw,sx,sy,sz)` | `BABYLON.Matrix.ComposeToRef(s,r,t,dst)`              |
+| `tryInvertMat4ToRef(m,out)`                                  | `m.invertToRef(out)`                                  |
+| `writeLookAtMat4LHIntoBuffer(out,...)`                       | `BABYLON.Matrix.LookAtLHToRef(eye,target,up,out)`     |
+| `transformCoordinatesToRef(x,y,z,m,o)`                       | `BABYLON.Vector3.TransformCoordinatesFromFloatsToRef` |
+| `transformNormalToRef(x,y,z,m,o)`                            | `BABYLON.Vector3.TransformNormalFromFloatsToRef`      |
+| `composeMat4(t,r,s)`                                         | `BABYLON.Matrix.Compose(scale,rotation,translation)`  |
+| Column-major layout                                          | Column-major layout (same)                            |
+| Left-handed                                                  | Left-handed (same)                                    |
+| Depth [0,1]                                                  | Depth [0,1] for WebGPU                                |
 
 ## Dependencies
 
@@ -404,25 +470,26 @@ result[15] = 1
 
 ## Test Specification
 
-| Test                                   | Description                                             |
-| -------------------------------------- | ------------------------------------------------------- |
-| `createIdentityMat4`                         | All diagonal elements = 1, rest = 0                     |
-| `multiplyMat4 identity`                | `A × I = A`                                             |
-| `multiplyMat4 associativity`           | `(A×B)×C ≈ A×(B×C)` within epsilon                      |
-| `createLookAtMat4LH basic`                   | Eye at (0,0,-5), target (0,0,0): verify zAxis = (0,0,1) |
-| `writeLookAtWorldMat4LHIntoBuffer ≡ inverse`     | Element-for-element match with the transpose-of-look-at path it replaced, incl. both degenerate fallbacks |
-| `createPerspectiveMat4LH`                    | Verify `m[0] = tan/aspect`, `m[10] = far/(far-near)`    |
-| `invertMat4 × m = identity`            | Verify `m × m⁻¹ ≈ I`                                    |
-| `invertMat4 returns null for singular` | Zero matrix → null                                      |
-| `createMat4FromQuat identity`                | Quat (0,0,0,1) → identity matrix                        |
-| `createMat4FromQuat 90° around Y`            | Verify correct rotation                                 |
-| `writeMat4FromQuatIntoBuffer`                     | Writes into existing storage with no replacement         |
-| `composeMat4 T×R×S`                    | Compare with manual multiply of separate matrices       |
-| `normalizeVec3 zero`                   | Returns (0,0,0) for zero vector                         |
-| `crossVec3 X×Y=Z`                      | (1,0,0) × (0,1,0) = (0,0,1)                             |
-| `lerpVec3 t=0 and t=1`                 | Returns a and b respectively                            |
-| `writeVec3`                            | Verify Float32Array written at correct offset           |
-| `Mat4 brand`                           | Ensure typed as Float32Array with length 16             |
+| Test                                         | Description                                                                                               |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `createIdentityMat4`                         | All diagonal elements = 1, rest = 0                                                                       |
+| `multiplyMat4 identity`                      | `A × I = A`                                                                                               |
+| `multiplyMat4 associativity`                 | `(A×B)×C ≈ A×(B×C)` within epsilon                                                                        |
+| `createLookAtMat4LH basic`                   | Eye at (0,0,-5), target (0,0,0): verify zAxis = (0,0,1)                                                   |
+| `writeLookAtWorldMat4LHIntoBuffer ≡ inverse` | Element-for-element match with the transpose-of-look-at path it replaced, incl. both degenerate fallbacks |
+| `createPerspectiveMat4LH`                    | Verify `m[0] = tan/aspect`, `m[10] = far/(far-near)`                                                      |
+| `invertMat4 × m = identity`                  | Verify `m × m⁻¹ ≈ I`                                                                                      |
+| `invertMat4 returns null for singular`       | Zero matrix → null                                                                                        |
+| `createMat4FromQuat identity`                | Quat (0,0,0,1) → identity matrix                                                                          |
+| `createMat4FromQuat 90° around Y`            | Verify correct rotation                                                                                   |
+| `writeMat4FromQuatIntoBuffer`                | Writes into existing storage with no replacement                                                          |
+| `allocation-free matrix kernels`             | Root-exported `IntoBuffer`/`ToRef` kernels match their allocating factories on packed F32/F64 storage     |
+| `composeMat4 T×R×S`                          | Compare with manual multiply of separate matrices                                                         |
+| `normalizeVec3 zero`                         | Returns (0,0,0) for zero vector                                                                           |
+| `crossVec3 X×Y=Z`                            | (1,0,0) × (0,1,0) = (0,0,1)                                                                               |
+| `lerpVec3 t=0 and t=1`                       | Returns a and b respectively                                                                              |
+| `writeVec3`                                  | Verify Float32Array written at correct offset                                                             |
+| `Mat4 brand`                                 | Ensure typed as Float32Array with length 16                                                               |
 
 ## File Manifest
 

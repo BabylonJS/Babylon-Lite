@@ -284,7 +284,7 @@ function replaceWgslIdentifiers(code: string, replacements: readonly (readonly [
 
 function mangleGaussianSplattingWgsl(code: string): string {
     // KEEP IN SYNC with the runtime mangling table in
-    // `packages/babylon-lite/src/mesh/GaussianSplatting/gaussian-splatting-pipeline.ts:applyGsFragments`.
+    // `packages/babylon-lite/src/mesh/GaussianSplatting/gs-apply-fragments.ts:applyGsFragments`.
     // The runtime version normalises any spliced fragment-plugin code to use these
     // mangled names so the WebGPU compiler sees a single consistent identifier set.
     return replaceWgslIdentifiers(code, [
@@ -356,13 +356,13 @@ export function wgslMinifyPlugin(): Plugin {
                 if (!match) return null;
                 const raw = JSON.parse(`"${match[1]}"`);
                 const isGs = id.includes("gaussian-splatting.wgsl");
-                // Encode `/* GS_FRAGMENT_X */` comment markers as const declarations so they
+                // Encode `/* GS_X */` slot markers as const declarations so they
                 // survive miniray's comment stripping. Decoded back below.
-                const encoded = isGs ? raw.replace(/\/\*(GS_FRAGMENT_\w+)\*\//g, "const _$1_:u32=0u;") : raw;
-                const result = minifyWgslMiniray(encoded, isGs ? { keepNames: ["u", "in", "finalColor"], treeShaking: false } : {});
+                const encoded = isGs ? raw.replace(/\/\*(GS_\w+)\*\//g, "const _$1_:u32=0u;") : raw;
+                const result = minifyWgslMiniray(encoded, isGs ? { keepNames: ["u", "in", "finalColor", "color", "cov2d"], treeShaking: false } : {});
                 let minified = typeof result === "string" ? result : result.code;
                 if (isGs) {
-                    minified = minified.replace(/const\s+_(GS_FRAGMENT_\w+)_\s*:\s*u32\s*=\s*0u\s*;/g, "/*$1*/");
+                    minified = minified.replace(/const\s+_(GS_\w+)_\s*:\s*u32\s*=\s*0u\s*;/g, "/*$1*/");
                 }
                 const compact = isGs ? mangleGaussianSplattingWgsl(minified) : minified;
                 return { code: `export default ${JSON.stringify(compact)}`, map: null };

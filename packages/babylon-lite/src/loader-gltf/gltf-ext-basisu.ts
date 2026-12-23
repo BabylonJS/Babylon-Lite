@@ -33,7 +33,8 @@ const TYPE_SIZES: Record<string, number> = {
 };
 const BASISU_MATERIAL_DATA = "__basisuMaterialData";
 
-interface BasisuMaterialData {
+/** @internal */
+export interface BasisuMaterialData {
     json: any;
     binChunk: DataView;
     baseUrl: string;
@@ -45,7 +46,7 @@ interface BasisuMaterialData {
     specularTexture?: any;
     specularColorTexture?: any;
     bitmaps?: Map<number, Promise<ImageBitmap>>;
-    textures?: Map<string, Texture2D>;
+    textures?: Map<string, Promise<Texture2D | undefined>>;
 }
 
 function basisSourceIndex(tex: unknown): number | null {
@@ -58,7 +59,7 @@ function textureIndex(texInfo: unknown): number | null {
     return typeof index === "number" ? index : null;
 }
 
-function textureUsesBasisu(json: any, texInfo: unknown): boolean {
+export function textureUsesBasisu(json: any, texInfo: unknown): boolean {
     const index = textureIndex(texInfo);
     return index !== null && basisSourceIndex(json.textures?.[index]) !== null;
 }
@@ -136,7 +137,14 @@ async function loadBasisuBitmap(data: BasisuMaterialData, texInfo: unknown): Pro
     return bitmap;
 }
 
-async function uploadBasisuTexture(data: BasisuMaterialData, ctx: GltfMatExtCtx, texInfo: unknown, sRGB: boolean): Promise<Texture2D | undefined> {
+/** @internal Upload one stripped KTX2 slot, cached per material by texture index and colour space. */
+export async function uploadBasisuTexture(
+    data: BasisuMaterialData,
+    ctx: GltfMatExtCtx,
+    texInfo: unknown,
+    sRGB: boolean,
+    upload = uploadKtx2Texture2D
+): Promise<Texture2D | undefined> {
     const index = textureIndex(texInfo);
     if (index === null) {
         return undefined;
@@ -149,7 +157,7 @@ async function uploadBasisuTexture(data: BasisuMaterialData, ctx: GltfMatExtCtx,
         if (source === null) {
             return undefined;
         }
-        tex = await uploadKtx2Texture2D(ctx._engine, await resolveImageBuffer(data, source), sRGB);
+        tex = resolveImageBuffer(data, source).then((buffer) => upload(ctx._engine, buffer, sRGB));
         data.textures.set(key, tex);
     }
     return tex;
@@ -188,11 +196,9 @@ async function uploadOrmTexture(data: BasisuMaterialData, ctx: GltfMatExtCtx): P
     const key = `orm:${mrIndex}:${occIndex}`;
     let tex = data.textures.get(key);
     if (!tex) {
-        const [mr, occ] = await Promise.all([loadBasisuBitmap(data, mrInfo), loadBasisuBitmap(data, occInfo)]);
-        if (!mr || !occ) {
-            return undefined;
-        }
-        tex = ctx._uploadImage(await compositeOrm(mr, occ), false);
+        tex = Promise.all([loadBasisuBitmap(data, mrInfo), loadBasisuBitmap(data, occInfo)]).then(async ([mr, occ]) =>
+            mr && occ ? ctx._uploadImage(await compositeOrm(mr, occ), false) : undefined
+        );
         data.textures.set(key, tex);
     }
     return tex;

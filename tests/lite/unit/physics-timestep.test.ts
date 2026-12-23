@@ -22,10 +22,11 @@ import {
     createHavokWorld,
     getPhysicsTimestep,
     getPhysicsTimestepMs,
+    onPhysicsAfterStep,
     setPhysicsTimestep,
     setPhysicsTimestepMs,
 } from "../../../packages/babylon-lite/src/physics/havok";
-import type { PhysicsBody } from "../../../packages/babylon-lite/src/physics/havok";
+import type { PhysicsBody, PhysicsWorld } from "../../../packages/babylon-lite/src/physics/havok";
 import type { Vec3 } from "../../../packages/babylon-lite/src/math/types";
 
 /** A tiny mock of the Havok WASM interface — only what `createHavokWorld` / `_stepWorld` / force touch. */
@@ -42,7 +43,7 @@ function makeMockHknp() {
 /** Minimal scene exposing what the physics code reads: `_beforeRender`, `fixedDeltaMs`, and the
  *  `surface.engine._currentDelta` used as the real per-frame delta fallback. */
 function makeScene(fixedDeltaMs = 0, engineCurrentDelta = 0): SceneContext {
-    return { _beforeRender: [], fixedDeltaMs, surface: { engine: { _currentDelta: engineCurrentDelta } } } as unknown as SceneContext;
+    return { _beforeRender: [], _disposables: [], fixedDeltaMs, surface: { engine: { _currentDelta: engineCurrentDelta } } } as unknown as SceneContext;
 }
 
 /** Invoke every registered before-render callback with `deltaMs`, as the render loop would each frame. */
@@ -175,6 +176,22 @@ describe("physics world timestep", () => {
         stepFrame(scene, 2000);
 
         expect(lastStepSeconds(hknp)).toBeCloseTo(0.1, 10);
+    });
+
+    it("runs onPhysicsAfterStep hooks after a floating-origin step", () => {
+        const hknp = makeMockHknp();
+        const scene = makeScene(1000 / 60);
+        const world = createHavokWorld(scene, hknp);
+        const foStep = vi.fn();
+        world._fo = { step: foStep } as unknown as NonNullable<PhysicsWorld["_fo"]>;
+        const afterStep = vi.fn();
+        onPhysicsAfterStep(world, afterStep);
+
+        stepFrame(scene, 1000 / 60);
+
+        expect(foStep).toHaveBeenCalledTimes(1);
+        expect(hknp.HP_World_Step).not.toHaveBeenCalled();
+        expect(afterStep).toHaveBeenCalledWith(1 / 60);
     });
 });
 

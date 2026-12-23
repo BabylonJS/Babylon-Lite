@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <link rel="icon" href="data:," />
+        <title>Babylon Lite - Volumetric Fog</title>
+        <style>
+            /* The control panel, GPU timing overlay and footer are built by lite/src/demos/fog/fog-demo-panels.ts. */
+            html,
+            body {
+                margin: 0;
+                width: 100%;
+                height: 100%;
+                background: #1a1a26;
+                color: white;
+                font: 13px system-ui;
+            }
+            canvas {
+                display: block;
+                width: 100%;
+                height: 100%;
+                touch-action: none;
+            }
+            input[type="color"] {
+                width: 34px;
+                height: 20px;
+                padding: 0;
+                border: 0;
+                vertical-align: middle;
+                background: none;
+            }
+            footer {
+                position: absolute;
+                bottom: 12px;
+                left: 12px;
+                right: 12px;
+                pointer-events: none;
+            }
+            footer span {
+                background: #10191ce8;
+                padding: 6px 9px;
+                display: inline-block;
+            }
+            #error {
+                color: #ffaaa0;
+                white-space: pre-wrap;
+                background: #200e;
+            }
+            #gpuTimings {
+                position: absolute;
+                right: 12px;
+                bottom: 52px;
+                box-sizing: border-box;
+                width: 410px;
+                max-width: calc(100vw - 24px);
+                max-height: 55vh;
+                overflow: auto;
+                padding: 10px 12px;
+                border: 1px solid #ffffff40;
+                border-radius: 6px;
+                background: #08151df0;
+            }
+            #gpuTimings summary {
+                cursor: pointer;
+                font-weight: 600;
+            }
+            #gpuTimings label,
+            #gpuTimingState {
+                display: block;
+                margin-top: 8px;
+            }
+            #gpuTimings table {
+                width: 100%;
+                margin: 8px 0;
+                border-collapse: collapse;
+                font-variant-numeric: tabular-nums;
+            }
+            #gpuTimings th {
+                text-align: left;
+                font-weight: 400;
+            }
+            #gpuTimings td {
+                text-align: right;
+            }
+            #gpuTimings th,
+            #gpuTimings td {
+                padding: 4px 0;
+                border-bottom: 1px solid #ffffff20;
+            }
+            #gpuTimings .gpu-total th,
+            #gpuTimings .gpu-total td {
+                font-weight: 700;
+            }
+            #gpuTimings p {
+                margin: 8px 0 0;
+                color: #b7c8d2;
+                font-size: 11px;
+            }
+            #gpuTimings[data-timing-state="error"] #gpuTimingState {
+                color: #ffaaa0;
+            }
+            /* Vertical, sectioned control panel (left side; F8 hides it). */
+            aside {
+                position: absolute;
+                top: 12px;
+                left: 12px;
+                max-height: calc(100vh - 24px);
+                width: 340px;
+                box-sizing: border-box;
+                overflow-y: auto;
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
+                padding: 8px;
+                background: #0b1418e8;
+                border: 1px solid #ffffff30;
+                border-radius: 6px;
+                scrollbar-width: thin;
+                font: 12px system-ui;
+            }
+            aside header {
+                display: flex;
+                flex-direction: column;
+                gap: 3px;
+                padding: 2px 4px 7px;
+                border-bottom: 1px solid #ffffff25;
+            }
+            aside header strong {
+                font-size: 14px;
+            }
+            aside header label:has(select) {
+                grid-template-columns: auto minmax(0, 1fr);
+                margin: 3px 0;
+            }
+            aside header .note {
+                font-size: 11px;
+            }
+            aside details {
+                border: 1px solid #ffffff1c;
+                border-radius: 4px;
+                background: #ffffff07;
+                flex-shrink: 0;
+            }
+            aside summary {
+                cursor: pointer;
+                padding: 6px 8px;
+                font-weight: 600;
+                user-select: none;
+            }
+            aside details[open] > summary {
+                border-bottom: 1px solid #ffffff18;
+            }
+            aside .section {
+                display: flex;
+                flex-direction: column;
+                gap: 4px;
+                padding: 6px 8px 8px;
+            }
+            aside label {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                min-height: 22px;
+            }
+            aside label:has(input[type="range"]),
+            aside label:has(select),
+            aside label:has(input[type="color"]) {
+                display: grid;
+                grid-template-columns: 9.5em minmax(0, 1fr) auto;
+                column-gap: 6px;
+            }
+            aside input[type="range"],
+            aside select {
+                width: 100%;
+                min-width: 0;
+            }
+            aside select {
+                padding: 2px 4px;
+                background: #10191c;
+                color: inherit;
+                border: 1px solid #ffffff40;
+            }
+            aside output {
+                min-width: 4.2em;
+                text-align: right;
+                font-variant-numeric: tabular-nums;
+            }
+            aside button {
+                padding: 5px 8px;
+                background: #10191c;
+                color: inherit;
+                border: 1px solid #ffffff40;
+                border-radius: 3px;
+                text-align: left;
+                cursor: pointer;
+            }
+            aside button:disabled {
+                opacity: 0.5;
+                cursor: default;
+            }
+            aside .color-swatches {
+                display: inline-flex;
+                flex-wrap: wrap;
+                gap: 3px;
+                align-items: center;
+                padding: 0 0 3px 9.5em;
+            }
+            aside .color-swatches button {
+                width: 16px;
+                height: 16px;
+                padding: 0;
+                border: 1px solid #ffffff80;
+                border-radius: 0;
+                cursor: pointer;
+            }
+            aside a {
+                color: #9fd3ff;
+            }
+            aside .note {
+                color: #b7c8d2;
+            }
+            aside .hint {
+                margin: 0;
+                color: #b7c8d2;
+                font-size: 11px;
+                line-height: 1.35;
+            }
+            aside .hint:empty {
+                display: none;
+            }
+            #status {
+                color: #b7c8d2;
+            }
+            #error {
+                color: #ffaaa0;
+                white-space: pre-wrap;
+            }
+            footer {
+                left: 364px !important;
+            }
+        </style>
+    </head>
+    <body>
+        <canvas id="renderCanvas" tabindex="0"></canvas>
+        <script type="module" src="/lite/bundle/demos/volumetric-fog.js"></script>
+    </body>
+</html>

@@ -1,5 +1,11 @@
 # Contributing to Babylon Lite
 
+## Checking Lite documentation
+
+Run `pnpm test:build -t "keeps Lite documentation"` to type-check `ts`, `typescript`, and `tsx` fences in `docs/lite/*.md` against the built `@babylonjs/lite` declarations. Put runnable examples in top-level fences that start at column one, not inside blockquotes or lists. For an intentional fragment or an example requiring dependencies outside this workspace, put `<!-- docs-check:skip Reason for skipping. -->` directly before the opening fence. Import Lite from `@babylonjs/lite`, not the workspace-only `babylon-lite` package.
+
+Edit feature statuses in `lab/lite/docs/feature-comparison.html`, then run `pnpm gen:feature-doc`. When a row has a public API, list its exported names in its `data-lite-exports` attribute (quoted and space-separated). For unavailable features, the attribute can track prospective export names. CI rejects an unavailable row if any configured export exists, or a supported/partial row if a configured export is missing.
+
 ## Adding a New Scene to the Lab
 
 Each scene demonstrates a specific rendering feature and serves as both a visual demo and an automated regression test. Follow these steps to add **Scene N**.
@@ -234,3 +240,7 @@ For pure logic (shader composition, math) that doesn't need a browser:
 - Prefix intentionally unused variables with `_` (e.g., `_light`, `_cam`)
 - Use `import type` for type-only imports
 - Never raise bundle-size ceilings or MAD thresholds without explicit approval
+
+## Updating Recast Navigation
+
+Keep `@recast-navigation/core`, `@recast-navigation/generators`, and `@recast-navigation/wasm` on the same version in the engine and lab manifests. When updating them, also copy the installed `@recast-navigation/wasm/dist/recast-navigation.wasm.wasm` binary to `lab/public/recast-navigation.wasm`. Navigation scenes load that checked-in binary through `locateFile`; an older binary can fail at runtime even when typechecks and mocked unit tests pass.

@@ -18,15 +18,19 @@ import {
     setBillboardSpriteFrameIndex,
     updateBillboardSpriteIndex,
 } from "../../../packages/babylon-lite/src/sprite/billboard-sprite";
-import { addFacingBillboardSystem, addAxisLockedBillboardSystem } from "../../../packages/babylon-lite/src/sprite/billboard-scene";
+import { addBillboardSystemToScene, removeBillboardSystemFromScene } from "../../../packages/babylon-lite/src/sprite/billboard-scene";
 import { billboardBlendAdditive, billboardBlendCutout, billboardBlendPremultiplied } from "../../../packages/babylon-lite/src/sprite/billboard-blend";
 import { BILLBOARD_SYSTEM_UBO_BYTES, createBillboardPipelineCache, getOrCreateBillboardPipeline } from "../../../packages/babylon-lite/src/sprite/billboard-pipeline";
 import { createBillboardCustomShader } from "../../../packages/babylon-lite/src/sprite/billboard-custom-shader";
 import { SPRITE_FX_UBO_BYTES } from "../../../packages/babylon-lite/src/sprite/custom-shader-core";
 import { addFacingBillboardSystemWithParticleBlend } from "../../../packages/babylon-lite/src/particle/particle-billboard-scene";
+import { createParticleBillboard, syncParticleBillboard } from "../../../packages/babylon-lite/src/particle/particle-billboard";
 import { createParticleBlend } from "../../../packages/babylon-lite/src/particle/particle-blend";
+import { createParticleSystem } from "../../../packages/babylon-lite/src/particle/particle-system";
+import type { ParticleSystem } from "../../../packages/babylon-lite/src/particle/particle-system";
 import { createSceneContext, disposeScene } from "../../../packages/babylon-lite/src/scene/scene";
 import { registerScene } from "../../../packages/babylon-lite/src/scene/scene-core";
+import { whenSceneBuildsComplete } from "../../../packages/babylon-lite/src/scene/scene-builds-complete";
 import type { Mat4 } from "../../../packages/babylon-lite/src/math/types";
 import type { Camera } from "../../../packages/babylon-lite/src/camera/camera";
 import type { SpriteAtlas } from "../../../packages/babylon-lite/src/sprite/shared/sprite-atlas";
@@ -166,7 +170,7 @@ describe("FacingBillboardSpriteSystem index API", () => {
 
         expect(index).toBe(0);
         expect(system._entityType).toBe("billboard-sprite-system");
-        expect(system._orientation).toBe("facing");
+        expect(system.orientation).toBe("facing");
         expect(system._depthMode).toBe("transparent");
         expect(system.alphaCutoff).toBe(0);
         expect(system._instanceFloatsPerSprite).toBe(BILLBOARD_INSTANCE_FLOATS_PER_SPRITE);
@@ -314,14 +318,14 @@ describe("FacingBillboardSpriteSystem index API", () => {
     });
 });
 
-describe("addFacingBillboardSystem", () => {
+describe("addBillboardSystemToScene", () => {
     it("registers a deferred builder without eager GPU work", () => {
         const engine = makeMockEngine();
         const scene = createSceneContext(engine);
         const device = engine._device as unknown as { createBuffer: ReturnType<typeof vi.fn> };
         device.createBuffer.mockClear();
 
-        addFacingBillboardSystem(scene, createFacingBillboardSystem(makeMockAtlas()));
+        addBillboardSystemToScene(scene, createFacingBillboardSystem(makeMockAtlas()));
 
         expect(scene._deferredBuilders.length).toBe(1);
         expect(device.createBuffer).not.toHaveBeenCalled();
@@ -331,7 +335,7 @@ describe("addFacingBillboardSystem", () => {
         const engine = makeMockEngine();
         const scene = createSceneContext(engine);
         const system = createFacingBillboardSystem(makeMockAtlas(), { order: 230 });
-        addFacingBillboardSystem(scene, system);
+        addBillboardSystemToScene(scene, system);
 
         await registerScene(scene);
 
@@ -346,7 +350,7 @@ describe("addFacingBillboardSystem", () => {
         const engine = makeMockEngine();
         const scene = createSceneContext(engine);
         const system = createFacingBillboardSystem(makeMockAtlas(), { blendMode: billboardBlendCutout, order: 120 });
-        addFacingBillboardSystem(scene, system);
+        addBillboardSystemToScene(scene, system);
 
         await registerScene(scene);
 
@@ -362,7 +366,7 @@ describe("addFacingBillboardSystem", () => {
         const scene = createSceneContext(engine);
         const system = createFacingBillboardSystem(makeMockAtlas(), { capacity: 1, blendMode: billboardBlendPremultiplied });
         addBillboardSpriteIndex(system, { position: [1, 2, 3], sizeWorld: [2, 2], frame: 0 });
-        addFacingBillboardSystem(scene, system);
+        addBillboardSystemToScene(scene, system);
         await registerScene(scene);
 
         const device = engine._device as unknown as {
@@ -401,7 +405,7 @@ describe("addFacingBillboardSystem", () => {
         const scene = createSceneContext(engine);
         const system = createFacingBillboardSystem(makeMockAtlas(), { capacity: 1, blendMode: billboardBlendCutout, alphaCutoff: 0.42 });
         addBillboardSpriteIndex(system, { position: [1, 2, 3], sizeWorld: [2, 2], frame: 0 });
-        addFacingBillboardSystem(scene, system);
+        addBillboardSystemToScene(scene, system);
         await registerScene(scene);
 
         const device = engine._device as unknown as {
@@ -443,7 +447,7 @@ describe("addFacingBillboardSystem", () => {
         addBillboardSpriteIndex(system, { position: [0, 0, 1], sizeWorld: [1, 1], frame: 0 });
         addBillboardSpriteIndex(system, { position: [100, 0, 2], sizeWorld: [1, 1], frame: 0 });
         addBillboardSpriteIndex(system, { position: [101, 0, 10], sizeWorld: [1, 1], frame: 0 });
-        addFacingBillboardSystem(scene, system);
+        addBillboardSystemToScene(scene, system);
         await registerScene(scene);
 
         const device = engine._device as unknown as { queue: { writeBuffer: ReturnType<typeof vi.fn> } };
@@ -477,7 +481,7 @@ describe("addFacingBillboardSystem", () => {
         const system = createFacingBillboardSystem(makeMockAtlas(), { capacity: 2 });
         const visibleIndex = addBillboardSpriteIndex(system, { position: [1, 2, 3], sizeWorld: [1, 1], frame: 0 });
         addBillboardSpriteIndex(system, { position: [1000, 0, 1000], sizeWorld: [1, 1], frame: 0, visible: false });
-        addFacingBillboardSystem(scene, system);
+        addBillboardSystemToScene(scene, system);
         await registerScene(scene);
 
         const binding = scene._renderables[0]!.bind(engine, { _colorFormat: "bgra8unorm", _depthStencilFormat: "depth32float", _sampleCount: 1 });
@@ -505,7 +509,7 @@ describe("addFacingBillboardSystem", () => {
         addBillboardSpriteIndex(system, { position: [10, 0, 1], sizeWorld: [1, 1], frame: 0 });
         addBillboardSpriteIndex(system, { position: [20, 0, 2], sizeWorld: [1, 1], frame: 0 });
         addBillboardSpriteIndex(system, { position: [30, 0, 3], sizeWorld: [1, 1], frame: 0 });
-        addFacingBillboardSystem(scene, system);
+        addBillboardSystemToScene(scene, system);
         await registerScene(scene);
 
         const device = engine._device as unknown as { queue: { writeBuffer: ReturnType<typeof vi.fn> } };
@@ -525,7 +529,7 @@ describe("addFacingBillboardSystem", () => {
         addBillboardSpriteIndex(system, { position: [10, 0, 1], sizeWorld: [1, 1], frame: 0 });
         addBillboardSpriteIndex(system, { position: [20, 0, 2], sizeWorld: [1, 1], frame: 0 });
         addBillboardSpriteIndex(system, { position: [30, 0, 3], sizeWorld: [1, 1], frame: 0 });
-        addFacingBillboardSystem(scene, system);
+        addBillboardSystemToScene(scene, system);
         await registerScene(scene);
 
         const device = engine._device as unknown as { queue: { writeBuffer: ReturnType<typeof vi.fn> } };
@@ -544,7 +548,7 @@ describe("addFacingBillboardSystem", () => {
         const scene = createSceneContext(engine);
         const system = createFacingBillboardSystem(makeMockAtlas(), { capacity: 1 });
         addBillboardSpriteIndex(system, { position: [0, 0, 0], sizeWorld: [1, 1] });
-        addFacingBillboardSystem(scene, system);
+        addBillboardSystemToScene(scene, system);
         await registerScene(scene);
 
         const binding = scene._renderables[0]!.bind(engine, { _colorFormat: "bgra8unorm", _depthStencilFormat: "depth24plus-stencil8", _sampleCount: 1 });
@@ -570,7 +574,7 @@ describe("addFacingBillboardSystemWithParticleBlend", () => {
         addFacingBillboardSystemWithParticleBlend(scene, system, 3);
         await registerScene(scene);
 
-        expect(system._customShader?._key).toBe("particle-multiply");
+        expect(system._customShader?._key).toBe("particle:7:1");
         expect(system.shaderParams).toBeUndefined();
 
         const device = engine._device as unknown as {
@@ -618,7 +622,7 @@ describe("addFacingBillboardSystemWithParticleBlend", () => {
         expect((addDescriptor.fragment!.targets as GPUColorTargetState[])[0]!.blend).toEqual(createParticleBlend(2)._descriptor);
         const shaderCodes = device.createShaderModule.mock.calls.map((call) => (call[0] as GPUShaderModuleDescriptor).code);
         expect(shaderCodes).toContainEqual(expect.stringContaining("baseColor.rgb * sourceAlpha + vec3f(1.0) * (1.0 - sourceAlpha)"));
-        expect(shaderCodes).toContainEqual(expect.stringContaining("return s * in.tint * billboards.opacityMul"));
+        expect(shaderCodes).toContainEqual(expect.stringContaining("return masked * in.tint * billboards.opacityMul"));
 
         device.queue.writeBuffer.mockClear();
         binding.update?.({ targetWidth: 512, targetHeight: 256 });
@@ -632,6 +636,26 @@ describe("addFacingBillboardSystemWithParticleBlend", () => {
         const addPipeline = device.createRenderPipeline.mock.results[1]!.value as GPURenderPipeline;
         expect(pass.setPipeline).toHaveBeenNthCalledWith(1, addPipeline);
         expect(pass.setPipeline).toHaveBeenNthCalledWith(2, multiplyPipeline);
+    });
+
+    it("keeps the MultiplyAdd Add pass when re-added through addBillboardSystemToScene", async () => {
+        const engine = makeMockEngine();
+        const scene = createSceneContext(engine);
+        const system = createFacingBillboardSystem(makeMockAtlas(), { capacity: 1, blendMode: createParticleBlend(4) });
+        addBillboardSpriteIndex(system, { position: [0, 0, 0], sizeWorld: [1, 1] });
+        addFacingBillboardSystemWithParticleBlend(scene, system, 4);
+        await registerScene(scene);
+
+        removeBillboardSystemFromScene(scene, system);
+        addBillboardSystemToScene(scene, system);
+        await whenSceneBuildsComplete(scene);
+
+        expect(scene._renderables).toHaveLength(1);
+        const device = engine._device as unknown as { createRenderPipeline: ReturnType<typeof vi.fn> };
+        device.createRenderPipeline.mockClear();
+        const binding = scene._renderables[0]!.bind(engine, { _colorFormat: "bgra8unorm", _depthStencilFormat: "depth32float", _sampleCount: 1 });
+        expect(device.createRenderPipeline).toHaveBeenCalledTimes(2);
+        expect(binding.draw(makeDrawPassMock(), engine)).toBe(2);
     });
 
     it("shares one Multiply pipeline across systems", async () => {
@@ -656,20 +680,175 @@ describe("addFacingBillboardSystemWithParticleBlend", () => {
     });
 });
 
+describe("particle billboards", () => {
+    function makeParticles(particles: readonly { z: number; angle?: number }[]): ParticleSystem {
+        const system = createParticleSystem(particles.length);
+        system.texture = makeMockAtlas().texture;
+        const buffer = system.buffer;
+        buffer.alive = particles.length;
+        particles.forEach((particle, index) => {
+            buffer.posZ[index] = particle.z;
+            buffer.angle[index] = particle.angle ?? 0;
+            buffer.size[index] = 1;
+            buffer.scaleX[index] = 1;
+            buffer.scaleY[index] = 1;
+        });
+        return system;
+    }
+
+    it("negates particle angles, so particles turn counter-clockwise like Babylon.js", () => {
+        const particles = makeParticles([
+            { z: 0, angle: 0.5 },
+            { z: 0, angle: -1.25 },
+        ]);
+        const billboard = createParticleBillboard(particles);
+        syncParticleBillboard(particles, billboard);
+
+        const rotation = 9;
+        expect([billboard._instanceData[rotation], billboard._instanceData[BILLBOARD_INSTANCE_FLOATS_PER_SPRITE + rotation]]).toEqual([-0.5, 1.25]);
+    });
+
+    it("places group 0 before transparent meshes and higher particle groups after them", async () => {
+        const engine = makeMockEngine();
+        const scene = createSceneContext(engine);
+        const plain = createFacingBillboardSystem(makeMockAtlas(), { capacity: 1 });
+        addBillboardSpriteIndex(plain, { position: [0, 0, 0], sizeWorld: [1, 1] });
+        const groups = [0, 1, 3].map((group) => {
+            const particles = makeParticles([{ z: 0 }]);
+            particles._renderingGroupId = group;
+            const billboard = createParticleBillboard(particles);
+            syncParticleBillboard(particles, billboard);
+            return billboard;
+        });
+        addBillboardSystemToScene(scene, plain);
+        for (const billboard of groups) {
+            addBillboardSystemToScene(scene, billboard);
+        }
+        await registerScene(scene);
+
+        const [plainRenderable, ...particleRenderables] = scene._renderables;
+        expect(plainRenderable!._worldCenter).toBeDefined();
+        expect(particleRenderables.map((renderable) => [renderable._worldCenter, renderable._sortDistance, Math.floor(renderable.order)])).toEqual([
+            [undefined, Infinity, 200],
+            [undefined, -Infinity, 201],
+            [undefined, -Infinity, 203],
+        ]);
+
+        // Babylon.js clears depth before a group above 0, so it draws over everything before it.
+        const device = engine._device as unknown as { createRenderPipeline: ReturnType<typeof vi.fn> };
+        device.createRenderPipeline.mockClear();
+        const target = { _colorFormat: "bgra8unorm", _depthStencilFormat: "depth32float", _sampleCount: 1 } as const;
+        particleRenderables[0]!.bind(engine, target);
+        particleRenderables[1]!.bind(engine, target);
+        expect(device.createRenderPipeline.mock.calls.map((call) => (call[0] as GPURenderPipelineDescriptor).depthStencil!.depthCompare)).toEqual(["greater-equal", "always"]);
+    });
+
+    it("only draws the four integer rendering groups Babylon.js visits", () => {
+        const particles = makeParticles([{ z: 0 }]);
+        const visibility = [-1, 0, 1, 1.5, 2, 3, 4].map((group) => {
+            particles._renderingGroupId = group;
+            return createParticleBillboard(particles).visible;
+        });
+        expect(visibility).toEqual([false, true, true, false, true, true, false]);
+    });
+
+    it("draws a particle batch only while at least one particle has nonzero width and height", async () => {
+        const engine = makeMockEngine();
+        const scene = createSceneContext(engine);
+        const particles = makeParticles([{ z: 1 }, { z: 2 }]);
+        particles.buffer.scaleX[0] = 0;
+        const billboard = createParticleBillboard(particles);
+        syncParticleBillboard(particles, billboard);
+        addBillboardSystemToScene(scene, billboard);
+        await registerScene(scene);
+        const binding = scene._renderables[0]!.bind(engine, { _colorFormat: "bgra8unorm", _depthStencilFormat: "depth32float", _sampleCount: 1 });
+        expect(binding.draw(makeDrawPassMock(), engine)).toBe(1);
+        particles.buffer.scaleY[1] = 0;
+        syncParticleBillboard(particles, billboard);
+        expect(binding.draw(makeDrawPassMock(), engine)).toBe(0);
+    });
+
+    it("orders a group's particle systems by creation, not by when their billboards are made or join the scene", () => {
+        const first = makeParticles([{ z: 0 }]);
+        const second = makeParticles([{ z: 0 }]);
+        // Renderables join the scene as their pipelines resolve, in no fixed order, so only `order` can keep list order.
+        const secondBillboard = createParticleBillboard(second);
+        const firstBillboard = createParticleBillboard(first);
+        expect(firstBillboard.order).toBeLessThan(secondBillboard.order);
+        expect(Math.floor(secondBillboard.order)).toBe(200);
+    });
+
+    it("uploads alpha-blended particles in buffer order, as Babylon.js draws them", async () => {
+        const engine = makeMockEngine();
+        const scene = createSceneContext(engine);
+        const particles = makeParticles([{ z: 1 }, { z: 2 }, { z: 10 }]);
+        const billboard = createParticleBillboard(particles);
+        syncParticleBillboard(particles, billboard);
+        addFacingBillboardSystemWithParticleBlend(scene, billboard, 1);
+        await registerScene(scene);
+
+        const device = engine._device as unknown as { queue: { writeBuffer: ReturnType<typeof vi.fn> } };
+        const binding = scene._renderables[0]!.bind(engine, { _colorFormat: "bgra8unorm", _depthStencilFormat: "depth32float", _sampleCount: 1 });
+        device.queue.writeBuffer.mockClear();
+        binding.update?.({ targetWidth: 512, targetHeight: 256, _camera: makeIdentityCamera() });
+
+        const uploaded = findInstanceUploadFloats(device.queue.writeBuffer, 3);
+        expect([uploaded[2], uploaded[BILLBOARD_INSTANCE_FLOATS_PER_SPRITE + 2], uploaded[BILLBOARD_INSTANCE_FLOATS_PER_SPRITE * 2 + 2]]).toEqual([1, 2, 10]);
+    });
+
+    it("uploads each new particle frame to every scene the billboard is attached to", async () => {
+        const engine = makeMockEngine();
+        const particles = makeParticles([{ z: 1 }, { z: 2 }]);
+        const billboard = createParticleBillboard(particles);
+        syncParticleBillboard(particles, billboard);
+        const writeBuffer = (engine._device as unknown as { queue: { writeBuffer: ReturnType<typeof vi.fn> } }).queue.writeBuffer;
+        const target = { _colorFormat: "bgra8unorm", _depthStencilFormat: "depth32float", _sampleCount: 1 } as const;
+        const camera = makeIdentityCamera();
+        const bindings = [];
+        for (let index = 0; index < 2; index++) {
+            const scene = createSceneContext(engine);
+            addFacingBillboardSystemWithParticleBlend(scene, billboard, 1);
+            await registerScene(scene);
+            bindings.push(scene._renderables[0]!.bind(engine, target));
+        }
+        const instanceBuffers = bindings.map((binding) => {
+            writeBuffer.mockClear();
+            binding.update?.({ targetWidth: 512, targetHeight: 256, _camera: camera });
+            return writeBuffer.mock.calls.find((call) => call[4] === 2 * BILLBOARD_INSTANCE_STRIDE_BYTES)![0] as GPUBuffer;
+        });
+        expect(instanceBuffers[0]).not.toBe(instanceBuffers[1]);
+
+        particles.buffer.posZ[1] = 5;
+        syncParticleBillboard(particles, billboard);
+        writeBuffer.mockClear();
+        for (const binding of bindings) {
+            binding.update?.({ targetWidth: 512, targetHeight: 256, _camera: camera });
+        }
+
+        for (const instanceBuffer of instanceBuffers) {
+            const call = writeBuffer.mock.calls.find((candidate) => candidate[0] === instanceBuffer);
+            expect(call).toBeTruthy();
+            const [, offset, data, dataOffset, byteLength] = call! as [GPUBuffer, number, ArrayBuffer, number, number];
+            expect([offset, byteLength]).toEqual([0, 2 * BILLBOARD_INSTANCE_STRIDE_BYTES]);
+            expect(new Float32Array(data, dataOffset, byteLength / 4)[BILLBOARD_INSTANCE_FLOATS_PER_SPRITE + 2]).toBe(5);
+        }
+    });
+});
+
 describe("AxisLockedBillboardSpriteSystem", () => {
     it("creates an axis-locked billboard system with normalized axis", () => {
         const system = createAxisLockedBillboardSystem(makeMockAtlas(), [0, 3, 0], { capacity: 1 });
         expect(system._entityType).toBe("billboard-sprite-system");
-        expect(system._orientation).toBe("axis-locked");
+        expect(system.orientation).toBe("axis-locked");
         expect(system._depthMode).toBe("transparent");
-        expect(system._axis).toEqual([0, 1, 0]);
+        expect(system.axis).toEqual([0, 1, 0]);
     });
 
     it("normalizes arbitrary axis vectors", () => {
         const system = createAxisLockedBillboardSystem(makeMockAtlas(), [3, 4, 0], { capacity: 1 });
-        expect(system._axis[0]).toBeCloseTo(0.6);
-        expect(system._axis[1]).toBeCloseTo(0.8);
-        expect(system._axis[2]).toBeCloseTo(0);
+        expect(system.axis[0]).toBeCloseTo(0.6);
+        expect(system.axis[1]).toBeCloseTo(0.8);
+        expect(system.axis[2]).toBeCloseTo(0);
     });
 
     it("rejects non-finite axis components", () => {
@@ -687,7 +866,7 @@ describe("AxisLockedBillboardSpriteSystem", () => {
         const scene = createSceneContext(engine);
         const system = createAxisLockedBillboardSystem(makeMockAtlas(), [0, 1, 0], { capacity: 1 });
         addBillboardSpriteIndex(system, { position: [1, 2, 3], sizeWorld: [2, 2], frame: 0 });
-        addAxisLockedBillboardSystem(scene, system);
+        addBillboardSystemToScene(scene, system);
         await registerScene(scene);
 
         expect(scene._renderables.length).toBe(1);
@@ -699,7 +878,7 @@ describe("AxisLockedBillboardSpriteSystem", () => {
         const scene = createSceneContext(engine);
         const system = createAxisLockedBillboardSystem(makeMockAtlas(), [0, 1, 0], { capacity: 1 });
         addBillboardSpriteIndex(system, { position: [1, 2, 3], sizeWorld: [2, 2], frame: 0 });
-        addAxisLockedBillboardSystem(scene, system);
+        addBillboardSystemToScene(scene, system);
         await registerScene(scene);
 
         const device = engine._device as unknown as {
@@ -727,7 +906,7 @@ describe("AxisLockedBillboardSpriteSystem", () => {
         const scene = createSceneContext(engine);
         const system = createAxisLockedBillboardSystem(makeMockAtlas(), [0.35, 1, 0.2], { capacity: 1, opacity: 0.75 });
         addBillboardSpriteIndex(system, { position: [1, 2, 3], sizeWorld: [2, 2], frame: 0 });
-        addAxisLockedBillboardSystem(scene, system);
+        addBillboardSystemToScene(scene, system);
         await registerScene(scene);
 
         const device = engine._device as unknown as { queue: { writeBuffer: ReturnType<typeof vi.fn> } };

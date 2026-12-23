@@ -1,6 +1,8 @@
 import type { GLEngineContext } from "./context.js";
-import { createEffect, disposeEffect, type GLEffect, useEffect } from "./effect.js";
+import { createEffect, disposeEffect, type GLEffect, isEffectReady, useEffect } from "./effect.js";
+import type { GLViewport } from "./family.js";
 import { applyGLStates } from "./apply-states.js";
+import { ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, FLOAT, STATIC_DRAW, TRIANGLES, UNSIGNED_SHORT } from "./gl-constants.js";
 
 /** Built-in fullscreen-quad vertex shader, used when `GLEffectWrapperOptions`
  *  omits `vertexSource`. Maps the package's fullscreen-quad positions
@@ -39,9 +41,9 @@ export interface GLEffectWrapperOptions {
 }
 
 /** A reusable fullscreen effect that compiles and OWNS its `GLEffect` — the
- *  WebGL counterpart of lite's `EffectWrapper`. The wrapper retains the engine
- *  it was created for, so `disposeEffectWrapper` / `applyEffectWrapper` take
- *  only the wrapper. */
+ *  WebGL counterpart of lite's `EffectWrapper`. Like lite, the wrapper functions
+ *  take the wrapper alone (the engine is derived from its effect):
+ *  `applyEffectWrapper(wrapper)` / `disposeEffectWrapper(wrapper)`. */
 export interface GLEffectWrapper {
     /** Name alias for the wrapper (and its effect). */
     readonly name: string;
@@ -49,8 +51,6 @@ export interface GLEffectWrapper {
      *  setters (`setEffectFloat`/`setEffectTexture`/…) can target it — the
      *  WebGL divergence from lite's UBO-based `setEffectUniforms(wrapper, …)`. */
     readonly effect: GLEffect;
-    /** @internal The engine the wrapper was created for. */
-    _engine: GLEngineContext;
     /** @internal */
     _disposed: boolean;
 }
@@ -70,29 +70,18 @@ export function createEffectWrapper(engine: GLEngineContext, options: GLEffectWr
         attributeNames: options.attributeNames,
         defines: options.defines,
     });
-    return { name, effect, _engine: engine, _disposed: false };
+    return { name, effect, _disposed: false };
 }
 
-/** Dispose the wrapper and the effect it owns (idempotent). Mirrors lite's
- *  `disposeEffectWrapper(wrapper)`. */
+/** Dispose the wrapper and the effect it owns (idempotent).
+ *
+ *  @param wrapper - The wrapper to dispose. */
 export function disposeEffectWrapper(wrapper: GLEffectWrapper): void {
     if (wrapper._disposed) {
         return;
     }
     wrapper._disposed = true;
-    disposeEffect(wrapper._engine, wrapper.effect);
-}
-
-/** Pixel-space viewport rectangle passed to `setViewport`. */
-export interface GLViewport {
-    /** Lower-left X origin in physical pixels. */
-    x: number;
-    /** Lower-left Y origin in physical pixels. */
-    y: number;
-    /** Width in physical pixels. */
-    w: number;
-    /** Height in physical pixels. */
-    h: number;
+    disposeEffect(wrapper.effect);
 }
 
 /** Cached `gl.viewport`. Defaults to the full canvas in pixel coordinates. */
@@ -115,21 +104,49 @@ export function setViewport(engine: GLEngineContext, viewport?: GLViewport): voi
     engine.gl.viewport(x, y, w, h);
 }
 
-/** Make `wrapper.effect` current and ensure the shared fullscreen quad VAO
- *  is bound. This MUST be called BEFORE any `setEffect*` call for the same
- *  effect in the current frame (uniform setters write to the currently bound
- *  program). */
-export function applyEffectWrapper(wrapper: GLEffectWrapper): void {
-    const engine = wrapper._engine;
-    if (engine._isLost || engine._disposed || wrapper._disposed) {
-        return;
+/** Make `wrapper.effect` current — the counterpart of Babylon's
+ *  `EffectRenderer.applyEffectWrapper` (lite-gl has no `setEffectWrapper`;
+ *  this is the only wrapper "activate" call). The shared fullscreen quad is
+ *  bound by {@link drawEffect}, so an existing `GLEffect` needs no wrapper:
+ *  `if (isEffectReady(e)) { useEffect(e); …setters…; drawEffect(engine); }`.
+ *
+ *  The wrapper's effect must be ready: this polls {@link isEffectReady} itself
+ *  (finalizing the effect on its first ready poll) and returns `false` without
+ *  binding anything while the shaders are still compiling, failed to compile,
+ *  or the context is lost/disposed — skip the frame's `setEffect*` /
+ *  `drawEffect` calls in that case, otherwise they target whatever program
+ *  was current before.
+ *
+ *  This MUST be called BEFORE any `setEffect*` call for the same effect in the
+ *  current frame (uniform setters write to the currently bound program).
+ *  Typical frame:
+ *  `if (!applyEffectWrapper(w)) return;` →
+ *  `setEffectFloat(w.effect, …)` → `drawEffect(engine)`.
+ *
+ *  @param wrapper - The wrapper whose effect to make current.
+ *  @returns `true` when the effect is ready and now current; `false` when
+ *   nothing was bound. */
+export function applyEffectWrapper(wrapper: GLEffectWrapper): boolean {
+    // Bail before polling so a disposed wrapper sharing a live effect can't
+    // finalize it (useProgram + callbacks); re-check after the poll because
+    // ready callbacks it fires may dispose the wrapper.
+    if (wrapper._disposed || !isEffectReady(wrapper.effect) || wrapper._disposed) {
+        return false;
     }
-    ensureQuad(engine);
-    useEffect(engine, wrapper.effect);
+    useEffect(wrapper.effect);
+    return true;
 }
 
-/** `gl.drawElements(TRIANGLES, 6, UNSIGNED_SHORT, 0)`. No-op when the
- *  context is lost or there is no current program. */
+/** Draw the shared fullscreen quad with the current program (from
+ *  {@link applyEffectWrapper} or `useEffect`) — the counterpart of Babylon's
+ *  `EffectRenderer.draw`. Lazily creates the quad on first use (and after
+ *  context restore), binds its VAO (cached), flushes the deferred GL states and
+ *  issues `gl.drawElements(TRIANGLES, 6, UNSIGNED_SHORT, 0)`. The program's
+ *  vertex shader must read the quad positions at attribute location 0 (as
+ *  `createEffectWrapper`'s default vertex shader does). No-op when the context
+ *  is lost/disposed or there is no current program.
+ *
+ *  @param engine - The engine. */
 export function drawEffect(engine: GLEngineContext): void {
     if (engine._isLost || engine._disposed) {
         return;
@@ -137,14 +154,15 @@ export function drawEffect(engine: GLEngineContext): void {
     if (engine._state.currentProgram === null) {
         return;
     }
+    ensureQuad(engine);
     applyGLStates(engine);
-    engine.gl.drawElements(engine.gl.TRIANGLES, 6, engine.gl.UNSIGNED_SHORT, 0);
+    engine.gl.drawElements(TRIANGLES, 6, UNSIGNED_SHORT, 0);
 }
 
 /** Lazy fullscreen quad. Built on first call; thereafter the VAO is cached on
  *  `_state.quadVao` and rebinding is a single cached call. Cleared by
  *  `webglcontextlost` and transparently rebuilt by the next
- *  `applyEffectWrapper` after restore.
+ *  `drawEffect` after restore.
  *
  *  Position attribute is enabled at location 0 — every effect's
  *  `createEffect` calls `gl.bindAttribLocation(program, 0, attributeNames[0])`
@@ -172,24 +190,23 @@ function ensureQuad(engine: GLEngineContext): void {
         throw new Error("lite-gl: gl.createBuffer returned null (VBO)");
     }
     s.quadVbo = vbo;
-    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bindBuffer(ARRAY_BUFFER, vbo);
     s.boundArrayBuffer = vbo;
-    gl.bufferData(gl.ARRAY_BUFFER, QUAD_POSITIONS, gl.STATIC_DRAW);
+    gl.bufferData(ARRAY_BUFFER, QUAD_POSITIONS, STATIC_DRAW);
 
     const ibo = gl.createBuffer();
     if (ibo === null) {
         throw new Error("lite-gl: gl.createBuffer returned null (IBO)");
     }
     s.quadIbo = ibo;
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bindBuffer(ELEMENT_ARRAY_BUFFER, ibo);
     s.boundElementBuffer = ibo;
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, QUAD_INDICES, gl.STATIC_DRAW);
+    gl.bufferData(ELEMENT_ARRAY_BUFFER, QUAD_INDICES, STATIC_DRAW);
 
     gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribPointer(0, 2, FLOAT, false, 0, 0);
 }
 
-/** Typed-array literal — pure per bundler convention. Matches Babylon's
- *  `EffectRenderer` default geometry exactly. */
-const QUAD_POSITIONS = new Float32Array([1, 1, -1, 1, -1, -1, 1, -1]);
-const QUAD_INDICES = new Uint16Array([0, 1, 2, 0, 2, 3]);
+// Consumers importing only setViewport don't need the shared quad geometry.
+const QUAD_POSITIONS = /* @__PURE__ */ new Float32Array([1, 1, -1, 1, -1, -1, 1, -1]);
+const QUAD_INDICES = /* @__PURE__ */ new Uint16Array([0, 1, 2, 0, 2, 3]);

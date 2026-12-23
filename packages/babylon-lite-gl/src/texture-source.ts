@@ -1,10 +1,11 @@
 import type { GLEngineContext } from "./context.js";
-import { bindTextureForUpload, disposeTexture, setBoundTextureParams, setUnpackState, type GLTexture, type GLTextureOptions } from "./texture.js";
+import { allocateTexture2D, bindTextureForUpload, disposeTexture, setUnpackState, type GLTexture, type GLTextureOptions } from "./texture.js";
 
 /** Upload and sampling options for {@link createTextureFromSource}. */
 export interface GLTextureSourceOptions extends Omit<GLTextureOptions, "internalFormat"> {
     /**
-     * Keep the source for automatic context-restore replay. Default true.
+     * Keep the source for automatic context-restore replay. Default true;
+     * overridden by a host-owned engine (`createHostOwnedGLEngine`).
      * With false, release the reference after upload and restore transparent
      * black at the original size instead; the caller must recreate content
      * (for example from an `onContextRestored` callback).
@@ -27,12 +28,12 @@ export interface GLTextureSourceOptions extends Omit<GLTextureOptions, "internal
  * source reference is dropped after upload and restoration creates a ready,
  * transparent-black texture at the original size; re-upload content from an
  * `onContextRestored` callback. This function never closes a bitmap or video
- * frame.
+ * frame. A host-owned engine (`createHostOwnedGLEngine`) always drops the source after
+ * upload, regardless of `retainSource`, and does not restore the texture.
  *
- * Restoration replays level 0 and the sampling parameters only. When using a
- * mipmapped `minFilter`, call `generateTextureMipMaps` after creation and
- * again from an `onContextRestored` callback, otherwise the restored texture
- * is mipmap-incomplete and samples black.
+ * Restoration replays level 0 and the sampling parameters. When using a
+ * mipmapped `minFilter`, call `generateTextureMipMaps` once after creation:
+ * the mip intent is retained, so restoration rebuilds the chain too.
  *
  * WebGL ignores unpack flip/premultiplication for `ImageBitmap`; select
  * `imageOrientation` / `premultiplyAlpha` when decoding those sources instead.
@@ -69,18 +70,9 @@ export function createTextureFromSource(engine: GLEngineContext, source: TexImag
     if (alignment !== 1 && alignment !== 2 && alignment !== 4 && alignment !== 8) {
         throw new Error("lite-gl: texture unpackAlignment must be 1, 2, 4 or 8");
     }
-    const gl = engine.gl;
-    const minFilter = options.minFilter ?? gl.LINEAR;
-    const magFilter = options.magFilter ?? gl.LINEAR;
-    const wrapS = options.wrapS ?? gl.CLAMP_TO_EDGE;
-    const wrapT = options.wrapT ?? gl.CLAMP_TO_EDGE;
     const invertY = options.invertY ?? false;
     const premultiplyAlpha = options.premultiplyAlpha ?? false;
     let retainedSource: TexImageSource | null = source;
-    const handle = gl.createTexture();
-    if (handle === null) {
-        throw new Error("lite-gl: gl.createTexture returned null");
-    }
 
     const uploadSource = (target: GLEngineContext, src: TexImageSource, w: number, h: number): void => {
         const g = target.gl;
@@ -109,29 +101,15 @@ export function createTextureFromSource(engine: GLEngineContext, source: TexImag
         bindTextureForUpload(target, tex.handle);
         g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8, tex.width, tex.height, 0, g.RGBA, g.UNSIGNED_BYTE, null);
     };
-    const initializeParameters = (target: GLEngineContext): void => {
-        setBoundTextureParams(target.gl, minFilter, magFilter, wrapS, wrapT);
-    };
-    const tex: GLTexture = {
-        handle,
-        target: gl.TEXTURE_2D,
-        width,
-        height,
-        isReady: true,
-        _disposed: false,
-        _refCount: 1,
-        _upload: restore,
-        _initializeParameters: initializeParameters,
-        _wasReady: true,
-    };
+    const tex = allocateTexture2D(engine, options, width, height, true, restore);
     try {
         uploadSource(engine, source, width, height);
-        initializeParameters(engine);
+        tex._initializeParameters(engine);
     } catch (error) {
-        disposeTexture(engine, tex);
+        disposeTexture(tex);
         throw error;
     }
-    if (options.retainSource === false) {
+    if (engine._noRestore || options.retainSource === false) {
         retainedSource = null;
     }
     engine._textures.add(tex);

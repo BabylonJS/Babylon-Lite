@@ -17,8 +17,15 @@ import type { Texture2D, Texture2DOptions } from "../../../packages/babylon-lite
 import { cloneTexture2D } from "../../../packages/babylon-lite/src/texture/texture-2d.js";
 import { rebuildTexture2D } from "../../../packages/babylon-lite/src/texture/texture-recovery.js";
 import { createTexture2DFromPixels } from "../../../packages/babylon-lite/src/texture/pixels-texture.js";
+import { appendSpriteAtlasFrames, createSpriteAtlasFromFrames } from "../../../packages/babylon-lite/src/sprite/shared/sprite-atlas-packer.js";
 import { updateTextureRegion } from "../../../packages/babylon-lite/src/texture/texture-region.js";
 import { createStorageBuffer, type StorageBuffer } from "../../../packages/babylon-lite/src/resource/storage-buffer.js";
+import { buildGroundRenderable } from "../../../packages/babylon-lite/src/material/pbr/background-ground.js";
+import { buildSolidSkyboxRenderable } from "../../../packages/babylon-lite/src/material/pbr/background-solid-skybox.js";
+import { buildHdrSkyboxRenderable } from "../../../packages/babylon-lite/src/material/pbr/background-hdr-skybox.js";
+import { buildDdsSkyboxRenderable } from "../../../packages/babylon-lite/src/material/pbr/background-dds-skybox.js";
+import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene-core.js";
+import type { EnvironmentTextures } from "../../../packages/babylon-lite/src/loader-env/load-env.js";
 
 function context(kind: string): RenderingContext {
     return {
@@ -37,8 +44,103 @@ function context(kind: string): RenderingContext {
 function engineWith(...contexts: RenderingContext[]): EngineContext {
     return {
         surfaces: [{ _renderingContexts: contexts } as unknown as SurfaceContext],
+        device: {},
     } as unknown as EngineContext;
 }
+
+describe("device-lost background capture opt-in", () => {
+    function backgroundEngine(): EngineContext {
+        return {
+            _device: {
+                features: new Set<GPUFeatureName>(),
+                lost: new Promise<GPUDeviceLostInfo>(() => undefined),
+                createBuffer: (descriptor: GPUBufferDescriptor) => ({
+                    getMappedRange: () => new ArrayBuffer(Number(descriptor.size)),
+                    unmap: vi.fn(),
+                }),
+                createTexture: () => ({ createView: () => ({}) }),
+                createSampler: () => ({}),
+                createBindGroupLayout: () => ({}),
+                createBindGroup: () => ({}),
+                queue: { writeTexture: vi.fn(), writeBuffer: vi.fn() },
+            },
+        } as unknown as EngineContext;
+    }
+
+    const backgrounds = ["ground", "solid", "hdr", "dds"] as const;
+    async function buildBackground(kind: (typeof backgrounds)[number], engine: EngineContext) {
+        const origin: [number, number, number] = [1, 2, 3];
+        const color: [number, number, number] = [0.2, 0.3, 0.4];
+        const scene = {
+            surface: { engine },
+            clearColor: { r: 0, g: 0, b: 0, a: 1 },
+            imageProcessing: { exposure: 0.8, contrast: 1.2 },
+        } as unknown as SceneContext;
+        const env = { specularCubeView: {}, cubeSampler: {} } as EnvironmentTextures;
+        switch (kind) {
+            case "ground":
+                return buildGroundRenderable(engine, 10, origin, color, undefined, undefined, false);
+            case "solid":
+                return buildSolidSkyboxRenderable(scene, env, 10, origin, color);
+            case "hdr":
+                return buildHdrSkyboxRenderable(scene, env, 10, origin, color);
+            case "dds":
+                return buildDdsSkyboxRenderable(scene, 10, origin, color, "background.dds", false);
+        }
+    }
+
+    async function withBackgroundFetch(run: () => Promise<void>): Promise<void> {
+        const dds = new ArrayBuffer(128 + 6 * 8);
+        const header = new Int32Array(dds, 0, 32);
+        header[4] = header[3] = header[7] = 1;
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => ({ arrayBuffer: async () => dds }))
+        );
+        try {
+            await run();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    }
+
+    it.each(backgrounds)("does not allocate a %s rebuild closure without recovery", async (kind) => {
+        await withBackgroundFetch(async () => {
+            expect(await buildBackground(kind, backgroundEngine())).not.toHaveProperty("_rebuild");
+        });
+    });
+
+    it.each(backgrounds)("does not capture %s for sprite-only recovery", async (kind) => {
+        await withBackgroundFetch(async () => {
+            const engine = backgroundEngine();
+            const recovery = enableDeviceLostSpriteRecovery(engine);
+            try {
+                expect(await buildBackground(kind, engine)).not.toHaveProperty("_rebuild");
+            } finally {
+                recovery.disable();
+            }
+        });
+    });
+
+    it.each(backgrounds)("captures %s only while Scene recovery is enabled and supports repeated rebuilds", async (kind) => {
+        await withBackgroundFetch(async () => {
+            const engine = backgroundEngine();
+            const recovery = enableDeviceLostSceneRecovery(engine);
+            try {
+                const renderable = await buildBackground(kind, engine);
+                expect(renderable._rebuild).toBeTypeOf("function");
+                const rebuilt = await renderable._rebuild!();
+                expect(rebuilt).not.toBe(renderable);
+                expect(rebuilt?._rebuild).toBeTypeOf("function");
+                expect(await rebuilt!._rebuild!()).not.toBe(rebuilt);
+                recovery.disable();
+                expect(await buildBackground(kind, engine)).not.toHaveProperty("_rebuild");
+            } finally {
+                recovery.disable();
+            }
+        });
+    });
+});
 
 describe("device-lost recovery context dispatch", () => {
     it("captures texture-compression-unaligned and requests it from the replacement device", async () => {
@@ -419,6 +521,7 @@ describe("device-lost recovery unreferenced texture rebuild", () => {
     function trackingEngine(): EngineContext {
         return {
             _device: device(),
+            device: {},
             surfaces: [],
             _animFrameId: 0,
             _renderFn: null,
@@ -586,6 +689,49 @@ describe("device-lost recovery unreferenced texture rebuild", () => {
             vi.unstubAllGlobals();
             recovery.disable();
             releaseTexture(atlas);
+        }
+    });
+
+    it("keeps an empty atlas page upload- and copy-free until its first append, then restores the appended frame", async () => {
+        // A 2048² empty glyph page used to allocate, upload and mirror 16 MB of zeros at startup.
+        // WebGPU zero-initializes textures, so the page skips all three, and its recovery mirror is
+        // only allocated when a frame is appended.
+        const engine = trackingEngine();
+        const recovery = enableDeviceLostSpriteRecovery(engine);
+        const atlas = createSpriteAtlasFromFrames(engine, [], { capacityPx: [2, 2], paddingPx: 0 });
+        const recover = async (): Promise<GPUDevice> => {
+            const replacement = device();
+            vi.stubGlobal("navigator", { gpu: { requestAdapter: vi.fn(async () => ({ features: new Set<GPUFeatureName>(), requestDevice: vi.fn(async () => replacement) })) } });
+            await runDeviceLostRecovery(engine, engine._deviceLostRecovery!, [{ _kind: "sprite-renderer", _recover: vi.fn() }]);
+            return replacement;
+        };
+
+        try {
+            expect(engine._device.queue.writeTexture).not.toHaveBeenCalled();
+            expect(atlas.texture._recoverySource).toMatchObject({ kind: "pixels", data: null });
+
+            const emptyReplacement = await recover();
+            expect(emptyReplacement.createTexture).toHaveBeenCalledTimes(1);
+            expect(emptyReplacement.queue.writeTexture).not.toHaveBeenCalled();
+            const rebuilt = vi.mocked(emptyReplacement.createTexture).mock.results[0]!.value as GPUTexture;
+            expect(atlas.texture.texture).toBe(rebuilt);
+
+            appendSpriteAtlasFrames(engine, atlas, [{ pixels: new Uint8Array([9, 9, 9, 9]), width: 1, height: 1 }]);
+            expect(emptyReplacement.queue.writeTexture).toHaveBeenCalledTimes(1);
+            expect(vi.mocked(emptyReplacement.queue.writeTexture).mock.calls[0]![0].texture).toBe(rebuilt);
+            const expected = new Uint8Array(16);
+            expected.set([9, 9, 9, 9]);
+            expect(atlas.texture._recoverySource).toMatchObject({ kind: "pixels", data: expected });
+
+            const lost = atlas.texture.texture;
+            const replacement = await recover();
+            expect(atlas.texture.texture).not.toBe(lost);
+            expect(replacement.queue.writeTexture).toHaveBeenCalledTimes(1);
+            expect(vi.mocked(replacement.queue.writeTexture).mock.calls[0]![1]).toEqual(expected);
+        } finally {
+            vi.unstubAllGlobals();
+            recovery.disable();
+            releaseTexture(atlas.texture);
         }
     });
 

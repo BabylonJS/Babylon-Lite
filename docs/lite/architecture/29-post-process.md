@@ -23,6 +23,8 @@ module remains fully tree-shakable and follows the same source/target,
 viewport, clear, alpha-mode, device-rebuild, and owned-internal-target
 conventions. See `55-mesh-blending.md` for the complete contract.
 
+The public [custom post-process adapter](custom-post-process.md) exposes this RenderTarget-based fullscreen path for application WGSL, additional color inputs, and explicit uniform updates. Built-in task factories keep their existing implementation and bundle cost.
+
 ## Public API Surface (types, functions, constants — full signatures)
 
 ```ts
@@ -224,6 +226,24 @@ export function disposeFrameGraphContext(ctx: FrameGraphContext): void;
 
 The Babylon.js property names are preserved on `PostProcessTask`: `sourceTexture`, `sourceSamplingMode`, `targetTexture`, `alphaMode`, `viewport`, and `outputTexture`. The contract is `RenderTarget`-focused because Lite's public `Texture2D` wrapper does not carry enough attachment metadata to create a same-format/same-size render target. `updateUniforms()` is the shared explicit hook concrete post-processes use when the caller mutates exposed parameters such as `BlackAndWhitePostProcessTask.degree`.
 
+The linear present is a separate task:
+
+```ts
+export type ImageProcessingSource = Texture2D | RenderTarget | (() => Texture2D | RenderTarget | null | undefined);
+
+export interface ImageProcessingTaskConfig {
+    name?: string;
+    source: ImageProcessingSource;
+}
+
+export function createImageProcessingTask(config: ImageProcessingTaskConfig, engine: EngineContext, scene: SceneContext): Task;
+```
+
+The public factory presents to the engine's primary swapchain. The fog-owned
+present uses the same pipeline and draw implementation with `scene.surface.scRT`,
+validated as a single-sample color target, and fences retirement of any recorded
+present it replaces.
+
 ## Internal Architecture (data structures, memory layouts)
 
 `createPostProcessTask` returns a plain task record with internal slots hidden from the exported interface:
@@ -236,6 +256,12 @@ The Babylon.js property names are preserved on `PostProcessTask`: `sourceTexture
 - `_shaderModule`: WGSL module combining the helper vertex stage, source bindings, optional uniform declarations, user `fragmentWGSL`, and the generated fragment entry point.
 
 The helper creates no module-level caches. Pipeline state belongs to the task and is rebuilt during `record()` after the source producer has allocated the source texture and after the target has been allocated.
+
+`createImageProcessingTask` resolves its source on each `record()` and builds
+the replacement state before releasing the old one. The primary swapchain
+task releases that old parameter buffer immediately. The fog-owned wrapper
+instead records a new inner task and uses `retireGpuResources` to dispose the
+old inner task behind the next submission fence, including on disposal.
 
 Uniform memory is caller-defined. If `uniformByteLength` is set, it is rounded up to 16 bytes, a `Float32Array` scratch buffer of that size is created, `writeUniforms(data)` fills it during `record()` and whenever `updateUniforms()` is called. Uniform bytes default to binding `2 + extraTextures.length`, or to `_shader.uniformBinding` when a concrete task needs an explicit slot. Extra textures are implementation-facing `RenderTarget`s paired with `_shader.extraTextureWGSL` declarations; anaglyph binds the left-eye texture, and bloom merge binds the blurred highlight texture.
 
@@ -330,7 +356,7 @@ The current concrete post-processes mirror their Babylon.js thin post-process sh
 - blur writes Babylon-style optimized Gaussian offsets/weights into uniforms and samples along `direction / textureDimensions(source)`;
 - extract-highlights keeps source pixels whose exposure-scaled luminance is above `threshold^(1/2.2)` and blacks out the rest;
 - chromatic aberration applies the Babylon radial channel offsets using `aberrationAmount`, `direction`, `radialIntensity`, `centerPosition`, and the source texture dimensions captured during `record()`.
-- bloom is a composite task that records/executes four internal post-process passes: reusable extract-highlights, horizontal Gaussian blur, vertical Gaussian blur, and merge (`source.rgb + blurred.rgb * weight`). Its internal extract/blur render targets are sized to `floor(sourceSize * bloomScale)` on every record, and its `kernel` setter scales the internal blur kernels by `bloomScale`, matching Babylon.js frame-graph bloom.
+- bloom is a composite task that records/executes four internal post-process passes: reusable extract-highlights, horizontal Gaussian blur, vertical Gaussian blur, and merge (`source.rgb + blurred.rgb * weight`). Its internal extract/blur render targets are sized to `floor(sourceSize * bloomScale)` on every record, and its `kernel` setter scales the internal blur kernels by `bloomScale`, matching Babylon.js frame-graph bloom. In a [split linear fog graph](59-linear-scene-tasks.md), resolve the HDR scene color after the transparent stage and run bloom before final image processing. Set the present's `source` to the bloom output, or use `sceneTexture` directly when bloom is off.
 
 ## State Machine / Lifecycle
 
@@ -385,6 +411,7 @@ The current concrete post-processes mirror their Babylon.js thin post-process sh
 ## File Manifest
 
 - `packages/babylon-lite/src/frame-graph/post-process-task.ts`
+- `packages/babylon-lite/src/frame-graph/image-processing-task.ts`
 - `packages/babylon-lite/src/post-process/black-and-white.ts`
 - `packages/babylon-lite/src/post-process/anaglyph.ts`
 - `packages/babylon-lite/src/post-process/blur.ts`

@@ -17,13 +17,14 @@ import { retireGpuResources } from "../../engine/gpu-resource-retirement.js";
 import type { StdExt } from "../standard/standard-flags.js";
 import { _installStdMaterialVariantKey } from "../standard/standard-flags.js";
 import type { StandardMaterialProps } from "../standard/standard-material.js";
-import { _computeStandardMaterialFeatures } from "../standard/standard-material-features.js";
+import { _computeStandardMaterialFeatures } from "../standard/standard-flags.js";
 import { getStandardGroupBuilder } from "../standard/standard-group-builder.js";
 import { getMaterialSource } from "../material-view.js";
 import type { SceneContext } from "../../scene/scene.js";
 import type { Mesh } from "../../mesh/mesh.js";
 import { enqueueMaterialSwap } from "../../scene/mesh-scene-registry.js";
 import type { ShaderFragment, UboSpec } from "../../shader/fragment-types.js";
+import { computeUboLayout } from "../../shader/ubo-layout.js";
 import { createUniformBuffer } from "../../resource/uniform-buffer.js";
 import type { MaterialPlugin } from "./material-plugin.js";
 import { bindPluginTextures, buildPluginFragment, collectPluginTextures, enabledPlugins, pluginSignature, writePluginUbo } from "./plugin-bridge-shared.js";
@@ -63,7 +64,7 @@ function _indexFor(plugins: readonly MaterialPlugin[]): number {
     let idx = map.get(sig);
     if (idx === undefined) {
         idx = _counter + 1;
-        const built = buildPluginFragment(plugins, idx, true);
+        const built = buildPluginFragment(plugins, idx, computeUboLayout);
         (_indexToEntry ??= [])[idx] = { _fragment: built._fragment, _uboSpec: built._stdUboSpec };
         map.set(sig, idx);
         _counter = idx;
@@ -297,11 +298,15 @@ export function registerStdPlugins(scene: SceneContext, register: (ext: StdExt) 
     return refresh;
 }
 
+function stdPluginVariantKey(mat: StandardMaterialProps): string {
+    return mat._pi ? `:p${mat._pi}` : "";
+}
+
 /** Register the Standard bridge and obtain this scene's refresh callback without
  * walking or rebaking its materials. Runtime reconciliation uses this before
  * targeting one changed material. */
 export function registerStdPluginBridge(scene: SceneContext, register: (ext: StdExt) => void): (deltaMs: number) => void {
-    _installStdMaterialVariantKey((mat) => (mat._pi ? `:p${mat._pi}` : ""));
+    _installStdMaterialVariantKey(stdPluginVariantKey);
     register(stdPluginExt);
     return _sceneState(scene)._refresh;
 }

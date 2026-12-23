@@ -6,6 +6,7 @@ G.GPUTextureUsage ??= { RENDER_ATTACHMENT: 16, TEXTURE_BINDING: 4, COPY_DST: 8, 
 import { appendSpriteAtlasFrames, createSpriteAtlasFromFrames, type SpriteAtlasFrameSource } from "../../../packages/babylon-lite/src/sprite/shared/sprite-atlas-packer";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import { enableDeviceLostSpriteRecovery } from "../../../packages/babylon-lite/src/engine/device-lost-sprite-recovery";
+import { createTexture2DFromPixels } from "../../../packages/babylon-lite/src/texture/pixels-texture";
 
 interface MockWriteTextureCall {
     destination: GPUTexelCopyTextureInfo;
@@ -135,7 +136,7 @@ describe("createSpriteAtlasFromFrames — sub-rect sources", () => {
         if (source?.kind !== "pixels") {
             throw new Error("expected retained pixel source");
         }
-        expect(Array.from(source.data)).toEqual([255, 0, 0, 255, 0, 0, 255, 255]);
+        expect(Array.from(source.data ?? [])).toEqual([255, 0, 0, 255, 0, 0, 255, 255]);
 
         const withoutCapture = makeMockEngine();
         const uncaptured = createSpriteAtlasFromFrames(withoutCapture.engine, [red], { paddingPx: 0 });
@@ -183,6 +184,16 @@ describe("createSpriteAtlasFromFrames — sub-rect sources", () => {
         expect(atlas._packState).toBeDefined();
         expect(atlas._packState!.penX).toBe(0);
         expect(atlas._packState!.penY).toBe(0);
+        // WebGPU zero-initializes the texture, so an empty atlas uploads nothing.
+        expect(probe.createdTextures).toHaveLength(1);
+        expect(probe.writeFullCalls).toHaveLength(0);
+        expect(probe.writeTextureCalls).toHaveLength(0);
+    });
+
+    it("reserves the no-upload texture path for explicit null pixel data", () => {
+        const probe = makeMockEngine();
+        expect(() => createTexture2DFromPixels(probe.engine, undefined as unknown as Uint8Array, 2, 2)).toThrow(TypeError);
+        expect(probe.createdTextures).toHaveLength(0);
     });
 
     it("rejects empty sources without capacityPx", () => {

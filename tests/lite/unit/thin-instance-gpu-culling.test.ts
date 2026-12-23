@@ -4,6 +4,8 @@ import type { Camera } from "../../../packages/babylon-lite/src/camera/camera";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import { waitForGpuResourceRetirements } from "../../../packages/babylon-lite/src/engine/gpu-resource-retirement";
 import type { RenderTargetSignature } from "../../../packages/babylon-lite/src/engine/render-target";
+import { MSH_VAT } from "../../../packages/babylon-lite/src/material/mesh-features";
+import { createVatFragment } from "../../../packages/babylon-lite/src/material/pbr/fragments/vat-fragment";
 import type { Mat4 } from "../../../packages/babylon-lite/src/math/types";
 import type { Mesh, MeshGPU } from "../../../packages/babylon-lite/src/mesh/mesh";
 import { updateMeshGeometry, updateMeshGeometryCapacity } from "../../../packages/babylon-lite/src/mesh/mesh-factories";
@@ -54,6 +56,25 @@ function makeThinInstances(count: number): ThinInstanceData {
         _colorGpuBufferStorage: false,
         _colorGpuVersion: 0,
         _gpuCullingEnabled: true,
+    };
+}
+
+function makeVat(): NonNullable<Mesh["vat"]> {
+    const texture = {} as GPUTexture;
+    const jointsBuffer = {} as GPUBuffer;
+    const weightsBuffer = {} as GPUBuffer;
+    return {
+        boneCount: 1,
+        frameCount: 2,
+        texture,
+        settingsBuffer: {} as GPUBuffer,
+        jointsBuffer,
+        weightsBuffer,
+        joints1Buffer: null,
+        weights1Buffer: null,
+        _textureResource: { texture },
+        _skinBuffers: { jointsBuffer, weightsBuffer, joints1Buffer: null, weights1Buffer: null },
+        instanceTexture: {} as GPUTexture,
     };
 }
 
@@ -382,7 +403,7 @@ describe("storage-backed thin-instance analytic bounds", () => {
         const state = createTiCullState();
         const context = { targetWidth: 800, targetHeight: 600, _camera: makeCamera() };
         const run = () => prepareTiCull(engine, state, mesh, mesh._gpu, mesh.thinInstances!, false, context, undefined, lod);
-        return { engine, mesh, state, run, dispatch, clearBuffer };
+        return { engine, mesh, lod, state, run, context, dispatch, clearBuffer };
     }
 
     it("dispatches culling and produces both LOD buckets without CPU positions", () => {
@@ -433,6 +454,66 @@ describe("storage-backed thin-instance analytic bounds", () => {
         f.mesh.boundMin = [0, 0, 0];
         expect(f.run()).not.toBeNull();
         expect(f.state._localSphere[3]).toBe(0);
+    });
+
+    it.each(["source", "partner"])("draws the full-detail stream if the LOD %s uses VAT", (vatSide) => {
+        const { engine, mesh, lod, state, run, context, dispatch, clearBuffer } = fixture();
+        expect(run()?.lodArgsBuffer).toBe(state._lodArgsBuffer);
+        (vatSide === "source" ? mesh : lod).vat = makeVat();
+
+        expect(prepareTiCull(engine, state, mesh, mesh._gpu, mesh.thinInstances!, false, context, undefined, lod, true)).toBeNull();
+        expect(clearBuffer).toHaveBeenCalledWith(state._lodArgsBuffer, 4, 4);
+        expect(dispatch).toHaveBeenCalledOnce();
+    });
+
+    it.each([false, true])("routes VAT compaction only to a compatible draw (instance colors: %s)", (hasColor) => {
+        const { engine, mesh, context } = fixture();
+        const ti = mesh.thinInstances!;
+        ti.colors = new Float32Array(ti.count * 4).fill(1);
+        mesh.vat = makeVat();
+        const scene = { _meshDisposables: new Map() } as SceneContext;
+        const signature: RenderTargetSignature = { _sampleCount: 1 };
+        const bind = (meshFeatures?: number) => {
+            const renderable = { _gen: meshFeatures === undefined ? undefined : [null, meshFeatures, 0, "", null] } as Renderable;
+            return tryBind(renderable, scene, mesh, engine, hasColor, false, undefined, signature)!;
+        };
+        const custom = bind();
+        custom.update(context);
+        expect(custom.cullDrawBufs).toBeNull();
+        expect(engine._device.createShaderModule).not.toHaveBeenCalled();
+
+        const pbr = bind(MSH_VAT);
+        pbr.update(context);
+        expect(pbr.cullDrawBufs).not.toBeNull();
+        const params = () => {
+            const upload = vi
+                .mocked(engine._device.queue.writeBuffer)
+                .mock.calls.filter((call) => call[4] === 192)
+                .at(-1);
+            return new Uint32Array(upload?.[2] as ArrayBuffer)[46];
+        };
+        expect(params()).toBe(1);
+        const shader = vi.mocked(engine._device.createShaderModule).mock.calls.at(-1)?.[0].code;
+        expect(shader).toContain("world=instance*params.meshWorld");
+        expect(shader).toContain("instance[0][3]=f32(i+1u)");
+        if (hasColor) {
+            expect(shader).toContain("dstColors[outIndex]=srcColors[i]");
+        }
+
+        mesh.vat = null;
+        const ordinary = bind(0);
+        ordinary.update(context);
+        expect(ordinary.cullDrawBufs).not.toBeNull();
+        expect(params()).toBe(0);
+    });
+
+    it("uses the original animation slot for compacted VAT draws and restores the affine transform", () => {
+        const vertex = createVatFragment(false, true)._vertexSlots?.VW;
+        expect(vertex).toContain("var vatSourceIndex = vatInstanceIndex");
+        expect(vertex).toContain("vatSourceIndex = u32(world0.w) - 1u");
+        expect(vertex).toContain("let vatIdx = i32(vatSourceIndex) * 2");
+        expect(vertex).toContain("vec4f(world0.xyz, 0.0)");
+        expect(vertex).toContain("vatInstWorld * mesh.world * influence");
     });
 });
 

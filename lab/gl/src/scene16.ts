@@ -6,6 +6,7 @@ import {
     createIndexBuffer,
     createVertexBuffer,
     drawIndexed,
+    drawTriangles,
     isEffectReady,
     onContextRestored,
     resizeGLEngine,
@@ -25,7 +26,7 @@ import {
  *
  * One indexed draw contains a CCW triangle on the left and a CW triangle on the
  * right. With culling disabled, the front triangle increments stencil from 0 to
- * 1 while the back triangle decrements it from 0 to 255. Two cover draws then
+ * 1 while the back triangle decrements it from 0 to 255. Two non-indexed cover draws then
  * select those exact values and paint the triangles red and blue respectively.
  * A missing or incorrect face operation therefore removes the corresponding
  * triangle from the final image.
@@ -74,17 +75,17 @@ onContextRestored(engine, () => {
 });
 
 runRenderLoop(engine, () => {
-    if (!isEffectReady(engine, effect)) {
+    if (!isEffectReady(effect)) {
         return;
     }
     if (!attributesBound) {
-        bindAttributes(engine, vertexBuffer, [{ name: "position", size: 2, offset: 0, divisor: 0 }], effect);
+        bindAttributes(vertexBuffer, [{ name: "position", size: 2, offset: 0, divisor: 0 }], effect);
         attributesBound = true;
     }
 
     resizeGLEngine(engine);
     setViewport(engine);
-    useEffect(engine, effect);
+    useEffect(effect);
     setCullState(engine, false);
 
     setColorMask(engine, true, true, true, true);
@@ -106,7 +107,7 @@ runRenderLoop(engine, () => {
     });
     setStencilOpSeparate(engine, gl.FRONT, { opZPass: gl.INCR_WRAP });
     setStencilOpSeparate(engine, gl.BACK, { opZPass: gl.DECR_WRAP });
-    drawIndexed(engine, indexBuffer, INDICES.length, 0);
+    drawIndexed(indexBuffer, INDICES.length, 0);
 
     // Front-facing coverage: stencil == 1.
     setColorMask(engine, true, true, true, true);
@@ -121,13 +122,13 @@ runRenderLoop(engine, () => {
         opZFail: gl.KEEP,
         opZPass: gl.KEEP,
     });
-    setEffectFloat4(engine, effect, "color", 0.94, 0.24, 0.18, 1);
-    drawIndexed(engine, indexBuffer, INDICES.length, 0);
+    setEffectFloat4(effect, "color", 0.94, 0.24, 0.18, 1);
+    drawTriangles(engine, VERTICES.length / 2);
 
     // Back-facing coverage: stencil == 255 after DECR_WRAP from zero.
     setStencilState(engine, { ref: 0xff });
-    setEffectFloat4(engine, effect, "color", 0.13, 0.55, 0.96, 1);
-    drawIndexed(engine, indexBuffer, INDICES.length, 0);
+    setEffectFloat4(effect, "color", 0.13, 0.55, 0.96, 1);
+    drawTriangles(engine, VERTICES.length / 2);
 
     if (restoredFramePending) {
         restoredFramePending = false;

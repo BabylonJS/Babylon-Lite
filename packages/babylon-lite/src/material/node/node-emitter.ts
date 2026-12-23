@@ -259,7 +259,7 @@ export function emitGraph(
     loadedEmitters: Map<string, BlockEmitter>,
     fragmentRootId: number,
     vertexRootId: number | null,
-    shadowLights?: readonly { lightIndex: number; shadowType: "esm" | "pcf" }[],
+    shadowLights?: readonly { lightIndex: number; shadowType: "esm" | "pcf" | "omni" }[],
     meshCaps?: { hasSkeleton?: boolean; hasInstances?: boolean }
 ): EmitResult {
     const state = createBuildState();

@@ -10,13 +10,14 @@
  *  cast exactly the silhouette they draw. */
 
 import type { Material } from "./material.js";
+import { _registerPbrSceneHook } from "./pbr/pbr-scene-hooks.js";
+import { preparePbrCasterExt } from "./pbr/pbr-caster-ext-hook.js";
 
 /**
  * Sets the material a mesh's shadow is cast through, instead of a depth-only view of `material` itself.
  *
- * Honoured by the PCF and CSM caster paths (including the CSM static cache): they build the caster's
- * no-colour view from `casterMaterial` and re-evaluate the caster set when either material is rebuilt.
- * The ESM path renders casters through its own per-family ESM depth views and ignores the override.
+ * Honoured by every caster path: PCF, CSM (including the static cache) and ESM build the caster's depth view from
+ * `casterMaterial` and re-evaluate the caster set when either material is rebuilt or re-pointed.
  * The override material does not need to be assigned to any mesh or added to a scene.
  *
  * @param material - The material assigned to the mesh (the one that renders in the main pass).
@@ -34,4 +35,7 @@ export function setShadowCasterMaterial(material: Material, casterMaterial: Mate
         node = node._shadowCasterMaterial;
     }
     material._shadowCasterMaterial = casterMaterial ?? undefined;
+    // An override never assigned to a mesh casts through the visible material's PBR group: have that build prepare the
+    // lazy template (UV transforms, UV2) it needs.
+    _registerPbrSceneHook(preparePbrCasterExt);
 }

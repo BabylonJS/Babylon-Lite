@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Babylon Lite - Scene 350 - Sponza Volumetric Lights</title>
+        <style>
+            html,
+            body {
+                margin: 0;
+                width: 100%;
+                height: 100%;
+                overflow: hidden;
+                background: #000;
+                color: #eee;
+                font: 12px system-ui;
+            }
+            canvas {
+                position: absolute;
+                left: 50%;
+                top: 50%;
+                width: 1280px;
+                height: 720px;
+                touch-action: none;
+            }
+            .notice {
+                position: absolute;
+                left: 12px;
+                padding: 6px 8px;
+                background: #111c;
+                max-width: calc(100vw - 40px);
+            }
+            #sceneStatus,
+            #sceneError {
+                top: 12px;
+            }
+            #sceneError {
+                color: #ffb4b4;
+            }
+            footer {
+                bottom: 12px;
+            }
+            a {
+                color: #b7d9ff;
+            }
+        </style>
+    </head>
+    <body>
+        <canvas id="renderCanvas" width="1280" height="720"></canvas>
+        <output class="notice" id="sceneStatus" role="status">Loading Sponza and its source environment...</output>
+        <output class="notice" id="sceneError" role="alert" hidden></output>
+        <footer class="notice">
+            Drag: orbit | Right-drag: pan | Wheel: zoom | ZQSD/WASD: fly | Space/C: up/down.
+            <a href="https://github.com/BabylonJS/Assets/tree/master/meshes/ClassicSponza" target="_blank" rel="noopener noreferrer">Model: CC BY 3.0</a>
+            |
+            <a
+                href="https://github.com/Unity-Technologies/Classic-Sponza/blob/660b3d777515bf9d7eb3e671ff94da45c97b064b/Third%20Party%20Notices.md"
+                target="_blank"
+                rel="noopener noreferrer"
+                >NoEmotion HDR: CC BY-ND 4.0</a
+            >
+        </footer>
+        <script type="module" src="/lite/src/lite/scene350.ts"></script>
+    </body>
+</html>

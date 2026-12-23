@@ -46,9 +46,11 @@ function makeMockHknp() {
 
 function makeAggregateMockHknp() {
     const filterInfo = new WeakMap<object, [number, number]>();
+    const ok = { value: 0 };
     let nextBodyId = 1n;
     return {
         ...makeMockHknp(),
+        Result: { RESULT_OK: ok },
         MotionType: { STATIC: 0, KINEMATIC: 1, DYNAMIC: 2 },
         MaterialCombine: { MINIMUM: 0, MAXIMUM: 1 },
         HP_Shape_CreateSphere: vi.fn(() => [0, { __shape: true }]),
@@ -62,7 +64,7 @@ function makeAggregateMockHknp() {
         HP_Shape_Release: vi.fn(),
         HP_Body_Create: vi.fn(() => [0, [nextBodyId++]]),
         HP_Body_SetMotionType: () => undefined,
-        HP_Body_SetQTransform: () => undefined,
+        HP_Body_SetQTransform: () => ok,
         HP_Body_SetShape: () => undefined,
         HP_Body_GetShape: () => [0, { __shape: true }],
         HP_Body_SetMassProperties: vi.fn(),
@@ -82,10 +84,10 @@ function makeAggregateMockHknp() {
         HP_Constraint_SetCollisionsEnabled: vi.fn(),
         HP_Constraint_SetEnabled: vi.fn(),
         HP_Constraint_Release: vi.fn(),
-        HP_Shape_BuildMassProperties: () => [0, [[0, 0, 0], 1, [1, 1, 1], [0, 0, 0, 1]]],
+        HP_Shape_BuildMassProperties: () => [ok, [[0, 0, 0], 1, [1, 1, 1], [0, 0, 0, 1]]],
         HP_QueryCollector_Create: vi.fn(() => [0, { __collector: true }]),
-        HP_QueryCollector_GetNumHits: vi.fn(() => [0, 1]),
-        HP_QueryCollector_GetCastRayResult: vi.fn(() => [0, [0, [[1n], 0, 0, [1, 2, 3], [0, 1, 0], 7]]]),
+        HP_QueryCollector_GetNumHits: vi.fn(() => [ok, 1]),
+        HP_QueryCollector_GetCastRayResult: vi.fn(() => [ok, [0, [[1n], 0, 0, [1, 2, 3], [0, 1, 0], 7]]]),
         HP_World_CastRayWithCollector: vi.fn(),
         HP_QueryCollector_Release: vi.fn(),
     };
@@ -116,7 +118,7 @@ function makePhysicsNode(scene: Scene, overrides: Record<string, unknown> = {}):
 
 /** Minimal scene exposing what the physics step reads: `_beforeRender`, `fixedDeltaMs`, real-delta fallback. */
 function makeScene(fixedDeltaMs = 0, engineCurrentDelta = 0): SceneContext {
-    return { _beforeRender: [], fixedDeltaMs, surface: { engine: { _currentDelta: engineCurrentDelta } } } as unknown as SceneContext;
+    return { _beforeRender: [], _disposables: [], fixedDeltaMs, surface: { engine: { _currentDelta: engineCurrentDelta } } } as unknown as SceneContext;
 }
 
 /** Invoke every registered before-render callback with `deltaMs`, as the render loop would each frame. */
@@ -465,9 +467,11 @@ describe("PhysicsEngine", () => {
             parent.addConstraint(child, hinge);
 
             plugin.dispose();
+            // World teardown releases each live constraint exactly once before the world itself.
+            expect(hknp.HP_Constraint_Release).toHaveBeenCalledTimes(1);
 
             expect(() => hinge.dispose()).not.toThrow();
-            expect(hknp.HP_Constraint_Release).not.toHaveBeenCalled();
+            expect(hknp.HP_Constraint_Release).toHaveBeenCalledTimes(1);
         });
     });
 

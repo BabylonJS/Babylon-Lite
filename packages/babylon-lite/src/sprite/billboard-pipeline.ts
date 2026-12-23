@@ -9,6 +9,7 @@ import { _getBillboardFxHook } from "./sprite-fx-hook.js";
 import { BILLBOARD_ANCHOR_FLOATS_PER_SPRITE, BILLBOARD_INSTANCE_FLOATS_PER_SPRITE, BILLBOARD_INSTANCE_STRIDE_BYTES } from "./billboard-sprite.js";
 import { _getAlphaToCoverageResolver } from "../render/alpha-to-coverage-hook.js";
 import { wgsl } from "../shader/wgsl.js";
+import { _rightHanded } from "#coordinate-system";
 
 export interface BillboardPipelineDeviceCache {
     /** @internal */
@@ -99,18 +100,23 @@ return s * in.tint * billboards.opacityMul;
 }`;
 }
 
-function makeBillboardWgsl(orientation: BillboardOrientation, depthMode: BillboardDepthMode, alphaToCoverage: boolean): string {
-    return wgsl`${SCENE_UBO_WGSL}
-struct S {
+/** @internal The billboard system's group-1 bindings 0 to 2, shared with the particle shader. */
+export const BILLBOARD_BINDINGS_WGSL = wgsl`struct S {
 opacityMul: vec4f,
 axisAndCutoff: vec4f,
 };
 @group(1) @binding(0) var<uniform> billboards: S;
 @group(1) @binding(1) var atlasTex: texture_2d<f32>;
-@group(1) @binding(2) var atlasSamp: sampler;
-${makeBillboardBasisWgsl(orientation)}
-struct I {
-@builtin(vertex_index) vid: u32,
+@group(1) @binding(2) var atlasSamp: sampler;`;
+
+/**
+ * @internal The billboard vertex stage with its input and output structs, shared with the particle shader, which adds
+ * an instance-index input, offsets the corner by its pivot, and passes extra `basis` arguments. Without arguments it is
+ * the generic billboard's.
+ */
+export function makeBillboardVertexWgsl(extraInput = "", corner = "q - in.o", turn = "", basisArgs = "in.p"): string {
+    return wgsl`struct I {
+@builtin(vertex_index) vid: u32,${extraInput}
 @location(0) p: vec3f,
 @location(1) s: vec2f,
 @location(2) a: vec2f,
@@ -127,19 +133,32 @@ struct O {
 @vertex
 fn vs(in: I) -> O {
 let q = vec2f(select(0.0, 1.0, in.vid == 1u || in.vid == 2u), select(0.0, 1.0, in.vid >= 2u));
-let l = (q - in.o) * in.s;
+let l = (${corner}) * in.s;
 let cr = cos(in.r);
 let sr = sin(in.r);
-let r = vec2f(l.x * cr - l.y * sr, l.x * sr + l.y * cr);
-let b = basis(in.p);
+let r = vec2f(l.x * cr - l.y * sr, l.x * sr + l.y * cr)${turn};
+let b = basis(${basisArgs});
 let wp = in.p + b.r * r.x + b.u * r.y;
 var out: O;
 out.p = scene.viewProjection * vec4f(wp, 1);
 out.uv = mix(in.a, in.b, q);
 out.tint = in.c;
 return out;
+}`;
 }
+
+/** @internal Exported for tests. */
+export function makeBillboardWgsl(orientation: BillboardOrientation, depthMode: BillboardDepthMode, alphaToCoverage: boolean): string {
+    const code = wgsl`${SCENE_UBO_WGSL}
+${BILLBOARD_BINDINGS_WGSL}
+${makeBillboardBasisWgsl(orientation)}
+${makeBillboardVertexWgsl()}
 ${makeBillboardFragmentWgsl(depthMode, alphaToCoverage)}`;
+    // A right-handed engine mirrors the texture horizontally, as Babylon.js's sprite renderer does.
+    if (_rightHanded !== null) {
+        return code.replace(/mix\(in\.a,\s*in\.b,\s*q\)/, "mix(in.a,in.b,vec2f(1.0-q.x,q.y))");
+    }
+    return code;
 }
 
 export function createBillboardPipelineCache(): BillboardPipelineCache {
@@ -167,7 +186,7 @@ export function getOrCreateBillboardPipeline(
     const alphaToCoverageResolver = _getAlphaToCoverageResolver();
     const alphaToCoverage = depthEntry.writeEnabled && sampleCount > 1 && !!alphaToCoverageResolver?.(system);
     const customKey = _getBillboardFxHook()?.pipelineKeyPart(system) ?? "";
-    const key = `${format}:${sampleCount}:${system._orientation}:${system.blendMode._key}:${depthEntry.index}:${depthStencilFormat}:${depthCompare}:${alphaToCoverage ? "a" : "n"}:${customKey}`;
+    const key = `${format}:${sampleCount}:${system.orientation}:${system.blendMode._key}:${depthEntry.index}:${depthStencilFormat}:${depthCompare}:${alphaToCoverage ? "a" : "n"}:${customKey}`;
     const cached = deviceCache._pipelines.get(key);
     if (cached) {
         return cached;
@@ -350,9 +369,9 @@ export function buildBillboardSystemUbo(system: BillboardSpriteSystem, ubo: Floa
         ubo[2] = 1;
         ubo[3] = opacity;
     }
-    ubo[4] = system._axis[0];
-    ubo[5] = system._axis[1];
-    ubo[6] = system._axis[2];
+    ubo[4] = system.axis[0];
+    ubo[5] = system.axis[1];
+    ubo[6] = system.axis[2];
     ubo[7] = system.alphaCutoff;
 }
 
@@ -406,7 +425,7 @@ function getBillboardPipelineDeviceCache(engine: EngineContext, cache: Billboard
 }
 
 function getShaderModule(engine: EngineContext, cache: BillboardPipelineDeviceCache, system: BillboardSpriteSystem, alphaToCoverage: boolean): GPUShaderModule {
-    const orientation = system._orientation;
+    const orientation = system.orientation;
     const depthMode = system._depthMode;
     const customModule = _getBillboardFxHook()?.shaderModule(engine, system);
     if (customModule) {
@@ -448,7 +467,7 @@ function buildBillboardPipeline(
     }
     const billboardBindGroupLayout = device.createBindGroupLayout({ entries: layoutEntries });
     return device.createRenderPipeline({
-        label: `${system._orientation}-billboard-sprite-pipeline`,
+        label: `${system.orientation}-billboard-sprite-pipeline`,
         layout: device.createPipelineLayout({ bindGroupLayouts: [sceneBindGroupLayout, billboardBindGroupLayout] }),
         vertex: {
             module: shaderModule,

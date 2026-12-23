@@ -210,18 +210,22 @@ export function createSpriteAtlasFromFrames(engine: EngineContext, sources: read
     }
 
     // Composite every initial frame into one transparent RGBA8 buffer sized to the full atlas
-    // capacity (which may be larger than the content footprint when capacityPx is set).
-    const data = new U8(atlasWidth * atlasHeight * 4);
-    for (let i = 0; i < sources.length; i++) {
-        const s = sources[i]!;
-        const srcX = s.srcX ?? 0;
-        const srcY = s.srcY ?? 0;
-        const srcStride = s.srcStrideBytes ?? s.width * 4;
-        const rowBytes = s.width * 4;
-        for (let row = 0; row < s.height; row++) {
-            const srcOffset = (srcY + row) * srcStride + srcX * 4;
-            const dstOffset = ((placement.ys[i]! + row) * atlasWidth + placement.xs[i]!) * 4;
-            data.set(s.pixels.subarray(srcOffset, srcOffset + rowBytes), dstOffset);
+    // capacity (which may be larger than the content footprint when capacityPx is set). An empty
+    // atlas needs no buffer: the texture is created zero-initialized, which is already transparent.
+    let data: Uint8Array | null = null;
+    if (sources.length > 0) {
+        data = new U8(atlasWidth * atlasHeight * 4);
+        for (let i = 0; i < sources.length; i++) {
+            const s = sources[i]!;
+            const srcX = s.srcX ?? 0;
+            const srcY = s.srcY ?? 0;
+            const srcStride = s.srcStrideBytes ?? s.width * 4;
+            const rowBytes = s.width * 4;
+            for (let row = 0; row < s.height; row++) {
+                const srcOffset = (srcY + row) * srcStride + srcX * 4;
+                const dstOffset = ((placement.ys[i]! + row) * atlasWidth + placement.xs[i]!) * 4;
+                data.set(s.pixels.subarray(srcOffset, srcOffset + rowBytes), dstOffset);
+            }
         }
     }
 

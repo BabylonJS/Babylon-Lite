@@ -13,15 +13,18 @@
  * (on-demand, single caught error) — so by default the bundle ships numeric codes, not prose.
  *
  * Determinism: codes are assigned in a stable compatibility order during `buildStart`: core
- * files, established compute files, then accessibility files; each tier uses relative file path
- * and source position. This is independent of Vite's parallel per-module `transform` ordering,
- * so the same source always yields the same codes and table.
+ * files, established compute files, accessibility files, then opt-in feature tiers in order of
+ * introduction; each tier uses relative file path and source position. This is independent of
+ * Vite's parallel per-module `transform` ordering, so the same source always yields the same
+ * codes and table.
  *
- * Safety guards:
+ * Rewrite rules:
  *   - Only `new Error(stringLiteral | template)` is rewritten (static messages); dynamic/`Error`
  *     subclasses and non-string args are left untouched.
- *   - A per-file byte guard skips files whose total rewrite savings would not cover the one-time
- *     `import { ThrowLiteError }` cost, so the transform never makes a module larger.
+ *   - Every qualifying file is rewritten, even one with a single short throw. In a consumer
+ *     bundle, Rollup can combine module imports and share the helper, so source-level import
+ *     length does not reliably predict shipped bytes. Module-granular output can retain the
+ *     imports, and a bundle that otherwise did not need the helper can grow.
  *   - `transform` re-parses the module Vite hands it and zips throws (in source order) with the
  *     codes assigned in `buildStart`, so it never relies on cross-pass byte offsets.
  */
@@ -38,10 +41,6 @@ interface Candidate {
     tableFnSource: string;
     /** Argument expression source texts forwarded at the call site. */
     argTexts: string[];
-    /** Replacement length excluding the code number. */
-    rewrittenLenSansCode: number;
-    /** Original `throw new Error(...)` expression length. */
-    originalLen: number;
 }
 
 interface FilePlan {
@@ -73,6 +72,59 @@ function walkTsFiles(root: string): string[] {
 function liteErrorFileRank(root: string, file: string): number {
     const relative = path.relative(root, file).replace(/\\/g, "/");
     // Opt-in feature errors must not renumber core errors and grow consumers that never import them.
+    // Each later feature takes a new tier, so it cannot renumber an established opt-in feature either.
+    if (
+        relative === "compute/compute-task-readback.ts" ||
+        relative === "compute/compute-timestamp-task.ts" ||
+        relative === "compute/storage-buffer-clear-task.ts" ||
+        relative === "engine/engine-gpu-events.ts"
+    ) {
+        // Direct-submission readback, buffer clears, timestamps and GPU error capture.
+        return 15;
+    }
+    if (relative === "physics/havok-thin-creation-error.ts") {
+        return 14;
+    }
+    if (relative === "physics/havok-parented-teleport.ts") {
+        return 13;
+    }
+    if (relative === "physics/havok-thin-teleport-disabled.ts") {
+        return 12;
+    }
+    if (relative === "physics/havok-thin-teleport.ts") {
+        // Append thin-only diagnostics after the established rollback error, in source order.
+        return 11;
+    }
+    if (relative === "physics/havok-native-pose.ts") {
+        return 10;
+    }
+    if (relative === "physics/havok-parented-bodies.ts" || relative === "physics/havok-events.ts") {
+        return 9;
+    }
+    if (relative === "texture/read-texture-pixels.ts") {
+        return 8;
+    }
+    if (/^loader-gltf\/(?:gltf-(?:ext-)?neural-texture|neural-)/.test(relative) || relative === "material/pbr/fragments/neural-texture-fragment.ts") {
+        return 7;
+    }
+    if (relative.startsWith("post-process/screen-space-reflection") || relative === "frame-graph/depth-pyramid.ts") {
+        return 6;
+    }
+    if (relative === "post-process/taa-geometry.ts" || relative === "post-process/ssao/ssao-taa.ts") {
+        return 5;
+    }
+    if (relative === "post-process/glow.ts" || relative.startsWith("material/glow/")) {
+        return 4;
+    }
+    if (
+        relative === "frame-graph/enable-geometry-velocity.ts" ||
+        relative.startsWith("post-process/ssao") ||
+        relative.startsWith("material/geometry-deformation") ||
+        relative.startsWith("material/pbr/pbr-geometry-velocity") ||
+        relative === "material/plugin/dynamic-pbr-bindings.ts"
+    ) {
+        return 3;
+    }
     if (relative.startsWith("accessibility/") || relative === "scene/scene-change.ts") {
         return 2;
     }
@@ -126,10 +178,8 @@ function candidateFor(node: ts.ThrowStatement, sf: ts.SourceFile): Candidate | n
 
     const start = node.getStart(sf);
     const end = expr.getEnd();
-    const callArgs = argTexts.length ? ", " + argTexts.join(", ") : "";
-    const rewrittenLenSansCode = "ThrowLiteError(".length + callArgs.length + ")".length;
 
-    return { start, end, tableFnSource, argTexts, rewrittenLenSansCode, originalLen: end - start };
+    return { start, end, tableFnSource, argTexts };
 }
 
 /** Collect rewrite candidates from a module's source, in source order. */
@@ -149,8 +199,7 @@ function collectCandidates(text: string, fileName: string): Candidate[] {
     return candidates;
 }
 
-export function liteErrorPlugin(): Plugin {
-    const srcRoot = path.resolve(__dirname, "../packages/babylon-lite/src");
+export function liteErrorPlugin(srcRoot = path.resolve(__dirname, "../packages/babylon-lite/src")): Plugin {
     const liteErrorFile = path.join(srcRoot, "lite-error.ts");
     const errorMessagesFile = path.join(srcRoot, "error-messages.ts");
 
@@ -185,17 +234,6 @@ export function liteErrorPlugin(): Plugin {
                 if (!rel.startsWith(".")) {
                     rel = "./" + rel;
                 }
-                const importLen = `import { ThrowLiteError } from "${rel}";\n`.length;
-
-                const codeWidth = String(nextCode + candidates.length).length;
-                let totalSavings = 0;
-                for (const c of candidates) {
-                    totalSavings += c.originalLen - (c.rewrittenLenSansCode + codeWidth);
-                }
-                if (totalSavings <= importLen) {
-                    continue;
-                }
-
                 const codes = candidates.map((c) => {
                     const code = nextCode++;
                     tableEntries.push(`/*${code}*/ ${c.tableFnSource},`);

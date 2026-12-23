@@ -20,15 +20,17 @@ import type { GltfMatExtCtx, GltfMaterialData } from "./gltf-material.js";
 import { mat4Determinant3 } from "../math/mat4-determinant3.js";
 import type { PbrMaterialProps } from "../material/pbr/pbr-material.js";
 import { anyPrimitive, needsOrmComposite } from "./gltf-parser.js";
+import { _rightHanded } from "#coordinate-system";
 
 /** Dynamic `import()` of a feature's `GltfFeature` module. */
-type Loader = () => Promise<{ default: GltfFeature }>;
+type Loader = (used: readonly string[]) => Promise<{ default: GltfFeature }>;
 /** Either an exact `extensionsUsed` name, or a predicate over the parsed JSON. */
 type Trigger = string | ((json: any) => boolean);
 
 const M = "KHR_materials_";
 /** Shared with the primitive-topology trigger below, which must exclude these primitives. */
 const GS = "KHR_gaussian_splatting";
+const BASISU = "KHR_texture_basisu";
 
 const _features: [Trigger, Loader][] = [
     // Pre-parse features (buffer-level): order matters — meshopt decompresses
@@ -47,12 +49,13 @@ const _features: [Trigger, Loader][] = [
     [M + "anisotropy", () => import("./gltf-ext-anisotropy.js")],
     [M + "diffuse_transmission", () => import("./gltf-ext-diffuse-transmission.js")],
     [M + "unlit", () => import("./gltf-ext-unlit.js")],
-    [M + "pbrSpecularGlossiness", () => import("./gltf-ext-spec-gloss.js")],
+    [M + "pbrSpecularGlossiness", (used) => (used.includes(BASISU) ? import("./gltf-ext-spec-gloss-ktx2.js") : import("./gltf-ext-spec-gloss.js"))],
+    ["BABYLON_materials_neural_texture", () => import("./gltf-ext-neural-texture.js")],
     // Dielectric cluster (ior/specular/transmission/volume/dispersion) — any of the five triggers the
     // loader; transmission refraction is wired dynamically by the PBR material path when needed.
     [(j) => ["transmission", "volume", "ior", "specular", "dispersion"].some((e) => j.extensionsUsed?.includes(M + e)), () => import("./gltf-ext-dielectric.js")],
     ["KHR_texture_transform", () => import("./gltf-ext-uv-transform.js")],
-    ["KHR_texture_basisu", () => import("./gltf-ext-basisu.js")],
+    [BASISU, () => import("./gltf-ext-basisu.js")],
     [needsOrmComposite, () => import("./gltf-ext-orm.js")],
     // Per-mesh features (predicates inlined to avoid eager imports)
     [(j) => !!j.skins?.length && anyPrimitive(j, (p) => p.attributes?.JOINTS_0 !== undefined), () => import("./gltf-feature-skeleton.js")],
@@ -65,7 +68,10 @@ const _features: [Trigger, Loader][] = [
     // into a GaussianSplattingMesh with its own pipeline, so they never reach the PBR pipeline that
     // reads the primitive state — loading the feature for them fetches a chunk nothing then reads.
     // A GS asset that ALSO carries a genuinely exotic primitive, or a mirrored node, still triggers.
-    [(j) => hasNegDetNode(j) || anyPrimitive(j, (p) => p.mode !== undefined && p.mode !== 4 && !p.extensions?.[GS]), () => import("./gltf-feature-primitive.js")],
+    //
+    // A right-handed engine always loads it: without the RH→LH root flip every ordinary glTF mesh has a
+    // positive world determinant, i.e. is "mirrored" relative to the left-handed authoring rule.
+    [(j) => _rightHanded || hasNegDetNode(j) || anyPrimitive(j, (p) => p.mode !== undefined && p.mode !== 4 && !p.extensions?.[GS]), () => import("./gltf-feature-primitive.js")],
     // Per-asset features
     [hasGltfExtras, () => import("./gltf-feature-extras.js")],
     ["KHR_lights_punctual", () => import("./gltf-feature-lights-punctual.js")],
@@ -86,7 +92,7 @@ const _features: [Trigger, Loader][] = [
 /** Dynamic-import every feature the asset triggers. */
 export async function loadGltfFeatures(json: any): Promise<GltfFeature[]> {
     const used: string[] = json.extensionsUsed ?? [];
-    const mods = await Promise.all(_features.flatMap(([t, load]) => ((typeof t === "string" ? used.includes(t) : t(json)) ? [load()] : [])));
+    const mods = await Promise.all(_features.flatMap(([t, load]) => ((typeof t === "string" ? used.includes(t) : t(json)) ? [load(used)] : [])));
     return mods.map((m) => m.default);
 }
 

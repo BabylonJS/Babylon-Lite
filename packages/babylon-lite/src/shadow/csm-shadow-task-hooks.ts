@@ -8,6 +8,7 @@
  */
 
 import type { Camera } from "../camera/camera.js";
+import { _rightHanded } from "#coordinate-system";
 import type { DirectionalLight } from "../light/directional-light.js";
 import type { EngineContext } from "../engine/engine.js";
 import type { Material, MaterialView } from "../material/material.js";
@@ -18,17 +19,10 @@ import { _enableTaskMeshPopulation, addMeshToTask, createRenderTask, type Render
 import { getViewProjectionMatrix, getEffectiveAspectRatio, _cameraChangeKey } from "../camera/camera.js";
 import { invertMat4ToRefOrIdentity } from "../math/invert-mat4-to-ref-or-identity.js";
 import { casterVersionSum, createShadowCamera, updateShadowCameraBase } from "./shadow-base.js";
-import {
-    getNoColorView,
-    hasNoColorViewFactory,
-    preloadPcfShadowTaskState,
-    resolveShadowCasterMaterial,
-    shadowCasterMaterialChanged,
-    snapshotShadowCasterMaterial,
-} from "./pcf-shadow-task-hooks.js";
+import { getNoColorView, holdShadowCaster, preloadPcfShadowTaskState, shadowCasterMaterialChanged, snapshotShadowCasterMaterial } from "./pcf-shadow-task-hooks.js";
 import type { ShadowGenerator, ShadowTaskInternalState } from "./shadow-generator.js";
-import { resolveMeshRebuild } from "../material/resolve-mesh-rebuild.js";
-import { _getShadowTaskCasterMeshes, setShadowTaskCasterMeshes } from "../frame-graph/shadow-inputs.js";
+import { getShadowCasterWorldBounds } from "./thin-instance-shadow-bounds.js";
+import { _dropTaskMeshes } from "./shadow-task-meshes.js";
 
 /** CSM configuration captured by the generator and consumed by these hooks. */
 export interface CsmConfig {
@@ -92,8 +86,14 @@ export interface CsmTaskState extends ShadowTaskInternalState {
      *  those casters are requeued. This is precise, unlike the global `_materialEpoch`, which also bumps for swaps of
      *  unrelated (non-caster) materials. */
     _casterMatGens: Map<Material, number | undefined>;
+    /** @internal Per-caster-material render-features (`_renderFeatures`) snapshot, taken with `_casterMatGens`: a view
+     *  built from features that were invalidated since is stale even when no material generation moved. */
+    _casterMatFeatures: Map<Material, unknown>;
     /** @internal Per-caster cascade-cap snapshot used to update task membership incrementally. */
     _casterMaxCascades: Map<Mesh, number | undefined>;
+    /** @internal Per-caster renderable-generation (`Mesh._renderableGen`) snapshot, taken when the caster was queued. A
+     *  caster whose own renderable was rebuilt since is requeued alone, through the cached view of its material. */
+    _casterGens: Map<Mesh, number | undefined>;
     /** @internal The casters the last reconcile (or the first build) kept out of every task (`_reconcileCsmCasters`):
      *  changed ones whose view could not be built yet, and ones without a material and without a packet. While they are
      *  unchanged the reconcile adopts this set, so an ensure with the same caster array and no stale material touches no
@@ -223,15 +223,18 @@ export function ensureCsmShadowTaskState(
     // Snapshot each caster material's gen so a later reconcile can tell which CASTER materials were rebuilt (→ requeue
     // their casters) from a pure caster-set change (→ add/remove only, keeping unchanged casters' packets).
     const casterMatGens = new Map<Material, number | undefined>();
+    const casterMatFeatures = new Map<Material, unknown>();
     const casterMaterials = new Map<Material, Material>();
     const casterMaxCascades = new Map<Mesh, number | undefined>();
+    const casterGens = new Map<Mesh, number | undefined>();
     // A caster without a material gets no packet, and so no cap entry: it waits in `_held`, and the reconcile queues it
     // once it has one, also when it gets it before the next ensure.
     let held: Set<Mesh> | undefined;
     for (const m of casterMeshes) {
         if (m.material) {
             casterMaxCascades.set(m, m._shadowMaxCascade);
-            snapshotShadowCasterMaterial(m.material, casterMaterials, casterMatGens);
+            casterGens.set(m, m._renderableGen);
+            snapshotShadowCasterMaterial(m.material, casterMaterials, casterMatGens, casterMatFeatures);
         } else {
             (held ??= new Set()).add(m);
         }
@@ -251,7 +254,9 @@ export function ensureCsmShadowTaskState(
         _materialViews: materialViews,
         _casterMaterials: casterMaterials,
         _casterMatGens: casterMatGens,
+        _casterMatFeatures: casterMatFeatures,
         _casterMaxCascades: casterMaxCascades,
+        _casterGens: casterGens,
         _held: held,
         _cascadeScratch: _createCascadeScratch(n),
     };
@@ -263,11 +268,14 @@ export function ensureCsmShadowTaskState(
  *  through a stale no-colour view are dropped, in one pass per task; unchanged casters keep their resolved packets. The
  *  dropped casters that are still in the set are queued again: through a fresh view when theirs was stale, and through
  *  the cached view of their material when only their cap changed. A view is stale when the caster's material was
- *  rebuilt (`_csmGen`) or re-pointed (`setShadowCasterMaterial`) since the snapshot, or when its material is missing
- *  from it: the caster switched material or got its first one, or it joins with an unseen material, whose chain may
- *  hold a view another caster's chain cached before the terminal was rebuilt.
+ *  rebuilt (`_csmGen`), had its render features invalidated or was re-pointed (`setShadowCasterMaterial`) since the
+ *  snapshot, or when its material is missing from it: the caster switched material or got its first one, or it joins
+ *  with an unseen material, whose chain may hold a view another caster's chain cached before the terminal was rebuilt.
+ *  A caster whose own renderable was rebuilt since it was queued (`Mesh._renderableGen`: a material assignment, a
+ *  runtime add, replaced geometry) is dropped and requeued too, alone and through the cached view of its material: its
+ *  packets may reference the per-mesh resources that rebuild retired, and the other casters of the material keep theirs.
  *
- *  A changed caster whose view cannot be built yet (`holdCsmCaster`) is held instead, without holding back any other
+ *  A changed caster whose view cannot be built yet (`holdShadowCaster`) is held instead, without holding back any other
  *  caster: it leaves every task once, its packets retired behind the frame fence, since they may reference per-mesh
  *  resources retired with its previous material, possibly in a frame this reconcile did not see (the generator was
  *  parked). A registered one keeps its cap entry, and its material is not snapshotted, so it still reads as changed and
@@ -290,11 +298,14 @@ export function _reconcileCsmCasters(scene: SceneContext, sg: ShadowGenerator, s
     const views = state._materialViews;
     const materials = state._casterMaterials;
     const gens = state._casterMatGens;
+    const features = state._casterMatFeatures;
     const caps = state._casterMaxCascades;
+    const casterGens = state._casterGens;
     const tasks = state._tasks;
     const last = state._held;
     let stale: Set<Material> | undefined;
     let held: Set<Mesh> | undefined;
+    let rebuilt: Set<Mesh> | undefined;
     for (const mesh of casterMeshes) {
         const material = mesh.material;
         if (!material) {
@@ -304,18 +315,20 @@ export function _reconcileCsmCasters(scene: SceneContext, sg: ShadowGenerator, s
             if (last?.has(mesh) || !caps.has(mesh) || mesh._shadowMaxCascade !== caps.get(mesh)) {
                 (held ??= new Set()).add(mesh);
             }
-        } else if (shadowCasterMaterialChanged(material, materials, gens)) {
-            if (holdCsmCaster(scene, sg, material)) {
+        } else if (shadowCasterMaterialChanged(material, materials, gens, features)) {
+            if (holdShadowCaster(scene, sg, material)) {
                 (held ??= new Set()).add(mesh);
             } else {
                 (stale ??= new Set()).add(material);
             }
+        } else if (caps.has(mesh) && !last?.has(mesh) && casterGens.get(mesh) !== mesh._renderableGen) {
+            (rebuilt ??= new Set()).add(mesh);
         }
     }
     if (last && held?.size === last.size && [...held].every((mesh) => last.has(mesh))) {
         held = last;
     }
-    if (!stale && held === last && state._casterMeshes === casterMeshes) {
+    if (!stale && !rebuilt && held === last && state._casterMeshes === casterMeshes) {
         return undefined;
     }
     // `getNoColorView` caches an override's view under every link of its chain, and receive materials may share links:
@@ -337,8 +350,9 @@ export function _reconcileCsmCasters(scene: SceneContext, sg: ShadowGenerator, s
             if (!last?.has(mesh) && caps.has(mesh)) {
                 drop.add(mesh);
             }
-        } else if (!next.has(mesh) || (material && stale?.has(material)) || mesh._shadowMaxCascade !== caps.get(mesh)) {
+        } else if (!next.has(mesh) || (material && stale?.has(material)) || rebuilt?.has(mesh) || mesh._shadowMaxCascade !== caps.get(mesh)) {
             caps.delete(mesh);
+            casterGens.delete(mesh);
             drop.add(mesh);
         }
     }
@@ -366,7 +380,8 @@ export function _reconcileCsmCasters(scene: SceneContext, sg: ShadowGenerator, s
                 _enableTaskMeshPopulation(task);
                 task._pendingMeshes!.push({ mesh, material: view ?? material });
             }
-            snapshotShadowCasterMaterial(material, materials, gens);
+            casterGens.set(mesh, mesh._renderableGen);
+            snapshotShadowCasterMaterial(material, materials, gens, features);
         }
         caps.set(mesh, maxCascade);
     }
@@ -399,6 +414,7 @@ export function _reconcileCsmCasters(scene: SceneContext, sg: ShadowGenerator, s
         if (!used.has(material)) {
             materials.delete(material);
             gens.delete(material);
+            features.delete(material);
         }
     }
     for (const material of views.keys()) {
@@ -413,67 +429,6 @@ export function _reconcileCsmCasters(scene: SceneContext, sg: ShadowGenerator, s
         state._recordedVersion = -1;
     }
     return drop;
-}
-
-/** @internal Remove every mesh in `drop` from one task with one pass over each of its lists, instead of one
- *  `removeMeshFromTask` scan and draw-batch re-selection per removed mesh. Like `_removeMeshFromRenderTask`, it
- *  re-selects the batches and invalidates the bundle only when something was removed. The task's `_removeMesh`
- *  hook is deliberately not called: CSM cascade tasks are internal and never wrapped by
- *  `enableRenderTaskMeshRefresh`. */
-export function _dropTaskMeshes(task: RenderTask, drop: ReadonlySet<Mesh | undefined>): void {
-    let removed = false;
-    // Compact `list` in place, keeping the entries whose mesh is not dropped.
-    const prune = <T>(list: T[], meshOf: (entry: T) => Mesh | undefined, onDrop?: (entry: T) => void): void => {
-        let kept = 0;
-        for (const entry of list) {
-            if (drop.has(meshOf(entry))) {
-                onDrop?.(entry);
-                removed = true;
-            } else {
-                list[kept++] = entry;
-            }
-        }
-        list.length = kept;
-    };
-    prune(task._pendingMeshes ?? [], (request) => request.mesh);
-    // Fenced: a frame that is still in flight may reference the dropped packet.
-    prune(
-        task._renderables,
-        (renderable) => renderable.mesh,
-        (renderable) => task._retireRenderable?.(task.engine, renderable)
-    );
-    for (const bindings of [task._opaqueBindings, task._directBindings, task._transparentBindings]) {
-        prune(bindings, (binding) => binding.renderable.mesh);
-    }
-    if (removed) {
-        const previous = task._batchState;
-        task._batchState = previous?._select([task._opaqueBindings, task._directBindings, task._transparentBindings]);
-        previous?._release(task.engine, [task._batchState]);
-        task._ob.length = 0;
-        task._lastVersion = -1;
-    }
-}
-
-/** Whether the no-colour view of a caster material cannot be built yet. When the view factory of the family the caster
- *  casts through is not imported, building the view would call an undefined factory: this re-supplies the generator's
- *  registered caster set through `setShadowTaskCasterMeshes`, which parks the generator while the factory imports, as any
- *  re-supplied set does. A caster casting through its own material also waits while that material's group is not built
- *  in this scene, or recording the view would throw inside the frame: the mesh's swap drain or runtime build builds it.
- *  A build that fails reports its own error, and the hold lasts until the caster's material is reassigned or the caster
- *  leaves the set. A `setShadowCasterMaterial` override does not wait for its group, since nothing in the caster's
- *  lifecycle builds it: recording it throws as before, naming the problem. */
-function holdCsmCaster(scene: SceneContext, sg: ShadowGenerator, material: Material): boolean {
-    const terminal = resolveShadowCasterMaterial(material);
-    if (!hasNoColorViewFactory(terminal)) {
-        // The registered set, not the hooks' argument: a deformable-caster wrapper hands the hooks substitute meshes. One
-        // preload covers every family of the set, and it parks the generator synchronously, so later casters skip it.
-        const registered = _getShadowTaskCasterMeshes(sg);
-        if (registered && !sg._preloadPending) {
-            setShadowTaskCasterMeshes(sg, registered);
-        }
-        return true;
-    }
-    return terminal === material && !resolveMeshRebuild(scene, terminal._buildGroup);
 }
 
 /** Render every cascade layer for this frame, recomputing splits/matrices from the active camera. */
@@ -557,8 +512,6 @@ const FRUSTUM_NDC: ReadonlyArray<readonly [number, number, number]> = [
     [1, -1, 0],
     [-1, -1, 0],
 ];
-const DEFAULT_BOUND_MIN = [-0.5, -0.5, -0.5] as const;
-const DEFAULT_BOUND_MAX = [0.5, 0.5, 0.5] as const;
 
 /** @internal Build a light-space view matrix into caller-owned storage. */
 export function buildLightViewMatrixInto(out: Float32Array, dirX: number, dirY: number, dirZ: number, px: number, py: number, pz: number): void {
@@ -584,6 +537,12 @@ export function buildLightViewMatrixInto(out: Float32Array, dirX: number, dirY: 
     const ux = fy * rz - fz * ry;
     const uy = fz * rx - fx * rz;
     const uz = fx * ry - fy * rx;
+    if (_rightHanded !== null) {
+        // Right-handed: mirror the light's X axis, as `buildLightViewMatrix` does.
+        rx = -rx;
+        ry = -ry;
+        rz = -rz;
+    }
     out[0] = rx;
     out[1] = ux;
     out[2] = fx;
@@ -852,36 +811,14 @@ function _castersWorldAabbInto(casterMeshes: readonly Mesh[], scratch: CsmCascad
         maxY = -Infinity,
         maxZ = -Infinity;
     for (const mesh of casterMeshes) {
-        const ti = mesh.thinInstances;
-        if (ti && ti.count > 0 && ti.matrices) {
-            const cached = _thinInstanceWorldAabb(mesh, ti);
-            if (cached) {
-                const bounds = cached._bounds;
-                minX = Math.min(minX, bounds[0]!);
-                minY = Math.min(minY, bounds[1]!);
-                minZ = Math.min(minZ, bounds[2]!);
-                maxX = Math.max(maxX, bounds[3]!);
-                maxY = Math.max(maxY, bounds[4]!);
-                maxZ = Math.max(maxZ, bounds[5]!);
-            }
-            continue;
-        }
-        const world = mesh.worldMatrix;
-        const bmin = mesh.boundMin ?? DEFAULT_BOUND_MIN;
-        const bmax = mesh.boundMax ?? DEFAULT_BOUND_MAX;
-        for (let k = 0; k < 8; k++) {
-            const lx = k & 1 ? bmax[0]! : bmin[0]!;
-            const ly = k & 2 ? bmax[1]! : bmin[1]!;
-            const lz = k & 4 ? bmax[2]! : bmin[2]!;
-            const wx = world[0]! * lx + world[4]! * ly + world[8]! * lz + world[12]!;
-            const wy = world[1]! * lx + world[5]! * ly + world[9]! * lz + world[13]!;
-            const wz = world[2]! * lx + world[6]! * ly + world[10]! * lz + world[14]!;
-            minX = Math.min(minX, wx);
-            minY = Math.min(minY, wy);
-            minZ = Math.min(minZ, wz);
-            maxX = Math.max(maxX, wx);
-            maxY = Math.max(maxY, wy);
-            maxZ = Math.max(maxZ, wz);
+        const bounds = getShadowCasterWorldBounds(mesh);
+        if (bounds) {
+            minX = Math.min(minX, bounds.min[0]);
+            minY = Math.min(minY, bounds.min[1]);
+            minZ = Math.min(minZ, bounds.min[2]);
+            maxX = Math.max(maxX, bounds.max[0]);
+            maxY = Math.max(maxY, bounds.max[1]);
+            maxZ = Math.max(maxZ, bounds.max[2]);
         }
     }
     if (!Number.isFinite(minX)) {
@@ -894,98 +831,6 @@ function _castersWorldAabbInto(casterMeshes: readonly Mesh[], scratch: CsmCascad
     aabb[4] = maxY;
     aabb[5] = maxZ;
     return true;
-}
-
-interface ThinCasterAabbEntry {
-    _version: number;
-    _worldVersion: number;
-    _bounds: number[];
-}
-
-/** Per-mesh cache of a thin-instanced caster's world AABB.
- *  Lazily allocated so this module keeps zero import-time side effects and stays tree-shakable. */
-let _thinCasterAabbCache: WeakMap<Mesh, ThinCasterAabbEntry> | null = null;
-function _getThinCasterAabbCache(): WeakMap<Mesh, ThinCasterAabbEntry> {
-    if (!_thinCasterAabbCache) {
-        _thinCasterAabbCache = new WeakMap();
-    }
-    return _thinCasterAabbCache;
-}
-
-/** Compute a thin-instanced caster's world AABB in a stable cache entry. */
-function _thinInstanceWorldAabb(mesh: Mesh, ti: NonNullable<Mesh["thinInstances"]>): ThinCasterAabbEntry | null {
-    const cache = _getThinCasterAabbCache();
-    const worldVersion = mesh.worldMatrixVersion;
-    let entry = cache.get(mesh);
-    if (entry && entry._version === ti._version && entry._worldVersion === worldVersion) {
-        return Number.isFinite(entry._bounds[0]) ? entry : null;
-    }
-    if (!entry) {
-        entry = { _version: 0, _worldVersion: 0, _bounds: [0, 0, 0, 0, 0, 0] };
-        cache.set(mesh, entry);
-    }
-    // Hoist the prototype world matrix once (worldMatrix is a getter) — it is constant across all instances.
-    const world = mesh.worldMatrix;
-    const bmin = mesh.boundMin ?? DEFAULT_BOUND_MIN;
-    const bmax = mesh.boundMax ?? DEFAULT_BOUND_MAX;
-    const mats = ti.matrices;
-    const count = Math.min(ti.count, (mats.length / 16) | 0);
-    let minX = Infinity,
-        minY = Infinity,
-        minZ = Infinity,
-        maxX = -Infinity,
-        maxY = -Infinity,
-        maxZ = -Infinity;
-    for (let i = 0; i < count; i++) {
-        const o = i * 16;
-        // Skip parked instances (zero 3×3 linear part → zero-area triangles that rasterize to nothing).
-        const lin =
-            Math.abs(mats[o]!) +
-            Math.abs(mats[o + 1]!) +
-            Math.abs(mats[o + 2]!) +
-            Math.abs(mats[o + 4]!) +
-            Math.abs(mats[o + 5]!) +
-            Math.abs(mats[o + 6]!) +
-            Math.abs(mats[o + 8]!) +
-            Math.abs(mats[o + 9]!) +
-            Math.abs(mats[o + 10]!);
-        if (lin < 1e-9) {
-            continue;
-        }
-        for (let k = 0; k < 8; k++) {
-            const lx = k & 1 ? bmax[0]! : bmin[0]!;
-            const ly = k & 2 ? bmax[1]! : bmin[1]!;
-            const lz = k & 4 ? bmax[2]! : bmin[2]!;
-            // 1) instance-local: ip = instanceMatrix * localCorner
-            const ix = mats[o]! * lx + mats[o + 4]! * ly + mats[o + 8]! * lz + mats[o + 12]!;
-            const iy = mats[o + 1]! * lx + mats[o + 5]! * ly + mats[o + 9]! * lz + mats[o + 13]!;
-            const iz = mats[o + 2]! * lx + mats[o + 6]! * ly + mats[o + 10]! * lz + mats[o + 14]!;
-            // 2) world: wp = mesh.world * ip  (matches finalWorld = mesh.world * instanceMatrix)
-            const wx = world[0]! * ix + world[4]! * iy + world[8]! * iz + world[12]!;
-            const wy = world[1]! * ix + world[5]! * iy + world[9]! * iz + world[13]!;
-            const wz = world[2]! * ix + world[6]! * iy + world[10]! * iz + world[14]!;
-            minX = Math.min(minX, wx);
-            minY = Math.min(minY, wy);
-            minZ = Math.min(minZ, wz);
-            maxX = Math.max(maxX, wx);
-            maxY = Math.max(maxY, wy);
-            maxZ = Math.max(maxZ, wz);
-        }
-    }
-    entry._version = ti._version;
-    entry._worldVersion = worldVersion;
-    const bounds = entry._bounds;
-    if (!Number.isFinite(minX)) {
-        bounds[0] = Infinity;
-        return null;
-    }
-    bounds[0] = minX;
-    bounds[1] = minY;
-    bounds[2] = minZ;
-    bounds[3] = maxX;
-    bounds[4] = maxY;
-    bounds[5] = maxZ;
-    return entry;
 }
 
 export function _writeCsmUbo(out: Float32Array, cascades: CsmCascades, cfg: CsmConfig): void {

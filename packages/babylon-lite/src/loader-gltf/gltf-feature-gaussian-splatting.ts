@@ -28,7 +28,9 @@ import type { AssetContainer } from "../asset-container.js";
 import type { SceneContext } from "../scene/scene-core.js";
 import type { GaussianSplattingMesh } from "../mesh/GaussianSplatting/gaussian-splatting-mesh.js";
 import { TYPE_SIZES } from "./gltf-parser.js";
+import { _registerAssetContainerSceneCleanup } from "./gltf-scene-cleanup.js";
 import { attachParsedSplat } from "../loader-splat/load-splat.js";
+import { _rightHanded } from "#coordinate-system";
 
 const NAME = "KHR_gaussian_splatting";
 
@@ -256,18 +258,84 @@ const feature: GltfFeature = {
         const prepared = records.map((rec) => ({ name: rec.name, buffer: buildSplatBuffer(ctx._json, ctx._binChunk, rec) }));
 
         const ready: Promise<GaussianSplattingMesh>[] = [];
-        const sceneSetup = (scene: SceneContext): void => {
+        const sceneSetup = (scene: SceneContext, container: AssetContainer): void => {
+            const pending: Promise<GaussianSplattingMesh>[] = [];
             for (const item of prepared) {
                 // Rotate 180° about Z so the glTF-authored splat matches the BJS reference orientation.
                 // buildSplatGeometry negates Y (the .ply/.splat convention) giving (x,-y,z); BJS' glTF
                 // loader instead keeps Y and applies its __root__ RH->LH flip (net negate-X). Rotating
                 // 180° about Z here (negate X and Y) turns (x,-y,z) into (-x,y,z) == BJS' net result.
-                ready.push(
+                // A right-handed BJS has no root flip (net (x,y,z)), so only Y is negated back there; the
+                // SH direction stays consistent because the shader re-derives it from this world matrix.
+                pending.push(
                     attachParsedSplat(scene, item.name, { data: item.buffer }).then((mesh) => {
-                        mesh.rotation.z = Math.PI;
+                        if (_rightHanded) {
+                            mesh.scaling.y = -1;
+                        } else {
+                            mesh.rotation.z = Math.PI;
+                        }
                         return mesh;
                     })
                 );
+            }
+            ready.push(...pending);
+            let removed = false;
+            let consumed = false;
+            const attached = Promise.all(pending);
+            void attached.catch(() => undefined);
+            let cancel!: () => void;
+            const cancelled = new Promise<void>((resolve) => {
+                cancel = resolve;
+            });
+            _registerAssetContainerSceneCleanup(container, scene, () => {
+                removed = true;
+                cancel();
+            });
+            const builder = async (): Promise<void> => {
+                consumed = true;
+                // Put removal first so it wins if both promises settled before registration.
+                await Promise.race([cancelled, attached]);
+            };
+            if (!scene.surface._renderingContexts.includes(scene)) {
+                scene._deferredBuilders.push(builder);
+            }
+            for (const attachment of pending) {
+                void attachment.catch((error: unknown) => {
+                    if (removed || consumed || scene._z) {
+                        return;
+                    }
+                    let done = false;
+                    const callbacks = scene._beforeRender;
+                    const forget = (): void => {
+                        const index = callbacks.indexOf(report);
+                        if (index !== -1) {
+                            callbacks.splice(index, 1);
+                        }
+                    };
+                    const report = (): void => {
+                        if (done) {
+                            return;
+                        }
+                        const index = scene._deferredBuilders.indexOf(builder);
+                        if (!removed && !consumed && !scene._z && index !== -1 && !scene.surface._renderingContexts.includes(scene)) {
+                            return;
+                        }
+                        done = true;
+                        if (index !== -1 && !consumed) {
+                            scene._deferredBuilders.splice(index, 1);
+                        }
+                        if (consumed || removed || scene._z) {
+                            queueMicrotask(forget);
+                        } else if (scene.surface.engine._renderFn) {
+                            queueMicrotask(forget);
+                            console.error("glTF splat attachment failed:", error);
+                        } else {
+                            forget();
+                            throw error;
+                        }
+                    };
+                    callbacks.push(report);
+                });
             }
         };
 

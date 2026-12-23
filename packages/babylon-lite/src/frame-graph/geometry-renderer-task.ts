@@ -62,6 +62,8 @@ import type { Task } from "./task.js";
 import type { GeometryClearValue } from "./geometry-types.js";
 import { GEOMETRY_TEXTURE_DESCRIPTIONS, GeometryTextureType } from "./geometry-types.js";
 import { _packSceneUniforms } from "./scene-uniforms-pack.js";
+import { _geometryProjection } from "./geometry-projection.js";
+import type { TaaPostProcessTask } from "../post-process/taa.js";
 import { getProjectionMatrix, _applyCameraViewport } from "../camera/camera.js";
 import { multiplyMat4IntoBuffer } from "../math/multiply-mat4-into-buffer.js";
 import type { Mat4Storage } from "../math/types.js";
@@ -155,6 +157,16 @@ export interface GeometryRendererTask extends Task {
     readonly geometryAlbedoTexture: RenderTarget | null;
     readonly geometryLinearVelocityTexture: RenderTarget | null;
     readonly geometryMeshBlendTagTexture: RenderTarget | null;
+    /** Present when `createEnvironmentSpecularTextureDescription` ran before the task was created. */
+    readonly geometryEnvironmentSpecularTexture?: RenderTarget | null;
+    /** @internal Persistent task parameters; explicit velocity features may initialize reserved fields. */
+    _paramsData: Float32Array | null;
+    /** @internal Optional feature validation at the effective camera boundary. */
+    _validateCamera?: (camera: Camera) => void;
+    /** @internal Current raster jitter, when this pass participates in TAA. */
+    _taaSample?: { frame: GPUCommandEncoder; taa: TaaPostProcessTask; x: number; y: number };
+    /** @internal Task-local PBR factory, optionally decorated by an explicit geometry feature. */
+    _createPbrGeometryView: ((src: PbrMaterialProps, cfg: PbrGeometryViewConfig) => PbrGeometryMaterialView) | null;
     /** Skip a mesh from the velocity attachment's previous-world tracking. */
     excludeFromVelocity(mesh: Mesh): void;
     /** Re-include a mesh in velocity tracking. */
@@ -218,9 +230,7 @@ interface GeometryRendererTaskInternal extends GeometryRendererTask {
     /** Optional UBO holding `previousViewProjection` + `cameraNearFar`. Allocated
      *  when at least one attachment needs it (LINEAR_VELOCITY or NORMALIZED_VIEW_DEPTH). */
     _paramsUBO: GPUBuffer | null;
-    _paramsData: Float32Array | null;
     _previousViewProjection: Float32Array;
-    _viewProjectionScratch: Float32Array;
     _renderPassDescriptor: GPURenderPassDescriptor;
     _colorAttachments: GPURenderPassColorAttachment[];
     /** Meshes explicitly removed from this scene. Needed only for caller-supplied
@@ -252,7 +262,6 @@ interface GeometryRendererTaskInternal extends GeometryRendererTask {
      *  scene never pays for the PBR runtime chunk (and vice-versa). */
     _createStandardGeometryView: ((src: StandardMaterialProps, cfg: StandardGeometryViewConfig) => StandardGeometryMaterialView) | null;
     _computeStandardFeatures: ((mat: StandardMaterialProps) => number) | null;
-    _createPbrGeometryView: ((src: PbrMaterialProps, cfg: PbrGeometryViewConfig) => PbrGeometryMaterialView) | null;
     _computePbrFeatures: ((mat: PbrMaterialProps) => MaterialRenderFeatures) | null;
     _isPbrForwardCurrent: ((scene: SceneContext, forward: Renderable | undefined, mesh: Mesh) => boolean) | null;
     _createNodeGeometryView: ((src: NodeMaterial, cfg: NodeGeometryViewConfig) => NodeGeometryMaterialView) | null;
@@ -394,7 +403,6 @@ export function createGeometryRendererTask(config: GeometryRendererTaskConfig, e
         _paramsUBO: paramsUBO,
         _paramsData: paramsData,
         _previousViewProjection: new F32(16),
-        _viewProjectionScratch: new F32(16),
         _renderPassDescriptor: renderPassDescriptor,
         _colorAttachments: colorAttachments,
         _removedMeshes: null,
@@ -446,25 +454,22 @@ export function createGeometryRendererTask(config: GeometryRendererTaskConfig, e
             if (hasStandard) {
                 loads.push(
                     (async () => {
-                        const [viewMod, matMod] = await Promise.all([
-                            import("../material/standard/geometry-view.js"),
-                            import("../material/standard/standard-material-features.js"),
-                        ]);
+                        const viewMod = await import("../material/standard/geometry-view.js");
                         // Expose the family only once its optional helpers (skeletal velocity, thin instances)
                         // are in too: `resolveSourceMaterial` treats the factory as proof that the whole family
                         // is ready, and a resize / scene mutation can reach it while this is still in flight.
                         await viewMod.preloadStandardGeometryFeatures(meshes, task._needsVelocity);
                         task._createStandardGeometryView = viewMod.createStandardGeometryMaterialView;
-                        task._computeStandardFeatures = matMod._computeStandardMaterialFeatures;
+                        task._computeStandardFeatures = viewMod._computeStandardMaterialFeatures;
                     })()
                 );
             }
             if (hasPbr) {
                 loads.push(
                     (async () => {
-                        const [viewMod, matMod] = await Promise.all([import("../material/pbr/pbr-geometry-view.js"), import("../material/pbr/pbr-material-features.js")]);
+                        const viewMod = await import("../material/pbr/pbr-geometry-view.js");
                         task._createPbrGeometryView = viewMod.createPbrGeometryMaterialView;
-                        task._computePbrFeatures = matMod._computePbrMaterialFeatures;
+                        task._computePbrFeatures = viewMod._computePbrMaterialFeatures;
                         task._isPbrForwardCurrent = viewMod.isPbrForwardBuildCurrent;
                     })()
                 );
@@ -658,6 +663,12 @@ function rebuildBoundMeshes(task: GeometryRendererTaskInternal, config: Geometry
             // Natural dispatch — view._buildGroup is the standard or PBR geometry
             // builder, its _rebuildSingle returns the per-mesh geometry-MRT Renderable.
             const renderable: Renderable = view._buildGroup._rebuildSingle!(sc, mesh, view, resources);
+            if (isAlphaBlend(renderable) && !config.targetTexture) {
+                // Alpha-blended meshes write no depth and no geometry output, only the real color: without one they draw nothing.
+                // `resources` is the last entry of `created` (`ensureView` does not add any).
+                releaseGeometryResources([created.pop()!]);
+                continue;
+            }
             renderable._lifetimeDisposers = resources._lifetimeDisposers;
             const binding = renderable.bind(eng, task._signature as unknown as RenderTargetSignature);
             nextBound.push({ _mesh: mesh, _binding: binding, _view: view, _lifetimeDisposers: resources._lifetimeDisposers, _fwd: fwd });
@@ -670,9 +681,9 @@ function rebuildBoundMeshes(task: GeometryRendererTaskInternal, config: Geometry
         throw error;
     }
 
-    // Opaque first, then alpha-blended. The alpha pass uses ALPHA_COMBINE
-    // with depth-write off — an opaque mesh drawn after a transparent one
-    // would overwrite its contribution with src-alpha=1.0.
+    // Opaque first, then alpha-blended. The alpha pass blends the real color only (ALPHA_COMBINE) with depth-write off,
+    // leaving every geometry output to the surface behind — an opaque mesh drawn after a transparent one would overwrite
+    // its color contribution with src-alpha=1.0.
     nextBound.sort((a, b) => (isAlphaBlend(a._binding.renderable) ? 1 : 0) - (isAlphaBlend(b._binding.renderable) ? 1 : 0));
 
     const kept = new Set(nextBound);
@@ -735,13 +746,11 @@ function ensureView(
         // previous-world packing + floating-origin invalidation share the same
         // origin as the task's view/projection + positional lights.
         camera: config.camera ?? null,
+        velocityExclusions: task._excludedFromVelocity,
     };
     const view: GeometryView =
         resolved._family === "standard"
-            ? task._createStandardGeometryView!(resolved._mat as StandardMaterialProps, {
-                  ...viewConfig,
-                  velocityExclusions: task._excludedFromVelocity,
-              })
+            ? task._createStandardGeometryView!(resolved._mat as StandardMaterialProps, viewConfig)
             : resolved._family === "pbr"
               ? task._createPbrGeometryView!(resolved._mat as PbrMaterialProps, viewConfig)
               : task._createNodeGeometryView!(resolved._mat as NodeMaterial, viewConfig);
@@ -851,6 +860,7 @@ function executeTask(task: GeometryRendererTaskInternal, eng: EngineContext, sc:
     if (!camera) {
         return 0;
     }
+    task._validateCamera?.(camera);
     const mrt = task._mrt;
     if (mrt._width === 0 || mrt._height === 0) {
         return 0;
@@ -898,7 +908,7 @@ function executeTask(task: GeometryRendererTaskInternal, eng: EngineContext, sc:
     let lastPipeline: GPURenderPipeline | null = null;
     let draws = 0;
     for (const b of task._bound) {
-        if (b._mesh.visible === false) {
+        if (b._mesh.visible === false || b._mesh._skipColorDraw) {
             continue;
         }
         const pipeline = b._binding.pipeline;
@@ -910,7 +920,7 @@ function executeTask(task: GeometryRendererTaskInternal, eng: EngineContext, sc:
     }
     pass.end();
     if (task._needsVelocity) {
-        task._previousViewProjection.set(task._viewProjectionScratch);
+        task._previousViewProjection.set(task._sceneData.subarray(0, 16));
     }
     return draws;
 }
@@ -928,12 +938,11 @@ function writeSceneUBO(task: GeometryRendererTaskInternal, eng: EngineContext, s
     }
     // Force the view/view-projection origin-relative to the EFFECTIVE camera under
     // floating origin (handles a `config.camera` override that never carried the
-    // scene's FO flag). Must run before capturing `_viewProjectionScratch` so the
-    // previous-frame VP used for velocity is also origin-relative.
+    // scene's FO flag). Velocity captures these same task-owned values after drawing.
     if (eng.useFloatingOrigin) {
         _forceFoView(data, camera, aspect);
     }
-    task._viewProjectionScratch.set(data.subarray(0, 16));
+    _geometryProjection?.(task, data, camera, aspect);
     eng._device.queue.writeBuffer(task._sceneUBO, 0, data as Float32Array<ArrayBuffer>);
 }
 
@@ -942,8 +951,6 @@ function writeParamsUBO(task: GeometryRendererTaskInternal, eng: EngineContext, 
     data.set(task._previousViewProjection, 0);
     data[16] = camera.nearPlane;
     data[17] = camera.farPlane;
-    data[18] = 0;
-    data[19] = 0;
     eng._device.queue.writeBuffer(task._paramsUBO!, 0, data as Float32Array<ArrayBuffer>);
 }
 

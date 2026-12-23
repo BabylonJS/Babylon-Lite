@@ -2,10 +2,12 @@ import { F32, U32 } from "../engine/typed-arrays.js";
 import { SS, TU } from "../engine/gpu-flags.js";
 import { getProjectionMatrix, getViewMatrix, getEffectiveAspectRatio, _cameraChangeKey, type Camera } from "../camera/camera.js";
 import type { EngineContext } from "../engine/engine.js";
+import { _installClusteredLightRecovery } from "../engine/clustered-light-recovery-hook.js";
 import type { SceneContext } from "../scene/scene.js";
 import { createUniformBuffer } from "../resource/uniform-buffer.js";
 import type { PbrExt } from "../material/pbr/pbr-flags.js";
-import { _registerPbrExt } from "../material/pbr/pbr-flags.js";
+import { _registerPbrExt, _registerPbrSceneHook } from "../material/pbr/pbr-flags.js";
+import type { Mesh } from "../mesh/mesh.js";
 import { CLUSTERED_LIGHT_STRUCTS, _clusteredPointLightBlock } from "../material/pbr/fragments/clustered-light-wgsl.js";
 import { _enableClusteredSpotSupport } from "./clustered-spot-support.js";
 
@@ -98,12 +100,14 @@ export interface ClusteredLightContainerOptions {
 }
 
 export interface ClusteredLightGpuState {
+    /** @internal Device that owns these shared resources. */
+    readonly _device: GPUDevice;
     paramsBuffer: GPUBuffer;
     lightsView: GPUTextureView;
     cellsView: GPUTextureView;
     indicesView: GPUTextureView;
-    /** @internal True when the container held spot lights at build time. */
-    _hasSpots?: true;
+    /** @internal True when the GPU data uses the spot-capable layout. */
+    readonly _hasSpots: boolean;
     refresh(camera: Camera | null | undefined, targetWidth: number, targetHeight: number): void;
     dispose(): void;
 }
@@ -195,13 +199,41 @@ export function addClusteredLightContainer(scene: SceneContext, container: Clust
     ctx._clusteredLightContainer = container;
     _registerPbrExt(clusteredPointPbrExt);
     const state = buildClusteredLightGpuState(ctx.surface.engine, ctx, container);
+    _installClusteredLightRecovery(rebuildClusteredLights);
+    ctx._clusteredLightGpuState = state;
+    _registerPbrSceneHook(syncClusteredMaterials);
     ctx._clusteredLightUpdater = (camera, targetWidth, targetHeight) => state.refresh(camera, targetWidth, targetHeight);
-    ctx._disposables.push(() => state.dispose());
-    for (const mesh of ctx.meshes) {
-        if (mesh.material) {
-            const mat = mesh.material as { _clusteredLightState?: ClusteredLightGpuState; _renderFeatures?: unknown };
-            mat._clusteredLightState = state;
-            mat._renderFeatures = undefined;
+    ctx._disposables.push(() => {
+        state.dispose();
+        if (ctx._clusteredLightGpuState === state) {
+            ctx._clusteredLightGpuState = undefined;
+        }
+        applyClusteredMaterialState(ctx.meshes, undefined, state);
+    });
+    applyClusteredMaterialState(ctx.meshes, state);
+}
+
+function rebuildClusteredLights(scene: SceneContext): void {
+    const state = scene._clusteredLightGpuState;
+    const engine = scene.surface.engine;
+    if (state && state._device !== engine._device) {
+        const next = buildClusteredLightGpuState(engine, scene, scene._clusteredLightContainer!);
+        state.dispose();
+        Object.assign(state, next);
+    }
+}
+
+function syncClusteredMaterials(scene: SceneContext, _engine: EngineContext, meshes: readonly Mesh[]): void {
+    applyClusteredMaterialState(meshes, scene._clusteredLightGpuState);
+}
+
+function applyClusteredMaterialState(meshes: readonly Mesh[], state: ClusteredLightGpuState | undefined, previous?: ClusteredLightGpuState): void {
+    for (const mesh of meshes) {
+        const material = mesh.material as { _clusteredLightState?: ClusteredLightGpuState; _renderFeatures?: unknown } | null;
+        const current = material?._clusteredLightState;
+        if (material && (previous ? current === previous : current !== state)) {
+            material._clusteredLightState = state;
+            material._renderFeatures = undefined;
         }
     }
 }
@@ -254,8 +286,6 @@ export interface _ClusteredSpotGpuSupport {
     _collect(activeLights: _ClusteredActiveLight[], lights: ClusteredSpotLight[], view: ArrayLike<number>): void;
     /** @internal */
     _write(data: Float32Array, offset: number, spot: ClusteredSpotLight | undefined): void;
-    /** @internal */
-    _markState(state: ClusteredLightGpuState): void;
 }
 
 /** @internal Container-level factory installed by the spot opt-in. */
@@ -327,6 +357,8 @@ export function buildClusteredLightGpuState(engine: EngineContext, scene: SceneC
     let lastContainerVersion = -1;
     let lastLightCount = -1;
     const state: ClusteredLightGpuState = {
+        _device: engine._device,
+        _hasSpots: !!spotSupport,
         paramsBuffer,
         lightsView: lightsTexture.createView(),
         cellsView: cellsTexture.createView(),
@@ -348,29 +380,23 @@ export function buildClusteredLightGpuState(engine: EngineContext, scene: SceneC
             const spotLights = container.spotLights;
             const containerVersion = container._version;
             const liveCount = pointLights.length + (spotSupport ? spotLights.length : 0);
-            if (
-                activeCamera === lastCamera &&
-                cameraVersion === lastCameraVersion &&
-                safeWidth === lastTargetWidth &&
-                safeHeight === lastTargetHeight &&
-                aspect === lastAspect &&
-                containerVersion === lastContainerVersion &&
-                liveCount === lastLightCount
-            ) {
-                return;
-            }
-            if (liveCount * lightStride > lightTexels || Math.ceil(liveCount / CLUSTER_BATCH_SIZE) > batchCount || !!container._spotSupport !== !!spotSupport) {
-                throw new Error("ClusteredLightContainer: light count cannot grow after GPU state creation.");
-            }
+            const lightCountChanged = liveCount !== lastLightCount;
+            const lightsChanged = containerVersion !== lastContainerVersion || lightCountChanged;
             let topologyDirty =
                 activeCamera !== lastCamera ||
                 cameraVersion !== lastCameraVersion ||
                 safeWidth !== lastTargetWidth ||
                 safeHeight !== lastTargetHeight ||
                 aspect !== lastAspect ||
-                liveCount !== lastLightCount;
+                lightCountChanged;
+            if (!topologyDirty && !lightsChanged) {
+                return;
+            }
+            if (liveCount * lightStride > lightTexels || Math.ceil(liveCount / CLUSTER_BATCH_SIZE) > batchCount || !!container._spotSupport !== !!spotSupport) {
+                throw new Error("ClusteredLightContainer: light count cannot grow after GPU state creation.");
+            }
             let lightDataDirty = topologyDirty;
-            if (containerVersion !== lastContainerVersion || liveCount !== lastLightCount) {
+            if (lightsChanged) {
                 let index = 0;
                 for (let i = 0; i < pointLights.length; i++) {
                     const flags = snapshotLight(lightSnapshot, index++, pointLights[i]!);
@@ -422,9 +448,6 @@ export function buildClusteredLightGpuState(engine: EngineContext, scene: SceneC
                     const { light, depth } = activeLights[i]!;
                     addLightToClusters(sliceData, maskData, light, depth, i, view, proj, tileCountX, tileCountY, zSlices, sliceScale, sliceBias, activeBatchCount);
                 }
-                paramsU[0] = tileCountX;
-                paramsU[1] = tileCountY;
-                paramsU[2] = zSlices;
                 paramsU[3] = activeLights.length;
                 paramsF[4] = sliceScale;
                 paramsF[5] = sliceBias;
@@ -464,7 +487,6 @@ export function buildClusteredLightGpuState(engine: EngineContext, scene: SceneC
             indicesTexture.destroy();
         },
     };
-    spotSupport?._markState(state);
     state.refresh(camera, width, height);
     return state;
 }

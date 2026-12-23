@@ -30,6 +30,16 @@ import { test, expect, acquireContext } from "../parity/parity-fixtures";
 import { readFileSync, existsSync, writeFileSync, mkdirSync } from "fs";
 import { resolve } from "path";
 import type { BrowserContext, Page } from "@playwright/test";
+import { reportBrowserStackSession } from "../../../config/browserstack-cdp";
+
+let cloudSessionFailed = false;
+test.afterEach(async ({ browser, connectOptions }, testInfo) => {
+    if (!connectOptions || new URL(connectOptions.wsEndpoint).hostname !== "cdp.browserstack.com" || testInfo.status === "skipped") {
+        return;
+    }
+    cloudSessionFailed ||= testInfo.status !== testInfo.expectedStatus;
+    await reportBrowserStackSession(browser, !cloudSessionFailed);
+});
 
 // ── Configuration ──────────────────────────────────────────────────
 

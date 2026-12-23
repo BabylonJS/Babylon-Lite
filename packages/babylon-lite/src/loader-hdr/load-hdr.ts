@@ -19,8 +19,8 @@ import { acquireGPUTexture } from "../resource/gpu-texture-acquire.js";
 import { releaseGPUTexture } from "../resource/gpu-texture-release.js";
 import { assembleEnvironmentTextures } from "../loader-env/env-helpers.js";
 import { parseRGBE, computeSHFromEquirect } from "./hdr-parser.js";
-import { equirectToCubemapGPU, prefilterCubemapGPU, generateBrdfLut, HDR_LOD_GENERATION_SCALE } from "./hdr-ibl-pipeline.js";
-import { mipLevelCount } from "../texture/mip-count.js";
+import { equirectToCubemapGPU, prefilterHdrCubemap, generateBrdfLut } from "./hdr-ibl-pipeline.js";
+import { PREFILTER_LOD_GENERATION_SCALE } from "../texture/prefilter-cube-texture.js";
 import { registerEnvSceneUniforms } from "../scene/scene-ubo-extras.js";
 
 // ─── Public API ─────────────────────────────────────────────────────────────
@@ -67,15 +67,14 @@ export async function loadHdrEnvironment(scene: SceneContext, url: string, optio
     // 3. Equirect → cubemap (GPU compute)
     const srcCube = equirectToCubemapGPU(engine, hdr, faceSize);
 
-    // 4. Prefilter cubemap for IBL (GPU compute, importance-sampled GGX)
-    const mipCount = mipLevelCount(faceSize, faceSize);
-    const specularCube = prefilterCubemapGPU(engine, srcCube, faceSize, mipCount);
+    // 4. Prefilter cubemap for IBL (GPU compute, importance-sampled GGX, full mip chain)
+    const specularCube = prefilterHdrCubemap(engine, srcCube);
 
     // 5. BRDF LUT
     const brdfLut = generateBrdfLut(engine);
 
     // 6. Assemble
-    const textures = assembleEnvironmentTextures(specularCube, brdfLut, irradianceSH, HDR_LOD_GENERATION_SCALE, engine);
+    const textures = assembleEnvironmentTextures(specularCube, brdfLut, irradianceSH, PREFILTER_LOD_GENERATION_SCALE, engine);
 
     scene._envTextures = textures;
     registerEnvSceneUniforms(scene);

@@ -25,6 +25,16 @@ export default defineConfig({
                 },
             },
             {
+                // Node-hosted integration tests (deterministic fake transports/clocks,
+                // no browser/WebGPU). Longer timeout for multi-step protocol flows.
+                extends: true,
+                test: {
+                    name: "lite-integration",
+                    include: ["tests/lite/integration/**/*.test.ts"],
+                    testTimeout: 120_000,
+                },
+            },
+            {
                 extends: true,
                 test: {
                     name: "build",
@@ -63,6 +73,8 @@ export default defineConfig({
                     name: "gl-build",
                     include: ["tests/gl/build/**/*.test.ts"],
                     testTimeout: 300_000,
+                    // `public-api.test.ts` rebuilds `packages/babylon-lite-gl/dist`, which other files read.
+                    fileParallelism: false,
                 },
             },
             {

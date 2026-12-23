@@ -1,8 +1,11 @@
+import { runInNewContext } from "node:vm";
+import { transform } from "esbuild";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
 import { AbstractEngine } from "../src/engine/engine";
 import { LiteCompatError, unsupported } from "../src/error";
 import { ParticleSystem } from "../src/particles/particle-system";
+import { Texture } from "../src/textures/textures";
 import {
     MultiMaterial,
     ShaderMaterial,
@@ -10,11 +13,13 @@ import {
     OpenPBRMaterialDefines,
     RegisterOpenpbrMaterial,
     OpenPBRMaterialLoadingAdapter,
-    RectAreaLight,
+    PhotoDome,
+    TextureDome,
+    VideoDome,
+    VideoTexture,
     GPUParticleSystem,
     SolidParticleSystem,
     HighlightLayer,
-    GlowLayer,
     GreasedLineMesh,
     GreasedLineBaseMesh,
     GreasedLineRibbonMesh,
@@ -78,6 +83,10 @@ import {
     GaussianSplattingMaxPartCount,
     GetGaussianSplattingMaxPartCount,
     GetPartIndexVaryingDeclaration,
+    GaussianPointSplattingRenderer,
+    GaussianPointSplattingBlitMaterial,
+    GaussianPointSplattingDepthBlitMaterial,
+    SubMesh,
 } from "../src/unsupported/unsupported-apis";
 import { AddGaussianSplattingStreamPart, AddGaussianSplattingStreamPartAsync, GaussianSplattingStream } from "../src/meshes/gaussian-splatting-stream";
 import {
@@ -191,15 +200,19 @@ describe("Unsupported API stubs throw on construction", () => {
             "GaussianSplattingOverdrawMaterialPlugin",
             () => new GaussianSplattingOverdrawMaterialPlugin(Object.create(GaussianSplattingMaterial.prototype) as GaussianSplattingMaterial),
         ],
+        ["GaussianPointSplattingRenderer", () => new GaussianPointSplattingRenderer({} as AbstractEngine)],
+        ["GaussianPointSplattingBlitMaterial", () => new GaussianPointSplattingBlitMaterial("blit", {} as Scene)],
+        ["GaussianPointSplattingDepthBlitMaterial", () => new GaussianPointSplattingDepthBlitMaterial("depth-blit", {} as Scene)],
         ["ShaderMaterial", () => new ShaderMaterial()],
+        ["PhotoDome", () => new PhotoDome("photo", "/photo.jpg", {}, {} as Scene)],
+        ["VideoDome", () => new VideoDome("video", "/video.mp4", {}, {} as Scene)],
+        ["VideoTexture", () => new VideoTexture("video", "/video.mp4", {} as Scene)],
         ["OpenPBRMaterial", () => new OpenPBRMaterial("openpbr", undefined, true)],
         ["OpenPBRMaterialDefines", () => new OpenPBRMaterialDefines({ CUSTOM: { type: "boolean", default: false } })],
-        ["RectAreaLight", () => new RectAreaLight()],
         ["ParticleSystem", () => new ParticleSystem()],
         ["GPUParticleSystem", () => new GPUParticleSystem()],
         ["SolidParticleSystem", () => new SolidParticleSystem()],
         ["HighlightLayer", () => new HighlightLayer()],
-        ["GlowLayer", () => new GlowLayer()],
         ["GreasedLineMesh", () => new GreasedLineMesh()],
         ["GreasedLineBaseMesh", () => new GreasedLineBaseMesh()],
         ["GreasedLineRibbonMesh", () => new GreasedLineRibbonMesh()],
@@ -211,6 +224,7 @@ describe("Unsupported API stubs throw on construction", () => {
         ["EdgesRenderer", () => new EdgesRenderer()],
         ["OutlineRenderer", () => new OutlineRenderer()],
         ["MirrorTexture", () => new MirrorTexture()],
+        ["SubMesh", () => new SubMesh(0, 0, 0, 0, 0, {} as Mesh)],
         ["HtmlInteractionManager", () => new HtmlInteractionManager()],
         ["HtmlRaycastInteractionManager", () => new HtmlRaycastInteractionManager()],
         ["Sound", () => new Sound()],
@@ -230,6 +244,99 @@ describe("Unsupported API stubs throw on construction", () => {
     it.each(cases)("%s throws LiteCompatError naming the API", (name, construct) => {
         expect(construct).toThrow(LiteCompatError);
         expect(construct).toThrow(new RegExp(name));
+    });
+
+    describe("texture dome unsupported exports", () => {
+        it("preserves the Babylon.js stereo mode constants", () => {
+            expect(TextureDome.MODE_MONOSCOPIC).toBe(0);
+            expect(TextureDome.MODE_TOPBOTTOM).toBe(1);
+            expect(TextureDome.MODE_SIDEBYSIDE).toBe(2);
+            expect(PhotoDome.MODE_TOPBOTTOM).toBe(1);
+            expect(VideoDome.MODE_SIDEBYSIDE).toBe(2);
+            expectTypeOf<VideoDome["videoTexture"]>().toEqualTypeOf<InstanceType<typeof VideoTexture>>();
+            expect(VideoTexture.prototype).toBeInstanceOf(Texture);
+            expect(VideoTexture.prototype.getClassName).toBeTypeOf("function");
+            expect(VideoTexture.prototype.update).toBeTypeOf("function");
+            expect(VideoTexture.prototype.dispose).toBeTypeOf("function");
+        });
+
+        it("names the panoramic media lifecycle blocker", () => {
+            expect(() => new PhotoDome("photo", "/photo.jpg", {}, {} as Scene)).toThrow(/panoramic media-texture lifecycle/);
+            expect(() => new VideoDome("video", "/video.mp4", {}, {} as Scene)).toThrow(/stereoscopic camera remapping/);
+        });
+
+        it("does not expose the internal texture shell through ordinary construction", () => {
+            const constructWithoutSource = Texture as unknown as new () => Texture;
+            expect(() => new constructWithoutSource()).toThrow(/Texture requires a scene or engine/);
+        });
+
+        it("rejects the asynchronous video factories instead of throwing synchronously", async () => {
+            const streamFactory = () => VideoTexture.CreateFromStreamAsync({} as Scene, {} as MediaStream, {});
+            const webcamFactory = () =>
+                VideoTexture.CreateFromWebCamAsync({} as Scene, {
+                    minWidth: 1,
+                    maxWidth: 1,
+                    minHeight: 1,
+                    maxHeight: 1,
+                    deviceId: "camera",
+                });
+
+            let streamPromise!: Promise<VideoTexture>;
+            let webcamPromise!: Promise<VideoTexture>;
+            expect(() => {
+                streamPromise = streamFactory();
+            }).not.toThrow();
+            expect(() => {
+                webcamPromise = webcamFactory();
+            }).not.toThrow();
+            await Promise.all([
+                expect(streamPromise).rejects.toThrow(/VideoTexture\.CreateFromStreamAsync/),
+                expect(webcamPromise).rejects.toThrow(/VideoTexture\.CreateFromWebCamAsync/),
+            ]);
+        });
+    });
+
+    it("exposes the Gaussian Point Splatting blit and renderer member shapes", () => {
+        expectTypeOf<GaussianPointSplattingRenderer["supportsWorkload"]>().toBeFunction();
+        expectTypeOf<GaussianPointSplattingRenderer["_matchesPartData"]>().toBeFunction();
+        expectTypeOf<GaussianPointSplattingBlitMaterial["setLogarithmicDepthConstant"]>().toBeFunction();
+        expectTypeOf<GaussianPointSplattingDepthBlitMaterial["setDepthValues"]>().toBeFunction();
+        expectTypeOf<GaussianPointSplattingDepthBlitMaterial["setReverseDepth"]>().toBeFunction();
+    });
+
+    it("preserves stable diagnostics in a minified consumer build", async () => {
+        const source = `
+            const capture = (construct) => {
+                try {
+                    construct();
+                } catch (error) {
+                    return error.message;
+                }
+                throw new Error("Expected construction to fail");
+            };
+            globalThis.messages = [
+                capture(() => new (class ConsumerShaderMaterial extends ShaderMaterial {})()),
+                capture(() => new (class ConsumerBlitMaterial extends GaussianPointSplattingBlitMaterial {})("blit", scene)),
+                capture(() => new (class ConsumerDepthBlitMaterial extends GaussianPointSplattingDepthBlitMaterial {})("depth-blit", scene)),
+            ];
+        `;
+        const { code } = await transform(source, { minify: true, format: "iife", target: "es2022" });
+        const context = {
+            ShaderMaterial,
+            GaussianPointSplattingBlitMaterial,
+            GaussianPointSplattingDepthBlitMaterial,
+            scene: {} as Scene,
+            messages: [] as string[],
+        };
+
+        runInNewContext(code, context);
+
+        expect(context.messages[0]).toContain("'ShaderMaterial'");
+        expect(context.messages[0]).toContain("shader preprocessing subsystem");
+        expect(context.messages[1]).toContain("'GaussianPointSplattingBlitMaterial'");
+        expect(context.messages[1]).toContain("scene-integrated high-level handle");
+        expect(context.messages[2]).toContain("'GaussianPointSplattingDepthBlitMaterial'");
+        expect(context.messages[2]).toContain("scene-integrated high-level handle");
     });
 
     describe("Gaussian splatting material stubs", () => {

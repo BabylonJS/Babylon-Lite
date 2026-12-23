@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
     parseRGBE: vi.fn(() => ({ width: 1, height: 1, data: new Float32Array(3) })),
     computeSHFromEquirect: vi.fn(() => new Float32Array(27)),
     equirectToCubemapGPU: vi.fn(() => ({ label: "source" }) as unknown as GPUTexture),
-    prefilterCubemapGPU: vi.fn(() => ({ label: "specular" }) as unknown as GPUTexture),
+    prefilterHdrCubemap: vi.fn(() => ({ label: "specular" }) as unknown as GPUTexture),
     generateBrdfLut: vi.fn(() => ({ label: "brdf" }) as unknown as GPUTexture),
     assembleEnvironmentTextures: vi.fn(
         (specularCube: GPUTexture, brdfLut: GPUTexture, irradianceSH: Float32Array, lodGenerationScale: number) =>
@@ -26,7 +26,7 @@ vi.mock("../../../packages/babylon-lite/src/loader-hdr/hdr-parser.js", () => ({
 vi.mock("../../../packages/babylon-lite/src/loader-hdr/hdr-ibl-pipeline.js", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../../../packages/babylon-lite/src/loader-hdr/hdr-ibl-pipeline.js")>()),
     equirectToCubemapGPU: mocks.equirectToCubemapGPU,
-    prefilterCubemapGPU: mocks.prefilterCubemapGPU,
+    prefilterHdrCubemap: mocks.prefilterHdrCubemap,
     generateBrdfLut: mocks.generateBrdfLut,
 }));
 
@@ -45,7 +45,7 @@ vi.mock("../../../packages/babylon-lite/src/scene/scene-ubo-extras.js", () => ({
     registerEnvSceneUniforms: mocks.registerEnvSceneUniforms,
 }));
 
-import { HDR_LOD_GENERATION_SCALE } from "../../../packages/babylon-lite/src/loader-hdr/hdr-ibl-pipeline.js";
+import { PREFILTER_LOD_GENERATION_SCALE } from "../../../packages/babylon-lite/src/texture/prefilter-cube-texture.js";
 import { loadHdrEnvironment } from "../../../packages/babylon-lite/src/loader-hdr/load-hdr.js";
 
 function makeScene(): SceneContext {
@@ -80,12 +80,12 @@ describe("loadHdrEnvironment", () => {
 
         await loadHdrEnvironment(scene, "/studio.hdr");
 
-        expect(HDR_LOD_GENERATION_SCALE).toBe(0.8);
+        expect(PREFILTER_LOD_GENERATION_SCALE).toBe(0.8);
         expect(mocks.assembleEnvironmentTextures).toHaveBeenCalledWith(
-            mocks.prefilterCubemapGPU.mock.results[0]!.value,
+            mocks.prefilterHdrCubemap.mock.results[0]!.value,
             mocks.generateBrdfLut.mock.results[0]!.value,
             mocks.computeSHFromEquirect.mock.results[0]!.value,
-            HDR_LOD_GENERATION_SCALE,
+            PREFILTER_LOD_GENERATION_SCALE,
             scene.surface.engine
         );
         expect(mocks.acquireGPUTexture).toHaveBeenCalledTimes(2);

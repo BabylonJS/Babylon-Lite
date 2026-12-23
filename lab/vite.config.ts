@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, normalizePath, type Plugin } from "vite";
 import { extname, isAbsolute, relative, resolve, sep } from "path";
 import { createReadStream, existsSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
 import { spawn } from "child_process";
@@ -19,6 +19,8 @@ interface DemoConfigEntry {
     slug: string;
     name: string;
     description: string;
+    /** Optional hosted thumbnail; otherwise use the demo's relative JPG path. */
+    thumbnailUrl?: string;
     tags?: string[];
     mobile?: boolean;
 }
@@ -67,11 +69,12 @@ function renderPagesDemoCard(demo: DemoConfigEntry, size: DemoSize | undefined):
         ? `<div class="size" title="Engine + demo code only — excludes external assets (textures, game data, etc.)"><strong>${size.rawKB} KB</strong> · ${size.gzipKB} KB gzip</div>`
         : "";
     const sourceHref = `${DEMO_SOURCE_BASE_URL}${encodeURIComponent(demo.slug)}.ts`;
+    const thumbnailUrl = demo.thumbnailUrl ?? `/thumbnails/demo-${demo.slug}.jpg`;
     return [
         `<article class="card" data-tags="${escapeHtml(tagList.join(" "))}" data-mobile="${demo.mobile === false ? "false" : "true"}">`,
         `<a class="card-main" href="/demo-${demo.slug}.html" aria-label="Open ${escapeHtml(demo.name)} demo">`,
         `<div class="card-image">`,
-        `<img src="/thumbnails/demo-${demo.slug}.jpg" alt="${escapeHtml(demo.name)} thumbnail" loading="lazy" decoding="async" onerror="this.remove()" />`,
+        `<img src="${escapeHtml(thumbnailUrl)}" alt="${escapeHtml(demo.name)} thumbnail" loading="lazy" decoding="async" onerror="this.remove()" />`,
         `</div>`,
         `<div class="card-body">`,
         `<h2>${escapeHtml(demo.name)}</h2>`,
@@ -395,6 +398,16 @@ function serveReferenceImages(): Plugin {
                 // is why the file looks present yet demos break). Serving these build outputs
                 // ourselves — before Vite's internal middlewares — makes a freshly regenerated
                 // bundle load immediately without a dev-server restart.
+                if ((url.startsWith("/bundle/") || url.startsWith("/lite/bundle/")) && url.endsWith(".js.map")) {
+                    // Source maps of debug demo bundles (build-bundle-demo --debug), resolved next to their chunk.
+                    const filePath = resolve(__dirname, "public", url.startsWith("/lite/bundle/") ? url.slice("/lite/".length) : url.slice(1));
+                    if (existsSync(filePath) && statSync(filePath).isFile()) {
+                        res.setHeader("Content-Type", "application/json; charset=utf-8");
+                        res.setHeader("Cache-Control", "no-cache");
+                        createReadStream(filePath).pipe(res);
+                        return;
+                    }
+                }
                 if ((url.startsWith("/bundle/") || url.startsWith("/lite/bundle/")) && (url.endsWith(".js") || url.endsWith(".mjs"))) {
                     const bundlePath = url.startsWith("/lite/bundle/") ? url.slice("/lite/".length) : url.slice(1);
                     const filePath = resolve(__dirname, "public", bundlePath);
@@ -441,6 +454,8 @@ function serveReferenceImages(): Plugin {
                         ".bin": "application/octet-stream",
                         ".glb": "model/gltf-binary",
                         ".env": "application/octet-stream",
+                        ".hdr": "application/octet-stream",
+                        ".ktx2": "image/ktx2",
                         ".mp3": "audio/mpeg",
                         ".wad": "application/octet-stream",
                         ".txt": "text/plain; charset=utf-8",
@@ -959,8 +974,51 @@ function compatScenesPlugin(): Plugin {
     };
 }
 
+/**
+ * Right-handed twin scenes (`"rightHanded": true` in scene-config.json) run ordinary Lite code that an
+ * application would build with the `babylon-lite-rh` resolve condition (see
+ * docs/lite/architecture/61-right-handed-system.md). Resolve conditions are global to a Vite server, so
+ * this server tags every first-party module reached from such a scene's entry with `?lite-rh`: the
+ * browser loads the tagged graph as separate module instances, and `#coordinate-system` resolves to
+ * the right-handed variant inside it. Every other page keeps the untagged, left-handed graph.
+ */
+function rightHandedScenesPlugin(): Plugin {
+    const sceneConfig = JSON.parse(readFileSync(resolve(__dirname, "../scene-config.json"), "utf-8")) as Array<{ id: number; rightHanded?: boolean }>;
+    const entries = new Set(sceneConfig.filter((s) => s.rightHanded).map((s) => normalizePath(resolve(__dirname, `lite/src/lite/scene${s.id}.ts`))));
+    const rightHandedVariant = normalizePath(resolve(__dirname, "../packages/babylon-lite/src/engine/coordinate-system-rh.ts"));
+    const tagged = /[?&]lite-rh(?:&|$)/;
+    const scriptModule = /\.[cm]?[jt]sx?$/;
+    return {
+        name: "lab-right-handed-scenes",
+        enforce: "pre",
+        async resolveId(source, importer, options) {
+            if (!importer || !(tagged.test(importer) || entries.has(normalizePath(importer.split("?")[0])))) {
+                return null;
+            }
+            if (source === "#coordinate-system") {
+                return rightHandedVariant;
+            }
+            const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+            const id = resolved?.id;
+            if (!resolved || resolved.external || !id || id.startsWith("\0") || id.includes("/node_modules/") || tagged.test(id) || !scriptModule.test(id.split("?")[0])) {
+                return resolved;
+            }
+            return { ...resolved, id: `${id}${id.includes("?") ? "&" : "?"}lite-rh` };
+        },
+    };
+}
+
 export default defineConfig({
-    plugins: [pagesDemoPlugin(), compatScenesPlugin(), gaussianSplatAssetPlugin(), serveReferenceImages(), apiDocsPlugin(), tabContentPlugin(), ...(LAB_HTTPS ? [basicSsl()] : [])],
+    plugins: [
+        rightHandedScenesPlugin(),
+        pagesDemoPlugin(),
+        compatScenesPlugin(),
+        gaussianSplatAssetPlugin(),
+        serveReferenceImages(),
+        apiDocsPlugin(),
+        tabContentPlugin(),
+        ...(LAB_HTTPS ? [basicSsl()] : []),
+    ],
     optimizeDeps: {
         // BJS uses prototype-patching side-effect imports (e.g. abstractEngine.dom.js).
         // babylon-lite uses ?raw WGSL imports that esbuild can't handle.

@@ -97,9 +97,6 @@ const spotSupport: _ClusteredSpotSupport = {
                 data[offset + 10] = dz * inv;
                 data[offset + 11] = Math.cos(Math.min(Math.max(spot.angle, 0), Math.PI) * 0.5);
             },
-            _markState(state) {
-                state._hasSpots = true;
-            },
         };
         return support;
     },

@@ -8,6 +8,26 @@ Provides GPU-accelerated skeletal animation infrastructure. Creates bone texture
 
 ## Public API Surface
 
+### Opt-in skeleton discovery
+
+```typescript
+interface Bone {
+    readonly name: string;
+    /** Nearest ancestor joint in the same skin, skipping non-joint nodes. */
+    readonly parent: Bone | null;
+}
+
+function getMeshSkeleton(mesh: Mesh): Skeleton | undefined;
+```
+
+Enable `enableBoneControl()` or `enableBoneControlForSkinnedAssets()` **before** loading glTF skins. The opt-in builder creates the bones in glTF joint order, then resolves each parent by walking the node ancestry until another joint of this skin is found; roots have `parent: null`. The array position is the bone index; there is no separate `Bone.index`. Linked scene nodes are unsupported.
+
+The builder stamps a direct internal `SkeletonData._skeleton` reference alongside the existing `_overrides` on each binding. `getMeshSkeleton` reads `mesh.skeleton?._skeleton` without a registry. It returns `undefined` for non-skinned meshes, skins loaded without bone control, USD skins, and authored skeleton data. No public wrappers are created for the latter sources.
+
+To enumerate, walk `scene.meshes`, call `getMeshSkeleton`, and dedupe by `Skeleton` identity. Clones sharing runtime skeleton data share the public handle and override state. Recovery replaces GPU fields through `Object.assign` without overwriting the optional association. Bones and their parent references remain stable. Existing `setBoneVisible` and `clearBoneOverride` provide hide/show and reset; use `setMeshVisible` rather than assigning mesh visibility directly.
+
+Discovery costs one parent reference per bone and one association write per binding inside the opt-in builder. Scenes without bone control do not create these handles. Focused discovery tests cover skipped non-joint ancestors, out-of-order joints, roots, association identity, clones, unavailable handles, and recovery-style assignment. No shader or rendering changes are required.
+
 ### Functions
 
 ```typescript
@@ -227,8 +247,12 @@ clip does not animate).
 
 It is **opt-in and near-zero bundle cost when unused**: the always-fetched skeleton /
 animation chunk references it only through two null hooks (`bone-control-hooks.ts`).
-Calling `enableBoneControl()` installs the implementation; until then the whole module
-(handle building, eager bake, override application) tree-shakes away.
+Calling `enableBoneControl()` (`enable-bone-control.ts`) installs the implementation; until then
+the whole module (handle building, eager bake, override application) tree-shakes away.
+`bone-control.ts` never imports the hooks: `bone-control-hooks.ts` lazy-loads it for
+`enableBoneControlForSkinnedAssets()`, and a lazy module that statically reaches its loader
+makes Rolldown (Vite 8) keep it in apps that never use it
+(`tests/lite/build/lazy-import-cycles.test.ts`).
 
 ```typescript
 // Public API (index.ts)
@@ -335,5 +359,6 @@ The internal `BoneOverride` map type is kept off the public API surface: public 
 | `update-skeleton-bone-matrices.ts` | High-level programmatic bone-matrix update that keeps the CPU mirror and GPU texture synchronized                               |
 | `skeleton-updater.ts`              | Per-frame animation evaluation: keyframe interpolation → hierarchy traversal → bone matrix computation → GPU upload             |
 | `skeleton-pose.ts`                 | Shared bake primitives (topo order, rest reset, world matrices, bone-texture upload) used by the opt-in eager bone-control bake |
-| `bone-control.ts`                  | Opt-in bone-control API: `enableBoneControl`, `getBoneByName`, `setBone*`, eager bake + per-frame override applier              |
+| `bone-control.ts`                  | Opt-in bone-control API: `getBoneByName`, `setBone*`, eager bake + per-frame override applier                                   |
+| `enable-bone-control.ts`           | `enableBoneControl()`: installs the bone-control implementation into the hooks                                                  |
 | `bone-control-hooks.ts`            | Two null hooks (`_boneBuilder`, `_boneApplier`) so the always-fetched chunk references bone control without bundling it         |

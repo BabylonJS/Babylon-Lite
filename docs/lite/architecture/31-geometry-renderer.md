@@ -15,8 +15,7 @@ The shape and texture types mirror Babylon.js'
 exposes a strict subset, biased toward minimal bundle size:
 
 - `ALBEDO_SQRT` excluded — only `ALBEDO` is exposed.
-- `VELOCITY` (screen-space vec2) excluded — only `LINEAR_VELOCITY` (world-space
-  vec3) is exposed.
+- `VELOCITY` excluded — the `LINEAR_VELOCITY` contract is specified below.
 - `IRRADIANCE_LEGACY` excluded — only `IRRADIANCE` is exposed.
 - `COLOR` excluded — callers wire a separate scene color RT through the task's
   optional `targetTexture` color attachment (matches BJS `PREPASS_COLOR_INDEX`).
@@ -41,6 +40,7 @@ export const enum GeometryTextureType {
     ALBEDO = 9,
     LINEAR_VELOCITY = 10,
     MESH_BLEND_TAG = 11,
+    // 12 is the PBR environment-specular share (createEnvironmentSpecularTextureDescription, opt-in).
 }
 
 export type GeometryClearValue = GPUColor;
@@ -68,6 +68,11 @@ export interface GeometryRendererTaskConfig {
     readonly textureDescriptions: readonly GeometryRendererTextureDescription[];
     reverseCulling?: boolean;
 }
+
+export interface GeometryVelocityOptions {
+    previousDepth?: boolean;
+}
+export function enableGeometryVelocity(task: GeometryRendererTask, options?: GeometryVelocityOptions): void;
 
 export interface GeometryRendererTask extends Task {
     readonly name: string;
@@ -157,10 +162,40 @@ instances use their source draw's tag.
 geometry task may be created first, but the post-process task must exist before
 the frame graph preloads its tasks.
 
-Alpha-blended meshes participate by default, matching Babylon.js geometry
-rendering. Callers that need an opaque-only pass provide a filtered `meshes`
-array. Alpha-tested materials remain supported because their existing material
-shader discards rejected fragments before any geometry output is written.
+Opt-in typed outputs register a writer per type in the internal
+`_geometryOutputWriters` table (`geometry-types.ts`); the PBR, Standard, and Node
+composers declare and write an attachment through its type's writer when one is
+installed, and through the built-in expressions otherwise, so several opt-in outputs
+can share a pass. Only `MESH_BLEND_TAG` also packs a per-mesh value
+(`_geometryOutputExtension`). Type 12, the PBR environment-specular share of
+screen-space reflections, has no enum member or built-in descriptor:
+`createEnvironmentSpecularTextureDescription()` installs its descriptor
+(`EnvironmentSpecular`, `rgba8unorm`) and writer and returns `{ type: 12 }`, so a task
+created afterwards lists it and exposes `geometryEnvironmentSpecularTexture`
+(otherwise absent). Requesting it makes the pass's real PBR color linear and is
+PBR-only; see the screen-space reflection spec ("PBR material composition").
+
+Alpha-blended meshes (BLEND materials, Standard `alpha < 1` or opacity texture,
+transparent Node graphs, meshes faded via `setMeshOpacity`) write no depth, so
+they write no geometry output either: every attachment keeps describing the
+surface the depth buffer holds, which consumers that pair depth with normals,
+positions or reflectivity (screen-space reflections, ambient occlusion) rely on.
+This departs from Babylon.js, whose PREPASS convention blends their data over the
+surface behind them where their alpha exceeds 0.4 while keeping that surface's
+depth. Their attachment targets carry `writeMask: 0` and no blend state, so any
+attachment format works with them (`r32float` needs no `float32-blendable`).
+With `targetTexture`, they still blend into that real-color output, after the
+opaque meshes; without it they draw nothing and are not bound. Alpha-tested
+materials remain ordinary participants: their material shader discards
+rejected fragments before any geometry output is written.
+
+PBR, Standard, and Node geometry pipeline creation builds its targets through
+the internal `_geometryColorTargets` helper in `geometry-types.ts`, which
+validates the blended real-color target. Without the required device feature,
+a blended 32-bit float color output throws before pipeline creation:
+`Transparent geometry color output format "${format}" requires the float32-blendable WebGPU feature.`
+An integer real-color target needs no check: it cannot hold the `vec4<f32>`
+color output at all, so WebGPU rejects it for opaque meshes too.
 
 When more than two HDR (`rgba16float`) attachments are stacked the request can
 exceed WebGPU's default `maxColorAttachmentBytesPerSample` cap of 32 bytes.
@@ -173,6 +208,137 @@ const engine = await createEngine(canvas, {
 ```
 
 ## Design
+
+### PBR interleaved geometry
+
+The PBR geometry factory reads vertex layout and layout key from
+`mesh._gpu._vbLayout` / `mesh._gpu._vbKey`, exactly like forward PBR rendering.
+Pass both into shader composition and include the layout key in per-view
+resource-cache identity. Layout is per mesh, never material-owned: meshes sharing
+a material may use different attribute strides/offsets. Bind vertex buffers at
+offset zero; attribute offsets belong to the composed pipeline layouts.
+
+### Deformation-aware velocity (PBR and Standard)
+
+`LINEAR_VELOCITY` is previous-minus-current NDC XY divided by two (Y up),
+not world-space velocity. Z remains zero by default, preserving existing
+velocity visualization and consumers. Call `enableGeometryVelocity(task)` before
+scene registration to opt into PBR rigid/deformation motion and shared previous-pose
+resources. `enableGeometryVelocity(task, { previousDepth: true })`
+also opts into previous positive view depth in Z (previous clip W), requires a
+floating-point RGBA velocity attachment and a perspective camera, and uses the
+reserved geometry-parameter scalar `gp.cameraNearFar.z = 1`. The AO demo enables
+the producer flag together with its temporal consumer's matching flag.
+The same contract serves SSAO and other temporal
+consumers without AO-specific work in the geometry renderer.
+
+Non-instanced live skeleton and morph meshes reconstruct the **previous**
+deformed local position, in the same order as current geometry: base position,
+previous morph weights applied to immutable position deltas, then previous
+four/eight-influence bone blend, then previous mesh world and previous task
+view-projection. Using current morphed positions with previous bones is wrong
+when both change. World/camera motion composes with deformation; a stopped
+pose yields zero deformation motion on the next frame, not repeated motion.
+
+A material-agnostic deformation-velocity feature owns the previous-pose shader
+code and per-renderable resources. The explicit enabler installs it and the
+PBR geometry-velocity implementation behind nullable typed seams; ordinary
+PBR geometry retains its historical camera-only velocity without importing
+matrix inversion or previous-pose code. Standard velocity passes preload the
+shared feature when a skinned or morph mesh is present at task preload. Skinned
+Standard velocity requires it, as before; a morph-only Standard mesh bound before
+it has loaded (for example, one added after registration) keeps the historical
+current-morph previous position instead of failing the pass.
+This is also a behavior change for **non-SSAO Standard velocity consumers**:
+a pass that preloads a morph mesh now uses its previous morph weights rather
+than the current morphed position for both frames. Motion blur or another
+temporal consumer therefore receives morph-deformation motion even when no
+SSAO task exists. Color-only rendering is unchanged; the late-added morph-only
+fallback described above remains available.
+Implementation installation alone does not activate another task: the enabler
+decorates only its task's PBR view factory after preload, tags those views (with
+the task's velocity exclusions), and
+uses the task-local tag for previous-pose allocation and shader selection.
+The shared composer cache key includes the enabled velocity variant. Active
+feature-view scope is restored after synchronous composition/binding, including
+nested calls, so legacy and opted-in tasks can coexist in one scene.
+No previous pose is allocated by color-only or non-velocity geometry passes.
+The generic task contains no new velocity policy, allocation or imports; it
+retains only an optional effective-camera validator. The enabler initializes
+reserved task parameter field 18 once, which parameter uploads preserve.
+Repeated enabling with the same contract is idempotent; changing that contract,
+enabling after registration, missing/disposed velocity targets, incompatible
+formats and perspective-only previous depth fail explicitly.
+
+Each geometry renderable owns one previous-bone RGBA32F texture and/or one
+previous-morph-weight read-only storage buffer, plus CPU pose snapshots.
+Bindings are created once. Before each geometry draw, upload the prior snapshot
+and snapshot the current CPU mirrors for the following draw; first use,
+exclusion/re-inclusion and hidden/reappearing meshes use current pose as their
+neutral initialization. All history is task/renderable-local: shared materials,
+skeletons, morph weights, other geometry tasks and forward/shadow passes cannot
+advance another consumer's previous state. No current source resource is mutated
+or destroyed, and no vectors/arrays/bind groups are allocated in the update loop.
+Retirement disposes previous resources with the existing generation's fenced
+lifetime. Device rebuild starts neutral.
+
+The shared skeleton influence generator is reused for previous-bone blending.
+The velocity feature describes previous weights as a typed read-only-storage
+binding. Its resource producer installs a binding emitter that generates both
+the storage WGSL declaration and GPU layout entry from that metadata, at the
+binding index assigned by composition. No emitted shader text is parsed or
+rewritten for previous weights. The optional emitter is isolated behind a nullable
+composition seam, so ordinary shaders retain no storage-buffer policy. Ordinary
+morph rendering keeps its existing two-binding rewrite unchanged.
+Current position/normal deformation and normal/material shading are unchanged.
+After drawing, camera history copies the current matrix directly from the task's
+own scene-UBO scratch. No second current-view-projection array or intermediate
+per-frame copy is needed; floating-origin adjustment already happened before
+that UBO was uploaded.
+
+Arbitrary NodeMaterial graph deformations, baked VAT and independently animated
+thin-instance transforms remain separate contracts; this does not invent a
+previous transform for them. Existing explicit custom graph velocity remains
+available. The AO demo includes separate animated skinned and morphed examples
+and an animation toggle. Production unit coverage in
+`geometry-deformation-velocity.test.ts`, `geometry-renderer-task.test.ts` and
+`standard-geometry-features.test.ts` checks previous-pose ownership, first-frame
+initialization, source replacement, task-local opt-in, previous-depth
+configuration, exclusions, the morph-only fallback, and disposal.
+
+Files: `frame-graph/enable-geometry-velocity.ts` (public enabler),
+`material/geometry-deformation-hooks.ts` / `material/geometry-deformation-velocity.ts`
+(shared previous-pose seam and state), and
+`material/pbr/pbr-geometry-velocity-hooks.ts` / `material/pbr/pbr-geometry-velocity.ts`
+(PBR seam and per-mesh previous-world state).
+
+### Temporal projection
+
+When TAA is active in the same frame graph, the geometry renderer automatically
+uses the source color pass's subpixel sample for the same effective camera and
+projection aspect. Geometry passes before and after the TAA task use the same
+sample. Other views keep their ordinary projection. Two active TAA tasks for
+the same view cannot share geometry passes with different sample sequences.
+
+Custom passes that use the same view can read its offset without accessing the
+Halton sequence:
+
+```typescript
+function getTaaJitterToRef(taa: TaaPostProcessTask, out: Vec2, phase?: "before" | "after"): void;
+```
+
+In the custom pass's execute callback, call `getTaaJitterToRef(taa, jitter)`
+before the TAA task executes, or `getTaaJitterToRef(taa, jitter, "after")` if
+it has already executed in the same frame. The function writes the sample in
+NDC (X right, Y up), normalized by the TAA source dimensions, into the
+caller-owned `jitter` vector. The offset is zero when TAA execution is
+disabled or its source has no allocated size. The accessor does not advance
+the sequence, change the camera, or allocate.
+
+The offset is applied to the packed view-projection, after floating-origin
+adjustment and before upload. Screen-space geometry and saved velocity
+projections therefore describe the rasterized view; the camera and view-space
+attachments are unchanged. This works independently of SSAO.
 
 ### Two-phase task: `record()` plus `execute()`
 
@@ -236,8 +402,9 @@ request), is constant for the task, or is read live each frame (world, light sel
 material UBO version, vertex/index buffers, thin-instance counts). A resize or frame-graph
 rebuild therefore rebuilds nothing, and a Standard material swap, material rebuild or new mesh
 rebuilds only its meshes. PBR follows its forward pass: a per-mesh forward rebuild (a material
-swap through the group's rebuild closure, `markMeshRenderableDirty`) rebuilds only that entry,
-but a full PBR group rebuild (`rebuildMaterial` on a PBR material, a PBR mesh whose group must
+swap through the group's rebuild closure, `markMeshRenderableDirty`, a `rebuildMaterial` that takes
+the per-mesh path) rebuilds only that entry, but a full PBR group rebuild (`rebuildMaterial` on a PBR
+material that does not qualify for the per-mesh path, a PBR mesh whose group must
 widen or be built at runtime, `rebuildScenePbrPipelines`) replaces every PBR forward renderable
 and publishes a new PBR context, so every PBR geometry entry is rebuilt and every PBR view
 composes a variant set for the new context; Standard entries are still carried. The PBR
@@ -422,11 +589,11 @@ resulting lit `color` and fog blend are dead code for the WGSL compiler; with
 `targetTexture`, the same fragment produces the forward fogged color.
 
 The per-attachment `writeGeometryInfo` gate (`wg = select(0.0, 1.0, alpha > 0.4)`)
-matches BJS `default.fragment.fx` PREPASS: combined with per-attachment
-`ALPHA_COMBINE` blend state, low-opacity samples preserve the destination
-(background) while high-opacity samples overwrite it. The MRT pipeline
-toggles per-attachment alpha blend + depth-write-off when the source
-material has `alpha < 1` or `HAS_OPACITY_TEXTURE`.
+matches BJS `default.fragment.fx` PREPASS. Since alpha-blended materials write no
+geometry output (see above), it only marks the written samples of alpha-tested
+ones. The MRT pipeline masks the attachments, blends the real color and turns
+depth writes off when the source material has `alpha < 1` or
+`HAS_OPACITY_TEXTURE`.
 
 Vertex color is `vec4<f32>`. Its RGB multiplies `baseColor`; its alpha
 multiplies the running Standard `alpha` before both alpha-test discard and the
@@ -533,10 +700,14 @@ alignment, just over the default cap of 32), so the scene calls
 
 The BJS reference scene ports
 [Playground #ARI9J5#6](https://playground.babylonjs.com/#ARI9J5#6) (minus the
-`FrameGraphGUITask` overlays, which are out of scope for Lite). Parity passes
-at `MAD ≈ 0.002` against the BJS golden — the MaterialView post-processing
-approach reuses the standard fragment body verbatim, so the impostor strip
-matches BJS pixel-for-pixel (no lossy material-constants approximation).
+`FrameGraphGUITask` overlays, which are out of scope for Lite). The
+MaterialView post-processing approach reuses the standard fragment body
+verbatim, so the impostor strip matches BJS's opaque surfaces pixel-for-pixel
+(no lossy material-constants approximation). Its alpha-blended meshes (glass,
+power lines) differ by design: BJS writes their geometry data where their
+alpha exceeds 0.4, Lite keeps the surface behind them, raising the full-frame
+MAD from 0.41 to 0.46 on a GPU (0.39 to 0.43 under SwiftShader), within the
+scene's 0.5.
 
 ## Test Specification
 
@@ -594,11 +765,6 @@ matches BJS pixel-for-pixel (no lossy material-constants approximation).
   batches into the same MRT attachments. The flag plumbing already exists
   (`GEOMETRY_OUTPUT` for Standard); the work is per-renderer pipeline
   composition.
-- **Previous morph weights for velocity** — current Standard/PBR morph
-  positions are applied to depth/normals/current clip. A future shared
-  previous-weight buffer can extend motion vectors for independently animated
-  morph weights in the same way Standard skeleton velocity retains prior bone
-  matrices.
 
 ## Related
 

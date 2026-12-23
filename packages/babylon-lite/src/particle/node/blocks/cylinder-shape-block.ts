@@ -6,8 +6,11 @@ import type { Vec3 } from "../../../math/types.js";
 import type { NpeBlockEvaluator } from "../npe-build.js";
 
 /** `CylinderShapeBlock` — uniform cylinder sampling with directed or radial emission. */
-export const cylinderShapeBlock: NpeBlockEvaluator = {
+export const npeBlock: NpeBlockEvaluator = {
     build(block, ctx) {
+        if (ctx.state.isLocal) {
+            return import("./cylinder-shape-local.js").then((m) => m.cylinderShapeLocal.build);
+        }
         const state = ctx.state;
         const system = state.system!;
         const buffer = state.buffer!;

@@ -152,14 +152,15 @@ export async function parseNodeMaterialFromSnippet(engine: EngineContext, snippe
     // to nme_computeShadowFactors(...) during emission. When no shadow
     // generators are supplied, state.shadowLights stays empty and zero shadow
     // WGSL / zero shadow bindings are emitted (tree-shakable).
-    const shadowLightsPre: { lightIndex: number; shadowType: "esm" | "pcf" }[] = [];
+    const shadowLightsPre: NodeBuildState["shadowLights"] = [];
     if (options.shadowGenerators && options.shadowGenerators.length > 0) {
         const defaultIdx = options.shadowGenerators.map((_, i) => i);
         const indices = options.shadowLightIndices ?? defaultIdx;
         for (let i = 0; i < options.shadowGenerators.length; i++) {
             // v1: CSM is a Standard-material-only receiver. Node materials never have a CSM light in any
-            // current scene, so the cast is safe and keeps this block byte-identical to baseline.
-            shadowLightsPre.push({ lightIndex: indices[i]!, shadowType: options.shadowGenerators[i]!._shadowType as "esm" | "pcf" });
+            // current scene, so the cast is safe. The generator rides along for opt-in receiver overrides.
+            const gen = options.shadowGenerators[i]!;
+            shadowLightsPre.push({ lightIndex: indices[i]!, shadowType: gen._shadowType as "esm" | "pcf" | "omni", gen });
         }
     }
 
@@ -425,16 +426,3 @@ export function extractDefault(raw: unknown, type: NodeValueType): number[] {
 }
 
 // ─── UBO writer ─────────────────────────────────────────────────────
-
-export function writeNodeUBO(engine: EngineContext, buffer: GPUBuffer, material: NodeMaterial): void {
-    const size = material._compile._nodeUboSpec?._totalBytes ?? 0;
-    if (size === 0) {
-        return;
-    }
-    const scratch = new F32(size / 4);
-    for (const slot of material._uniformValues.values()) {
-        const dstIdx = slot._offsetBytes >> 2;
-        scratch.set(slot._values, dstIdx);
-    }
-    engine._device.queue.writeBuffer(buffer, 0, scratch);
-}

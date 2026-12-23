@@ -25,6 +25,8 @@
  */
 
 import type { Texture2D } from "../../texture/texture-2d.js";
+import type { DrawUpdateContext } from "../../render/renderable.js";
+import type { BindingDecl, ComposedShader, UboField } from "../../shader/fragment-types.js";
 
 /** BJS-compatible injection-point names accepted by {@link MaterialPlugin.getCustomCode}. */
 export type MaterialPluginPoint =
@@ -92,6 +94,25 @@ export interface MaterialPlugin {
     /** Re-upload this plugin's Standard-material UBO values before every rendered frame.
      *  PBR plugin values already follow the material UBO's versioned update path. */
     dynamic?: boolean;
+    /** @internal Exclude this plugin, including its bindings, outside opaque PBR IBL color passes. */
+    _pbrIblOnly?: boolean;
+    /** @internal Native PBR fragment contribution; cache only shader metadata, not per-material bindings. */
+    _pbrShader?: {
+        /** @internal Bind-group layout declarations. */
+        readonly _bindings: readonly BindingDecl[];
+        /** @internal Native material uniform declarations. */
+        readonly _uboFields?: readonly UboField[];
+        /** @internal Append the material instance's current bindings in declaration order. */
+        readonly _bind?: (entries: GPUBindGroupEntry[], binding: number) => number;
+        /** @internal Shader patch; must not capture per-material GPU resources. */
+        readonly _patch?: (shader: ComposedShader) => ComposedShader;
+    };
+    /** @internal Stable token for the selected texture backing/variant, not its contents. */
+    _bindingVersion?(): number;
+    /** @internal Select and validate pass-dependent resources before collecting/binding them. */
+    _prepareDraw?(context: DrawUpdateContext): void;
+    /** @internal Select opaque consuming-scene state before resource collection/binding. */
+    _selectBindingScope?(scope: object): void;
     /** Static defines folded into the pipeline cache key (and available to the
      *  plugin when it builds its custom code). */
     defines?: Record<string, boolean | number>;
