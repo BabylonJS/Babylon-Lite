@@ -8,6 +8,16 @@ import type { GLEffectWrapper, GLEffectWrapperOptions } from "./effect-renderer.
 import type { GLFamily } from "./family.js";
 import type { GLPerfCounter } from "./gpu-frame-time.js";
 import type { createHtmlElementTexture, updateHtmlElementTexture } from "./html-texture.js";
+import type {
+    createHtmlInCanvasAtlas,
+    createHtmlInCanvasTexture,
+    disposeHtmlInCanvasTexture,
+    isHtmlInCanvasSupported,
+    removeHtmlInCanvasAtlasElement,
+    requestHtmlInCanvasTextureUpdate,
+    setHtmlInCanvasAtlasElement,
+    whenHtmlInCanvasTextureReady,
+} from "./html-in-canvas-texture.js";
 import type { GLAttributeDescriptor, GLIndexBuffer, GLMeshVao, GLVertexBuffer } from "./mesh.js";
 import type { GLFloatRenderTargetOptions, GLReadPixelsOptions, GLRenderTarget, GLRenderTargetOptions, readRenderTargetPixelsToBuffer } from "./render-target.js";
 import type { GLSprite, GLSpriteRenderer, GLSpriteRendererOptions } from "./sprites.js";
@@ -95,5 +105,13 @@ export interface WebGLHostOps {
     readonly clearDynamicTextureSource: typeof clearDynamicTextureSource;
     readonly createHtmlElementTexture: typeof createHtmlElementTexture;
     readonly updateHtmlElementTexture: typeof updateHtmlElementTexture;
+    readonly isHtmlInCanvasSupported: typeof isHtmlInCanvasSupported;
+    readonly createHtmlInCanvasTexture: typeof createHtmlInCanvasTexture;
+    readonly createHtmlInCanvasAtlas: typeof createHtmlInCanvasAtlas;
+    readonly setHtmlInCanvasAtlasElement: typeof setHtmlInCanvasAtlasElement;
+    readonly removeHtmlInCanvasAtlasElement: typeof removeHtmlInCanvasAtlasElement;
+    readonly requestHtmlInCanvasTextureUpdate: typeof requestHtmlInCanvasTextureUpdate;
+    readonly whenHtmlInCanvasTextureReady: typeof whenHtmlInCanvasTextureReady;
+    readonly disposeHtmlInCanvasTexture: typeof disposeHtmlInCanvasTexture;
     readonly readRenderTargetPixelsToBuffer: typeof readRenderTargetPixelsToBuffer;
 }

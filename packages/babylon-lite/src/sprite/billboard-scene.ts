@@ -12,7 +12,8 @@ export type BillboardRenderableBuilder = (engine: EngineContext, buildBase: type
 
 /**
  * Adds a billboard sprite system (camera-facing or axis-locked) to the scene so it is rendered each frame and
- * pickable. Adding a member again does nothing.
+ * pickable. Added before `registerScene`, it is drawn from the first frame; added later, once its GPU state is built
+ * (`whenSceneBuildsComplete` waits for that). Adding a member again does nothing.
  */
 export function addBillboardSystemToScene(scene: SceneContext, system: BillboardSpriteSystem): void {
     _addSceneRenderable(

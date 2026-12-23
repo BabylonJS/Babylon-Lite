@@ -257,6 +257,17 @@ describe("right-handed feature pairs: shader text", () => {
             expect(squash(rh[i]!)).toBe(squash(code).replace("mix(in.a,in.b,q)", "mix(in.a,in.b,vec2f(1.0-q.x,q.y))"));
         });
     });
+
+    it("particle billboards keep their texture unmirrored, as Babylon.js particles have no right-handed branch", async () => {
+        const [lh, rh] = await bothBuilds(async () => {
+            const { makeParticleWgsl } = await import(`${SRC}particle/particle-shader`);
+            return [7, 2, 8, 9, 0].flatMap((mode) => [makeParticleWgsl(mode, false), makeParticleWgsl(mode, true)]) as string[];
+        });
+        for (const code of lh) {
+            expect(code).toMatch(/mix\(in\.a,\s*in\.b,\s*q\)/);
+        }
+        expect(rh).toEqual(lh);
+    });
 });
 
 describe("right-handed feature pairs: glTF skeletons", () => {
@@ -470,6 +481,29 @@ describe("right-handed feature pairs: glTF winding on non-PBR materials", () => 
             [0, "cw"],
             [GLTF_WINDING, "ccw"],
         ]);
+    });
+
+    it("keeps back-face culling on the geometric front of a nearly dependent mirrored YZ quad", async () => {
+        const [lh, rh] = await bothBuilds(async () => {
+            const { _computeMeshFeatures } = await import(`${SRC}material/mesh-features`);
+            const { installMirroredMeshSupport } = await import(`${SRC}material/standard/std-mirrored-support`);
+            const { getOrCreateStandardPipeline } = await import(`${SRC}material/standard/standard-pipeline`);
+            const gpu = fakeDevice();
+            const mesh = { _gpu: {}, worldMatrixVersion: 0, worldMatrix: new Float32Array([1, 0, 0, 0, 1, -1e-7, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]) };
+            installMirroredMeshSupport({ meshes: [mesh], _beforeRender: [] } as never);
+            const bindings = {
+                _features: 0,
+                _meshFeatures: _computeMeshFeatures(mesh as never),
+                _meshBGL: {},
+                _shadowBGL: null,
+                _composed: { _vertexWGSL: "", _fragmentWGSL: "" },
+                _pipelines: new Map(),
+            };
+            getOrCreateStandardPipeline({ _device: gpu.device } as never, { _colorFormat: "rgba8unorm", _sampleCount: 1 } as never, bindings as never, {} as never);
+            return gpu.pipelines.at(-1)!.primitive;
+        });
+        expect(lh).toMatchObject({ frontFace: "cw", cullMode: "back" });
+        expect(rh).toMatchObject({ frontFace: "ccw", cullMode: "back" });
     });
 
     it("ShaderMaterial splits glTF and procedural meshes into separately wound pipelines", async () => {
@@ -929,7 +963,7 @@ describe("right-handed feature pairs: glTF Gaussian splats", () => {
             const { default: feature } = await import(`${SRC}loader-gltf/gltf-feature-gaussian-splatting`);
             const json = { accessors: [{ type: "VEC3", count: 1 }], __gsSplats: [{ name: "splat", attributes: { POSITION: 0 } }] };
             const result = await feature.applyAsset!([], null as never, { _json: json, _binChunk: new DataView(new ArrayBuffer(0)) } as never);
-            result._sceneSetup!({} as never);
+            result._sceneSetup!({ surface: { _renderingContexts: [] }, _deferredBuilders: [], _disposables: [] } as never, { entities: [] });
             const [mesh] = await Promise.all(result._gaussianSplats!);
             const { rotation, scaling } = mesh as unknown as { rotation: Vec; scaling: Vec };
             // The splat's placement as a diagonal: a Z rotation of 0 or π times the scaling.
@@ -941,5 +975,27 @@ describe("right-handed feature pairs: glTF Gaussian splats", () => {
         // buildSplatGeometry stores (x, -y, z): Babylon.js nets (-x, y, z) left-handed and (x, y, z) right-handed.
         expectClose(rh, [1, -1, 1]);
         expectClose(lh, [-rh[0]!, rh[1]!, rh[2]!]);
+    });
+});
+
+describe("right-handed feature pairs: point-light shadows", () => {
+    it("cube-face and receiver matrices see the world Z-mirrored: the right-handed ones are the left-handed ones of the mirrored light times Sz", async () => {
+        const light = [1.5, 2, -3];
+        const [lh, rh] = await bothBuilds(async (rightHanded) => {
+            const { _writePointLightShadowMatrices } = await import(`${SRC}shadow/pcf-point-light-shadow-generator`);
+            const lightMatrix = new Float32Array(16);
+            const views = Array.from({ length: 6 }, () => new Float32Array(16));
+            const viewProjs = Array.from({ length: 6 }, () => new Float32Array(16));
+            // The right-handed build lights the mirror image of the left-handed scene.
+            _writePointLightShadowMatrices(lightMatrix, views, viewProjs, light[0]!, light[1]!, rightHanded ? -light[2]! : light[2]!, 0.5, 40, 0.98);
+            return [lightMatrix, ...views, ...viewProjs].map((matrix) => Array.from(matrix));
+        });
+        // M_RH = M_LH · Sz negates the Z column, so every face view mirrors (det -1) like the right-handed camera's.
+        rh.forEach((matrix, index) =>
+            expectClose(
+                matrix,
+                lh[index]!.map((value, element) => (element >= 8 && element < 12 ? -value : value))
+            )
+        );
     });
 });

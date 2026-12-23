@@ -68,7 +68,7 @@ describe("lite-gl: opt-in effect waiting", () => {
         isEffectReady(effect);
         executeWhenCompiled(effect, () => undefined);
         expect(requestAnimationFrame).not.toHaveBeenCalled();
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost).toBeUndefined();
     });
 
     it("finalizes without a render loop, fires ready callbacks once, and stops polling", async () => {
@@ -89,8 +89,8 @@ describe("lite-gl: opt-in effect waiting", () => {
         expect(compiled).toHaveBeenCalledExactlyOnceWith(effect);
         expect(mock.count("uniform1i")).toBe(1);
         expect(frames.size).toBe(0);
-        expect(engine._onLost).toHaveLength(0);
-        expect(effect._onCompiled).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size).toBe(0);
+        expect(effect._onCompiled).toBeUndefined();
         expect(requestAnimationFrame).toHaveBeenCalledTimes(2);
         expect(removeListener).toHaveBeenCalledWith("abort", expect.any(Function));
     });
@@ -101,7 +101,7 @@ describe("lite-gl: opt-in effect waiting", () => {
         await expect(waitForEffect(effect)).resolves.toBe(effect);
         await expect(waitForEffect(effect)).resolves.toBe(effect);
         expect(requestAnimationFrame).not.toHaveBeenCalled();
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size).toBe(0);
     });
 
     it("works without the parallel extension", async () => {
@@ -126,7 +126,7 @@ describe("lite-gl: opt-in effect waiting", () => {
         advanceFrame();
         await rejected;
         expect(frames.size).toBe(0);
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size).toBe(0);
         await expect(waitForEffect(effect)).rejects.toThrow("mock link error");
         expect(requestAnimationFrame).toHaveBeenCalledTimes(1);
     });
@@ -141,7 +141,7 @@ describe("lite-gl: opt-in effect waiting", () => {
         await rejected;
         expect(cancelAnimationFrame).toHaveBeenCalledExactlyOnceWith(0);
         expect(frames.size).toBe(0);
-        expect(engine._onLost).toEqual([otherListener]);
+        expect(engine._onLost?.callbacks).toEqual(new Set([otherListener]));
         expect(otherListener).toHaveBeenCalledTimes(1);
     });
 
@@ -155,7 +155,7 @@ describe("lite-gl: opt-in effect waiting", () => {
         mock.setParallelComplete(true);
         advanceFrame();
         await expect(promise).resolves.toBe(effect);
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size).toBe(0);
     });
 
     it("rejects a recorded restore allocation error without scheduling", async () => {
@@ -165,7 +165,7 @@ describe("lite-gl: opt-in effect waiting", () => {
         fireRestored(canvas);
         await expect(waitForEffect(effect)).rejects.toThrow("wait-test context-restore: program allocation failed");
         expect(requestAnimationFrame).not.toHaveBeenCalled();
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size).toBe(0);
     });
 
     it.each(["effect", "engine"] as const)("rejects %s disposal on the next poll", async (target) => {
@@ -180,7 +180,7 @@ describe("lite-gl: opt-in effect waiting", () => {
         advanceFrame();
         await rejected;
         expect(frames.size).toBe(0);
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size ?? 0).toBe(0);
     });
 
     it("rejects an already disposed or lost effect without scheduling", async () => {
@@ -191,7 +191,7 @@ describe("lite-gl: opt-in effect waiting", () => {
         disposeEffect(effect);
         await expect(waitForEffect(effect)).rejects.toThrow("disposed");
         expect(requestAnimationFrame).not.toHaveBeenCalled();
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size).toBe(0);
         expect(mock.count("getProgramParameter")).toBe(queries);
     });
 
@@ -202,7 +202,7 @@ describe("lite-gl: opt-in effect waiting", () => {
         await expect(waitForEffect(effect)).rejects.toThrow("wait-test disposed");
         expect(mock.count("getProgramParameter")).toBe(queries);
         expect(requestAnimationFrame).not.toHaveBeenCalled();
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost).toBeUndefined();
     });
 
     it("rejects an already aborted signal without scheduling", async () => {
@@ -212,7 +212,7 @@ describe("lite-gl: opt-in effect waiting", () => {
         controller.abort(reason);
         await expect(waitForEffect(effect, { signal: controller.signal })).rejects.toBe(reason);
         expect(requestAnimationFrame).not.toHaveBeenCalled();
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size).toBe(0);
     });
 
     it("wraps a non-Error abort reason in a native AbortError without losing it", async () => {
@@ -222,7 +222,7 @@ describe("lite-gl: opt-in effect waiting", () => {
         const promise = waitForEffect(effect, { signal: controller.signal });
         await expect(promise).rejects.toBeInstanceOf(DOMException);
         await expect(promise).rejects.toMatchObject({ name: "AbortError", code: DOMException.ABORT_ERR, cause: "user cancelled" });
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size).toBe(0);
     });
 
     it("rejects synchronously delivered custom aborts and cancels the pending frame", async () => {
@@ -233,7 +233,7 @@ describe("lite-gl: opt-in effect waiting", () => {
         const rejected = expect(promise).rejects.toBe(reason);
         controller.abort(reason);
         expect(frames.size).toBe(0);
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size).toBe(0);
         await rejected;
         expect(requestAnimationFrame).toHaveBeenCalledTimes(1);
     });
@@ -254,8 +254,62 @@ describe("lite-gl: opt-in effect waiting", () => {
         mock.setParallelComplete(true);
         advanceFrame();
         await expect(continuing).resolves.toBe(effect);
-        expect(engine._onLost).toHaveLength(0);
-        expect(effect._onCompiled).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size).toBe(0);
+        expect(effect._onCompiled).toBeUndefined();
+    });
+
+    it("detaches the ready queue before a callback loses the context and registers for the next program", () => {
+        const { mock, canvas, effect } = setup();
+        const calls: string[] = [];
+        const error = new Error("listener failed");
+        executeWhenCompiled(effect, () => {
+            calls.push("first");
+            fireLost(canvas);
+            executeWhenCompiled(effect, () => calls.push("restored"));
+            throw error;
+        });
+        executeWhenCompiled(effect, () => calls.push("second"));
+        mock.setParallelComplete(true);
+        expect(isEffectReady(effect)).toBe(false);
+        expect(calls).toEqual(["first", "second"]);
+        expect(console.error).toHaveBeenCalledWith("lite-gl: wait-test onCompiled callback threw", error);
+
+        fireRestored(canvas);
+        expect(isEffectReady(effect)).toBe(true);
+        expect(calls).toEqual(["first", "second", "restored"]);
+        expect(effect._onCompiled).toBeUndefined();
+    });
+
+    it.each(["effect", "engine"])("drops pending callbacks and ignores new registrations after %s disposal", (target) => {
+        const { effect, engine } = setup();
+        const callback = vi.fn();
+        executeWhenCompiled(effect, callback);
+        if (target === "effect") {
+            disposeEffect(effect);
+        } else {
+            disposeGLEngine(engine);
+        }
+        expect(effect._onCompiled).toBeUndefined();
+        executeWhenCompiled(effect, callback);
+        expect(effect._onCompiled).toBeUndefined();
+        expect(callback).not.toHaveBeenCalled();
+    });
+
+    it.each(["effect", "engine"])("does not recreate the queue when polling during registration disposes the %s", (target) => {
+        const { mock, effect, engine } = setup();
+        executeWhenCompiled(effect, () => {
+            if (target === "effect") {
+                disposeEffect(effect);
+            } else {
+                disposeGLEngine(engine);
+            }
+        });
+        mock.setParallelComplete(true);
+        const callback = vi.fn();
+        executeWhenCompiled(effect, callback);
+        expect(effect._disposed).toBe(true);
+        expect(effect._onCompiled).toBeUndefined();
+        expect(callback).not.toHaveBeenCalled();
     });
 
     it.each(["dispose", "dispose-engine", "lose", "abort"] as const)("rejects when a ready callback triggers %s instead of resolving", async (action) => {
@@ -284,7 +338,7 @@ describe("lite-gl: opt-in effect waiting", () => {
             await expect(promise).rejects.toBe(controller.signal.reason);
         }
         expect(frames.size).toBe(0);
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size ?? 0).toBe(0);
         expect(requestAnimationFrame).toHaveBeenCalledTimes(1);
     });
 
@@ -297,7 +351,7 @@ describe("lite-gl: opt-in effect waiting", () => {
         });
         await expect(waitForEffect(effect, { signal: controller.signal })).rejects.toThrow("poll failed");
         expect(frames.size).toBe(0);
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size).toBe(0);
         expect(removeListener).toHaveBeenCalledWith("abort", expect.any(Function));
     });
 
@@ -307,7 +361,7 @@ describe("lite-gl: opt-in effect waiting", () => {
             throw "driver failure";
         });
         await expect(waitForEffect(effect)).rejects.toMatchObject({ message: "lite-gl: wait-test compilation wait failed", cause: "driver failure" });
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size).toBe(0);
     });
 
     it("rejects scheduler failures and removes listeners", async () => {
@@ -316,6 +370,6 @@ describe("lite-gl: opt-in effect waiting", () => {
             throw new Error("scheduler unavailable");
         });
         await expect(waitForEffect(effect)).rejects.toThrow("scheduler unavailable");
-        expect(engine._onLost).toHaveLength(0);
+        expect(engine._onLost?.callbacks.size).toBe(0);
     });
 });

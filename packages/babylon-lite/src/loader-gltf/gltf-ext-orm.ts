@@ -7,6 +7,7 @@
  *  no occlusion at all) take the core's default ORM upload path and never hit
  *  this module. */
 import type { GltfFeature } from "./gltf-feature.js";
+import uvTransform from "./gltf-ext-uv-transform.js";
 
 async function compositeOrm(mr: ImageBitmap, occ: ImageBitmap): Promise<ImageBitmap> {
     const w = mr.width;
@@ -35,7 +36,9 @@ const ext: GltfFeature = {
             return null;
         }
         const bmp = await compositeOrm(mr, occ);
-        return { ormTexture: ctx._uploadImage(bmp, false) };
+        const info = mat._rawMatDef?.pbrMetallicRoughness?.metallicRoughnessTexture;
+        const texture = ctx._uploadImage(bmp, false, info);
+        return { ormTexture: info?.texCoord === 1 && !info.extensions?.KHR_texture_transform ? uvTransform.wrapTexture!(texture, info) : texture };
     },
 };
 export default ext;

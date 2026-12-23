@@ -25,12 +25,12 @@ const VAT_HELPERS = wgsl`struct vatUniforms {
 params: vec4<f32>,
 clock: vec4<f32>,
 }
-fn readMatrixFromVat(smp: texture_2d<f32>, index: f32, row: i32) -> mat4x4<f32> {
+fn readMatrixFromVat(index: u32, row: i32) -> mat4x4<f32> {
 let o = i32(index) * 4;
-let m0 = textureLoad(smp, vec2<i32>(o + 0, row), 0);
-let m1 = textureLoad(smp, vec2<i32>(o + 1, row), 0);
-let m2 = textureLoad(smp, vec2<i32>(o + 2, row), 0);
-let m3 = textureLoad(smp, vec2<i32>(o + 3, row), 0);
+let m0 = textureLoad(vatSampler, vec2<i32>(o + 0, row), 0);
+let m1 = textureLoad(vatSampler, vec2<i32>(o + 1, row), 0);
+let m2 = textureLoad(vatSampler, vec2<i32>(o + 2, row), 0);
+let m3 = textureLoad(vatSampler, vec2<i32>(o + 3, row), 0);
 return mat4x4f(m0, m1, m2, m3);
 }
 fn vatFrameRow(p: vec4<f32>, t: f32) -> i32 {
@@ -42,16 +42,16 @@ return i32(p.x + wrapped);
 
 /** WGSL summing the 4- (or 8-) bone skin matrix for one frame `row` into a new matrix var `dest`. */
 function vatSkinSum(dest: string, row: string, has8Bones: boolean): string {
-    let s = wgsl`var ${dest}: mat4x4<f32> = readMatrixFromVat(vatSampler, f32(joints[0]), ${row}) * weights[0];
-${dest} = ${dest} + readMatrixFromVat(vatSampler, f32(joints[1]), ${row}) * weights[1];
-${dest} = ${dest} + readMatrixFromVat(vatSampler, f32(joints[2]), ${row}) * weights[2];
-${dest} = ${dest} + readMatrixFromVat(vatSampler, f32(joints[3]), ${row}) * weights[3];`;
+    let s = wgsl`var ${dest}: mat4x4<f32> = readMatrixFromVat(joints[0], ${row}) * weights[0];
+${dest} = ${dest} + readMatrixFromVat(joints[1], ${row}) * weights[1];
+${dest} = ${dest} + readMatrixFromVat(joints[2], ${row}) * weights[2];
+${dest} = ${dest} + readMatrixFromVat(joints[3], ${row}) * weights[3];`;
     if (has8Bones) {
         s = wgsl`${s}
-${dest} = ${dest} + readMatrixFromVat(vatSampler, f32(joints1[0]), ${row}) * weights1[0];
-${dest} = ${dest} + readMatrixFromVat(vatSampler, f32(joints1[1]), ${row}) * weights1[1];
-${dest} = ${dest} + readMatrixFromVat(vatSampler, f32(joints1[2]), ${row}) * weights1[2];
-${dest} = ${dest} + readMatrixFromVat(vatSampler, f32(joints1[3]), ${row}) * weights1[3];`;
+${dest} = ${dest} + readMatrixFromVat(joints1[0], ${row}) * weights1[0];
+${dest} = ${dest} + readMatrixFromVat(joints1[1], ${row}) * weights1[1];
+${dest} = ${dest} + readMatrixFromVat(joints1[2], ${row}) * weights1[2];
+${dest} = ${dest} + readMatrixFromVat(joints1[3], ${row}) * weights1[3];`;
     }
     return s;
 }
@@ -59,7 +59,7 @@ ${dest} = ${dest} + readMatrixFromVat(vatSampler, f32(joints1[3]), ${row}) * wei
 // Place the fully-posed prototype (mesh.world * skin) into the world by the per-instance matrix
 // (world0-3) applied OUTERMOST, so grid/herd offsets are world-space and not scaled by the prototype's
 // own transform.
-const VAT_INSTANCE_PLACEMENT = wgsl`let vatInstWorld = mat4x4<f32>(world0, world1, world2, world3);
+const VAT_INSTANCE_PLACEMENT = wgsl`let vatInstWorld = mat4x4<f32>(vec4f(world0.xyz, 0.0), world1, world2, world3);
 finalWorld = vatInstWorld * mesh.world * influence;`;
 
 function vatRegularInfluence(has8Bones: boolean): string {
@@ -94,7 +94,10 @@ finalWorld = mesh.world * influence;`;
     // reproducing a weighted gait cross-fade. A single-clip instance just sets B==A with blend=0, so this
     // ONE variant covers both — no extra mesh-feature bit, so mesh-features.ts (a shared chunk) stays
     // byte-identical for non-VAT scenes. The 2x bone reads are negligible vs the one-draw-call win.
-    return wgsl`${vatInstancedInfluence(has8Bones, "vatInstanceIndex")}
+    // The culler writes source slot + 1 in the first affine column's normally zero w.
+    return wgsl`var vatSourceIndex = vatInstanceIndex;
+if (world0.w > 0.0) { vatSourceIndex = u32(world0.w) - 1u; }
+${vatInstancedInfluence(has8Bones, "vatSourceIndex")}
 ${VAT_INSTANCE_PLACEMENT}`;
 }
 
@@ -123,7 +126,7 @@ let projectedWorld = (projectedTransform * vec4f(position, 1.0)).xyz;`,
  * Create a VAT fragment.
  * @param has8Bones - Whether to use 8-bone skinning (joints1/weights1).
  * @param instanced - Whether the mesh is thin-instanced; if so each instance reads its own frame(s) from
- *                    instanceTexture by instance_index (always the dual-clip path, single-clip = blend 0).
+ *                    instanceTexture by source slot (always the dual-clip path, single-clip = blend 0).
  */
 export function createVatFragment(has8Bones: boolean, instanced: boolean): ShaderFragment {
     return {

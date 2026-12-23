@@ -10,6 +10,8 @@
 // GPUCommandEncoder.writeTimestamp or Chromium's --enable-unsafe-webgpu flag.
 // Pure state + free functions; no work executes at module import.
 
+import { gpuTimestampDelta } from "./gpu-timestamp-readback.js";
+
 export interface GpuFrameTimer {
     readonly device: GPUDevice;
     /** Pipeline used by the opening and closing marker dispatches. */
@@ -84,8 +86,7 @@ export function gpuFrameTimerResolve(timer: GpuFrameTimer): void {
     timer.inFlight++;
     rb.mapAsync(GPUMapMode.READ).then(
         () => {
-            const a = new BigInt64Array(rb.getMappedRange());
-            const ms = Number(a[1]! - a[0]!) / 1e6;
+            const ms = gpuTimestampDelta(new DataView(rb.getMappedRange()), 0, 1) / 1e6;
             // Guard against counter wrap / garbage (a real frame is never multiple seconds; a wrapped
             // u64 delta is wildly larger or negative), then smooth lightly so the readout is steady.
             if (ms >= 0 && ms < 5000) {

@@ -100,19 +100,23 @@ return s * in.tint * billboards.opacityMul;
 }`;
 }
 
-/** @internal Exported for tests. */
-export function makeBillboardWgsl(orientation: BillboardOrientation, depthMode: BillboardDepthMode, alphaToCoverage: boolean): string {
-    const code = wgsl`${SCENE_UBO_WGSL}
-struct S {
+/** @internal The billboard system's group-1 bindings 0 to 2, shared with the particle shader. */
+export const BILLBOARD_BINDINGS_WGSL = wgsl`struct S {
 opacityMul: vec4f,
 axisAndCutoff: vec4f,
 };
 @group(1) @binding(0) var<uniform> billboards: S;
 @group(1) @binding(1) var atlasTex: texture_2d<f32>;
-@group(1) @binding(2) var atlasSamp: sampler;
-${makeBillboardBasisWgsl(orientation)}
-struct I {
-@builtin(vertex_index) vid: u32,
+@group(1) @binding(2) var atlasSamp: sampler;`;
+
+/**
+ * @internal The billboard vertex stage with its input and output structs, shared with the particle shader, which adds
+ * an instance-index input, offsets the corner by its pivot, and passes extra `basis` arguments. Without arguments it is
+ * the generic billboard's.
+ */
+export function makeBillboardVertexWgsl(extraInput = "", corner = "q - in.o", turn = "", basisArgs = "in.p"): string {
+    return wgsl`struct I {
+@builtin(vertex_index) vid: u32,${extraInput}
 @location(0) p: vec3f,
 @location(1) s: vec2f,
 @location(2) a: vec2f,
@@ -129,18 +133,26 @@ struct O {
 @vertex
 fn vs(in: I) -> O {
 let q = vec2f(select(0.0, 1.0, in.vid == 1u || in.vid == 2u), select(0.0, 1.0, in.vid >= 2u));
-let l = (q - in.o) * in.s;
+let l = (${corner}) * in.s;
 let cr = cos(in.r);
 let sr = sin(in.r);
-let r = vec2f(l.x * cr - l.y * sr, l.x * sr + l.y * cr);
-let b = basis(in.p);
+let r = vec2f(l.x * cr - l.y * sr, l.x * sr + l.y * cr)${turn};
+let b = basis(${basisArgs});
 let wp = in.p + b.r * r.x + b.u * r.y;
 var out: O;
 out.p = scene.viewProjection * vec4f(wp, 1);
 out.uv = mix(in.a, in.b, q);
 out.tint = in.c;
 return out;
+}`;
 }
+
+/** @internal Exported for tests. */
+export function makeBillboardWgsl(orientation: BillboardOrientation, depthMode: BillboardDepthMode, alphaToCoverage: boolean): string {
+    const code = wgsl`${SCENE_UBO_WGSL}
+${BILLBOARD_BINDINGS_WGSL}
+${makeBillboardBasisWgsl(orientation)}
+${makeBillboardVertexWgsl()}
 ${makeBillboardFragmentWgsl(depthMode, alphaToCoverage)}`;
     // A right-handed engine mirrors the texture horizontally, as Babylon.js's sprite renderer does.
     if (_rightHanded !== null) {

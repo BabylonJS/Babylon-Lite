@@ -35,11 +35,11 @@ export interface ShadowGeneratorEnabledState {
 export interface ShadowGenerator {
     /** @internal Optional surface receiver owned by its explicit enabler. */
     _receiverAlgorithm?: ShadowAlgorithm;
-    /** @internal Shadow technique: 'esm' (exponential, default), 'pcf' (percentage closer filtering), or 'csm' (cascaded). */
-    _shadowType: "esm" | "pcf" | "csm";
+    /** @internal Shadow technique: 'esm' (exponential, default), 'pcf' (percentage closer filtering), 'csm' (cascaded), or 'omni' (point-light cube faces). */
+    _shadowType: "esm" | "pcf" | "csm" | "omni";
     /** @internal The light that owns this shadow generator. */
     _light: import("../light/types.js").LightBase;
-    /** @internal Receiver-facing shadow map texture. PCF uses the depth texture; ESM uses the final blurred ESM texture; CSM uses the depth array texture. */
+    /** @internal Receiver-facing shadow map texture. PCF uses the depth texture; ESM uses the final blurred ESM texture; CSM uses the depth array texture; omni uses the six-layer cube-face depth array. */
     _depthTexture: GPUTexture;
     /** @internal Number of cascades — set by the CSM generator, undefined otherwise. */
     _csmCascadeCount?: number;

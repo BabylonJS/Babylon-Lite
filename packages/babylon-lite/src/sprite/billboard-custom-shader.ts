@@ -29,7 +29,6 @@ import { makeBillboardBasisWgsl } from "./billboard-pipeline.js";
 import type { CustomShaderTexture, SpriteLayerFx } from "./custom-shader-core.js";
 import {
     createSpriteLayerFx,
-    EMPTY_PARAMS,
     makeCustomShaderLayoutEntries,
     makeExtraBindingsWgsl,
     makeFxStructWgsl,
@@ -37,8 +36,8 @@ import {
     nextCustomShaderKey,
     validateExtraTextureNames,
 } from "./custom-shader-core.js";
-import type { BillboardFxHook } from "./sprite-fx-hook.js";
 import { _registerBillboardFxHook } from "./sprite-fx-hook.js";
+import { BILLBOARD_CUSTOM_SHADER_HOOK } from "./billboard-custom-shader-hook.js";
 import { wgsl } from "../shader/wgsl.js";
 import { _rightHanded } from "#coordinate-system";
 
@@ -131,47 +130,11 @@ ${fragment}
 }
 
 /**
- * The billboard custom-shader hook implementation. Lives only in this (tree-shaken) module, so the
- * always-loaded billboard path never names `_customShader` / `shaderParams`. Reads both off the
- * opaque `system` and delegates to the descriptor's underscore-prefixed (mangled) methods.
- */
-const BILLBOARD_FX_HOOK: BillboardFxHook = {
-    initSystem(system, opts) {
-        const customShader = opts.customShader;
-        if (customShader) {
-            (system as { _customShader?: BillboardCustomShader })._customShader = customShader;
-            system.shaderParams = [0, 0, 0, 0];
-        }
-    },
-    pipelineKeyPart(system) {
-        return system._customShader?._key ?? "";
-    },
-    shaderModule(engine, system) {
-        return system._customShader?._getShaderModule(engine, system.orientation, system._depthMode) ?? null;
-    },
-    layoutEntries(system, startBinding) {
-        return system._customShader?._layoutEntries(startBinding) ?? null;
-    },
-    createLayerFx(engine, label, system) {
-        return system._customShader?._createLayerFx(engine, label) ?? null;
-    },
-    updateFx(fx, system, deltaMs) {
-        fx.update(system.shaderParams ?? EMPTY_PARAMS, deltaMs);
-    },
-    bindEntries(fx, startBinding) {
-        return fx.bindEntries(startBinding);
-    },
-    disposeFx(fx) {
-        fx.destroy();
-    },
-};
-
-/**
  * Build a custom-shader descriptor to pass as `customShader` when creating a billboard system.
  * The descriptor is opaque; the pipeline consumes it lazily.
  */
 export function createBillboardCustomShader(options: BillboardCustomShaderOptions): BillboardCustomShader {
-    _registerBillboardFxHook(BILLBOARD_FX_HOOK);
+    _registerBillboardFxHook(BILLBOARD_CUSTOM_SHADER_HOOK);
     const fragment = options.fragment;
     if (typeof fragment !== "string" || fragment.trim().length === 0) {
         throw new Error("createBillboardCustomShader: `fragment` must be a non-empty WGSL string.");

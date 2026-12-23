@@ -59,6 +59,41 @@ describe("lite-gl context: lost/restored callbacks", () => {
         return { mock, canvas, engine };
     }
 
+    it("allocates notifications only for subscribed events and cannot reinstall them after disposal", () => {
+        const { engine } = makeEngine();
+        const cb = vi.fn();
+        offContextLost(engine, cb);
+        offContextRestored(engine, cb);
+        expect(engine._onLost).toBeUndefined();
+        expect(engine._onRestored).toBeUndefined();
+        onContextLost(engine, cb);
+        expect(engine._onRestored).toBeUndefined();
+        onContextRestored(engine, cb);
+        disposeGLEngine(engine);
+        onContextLost(engine, cb);
+        onContextRestored(engine, cb);
+        expect(engine._onLost).toBeUndefined();
+        expect(engine._onRestored).toBeUndefined();
+    });
+
+    it("dispatches a snapshot even when callbacks remove and add listeners", () => {
+        const { canvas, engine } = makeEngine();
+        const calls: string[] = [];
+        const original = () => calls.push("original");
+        const added = () => calls.push("added");
+        onContextRestored(engine, () => {
+            offContextRestored(engine, original);
+            onContextRestored(engine, added);
+        });
+        onContextRestored(engine, original);
+        fireLost(canvas);
+        fireRestored(canvas);
+        expect(calls).toEqual(["original"]);
+        fireLost(canvas);
+        fireRestored(canvas);
+        expect(calls).toEqual(["original", "added"]);
+    });
+
     it("fires onContextLost on loss and onContextRestored on restore", () => {
         const { canvas, engine } = makeEngine();
         let lost = 0;
@@ -429,6 +464,35 @@ describe("lite-gl effect cache: identical descriptors share one program (ref-cou
         disposeEffect(b);
         expect(b._disposed).toBe(true);
         expect(mock.count("deleteProgram")).toBe(1);
+    });
+
+    it("restores and tears down each live program once, including shared effects but not releases during loss", () => {
+        const { mock, canvas, engine } = makeEngine();
+        const options = { name: "shared", vertexSource: VS, fragmentSource: FS, uniformNames: UNIFORMS, samplerNames: SAMPLERS };
+        const shared = createEffect(engine, options);
+        const released = createEffect(engine, { ...options, samplerNames: [] });
+        const other = createEffect(engine, { ...options, samplerNames: ["s0"] });
+        const alias = createEffect(engine, options);
+        expect(isEffectReady(shared)).toBe(true);
+        expect(isEffectReady(other)).toBe(true);
+
+        fireLost(canvas);
+        expect(shared.isReady).toBe(false);
+        expect(other.isReady).toBe(false);
+        disposeEffect(released);
+        mock.clear();
+        fireRestored(canvas);
+        expect(mock.count("linkProgram")).toBe(2);
+        expect(isEffectReady(shared)).toBe(true);
+        expect(isEffectReady(alias)).toBe(true);
+        expect(isEffectReady(other)).toBe(true);
+        expect(mock.count("uniform1i")).toBe(3);
+
+        disposeGLEngine(engine);
+        disposeEffect(alias);
+        expect(mock.log.filter((call) => call.name === "deleteProgram").map((call) => call.args[0])).toEqual([shared.program, other.program]);
+        expect(mock.count("deleteShader")).toBe(4);
+        expect(engine._effectCache.size).toBe(0);
     });
 
     it("two DIFFERENT sources get distinct effects + program handles", () => {

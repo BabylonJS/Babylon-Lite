@@ -38,6 +38,7 @@ function fixture(overrides: Partial<GPUTexture> = {}) {
     };
     const output = { width: 2, height: 3, createView: vi.fn(() => ({})), destroy: vi.fn() };
     const device = {
+        limits: { maxBufferSize: 1024 },
         createTexture: vi.fn((desc: GPUTextureDescriptor) => {
             const size = desc.size as number[];
             output.width = size[0]!;
@@ -73,7 +74,7 @@ describe("texture pixel readback", () => {
         const result = await readTexturePixelsRGBA8(f.engine, f.texture);
         expect(result).toEqual({ width: 2, height: 3, pixels: Uint8Array.from({ length: 24 }, (_, i) => i + 1) });
         expect(f.source.createView).toHaveBeenCalledExactlyOnceWith({ dimension: "2d", baseMipLevel: 0, mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 1 });
-        expect(f.encoder.copyTextureToBuffer).toHaveBeenCalledWith({ texture: f.output }, { buffer: f.staging, bytesPerRow: 256, rowsPerImage: 3 }, [2, 3]);
+        expect(f.encoder.copyTextureToBuffer).toHaveBeenCalledWith({ texture: f.output, origin: { y: 0 } }, { buffer: f.staging, bytesPerRow: 256, rowsPerImage: 3 }, [2, 3]);
         expect(f.device.createBindGroupLayout).toHaveBeenCalledWith({
             entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "unfilterable-float", viewDimension: "2d" } }],
         });

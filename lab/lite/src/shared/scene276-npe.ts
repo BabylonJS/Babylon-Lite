@@ -1302,7 +1302,7 @@ export const SCENE276_NPE_JSON = {
             ],
             url: "textures/player.png",
             serializedCachedData: false,
-            invertY: true,
+            invertY: false,
         },
     ],
 };

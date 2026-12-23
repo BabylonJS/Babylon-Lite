@@ -202,6 +202,16 @@ describe("affected scene selection", () => {
             "scene302",
             "scene305",
             "scene359",
+            "scene372",
+            "scene377",
+            "scene378",
+            "scene379",
+            "scene383",
+            "scene386",
+            "scene387",
+            "scene388",
+            "scene389",
+            "scene390",
         ]);
     });
 });

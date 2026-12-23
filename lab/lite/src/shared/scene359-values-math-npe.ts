@@ -263,7 +263,7 @@ export const SCENE359_NPE_JSON = {
             ],
             url: "textures/player.png",
             serializedCachedData: false,
-            invertY: true,
+            invertY: false,
         },
         {
             customType: "BABYLON.ParticleInputBlock",

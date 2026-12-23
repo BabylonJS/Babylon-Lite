@@ -75,7 +75,7 @@ export interface Renderable {
     readonly _direct?: boolean;
     /** Reference to the source mesh (for distance sort + material-change detection). */
     readonly mesh?: Mesh;
-    /** @internal Scratch: camera-space depth for transparent sorting. */
+    /** @internal Fixed transparent sort depth when there is no world center. Defaults to zero. */
     _sortDistance?: number;
     /** @internal World-space center for distance sort computation. */
     _worldCenter?: [number, number, number];

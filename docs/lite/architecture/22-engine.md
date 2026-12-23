@@ -383,6 +383,8 @@ How it works when enabled:
 
 Disabling clears the frame begin/end hooks and resets `gpuFrameTimeMs` to 0; the shared resolve hook becomes a no-op unless task timing remains enabled independently. The frame timer's GPU resources are kept and reused if it is re-enabled.
 
+Frame timing, task timing, compute marks, and the overdraw probe share [`gpu-timestamp-readback.ts`](63-gpu-timestamp-readback.md). The helper takes a `DataView` over mapped query results and two query indices and returns the signed difference in nanoseconds. It subtracts the low and high 32-bit words separately, then combines the differences so nearby timestamps remain distinguishable above JavaScript's safe integer range. Callers apply their existing validity checks and convert the interval to milliseconds.
+
 #### Marker-overhead evidence and limits
 
 The retained marker design was measured on Windows 10, Chrome 151, and an NVIDIA Blackwell adapter with
@@ -492,3 +494,4 @@ Disabling task timing destroys its query set, resolve buffer, pooled readbacks, 
 | `src/engine/gpu-timer.ts`               | ~110 lines | Optional GPU frame-time measurement (dynamic-imported by `setGpuTimingEnabled`; zero-cost when unused) |
 | `src/engine/gpu-task-timing.ts`         | ~120 lines | Thin public per-task timing API; dynamic-imports the profiler implementation only when enabled         |
 | `src/engine/gpu-task-timer.ts`          | ~150 lines | Optional timestamp-query implementation for per-frame-graph-task GPU timings                           |
+| `src/engine/gpu-timestamp-readback.ts`  | ~10 lines  | BigInt-free, little-endian timestamp delta shared by optional GPU timing readback paths                |

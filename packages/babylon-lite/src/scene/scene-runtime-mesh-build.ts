@@ -29,7 +29,8 @@ import type { MeshGroupBuilder } from "../render/renderable.js";
 import type { SceneContext } from "./scene-core.js";
 import type { Material } from "../material/material.js";
 import type { RuntimeBuildRequest } from "./scene-material-swap.js";
-import { installRuntimeBuilds } from "./scene-runtime-build-hooks.js";
+import { installRuntimeBuilds, retireMeshRenderable } from "./scene-runtime-build-hooks.js";
+import { getMaterialGroup } from "./scene-material-group.js";
 
 /** @internal Start one runtime build and return a promise covering it plus every earlier build in this drain. */
 export function A(scene: SceneContext, material: Material | null, mesh: Mesh, pending?: Promise<void>): Promise<void> {
@@ -74,6 +75,16 @@ export function B(scene: SceneContext, builder: MeshGroupBuilder, mesh: Mesh): P
     if (scene._z || !scene.meshes.includes(mesh)) {
         return scene._runtimeBuilds?.all().catch(() => undefined) ?? Promise.resolve();
     }
+    if (!scene._built && !scene._groups.get(builder)?.r) {
+        // Before the first build, a group not built yet is built once by its deferred builder with every member it
+        // then holds; the scene keeps draining until no deferred builder is left. Building this mesh here too would
+        // draw it twice, and a group this created without that builder would leave later joiners unbuilt.
+        const disposers = scene._meshDisposables.get(mesh);
+        scene._meshDisposables.delete(mesh);
+        retireMeshRenderable(scene, mesh, disposers);
+        moveRuntimeMeshToGroup(scene, builder, mesh);
+        return Promise.resolve();
+    }
     moveRuntimeMeshToGroup(scene, builder, mesh);
     const hooks = scene._runtimeBuilds ?? installRuntimeBuilds(scene);
     if (builder._materialFamily === "pbr" && (scene._built || scene._groups.get(builder)?.r)) {
@@ -109,11 +120,7 @@ function moveRuntimeMeshToGroup(scene: SceneContext, builder: MeshGroupBuilder, 
             }
         }
     }
-    let target = scene._groups.get(builder);
-    if (!target) {
-        target = [];
-        scene._groups.set(builder, target);
-    }
+    const target = getMaterialGroup(scene, builder);
     if (!target.includes(mesh)) {
         target.push(mesh);
     }

@@ -5,9 +5,9 @@ import type { NpeBlockEvaluator } from "../npe-build.js";
 
 /** `PointShapeBlock` — emit at the origin with a random direction range. */
 export const npeBlock: NpeBlockEvaluator = {
-    async build(block, ctx) {
+    build(block, ctx) {
         if (ctx.state.isLocal) {
-            return (await import("./point-shape-local.js")).pointShapeLocal.build(block, ctx);
+            return import("./point-shape-local.js").then((m) => m.pointShapeLocal.build);
         }
         const state = ctx.state;
         const system = state.system!;

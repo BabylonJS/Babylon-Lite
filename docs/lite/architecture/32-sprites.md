@@ -253,8 +253,10 @@ apps register a `SceneContext` first, construct a separate
 draws on top, and tie its disposal to the scene via
 `onSceneDispose(scene, () => disposeSpriteRenderer(hud))`. Depth-hosted
 Sprite2D layers (`depth: "test" | "test-write"`) are added through
-`addDepthHostedSpriteLayerToScene`, which registers a deferred builder through the
-scene's generic optional-renderable hook. The hook inserts a generic renderable
+`addDepthHostedSpriteLayerToScene`, which adds it to the scene's depth-sprite
+renderable collection: it builds with the scene's deferred work at
+`registerScene`, or at once when the scene has already built. The collection
+inserts a generic renderable
 into the scene so it sorts and composites against 3D meshes inside the scene's
 3D pass.**
 
@@ -630,6 +632,15 @@ only when no layer holds it (regular `Texture2D` lifetime).
 centres the quad on the sprite's anchor. Frames are addressed by numeric index
 today. Named frames, clip animation, and TexturePacker metadata are roadmap
 additions and must land without adding bytes to numeric-index callers.
+
+For NPE billboards, `SystemBlock` chooses the raster upload flip before the
+grid atlas is created. Babylon.js uses `offset.y` for a single texture but
+`(1 - offset.y + row) * cellHeight / textureHeight` for a sprite sheet.
+Lite's top-down atlas already uses the latter convention. Preserve the source
+`invertY` for sheets and negate it for ordinary particle textures. Flipping
+each frame instead would leave the rows in the wrong order. Scene 390 covers
+an inverted 8x8 sheet alongside ordinary textures; scenes 276 and 359 use
+the non-inverted player sheet.
 
 ### Family 1 — `Sprite2DLayer` (foundation)
 
@@ -1376,7 +1387,8 @@ Internally, the shared renderable routes through `system.orientation` and
 `billboardBlendCutout`. Transparent systems are
 alpha-blended, depth-tested, depth-write disabled, maintain a `_worldCenter`
 for the scene's transparent bucket sort, and sort individual billboard
-instances far-to-near before upload. `_worldCenter` is the center of the
+instances far-to-near before upload (particle billboards opt out of both
+sorts; see the upload section below). `_worldCenter` is the center of the
 active anchor bounds, not the arithmetic mean, because it is a proxy for the
 system footprint when the render task sorts this one renderable against other
 transparent renderables. The render pass runs binding updates before
@@ -1616,7 +1628,21 @@ buffer is written from the sorted staging buffer with one full
 camera view skip the instance upload. Cutout billboard systems skip this
 transparent sort path entirely and upload dirty ranges directly from
 `system._instanceData` in logical insertion order, matching the direct
-depth-write bucket semantics used by depth-hosted sprite layers.
+depth-write bucket semantics used by depth-hosted sprite layers. A transparent
+system with a fixed internal `_sortDistance` also takes that index-order path.
+It reports no world center and skips bounds computation: the first sprite
+with nonzero width and height suffices to make the batch drawable. For a
+renderable without a center the transparent sort uses its fixed distance
+(default zero), breaking ties by `order`. Particle billboards use `+Infinity`
+for group 0, before transparent meshes, and `-Infinity` for groups 1 through 3,
+after even meshes with a negative camera-space depth. Their `order` preserves
+group and creation order regardless of pipeline completion order. A system's
+internal `_depthCompare` overrides the render target's depth test; particle
+billboards in a Babylon.js rendering group above 0 set `"always"`. Such a system uploads its whole live range whenever an
+attachment's copy is stale instead of reading the dirty range: the range lives
+on the shared system, so when one system is attached to several scenes the
+first upload consumes it, and a particle sync rewrites every live instance
+anyway.
 
 This camera-dependent transparent sort is intentionally conservative: when
 the camera moves, relative billboard order may change, so the renderable
@@ -2535,7 +2561,7 @@ Imports:
 
 Lazy / dynamic-imported:
 
-- `billboard-renderable.ts` and `billboard-pipeline.ts` — pulled in by `addBillboardSystemToScene` only when `registerScene` runs the queued billboard builder.
+- `billboard-renderable.ts` and `billboard-pipeline.ts` — pulled in by `addBillboardSystemToScene` only when the billboard attaches: when `registerScene` runs the queued billboard builder, or at once for a billboard added to an already-built scene.
 
 Depended on by:
 
@@ -2556,7 +2582,7 @@ NOT depended on:
 - `sprite-2d-y-sort.test.ts` — opt-in creation and depth rejection; ascending draw order; persistent-serial ties; index and handle bias; Y/non-Y dirty behavior; add/capacity growth; swap-remove; clear without serial reuse; hidden sprites; invalid values; canonical instance/handle identity; canonical ordinary upload; sorted re-upload after buffer recovery; and topmost picking across Y-sorted layers.
 - `sprite-depth-hosted-routing.test.ts` — `addDepthHostedSpriteLayerToScene(scene, layer)` routing, depth-stencil pipeline formats, upload sizes, bind-group compatibility, and disposal.
 - `scene-renderable-collection.test.ts` — depth-hosted layer, billboard, and text collection membership: idempotent add, remove result, add-order discovery, change events, removal/re-add before build, removal after build, pick-source unregistration, and scene disposal.
-- `billboard-sprite.test.ts` — compact billboard instance layout, scene helper routing, transparent CPU sorting, cutout depth-write pipeline state, and axis normalization.
+- `billboard-sprite.test.ts` — compact billboard instance layout, scene helper routing, transparent CPU sorting, cutout depth-write pipeline state, axis normalization, and particle billboards' negated rotation and unsorted buffer-order upload.
 - `particle-sprite-2d.test.ts` — bridge ownership, exact packed layout writes, coordinate and blend mapping, transactional renderer attachment, and disposal lifecycle.
 - `render-pass-task.test.ts` — transparent binding updates run before transparent-bucket sorting, so billboard `_worldCenter` changes affect same-frame draw order.
 - `rendering-context-registration.test.ts` — engine rendering-context registration, scene registration idempotence, disposal unregistering, and pre-registration frame-graph task recording.

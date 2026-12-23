@@ -16,6 +16,7 @@
 
 import type { EngineContext } from "../engine/engine.js";
 import type { RenderTargetSignature } from "../engine/render-target.js";
+import { MSH_VAT } from "../material/mesh-features.js";
 import type { SceneContext } from "../scene/scene.js";
 import type { DrawUpdateContext, Renderable } from "../render/renderable.js";
 import type { Mesh, MeshGPU } from "./mesh.js";
@@ -111,6 +112,8 @@ export function tryBind(
         state._localSphereReady = false;
     }
     const updateBatch = getComputeDispatchBatch(signature);
+    // Only the built-in PBR VAT shader decodes the source slot. Its build stamps the composed mesh features on _gen.
+    const supportsVat = ((renderable._gen?.[1] ?? 0) & MSH_VAT) !== 0;
     const binding: TiCullBinding = {
         cullDrawBufs: null,
         _args: null,
@@ -118,7 +121,7 @@ export function tryBind(
         update(context: DrawUpdateContext): void {
             baseUpdate?.(context);
             const partner = ti._lodPartner ?? null;
-            const res = prepareTiCull(engine, state, mesh, mesh._gpu, ti, hasColor, context, updateBatch, partner);
+            const res = prepareTiCull(engine, state, mesh, mesh._gpu, ti, hasColor, context, updateBatch, partner, supportsVat);
             binding.cullDrawBufs = res?.drawBuffers ?? null;
             binding._args = res?.argsBuffer ?? null;
             if (ti._lodBuckets) {

@@ -10,9 +10,9 @@ import type { NpeBlockEvaluator } from "../npe-build.js";
  * columns and the per-spawn scratch is reused.
  */
 export const npeBlock: NpeBlockEvaluator = {
-    async build(block, ctx) {
+    build(block, ctx) {
         if (ctx.state.isLocal) {
-            return (await import("./sphere-shape-local.js")).sphereShapeLocal.build(block, ctx);
+            return import("./sphere-shape-local.js").then((m) => m.sphereShapeLocal.build);
         }
         const state = ctx.state;
         const system = state.system!;

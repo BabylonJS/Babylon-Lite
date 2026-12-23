@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createGLEngine, disposeGLEngine, wipeGLStateCache } from "../../../packages/babylon-lite-gl/src/context";
+import { setColorMask } from "../../../packages/babylon-lite-gl/src/depth-stencil";
 import { drawEffect } from "../../../packages/babylon-lite-gl/src/effect-renderer";
 import { createEffect, isEffectReady, useEffect } from "../../../packages/babylon-lite-gl/src/effect";
 import {
@@ -14,6 +15,7 @@ import {
     unbindAllAttributes,
     unbindInstanceAttributes,
     drawIndexed,
+    drawTriangles,
     createMeshVao,
     drawMesh,
     disposeMeshVao,
@@ -852,6 +854,58 @@ describe("lite-gl mesh: drawIndexed", () => {
         mock.clear();
         drawIndexed(ib, 3);
         expect(callsNamed(mock, "drawElements")).toHaveLength(0);
+    });
+});
+
+describe("lite-gl mesh: drawTriangles", () => {
+    it("flushes deferred state before drawing vertex ranges without an index buffer", () => {
+        const { mock, engine } = makeEngine();
+        const effect = makeReadyEffect(engine);
+        useEffect(effect);
+        bindAttributes(createVertexBuffer(engine, new Float32Array(18)), [{ index: 0, size: 2, divisor: 0 }], effect);
+        setColorMask(engine, false, false, false, false);
+        mock.clear();
+        drawTriangles(engine, 6);
+        drawTriangles(engine, 3, 6);
+        expect(mock.log).toEqual([
+            { name: "colorMask", args: [false, false, false, false] },
+            { name: "drawArrays", args: [engine.gl.TRIANGLES, 0, 6] },
+            { name: "drawArrays", args: [engine.gl.TRIANGLES, 6, 3] },
+        ]);
+    });
+
+    it("returns to the manual layout once after drawing a named VAO", () => {
+        const { mock, engine } = makeEngine();
+        const effect = makeReadyEffect(engine);
+        const buffer = createVertexBuffer(engine, new Float32Array(6));
+        const attributes = [{ index: 0, size: 2, divisor: 0 }];
+        const indices = createIndexBuffer(engine, new Uint16Array([0, 1, 2]));
+        const vao = createMeshVao(engine, [{ buffer, attributes }], indices, effect);
+        useEffect(effect);
+        bindAttributes(buffer, attributes, effect);
+        drawMesh(vao);
+        mock.clear();
+        drawTriangles(engine, 3);
+        drawTriangles(engine, 3);
+        expect(mock.log).toEqual([
+            { name: "bindVertexArray", args: [null] },
+            { name: "drawArrays", args: [engine.gl.TRIANGLES, 0, 3] },
+            { name: "drawArrays", args: [engine.gl.TRIANGLES, 0, 3] },
+        ]);
+    });
+
+    it.each(["no program", "lost", "disposed"])("does not touch GL with %s", (state) => {
+        const { mock, canvas, engine } = makeEngine();
+        if (state === "lost") {
+            useEffect(makeReadyEffect(engine));
+            fireLost(canvas);
+        } else if (state === "disposed") {
+            useEffect(makeReadyEffect(engine));
+            disposeGLEngine(engine);
+        }
+        mock.clear();
+        drawTriangles(engine, 3);
+        expect(mock.log).toEqual([]);
     });
 });
 

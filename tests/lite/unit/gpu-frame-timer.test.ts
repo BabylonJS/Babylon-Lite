@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createGpuFrameTimer, gpuFrameTimerBegin, gpuFrameTimerEnd, gpuFrameTimerResolve } from "../../../packages/babylon-lite/src/engine/gpu-timer";
 
 function fixture() {
@@ -29,6 +29,10 @@ function fixture() {
 }
 
 describe("GPU frame marker dispatch", () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
     it("does not allocate a pipeline when timestamp queries are unsupported", () => {
         const f = fixture();
         (f.device.features as unknown as Set<string>).clear();
@@ -68,8 +72,16 @@ describe("GPU frame marker dispatch", () => {
         const map = new Promise<void>((resolve) => {
             release = resolve;
         });
-        const buffer = { mapAsync: () => map, getMappedRange: () => new BigInt64Array([2_000_000n, 5_000_000n]).buffer, unmap: vi.fn() } as unknown as GPUBuffer;
+        const range = new ArrayBuffer(16);
+        const values = new DataView(range);
+        values.setUint32(0, 0xffff_ffff, true);
+        values.setUint32(4, 0x20_0000, true);
+        values.setUint32(8, 3_000_000, true);
+        values.setUint32(12, 0x20_0001, true);
+        const buffer = { mapAsync: () => map, getMappedRange: () => range, unmap: vi.fn() } as unknown as GPUBuffer;
         timer.pool.push(buffer);
+        vi.stubGlobal("BigUint64Array", undefined);
+        vi.stubGlobal("BigInt", undefined);
         Object.assign(f.device, {
             createCommandEncoder: () => ({ resolveQuerySet: vi.fn(), copyBufferToBuffer: vi.fn(), finish: vi.fn() }),
             queue: { submit: vi.fn() },
@@ -79,7 +91,7 @@ describe("GPU frame marker dispatch", () => {
         expect(timer.inFlight).toBe(1);
         release();
         await map;
-        expect(timer.lastMs).toBe(3);
+        expect(timer.lastMs).toBe(3.000001);
         expect(timer.inFlight).toBe(0);
         expect(timer.pool).toEqual([buffer]);
         expect(f.createComputePipeline).toHaveBeenCalledOnce();

@@ -17,7 +17,7 @@
 >   `_lite-gl-mock.ts`) — run via the `gl-unit` Vitest project
 >   (`pnpm test:unit:gl`). There is no in-package `test/` folder.
 > - **Lab:** `lab/gl/` (WebGL experience), selected by the lab experience toggle.
-> - **Docs:** this core design and focused optional-module documents in this directory, including `01-alpha-to-coverage.md` and `02-text.md`.
+> - **Docs:** this core design and focused optional-module documents in this directory, including `01-alpha-to-coverage.md`, `02-text.md` and `06-depth-bias.md`.
 
 ---
 
@@ -55,10 +55,10 @@ Non-goals:
 - **Pure state interfaces.** `GLEngineContext`, `GLEffect`, `GLTexture`, `GLEffectWrapper` are plain data. Behaviour is provided by standalone functions accepting the state as the first argument.
 - **No classes.** No `class` keyword anywhere in the package source.
 - **Tree-shakable.** Every setter, every loader, every helper is its own `export`. Unused symbols disappear from final bundles.
-- **Zero module-level side effects.** No top-level `new Map()`, `new WeakMap()`, `new Set()`. Caches live on `engine._state`; the single per-package lazy resource (fullscreen quad) is created on first `drawEffect` and stored on the context, never as a module-scoped allocation. `sideEffects: false` in `package.json`.
+- **Zero module-level side effects.** No top-level `new Map()`, `new WeakMap()`, `new Set()`. The fullscreen quad's GPU buffers and VAO are created on first `drawEffect` and cached on the context. Its two shared CPU arrays are marked pure so `setViewport` alone retains neither allocation. `sideEffects: false` in `package.json`.
 - **One-way data ownership.** `GLEngineContext` owns `GLState`. `GLEffect`s and `GLTexture`s do not reference the context; functions take both explicitly. Effects do not know about wrappers; wrappers reference effects but only as plain data.
 - **Branchless hot path.** Each cached setter has the shape _(equality check → early return)_ before any GL call. No `if (option) doExtra()` style branches in per-frame code.
-- **No abstraction layers.** WebGL2 directly, no facade pattern, no enums, no constants table — we use `gl.TRIANGLES`, `gl.UNSIGNED_SHORT`, etc. directly.
+- **No abstraction layers.** Call WebGL2 directly. Fixed WebGL2 values can use named numeric constants so minifiers can inline them without retaining property names. No runtime enum object or lookup table. Query capabilities and extensions on the live context, including after restoration.
 
 ---
 
@@ -70,7 +70,7 @@ diagnostic information without exposing the internal resource registry.
 `getCurrentRenderTarget(engine: GLEngineContext): GLRenderTarget | null` exposes
 the current output handle without exposing or duplicating the binding cache.
 
-The sections below exhaustively describe the core surface. Optional, separately tree-shakable modules add explicit root exports documented in adjacent architecture files; see `01-alpha-to-coverage.md` and `02-text.md`.
+The sections below exhaustively describe the core surface. Optional, separately tree-shakable modules add explicit root exports documented in adjacent architecture files; see `01-alpha-to-coverage.md`, `02-text.md` and `06-depth-bias.md`.
 
 ### 3.0 Naming & API-shape conventions
 
@@ -224,17 +224,16 @@ export interface GLEngineContext {
     _prevNow: number;
     /** Cached GL state. See §4. */
     _state: GLState;
-    /** Live effect registry — populated by `createEffect`, removed by
-     *  `disposeEffect`. Used by the context-lost/restored protocol (§4.7)
-     *  to rebuild programs. */
-    _effects: GLEffect[];
+    /** Descriptor cache and live effect registry. Its values are the unique
+     *  programs to rebuild in creation order on context restore (§4.7). */
+    _effectCache: Map<string, GLEffect>;
     /** Live texture registry — all managed 2D/3D factories add their textures;
      *  the matching dispose function deletes them in expected O(1) time.
      *  Set iteration preserves creation order among surviving textures. */
     _textures: Set<GLTexture | GLTexture3D>;
-    /** Context-lost / restored callback lists. */
-    _onLost: (() => void)[];
-    _onRestored: (() => void)[];
+    /** Optional notifications, independent of automatic GPU resource recovery. */
+    _onLost?: ContextListeners;
+    _onRestored?: ContextListeners;
     /** True between `webglcontextlost` and `webglcontextrestored`. While true,
      *  every `setEffect*` / `bindTexture` / `drawEffect` is a no-op. */
     _isLost: boolean;
@@ -381,9 +380,6 @@ export interface GLEffect {
     /** Fixed unit assignment, index into `_state.boundTextures`. Populated
      *  during readiness finalization. */
     samplerUnits: { [name: string]: number };
-    /** True once `gl.uniform1i(samplerLoc, unit)` has been issued for every
-     *  declared sampler. Cleared on context restore so finalization re-runs. */
-    _samplersAssigned: boolean;
     /** Resolved by `getAttribLocation`. -1 means "not found". For the first
      *  declared attribute this is always 0 because of the pre-link `bindAttribLocation`. */
     attributeLocations: { [name: string]: number };
@@ -406,7 +402,10 @@ export interface GLEffect {
     /** Callbacks registered before isReady=true; fired exactly once on the
      *  first transition to ready. Re-registered listeners after restore wait
      *  for the next finalization. */
-    readonly _onCompiled: ((effect: GLEffect) => void)[];
+    _onCompiled?: {
+        pending: ((effect: GLEffect) => void)[];
+        fire: (effect: GLEffect) => void;
+    };
 }
 
 export function createEffect(engine: GLEngineContext, options: GLEffectOptions): GLEffect;
@@ -713,6 +712,20 @@ invertY, premultiplyAlpha })` — and each update falls back to the
 creation-time `invertY` / `premultiplyAlpha` when a call omits them. The
 latest flags are reused by context-restore replay.
 
+Raw, URL-loaded, dynamic and decoded-source 2D textures share an internal
+`allocateTexture2D(engine, options, width, height, isReady, upload)` helper.
+It allocates the handle, snapshots filter and wrap values and constructs the
+texture with its initial readiness and replay hooks. It does not call `upload`:
+that closure references the returned texture. Each factory uploads its own
+initial pixels (the decoded-source factory has a separate restore fallback),
+applies `_initializeParameters` to the still-bound handle,
+then registers the texture. Only a fresh handle (creation or restoration)
+needs sampling parameters. Dynamic updates therefore neither track the
+previous handle nor reapply sampling state. The URL placeholder starts
+not-ready; decoding, source retention and mipmap regeneration remain separate
+from allocation. The HTML-element factory keeps its own setup because using
+the shared allocator increases the minified size of HTML-only bundles.
+
 The engine-owned texture registry is a `Set`, allocated inside
 `createGLEngine` (never at module scope). All managed factories register via
 `add`; `disposeTexture` and `disposeTexture3D` use `delete`, avoiding both the
@@ -902,6 +915,13 @@ export function createHtmlElementTexture(engine: GLEngineContext, element: HTMLC
  *  No-op when the context is lost/disposed or the texture is disposed. */
 export function updateHtmlElementTexture(tex: GLTexture, options?: GLTextureUpdateOptions): void;
 ```
+
+#### 3.4.3 HTML-in-Canvas element textures
+
+Live DOM elements rasterised by the browser with the WICG `texElementSubImage2D`
+upload, as single textures or atlases whose regions feed `createSpriteRenderer`
+manual-UV sprites. Opt-in and self-contained; full specification in
+[05-html-in-canvas-texture.md](05-html-in-canvas-texture.md).
 
 ### 3.5 Effect renderer (fullscreen quad)
 
@@ -1143,6 +1163,7 @@ export type { GLEngineOptions, GLEngineCaps, GLEngineContext } from "./context.j
 // tree-shakes them from bundles that don't use them.
 export { createSpriteRenderer, renderSprites, setSpriteRendererTexture, disposeSpriteRenderer } from "./sprites.js";
 export { createHtmlElementTexture, updateHtmlElementTexture } from "./html-texture.js";
+export { createHtmlInCanvasTexture, createHtmlInCanvasAtlas /* …HTML-in-Canvas ops… */ } from "./html-in-canvas-texture.js";
 export { createRenderTarget, bindRenderTarget, restoreDefaultFramebuffer, resizeRenderTarget, disposeRenderTarget } from "./render-target.js";
 ```
 
@@ -1311,11 +1332,12 @@ interface GLState {
     // matching setter runs (a runtime assignment — NOT a module-level side
     // effect). `applyGLStates` dispatches ONLY through these slots, so a category
     // whose setter is absent from a scene tree-shakes its reconciler (and its GL
-    // code) out of the bundle — a clear-only scene drops all four. See §4.2.1.
+    // code) out of the bundle — a clear-only scene drops all five. See §4.2.1.
     _flushBlend?: (engine: GLEngineContext) => void;
-    _flushDepthCull?: (engine: GLEngineContext) => void;
+    _flushDepth?: (engine: GLEngineContext) => void;
+    _flushCull?: (engine: GLEngineContext) => void;
     _flushStencil?: (engine: GLEngineContext) => void;
-    _setStencilBack?: (state: GLState, ops: GLStencilOpState) => void;
+    _setStencilBack?: (rs: Float64Array, opFail?: GLenum, opZFail?: GLenum, opZPass?: GLenum) => void;
     _flushColorMask?: (engine: GLEngineContext) => void;
 
     /** Lazy fullscreen quad — built on first drawEffect, then reused
@@ -1403,27 +1425,27 @@ sentinels and populate only the units they actually touch.
 
 ### 4.2 Cache contract — which GL calls are elided
 
-| Operation                                  | Cache key                                       | Elided when                                                                   |
-| ------------------------------------------ | ----------------------------------------------- | ----------------------------------------------------------------------------- |
-| `gl.useProgram`                            | `_state.currentProgram`                         | Same program already current                                                  |
-| `gl.activeTexture`                         | `_state.activeTextureUnit` (`-1` = unknown)     | Already on that unit (uploads must select their unit even on binding hits)     |
-| `gl.pixelStorei` (2D unpack flags)         | `_state.unpackFlipY/PremultiplyAlpha/Alignment` | Same flag/alignment already applied, including decoded-source uploads         |
-| `gl.bindTexture` (2D)                      | `_state.boundTextures[unit]` (`undefined` = unknown, `null` = unbound) | Same known 2D binding, including a confirmed null unbind          |
-| `gl.bindTexture` (optional 3D)             | `_state._boundTextures3D[unit]`                 | Same 3D texture already on that unit                                          |
-| `gl.uniform1i(samplerLoc, unit)`           | Done **once at link time**                      | Always — never re-issued per frame                                            |
-| `gl.uniform1f / 2f / 3f / 4f`              | `effect._lastF1[name]` / `_lastVec`             | Value bit-equal to last                                                       |
-| `gl.uniform1i` (non-sampler)               | `effect._lastI1[name]`                          | Value equal to last                                                           |
-| `gl.uniform3fv` (vec3 arrays)              | None                                           | Never value-cached; lifecycle/readiness/missing-location guards only           |
-| `gl.enableVertexAttribArray` (default VAO) | `_state.enabledAttribs[location]`               | Location already enabled; named VAOs keep their own recorded state            |
-| `gl.vertexAttribPointer` (default VAO)     | Enabled handle + three numeric slots            | Enabled location has the same buffer, size, type, normalization, stride and offset |
-| `gl.disableVertexAttribArray` (default VAO) | `_state.enabledAttribs[location]`              | Location already disabled/unset, or `-1` (always a no-op); divisors are left unchanged |
-| `gl.bindBuffer(ARRAY_BUFFER, …)`           | `_state.boundArrayBuffer`                       | Same buffer                                                                   |
-| `gl.bindBuffer(ELEMENT_ARRAY_BUFFER, …)`   | `_state.boundElementBuffer`                     | Same buffer                                                                   |
-| `gl.bindVertexArray`                       | `_state.boundVao`                               | Same VAO (the shared quad VAO lives forever)                                  |
-| `gl.bindFramebuffer`                       | `_state.boundFramebuffer`                       | Same FBO already bound (`bindRenderTarget` / `restoreDefaultFramebuffer`)     |
-| `gl.checkFramebufferStatus`                | Optional engine validator, not GL state          | Queried on allocation/attachment by default; skipped after `setFramebufferValidation(engine, false)` |
-| `gl.viewport`                              | `_state.viewportX/Y/W/H`                        | All four match                                                                |
-| blend / depth / cull / stencil / colorMask | `rs` actual slot vs desired twin (§4.2.1)       | Deferred — applied by `applyGLStates`, per-slot elided when desired == actual |
+| Operation                                   | Cache key                                                              | Elided when                                                                                          |
+| ------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `gl.useProgram`                             | `_state.currentProgram`                                                | Same program already current                                                                         |
+| `gl.activeTexture`                          | `_state.activeTextureUnit` (`-1` = unknown)                            | Already on that unit (uploads must select their unit even on binding hits)                           |
+| `gl.pixelStorei` (2D unpack flags)          | `_state.unpackFlipY/PremultiplyAlpha/Alignment`                        | Same flag/alignment already applied, including decoded-source uploads                                |
+| `gl.bindTexture` (2D)                       | `_state.boundTextures[unit]` (`undefined` = unknown, `null` = unbound) | Same known 2D binding, including a confirmed null unbind                                             |
+| `gl.bindTexture` (optional 3D)              | `_state._boundTextures3D[unit]`                                        | Same 3D texture already on that unit                                                                 |
+| `gl.uniform1i(samplerLoc, unit)`            | Done **once at link time**                                             | Always — never re-issued per frame                                                                   |
+| `gl.uniform1f / 2f / 3f / 4f`               | `effect._lastF1[name]` / `_lastVec`                                    | Value bit-equal to last                                                                              |
+| `gl.uniform1i` (non-sampler)                | `effect._lastI1[name]`                                                 | Value equal to last                                                                                  |
+| `gl.uniform3fv` (vec3 arrays)               | None                                                                   | Never value-cached; lifecycle/readiness/missing-location guards only                                 |
+| `gl.enableVertexAttribArray` (default VAO)  | `_state.enabledAttribs[location]`                                      | Location already enabled; named VAOs keep their own recorded state                                   |
+| `gl.vertexAttribPointer` (default VAO)      | Enabled handle + three numeric slots                                   | Enabled location has the same buffer, size, type, normalization, stride and offset                   |
+| `gl.disableVertexAttribArray` (default VAO) | `_state.enabledAttribs[location]`                                      | Location already disabled/unset, or `-1` (always a no-op); divisors are left unchanged               |
+| `gl.bindBuffer(ARRAY_BUFFER, …)`            | `_state.boundArrayBuffer`                                              | Same buffer                                                                                          |
+| `gl.bindBuffer(ELEMENT_ARRAY_BUFFER, …)`    | `_state.boundElementBuffer`                                            | Same buffer                                                                                          |
+| `gl.bindVertexArray`                        | `_state.boundVao`                                                      | Same VAO (the shared quad VAO lives forever)                                                         |
+| `gl.bindFramebuffer`                        | `_state.boundFramebuffer`                                              | Same FBO already bound (`bindRenderTarget` / `restoreDefaultFramebuffer`)                            |
+| `gl.checkFramebufferStatus`                 | Optional engine validator, not GL state                                | Queried on allocation/attachment by default; skipped after `setFramebufferValidation(engine, false)` |
+| `gl.viewport`                               | `_state.viewportX/Y/W/H`                                               | All four match                                                                                       |
+| blend / depth / cull / stencil / colorMask  | `rs` actual slot vs desired twin (§4.2.1)                              | Deferred — applied by `applyGLStates`, per-slot elided when desired == actual                        |
 
 For a typical fullscreen-effect per-frame pattern (one effect, ~5 uniforms, 1–2 textures), after the first frame every steady-state frame issues exactly:
 
@@ -1459,24 +1481,31 @@ unused category costs a scene nothing:
   `gl.*` and never touch the actual half. Omitted setter fields leave their
   desired slot untouched (merge-from-desired). Before the lazy two-sided upgrade,
   `setStencilState` writes one shared operation tuple and uses the compact
-  `gl.stencilOp` reconciler. After upgrade, its optional hook mirrors supplied op
-  fields to the back tuple. `setStencilOpSeparate` writes each supplied op field
+  `gl.stencilOp` reconciler. On upgrade, copy both the applied and pending
+  shared operation triples into the appended back slots before merging any
+  per-face changes. After a cache reset, repeat that initialization on the
+  first operation update, not on a mask- or test-only update. The optional
+  hook mirrors supplied shared op fields to the back tuple. Read each option
+  before selecting the destination array: a getter can trigger the first
+  two-sided update and replace `rs`. Read the three operation values once
+  before merging them into either face. Both setters use the same field
+  merge at the selected tuple offset. `setStencilOpSeparate` writes each supplied op field
   only to the selected face(s); omitted fields remain independently unchanged.
   First partial updates initialize the affected tuple(s) from WebGL's
   `KEEP/KEEP/KEEP` defaults.
 - **Per-category dispatch (tree-shakeable).** `applyGLStates(engine)` (the
   internal `apply-states.ts`, not exported from the barrel) owns NO reconciliation
   code — it is a tiny dispatcher. Each category's reconciler (`flushBlend` in
-  blend.ts; `flushDepthCull` / `flushStencil` / `flushColorMask` in
+  blend.ts; `flushDepth` / `flushCull` / `flushStencil` / `flushColorMask` in
   depth-stencil.ts) is INSTALLED onto a `_state._flush*` slot the first time its
   setter runs (a runtime assignment, not a module side effect). `applyGLStates`
   then just calls whichever slots are populated, in the fixed order
-  blend → depth+cull → stencil → colorMask (reproducing the old monolith's GL
+  blend → depth → cull → stencil → colorMask (reproducing the old monolith's GL
   call order). Because each reconciler is reachable ONLY through the engine-state
   slot its setter populates, a scene whose setter is absent tree-shakes that
   reconciler — and its GL code — out of the bundle: a clear-only scene like
-  `gl-scissor` ships none of the four and `applyGLStates` collapses to four cheap
-  "is it installed?" checks. Within stencil, `setStencilState` installs the
+  `gl-scissor` ships none of the five. Culling alone retains no depth calls
+  and vice versa. Within stencil, `setStencilState` installs the
   compact reconciler; only `setStencilOpSeparate` installs the two-sided one.
 - Each reconciler no-ops when `statesDirty` is false (or the context is
   lost/disposed — checked once in the dispatcher), otherwise issues only the GL
@@ -1489,7 +1518,7 @@ unused category costs a scene nothing:
   `gl.stencilOp`; differing operations use `gl.stencilOpSeparate` only for faces
   whose desired triple changed.
 - **Flush sites** — `applyGLStates` is called immediately before every GPU op:
-  `drawEffect` (effect-renderer), `renderSprites` (sprites), `drawIndexed` (mesh),
+  `drawEffect` (effect-renderer), `renderSprites` (sprites), `drawIndexed` and `drawTriangles` (mesh),
   and `clearEngine` before `gl.clear` (a clear respects the current write masks).
 
 Net effect: setting the same state every frame applies GL only on the first
@@ -1503,13 +1532,15 @@ the source descriptor (vertex + fragment source, defines, attribute / uniform /
 sampler names, joined by `\u0000`). A second `createEffect` with an identical
 descriptor returns the SAME `GLEffect` (and its one `WebGLProgram`) and bumps a
 `_refCount` instead of compiling a duplicate program. `disposeEffect` decrements
-`_refCount` and only performs the real teardown (delete program/shaders, splice
-`_effects`, evict the cache entry, clear `currentProgram` if it matched) when the
+`_refCount` and only performs the real teardown (evict the cache entry, delete
+program/shaders, clear `currentProgram` if it matched) when the
 count reaches 0. Sharing one program handle is what lets `useEffect`'s
 `currentProgram` cache elide the redundant `gl.useProgram` when several consumers
 (e.g. multiple `createSpriteRenderer`s built from the same shader) render in turn.
-Context-restore is unaffected: each unique effect is registered in `_effects`
-exactly once, so its `_restore` runs once per program.
+The cache is also the live effect registry. Loss and restore iterate its values
+in creation order, once per unique program regardless of reference count.
+Engine disposal snapshots those values before deleting GPU handles, then clears
+the cache. Releasing an individual effect requires no separate array search or splice.
 
 ### 4.3 Branchless setter shape
 
@@ -1601,9 +1632,9 @@ function finalizeEffect(engine: GLEngineContext, effect: GLEffect): void {
         effect.samplerUnits[name] = unit;
         unit++;
     }
-    effect._samplersAssigned = true;
     effect.isReady = true;
-    // 6. Fire _onCompiled callbacks once, then clear the list.
+    // 6. Detach and dispatch any one-shot callbacks.
+    effect._onCompiled?.fire(effect);
 }
 ```
 
@@ -1620,8 +1651,8 @@ This is the key win over Babylon's `Effect.setTexture` which re-issues
 
 Sampler uniforms ARE program state, so they survive `useProgram` swaps and
 texture binds. They are invalidated only by program relink — which only
-happens on context restore, where `_samplersAssigned` is reset to false and
-finalization re-runs.
+happens on context restore. `isReady` stays false until finalization assigns
+the sampler units on the new program.
 
 The `useEffect` call inside `finalizeEffect` uses the cached helper, so
 `_state.currentProgram` stays consistent — no raw `gl.useProgram` is ever
@@ -1688,15 +1719,18 @@ and ensure the shared quad VAO is always correct.
 `createEffect` submits shader compilation without querying shader status, calls `attachShader` × 2,
 `bindAttribLocation(program, 0, attributeNames[0])`, then `linkProgram`.
 It does not query compile or link results — `isReady` starts as `false`,
-`_samplersAssigned` as `false`, `uniformLocations` and `samplerUnits` empty.
+with `uniformLocations` and `samplerUnits` empty.
 Shader/program allocation failures still throw synchronously. Shader syntax
 and link errors instead surface during readiness polling, including without
 the parallel extension. This replaces the former synchronous shader-error
 throws: callers must inspect `getEffectCompilationError` after polling, or
 catch a rejected `waitForEffect` promise.
 Initial creation and restoration use one `compileEffectProgram` allocator,
-which returns the shader/program handles or an allocation diagnostic and
-releases any partial allocation. Creation throws that diagnostic with the
+which returns fresh per-program state (shader/program handles, empty uniform
+and attribute location tables, `isReady=false`, `_compileError=null`) or an
+allocation diagnostic and releases any partial allocation. Restore replaces
+only this state on the existing effect, preserving its identity, reference
+count and pending callbacks. Creation throws an allocation diagnostic with the
 effect name; restoration records it with a `context-restore` prefix.
 
 `isEffectReady(effect)` is the polling gate:
@@ -1726,15 +1760,24 @@ return true;                                 // effect.isReady is now true
 
 ```
 if (isEffectReady(effect)) { cb(effect); return; }
-effect._onCompiled.push(cb);
+if (effect._disposed || effect._engine._disposed) return;
+(effect._onCompiled ??= { pending: [], fire: fireCompiled }).pending.push(cb);
 ```
 
 (`ThinEngine` consumers typically call `isEffectReady` every frame via
 `if (!isReady()) return;` in the render loop. That same poll drives
 finalization — there is no separate "tick" the host must call.)
 
-`_onCompiled[]` is fired and cleared during finalization. Listeners added
-_after_ readiness fire synchronously from `executeWhenCompiled` itself.
+Only `executeWhenCompiled` on a pending effect installs the queue and its
+dispatcher. Polling alone allocates no callback lists and does not retain the
+dispatcher in the bundle. Finalization detaches the queue before calling
+listeners in registration order, so a listener that triggers context loss
+can register for the next program without joining the current dispatch.
+A throwing queued listener is logged and does not prevent later listeners
+from running. Listeners added _after_ readiness fire synchronously from
+`executeWhenCompiled` itself. Final disposal drops pending callbacks. Check
+for disposal after polling, since the poll can run a listener that disposes
+the effect or engine. Context loss alone still allows queuing for restore.
 
 `getEffectCompilationError(effect)` runs one `isEffectReady` poll and
 returns `_compileError`. `null` means no failure has been recorded, not that
@@ -1774,6 +1817,15 @@ Babylon's silent rebuild behaviour. `createHostOwnedGLEngine` opts out:
 only the lost listener is installed, step 1 below is skipped, and the host must
 dispose/recreate the engine/resources. See §3.3.3 for retention exceptions.
 
+The DOM handlers and automatic replay do not depend on application listeners.
+`onContextLost` and `onContextRestored` each install a `ContextListeners`
+record on first registration: an insertion-ordered `Set` of callbacks and
+a dispatcher for that event. Internal features use the same registration API.
+Dispatch snapshots the set before calling anyone, so additions and removals
+take effect on the next event. Each exception is logged separately. Removing
+an unknown callback does not allocate. Disposal drops both records and later
+registrations are ignored.
+
 #### `webglcontextlost` handler
 
 1. `event.preventDefault()` — opt in to restore (automatic mode only).
@@ -1781,14 +1833,14 @@ dispose/recreate the engine/resources. See §3.3.3 for retention exceptions.
 3. Reset the entire `_state`: `currentProgram=null`, `boundTextures.fill(undefined)`,
    `boundArrayBuffer/ElementBuffer/Vao=null`, `quadVbo/Ibo/Vao=null`,
    `viewport*=0`, `activeTextureUnit=-1`.
-4. For each `effect` in `engine._effects`: `effect.isReady=false`,
-   `effect._samplersAssigned=false`, `effect.uniformLocations={}`,
+4. For each `effect` in `engine._effectCache.values()`: `effect.isReady=false`,
+   `effect.uniformLocations={}`,
    `effect.attributeLocations={}`, clear `_lastF1`/`_lastVec`/`_lastI1`.
    Old GL handles are already dead per spec; do NOT call `deleteProgram`.
 5. For each `tex` in `engine._textures`: `tex.isReady=false`. Old `tex.handle`
    is dead.
 6. Stop the render loop (`cancelAnimationFrame(_rafId)`).
-7. Fire every callback in `engine._onLost`.
+7. Notify `engine._onLost` if installed.
 
 While `_isLost`, every public function checks the flag and returns early.
 The application's `onContextLost` callback may e.g. hide the canvas.
@@ -1797,7 +1849,7 @@ The application's `onContextLost` callback may e.g. hide the canvas.
 
 Installed only in automatic mode; opted-out engines remain lost permanently.
 
-1. For each `effect` in `engine._effects`: re-compile vs/fs from
+1. For each `effect` in `engine._effectCache.values()`: re-compile vs/fs from
    `effect.options.vertexSource/fragmentSource/defines`, re-attach,
    re-`bindAttribLocation`, re-link, assign new `effect.program`. Leave
    `isReady=false` so the next-frame `isEffectReady` poll runs finalization
@@ -1810,8 +1862,10 @@ Installed only in automatic mode; opted-out engines remain lost permanently.
    call `tex._initializeParameters?.(engine)` while that fresh handle remains
    bound. Set `tex.isReady=true` once the replay completes.
 3. `engine._isLost = false`.
-4. Restart the render loop if it was active before loss.
-5. Fire every callback in `engine._onRestored`.
+4. Replay live render targets, then buffers, using the same ordered traversal
+   as effects. Restart the render loop if it was active before loss and still
+   has callbacks, using the scheduling hook installed by `runRenderLoop`.
+5. Notify `engine._onRestored` if installed.
 
 #### Correctness notes
 
@@ -1889,9 +1943,9 @@ Tree-shaking guarantees:
 - The backend contract (`family.ts`, `web-family.ts`, `native/family.ts`) is
   types only and emits empty modules, so composing a kit adds no runtime code
   beyond the functions the composition root references.
-- The loss/restore registries (`_effects`, `_textures`) ARE retained whenever
+- The loss/restore registries (`_effectCache`, `_textures`) ARE retained whenever
   `createEffect` or `createRawTexture` is referenced, because the constructors
-  push into them. This is unavoidable: it's the cost of context restore. Total
+  register resources in them. This is unavoidable: it's the cost of context restore. Total
   fixed cost ≈ 1–2 KB.
 
 **Acceptance:** a migrating consumer measures its own bundle after migration
@@ -2086,7 +2140,16 @@ Not implemented: shader-store / `useShaderStore: true`, `#include` resolution, G
    `setBlendState` (§3.5.1) whose presets match `Constants.ALPHA_*`. `drawEffect`
    still does not touch blend, so fullscreen-effect parity is unchanged.
 8. No texture compression, no KTX, no DDS, no Basis.
-9. No anisotropic filtering knobs.
+9. Anisotropic filtering IS shipped as the opt-in `setTextureAnisotropy(tex, level)`,
+   in its own module so bundles that never call it pay nothing. Like ThinEngine it
+   clamps to the device maximum and forces the level to 1 unless the texture's
+   sampling is fully linear; it is a no-op without
+   `EXT_texture_filter_anisotropic` or for a non-`TEXTURE_2D` target (checked
+   before binding), and treats a `NaN` level as 1. It binds for upload (unit 0)
+   and leaves the texture bound there, like `updateTextureSamplingMode`, so set
+   it before binding draw textures. GL Scene 18 (`gl-depth-bias-anisotropy`)
+   covers it against ThinEngine's `anisotropicFilteringLevel` with trilinear
+   checker strips at levels 1 and 16.
 10. No MRT — `gl_FragData[N]` is a converter error (§6.3).
 11. Matrix uniform setters ARE shipped: `setEffectMatrix(effect, name, m)`
     (4×4) and `setEffectMatrix3x3` for fullscreen effects, alongside the sprite
@@ -2477,6 +2540,7 @@ packages/babylon-lite-gl/
         family.ts           type-only backend contract: GLFamily, GLOps, GLKit (04-backend-family.md)
         web-family.ts       WebGLFamily + WebGLHostOps
         context.ts          createGLEngine/disposeGLEngine/resizeGLEngine, lost/restored handlers, registries
+        gl-constants.ts     internal WebGL2 constants checked against the DOM literal types
         framebuffer-validation.ts framebuffer completeness validator + setFramebufferValidation opt-out
         state.ts            GLState types
         render-loop.ts      runRenderLoop (dedupe) / stopRenderLoop
@@ -2485,6 +2549,7 @@ packages/babylon-lite-gl/
         effect-ready.ts     opt-in waitForEffect polling, cancellation, lifecycle rejection and frame/listener cleanup
         texture.ts          createRawTexture + loadTexture2D (ImageBitmap retention), bind cache, bindTextureForUpload, dispose, GLSamplingMode + getSamplingModeFilters
         html-texture.ts     createHtmlElementTexture/updateHtmlElementTexture
+        html-in-canvas-texture.ts  opt-in HTML-in-Canvas element textures + atlases (05-html-in-canvas-texture.md)
         blend.ts            GLBlendMode preset + setBlendMode (cached, Babylon setAlphaMode parity)
         sprites.ts          GLSprite + createSpriteRenderer/renderSprites/dispose (own VAO/VBO/IBO)
         render-target.ts    createRenderTarget/bindRenderTarget/resizeRenderTarget/disposeRenderTarget (FBO + color tex + optional depth)
@@ -2546,3 +2611,20 @@ geometry. Offsets are in indices, not bytes. Omitting the count draws from
 `indexStart` to the end of the mesh, so omitting the range draws the complete
 mesh. A range that is not whole indices within the mesh throws a `RangeError`
 before any binding or draw call. Attribute and index bindings remain VAO-owned across subrange draws.
+
+### Non-indexed triangles
+
+`drawTriangles(engine: GLEngineContext, vertexCount: number, vertexStart = 0): void`
+is the manual-layout counterpart of `ThinEngine.drawArraysType` in triangle
+fill mode. Bind the vertex attributes with `bindAttributes` or
+`bindAttributesCached` and select the effect before drawing. Both arguments
+after the engine are in vertices, not bytes or triangles. No index buffer is
+created, bound or read, so a sequential triangle list needs no identity indices.
+
+On a lost or disposed engine or without a current program, return without
+touching GL. Otherwise select the default VAO via `bindDefaultVao` (cached,
+including after a named VAO draw), flush deferred state with `applyGLStates`,
+and issue `gl.drawArrays(TRIANGLES, vertexStart, vertexCount)`. Like
+`drawIndexed`, this low-level path leaves range validation to WebGL.
+Scene 16 uses indexed stencil geometry and non-indexed cover draws to check
+the stencil and color-mask transitions against the ThinEngine reference.

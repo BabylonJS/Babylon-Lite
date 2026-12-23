@@ -15,9 +15,9 @@ const MANIFEST_DIR = resolve(__dirname, "../../../lab/public/bundle/manifest");
 const BUNDLE_INFO_DIR = resolve(__dirname, "../../../lab/public/bundle/bundle-info");
 const SCENE_305_SOURCE = resolve(__dirname, "../../../lab/lite/src/lite/scene305.ts");
 const CANONICAL_PARTICLE_SCENES = [262, 263, 264, 276, 277, 280, 281, 283, 284];
-const PROVIDER_ISOLATION_SCENES = [12, ...CANONICAL_PARTICLE_SCENES, 300, 301, 302, 359];
+const PROVIDER_ISOLATION_SCENES = [12, ...CANONICAL_PARTICLE_SCENES, 300, 301, 302, 359, 372, 377, 378, 379, 383, 386, 387, 388, 389, 390];
 const SPRITE_2D_BLEND_SCENES = [50, 300, 301];
-const GRAPH_PLUMBING_SCENES = [...CANONICAL_PARTICLE_SCENES, 302, 305, 359];
+const GRAPH_PLUMBING_SCENES = [...CANONICAL_PARTICLE_SCENES, 302, 305, 359, 372, 377, 378, 379, 383, 386, 387, 388, 389, 390];
 /** The per-scene manifests are build output, not tracked source, so the specs that
  *  read them self-skip in CI's Unit Tests job (which runs before any build). The
  *  Bundle Size job re-runs them after `pnpm build:bundle-scenes`, and local
@@ -34,13 +34,15 @@ const OPTIONAL_FEATURES: ReadonlyArray<{ pattern: RegExp; scenes: readonly numbe
     { pattern: /particle-(blend|billboard-renderable|billboard-scene)|npe-blend-modes/, scenes: [283, 284] },
     { pattern: /update-attractor-block/, scenes: [277] },
     { pattern: /update-flow-map-block/, scenes: [280] },
+    // The detachable scene source is shared by the camera-reading features; of the canonical scenes only the flow map uses it.
+    { pattern: /npe-scene-source/, scenes: [280] },
     { pattern: /update-noise-block/, scenes: [281] },
     { pattern: /npe-texture-content/, scenes: [280, 281] },
     // Scenes 262, 283, and 284 use only converter-default classes, so fetching the extension table is a leak.
     { pattern: /npe-manifest-extra/, scenes: [263, 264, 276, 277, 280, 281] },
     {
         pattern:
-            /update-(direction|angle|sprite-cell-index)-block|npe-(contextual-extra|emitter-provider|graph-plumbing(?:-runtime)?|live-emitter|local-position)|random-once-typed|sprite-columns-random|particle-(condition|float-to-int|local-variable|vector-length|input-local-position|clamp|nlerp|number-math|smooth-step|step|trigonometry|vector-math|component-map)|-shape-local|(point|cone|cylinder|mesh)-shape-block|math\/invert-mat4/,
+            /update-(direction|angle|sprite-cell-index|age|scale)-block|align-angle-block|basic-(position|color)-update-block|npe-(contextual-extra|emitter-provider|graph-plumbing(?:-runtime)?|live-emitter|local-position)|random-once-typed|sprite-columns-random|particle-(condition|float-to-int|local-variable|vector-length|input-local-position|input-camera-position|clamp|nlerp|number-math|smooth-step|step|trigonometry|vector-math|component-map)|-shape-local|(point|cone|cylinder|mesh)-shape-block|math\/invert-mat4/,
         scenes: [],
     },
 ];
@@ -72,6 +74,26 @@ function fetchedModuleIds(sceneId: number, runtimeChunks: readonly string[]): st
 }
 
 describe("Particle bundle feature isolation", () => {
+    it("loads only the trigger paths used by the graph", () => {
+        for (const id of scenesWithManifests([...GRAPH_PLUMBING_SCENES, 385])) {
+            const manifest = JSON.parse(readFileSync(resolve(MANIFEST_DIR, `scene${id}.json`), "utf8")) as SceneManifest;
+            const chunks = manifest.runtimeChunks ?? [];
+            const delivered = fetchedModuleIds(id, chunks) ?? chunks;
+            expect(
+                delivered.some((name) => name.includes("particle-trigger-block")),
+                `scene${id}`
+            ).toBe(id === 387);
+            expect(
+                delivered.some((name) => name.includes("npe-sub-emitter")),
+                `scene${id}`
+            ).toBe(id === 387 || id === 389);
+            expect(
+                delivered.some((name) => /\/blocks\/system-triggers\.[jt]s$|^scene\d+-system-triggers-/.test(name)),
+                `scene${id}`
+            ).toBe(id === 389);
+        }
+    });
+
     it("keeps the frozen scene305 fixture free of camera controls", () => {
         expect(readFileSync(SCENE_305_SOURCE, "utf8")).not.toMatch(/\battachControl\b|arc-rotate-controls/);
     });
@@ -130,13 +152,14 @@ describe("Particle bundle feature isolation", () => {
         }
     });
 
-    it.skipIf(AVAILABLE_PROVIDER_ISOLATION_SCENES.length === 0)("keeps the moving-emitter provider isolated to scene302", () => {
+    it.skipIf(AVAILABLE_PROVIDER_ISOLATION_SCENES.length === 0)("keeps the moving-emitter provider isolated to scenes 302 and 389", () => {
         for (const sceneId of AVAILABLE_PROVIDER_ISOLATION_SCENES) {
+            const usesProvider = sceneId === 302 || sceneId === 389;
             const manifest = JSON.parse(readFileSync(resolve(MANIFEST_DIR, `scene${sceneId}.json`), "utf8")) as SceneManifest;
             const runtimeChunks = new Set(manifest.runtimeChunks ?? []);
             expect(runtimeChunks.size, `scene${sceneId} has no runtime chunks recorded`).toBeGreaterThan(0);
             const providerChunks = [...runtimeChunks].filter((chunk) => /npe-(emitter-provider|live-emitter)/.test(chunk));
-            if (sceneId !== 302) {
+            if (!usesProvider) {
                 expect(providerChunks, `scene${sceneId} must not fetch moving-emitter provider chunks`).toEqual([]);
             }
 
@@ -150,7 +173,7 @@ describe("Particle bundle feature isolation", () => {
                 .flatMap((chunk) => chunk.modules ?? [])
                 .map((module) => module.id ?? "")
                 .filter((id) => /\/particle\/node\/npe-(emitter-provider|live-emitter)\.[jt]s$/.test(id));
-            if (sceneId === 302) {
+            if (usesProvider) {
                 expect(providerModules).toEqual(expect.arrayContaining([expect.stringContaining("npe-emitter-provider")]));
                 expect(providerModules.some((id) => id.includes("npe-live-emitter"))).toBe(false);
             } else {

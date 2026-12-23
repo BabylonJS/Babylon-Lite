@@ -27,8 +27,6 @@ import {
     resizeEngine,
     setEngineSize,
     disposeEngine,
-    registerScene,
-    registerSceneWithShadowSupport,
     enableMirroredMeshes,
     enableRectAreaLights,
     onBeforeRender,
@@ -723,11 +721,7 @@ export abstract class AbstractEngine {
             // to match that behaviour for Standard/procedural meshes; non-mirrored meshes are
             // unaffected, and the glTF loader's own load-time winding handling is not double-flipped.
             await enableMirroredMeshes(scene._lite);
-            if (scene._hasShadows()) {
-                await registerSceneWithShadowSupport(scene._lite);
-            } else {
-                await registerScene(scene._lite);
-            }
+            await scene._registerLite();
         }
         while (this._postRegistrationWork.length > 0) {
             const work = this._postRegistrationWork.splice(0);

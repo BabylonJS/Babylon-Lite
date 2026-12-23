@@ -182,7 +182,7 @@ This page maps the feature gap between **Babylon Lite** and **Babylon.js (BJS)**
 | Frustum Edge Falloff        |  ✅  | ✅  |                                                                                                            |
 | PCF Shadows                 |  ✅  | ✅  | Spot + directional PCF (Scenes 18, 111)                                                                    |
 | Cascaded Shadow Maps        |  ✅  | ✅  | Directional CSM, up to 4 cascades, PCF5, Standard + PBR receivers (Scenes 214-215)                         |
-| Point Light Shadows         |  —   | ✅  |                                                                                                            |
+| Point Light Shadows         |  ✅  | ✅  | Opt-in cube-face PCF, low/medium/high filtering (Scenes 373-374)                                           |
 | Spot Light Shadows          |  ✅  | ✅  | Scene 18 (PCF)                                                                                             |
 | Material-Aware Shadow Depth |  ✅  | ✅  | Shadow material views and alpha-discard casters for Standard, PBR, and NodeMaterial (Scenes 116, 140, 141) |
 | Contact Hardening Shadows   |  —   | ✅  |                                                                                                            |

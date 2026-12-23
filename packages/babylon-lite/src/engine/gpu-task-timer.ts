@@ -5,6 +5,7 @@ import type { SurfaceContext } from "./surface.js";
 import { addFramePostSubmitHook } from "./frame-post-submit.js";
 import type { RenderTaskGpuTiming, RenderTaskGpuTimings } from "./gpu-task-timing.js";
 import { makeTimingSnapshot } from "./gpu-task-timing-snapshot.js";
+import { gpuTimestampDelta } from "./gpu-timestamp-readback.js";
 
 const INITIAL_TASK_CAPACITY = 64;
 const MAX_IN_FLIGHT_READBACKS = 3;
@@ -488,27 +489,28 @@ async function finishTaskTimingReadback(timer: GpuTaskTimer, pending: PendingTas
         if (timer.disposed) {
             return;
         }
-        const raw = new BigUint64Array(buffer.getMappedRange(0, pending.byteLength));
+        const raw = new DataView(buffer.getMappedRange(0, pending.byteLength));
         const tasks: RenderTaskGpuTiming[] = [];
         const scopes: RenderTaskGpuTiming[] = [];
-        let earliestBegin: bigint | null = null;
-        let latestEnd: bigint | null = null;
+        let earliestBegin: number | null = null;
+        let latestEnd: number | null = null;
         for (const record of pending.records) {
-            const begin = raw[record.beginQueryIndex]!;
-            const end = raw[record.endQueryIndex]!;
-            if (end < begin) {
+            const begin = record.beginQueryIndex;
+            const end = record.endQueryIndex;
+            const duration = gpuTimestampDelta(raw, begin, end);
+            if (duration < 0) {
                 if (record.scope) {
                     throw new Error(`Invalid GPU timestamp interval for ${record.name}.`);
                 }
                 continue;
             }
-            (record.scope ? scopes : tasks).push({ index: record.index, name: record.name, durationMs: Number(end - begin) / 1e6 });
+            (record.scope ? scopes : tasks).push({ index: record.index, name: record.name, durationMs: duration / 1e6 });
             if (!record.scope) {
-                earliestBegin = earliestBegin === null || begin < earliestBegin ? begin : earliestBegin;
-                latestEnd = latestEnd === null || end > latestEnd ? end : latestEnd;
+                earliestBegin = earliestBegin === null || gpuTimestampDelta(raw, earliestBegin, begin) < 0 ? begin : earliestBegin;
+                latestEnd = latestEnd === null || gpuTimestampDelta(raw, latestEnd, end) > 0 ? end : latestEnd;
             }
         }
-        const totalDurationMs = earliestBegin === null || latestEnd === null ? 0 : Number(latestEnd - earliestBegin) / 1e6;
+        const totalDurationMs = earliestBegin === null || latestEnd === null ? 0 : gpuTimestampDelta(raw, earliestBegin, latestEnd) / 1e6;
         buffer.unmap();
         timer.pendingReadbacks.delete(buffer);
         timer.readbackPool.push(buffer);

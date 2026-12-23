@@ -83,6 +83,16 @@ const REQUIRED_BUNDLE_SCENES_BY_TEST: Readonly<Record<string, readonly string[]>
         "scene302",
         "scene305",
         "scene359",
+        "scene372",
+        "scene377",
+        "scene378",
+        "scene379",
+        "scene383",
+        "scene386",
+        "scene387",
+        "scene388",
+        "scene389",
+        "scene390",
     ],
 };
 

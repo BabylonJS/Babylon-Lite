@@ -1,12 +1,12 @@
-# Module: Engine GPU events and capabilities
+# Module: Engine GPU events, error capture and capabilities
 
 > Package path: `packages/babylon-lite/src/engine/engine-gpu-events.ts`
 
 ## Purpose
 
-Expose uncaptured GPU errors, device loss, enabled features, and current-device limits without
-requiring applications to retrieve the engine's raw `GPUDevice`. Subscriptions are opt-in and
-follow devices installed by device-lost recovery.
+Expose uncaptured GPU errors, device loss, scoped error capture, adapter identity, enabled features,
+and current-device limits without requiring applications to retrieve the engine's raw `GPUDevice`. Subscriptions are
+opt-in and follow devices installed by device-lost recovery.
 
 ## Public API Surface
 
@@ -24,14 +24,32 @@ export function onEngineDeviceLost(
     callback: EngineDeviceLostCallback
 ): () => void;
 
+export interface EngineGpuErrorCapture<T> {
+    readonly value: T;
+    readonly validationError: GPUError | null;
+    readonly outOfMemoryError: GPUError | null;
+    readonly internalError: GPUError | null;
+}
+
+export function captureEngineGpuErrors<T>(
+    engine: EngineContext,
+    callback: () => T
+): Promise<EngineGpuErrorCapture<T>>;
+
+export function getEngineAdapterInfo(engine: EngineContext): GPUAdapterInfo;
 export function getEngineLimits(engine: EngineContext): GPUSupportedLimits;
 export function hasEngineFeature(engine: EngineContext, feature: GPUFeatureName): boolean;
 ```
 
 Both subscriptions return an unsubscribe function. Error callbacks receive validation,
 out-of-memory, or internal errors not handled by an application error scope. Device-loss callbacks
-also receive intentional destruction (`info.reason === "destroyed"`). Capability functions read
-the engine's current device, not the adapter or a cached previous device.
+also receive intentional destruction (`info.reason === "destroyed"`). `captureEngineGpuErrors`
+runs a synchronous callback and resolves with its value and the first validation, out-of-memory, and
+internal error its GPU commands raised; captured errors do not reach `onEngineGpuError`. It is how
+compute applications detect a failed allocation or submission and fall back. Capability functions read
+the engine's current device, not a cached previous device; `getEngineAdapterInfo` returns the identity
+of the adapter that created it (`GPUDevice.adapterInfo`), so applications can report or vet the GPU
+without requesting a second adapter.
 
 ## Internal Architecture
 
@@ -47,6 +65,14 @@ device before notifying subscribers; a late notification from an obsolete device
 The error handler forwards the event's `error` through the error callback set. Each loss
 continuation iterates the loss callback set. Unsubscribe removes its callback from the corresponding
 set; repeated removal is harmless. Callback identity follows normal `Set` semantics.
+
+`captureEngineGpuErrors` reads the current device once, pushes `"out-of-memory"`, `"validation"`,
+and `"internal"` scopes, runs the callback, and pops the three scopes in reverse order before awaiting
+them together. A throwing callback still pops all three scopes, waits for them to settle, and
+rethrows. A thenable return value cannot be covered by scopes that close synchronously, so it is
+rejected like a throwing callback: it is observed as soon as the callback returns, before the scopes are
+awaited, so its own rejection never goes unhandled, then the scopes are popped and settle.
+No state is retained.
 
 ## Pipeline Configuration
 
@@ -78,14 +104,16 @@ attached to the engine.
 ## Dependencies
 
 `engine.ts` supplies type-only registry/seam fields. `device-lost-recovery-run.ts` calls the
-optional seam after device replacement. The root `index.ts` re-exports the four functions and
-two callback types; no package subpath export is added.
+optional seam after device replacement. The root `index.ts` re-exports the six functions, two
+callback types, and `EngineGpuErrorCapture`; no package subpath export is added.
 
 ## Test Specification
 
 `tests/lite/unit/engine-gpu-events.test.ts` covers uncaptured error forwarding, unsubscribe,
 intentional device destruction, one attachment per device, replacement-device delivery,
-obsolete-device loss suppression, current-device limits/features, and opt-in state.
+obsolete-device loss suppression, current-device adapter identity/limits/features, opt-in state, and error capture
+(first error per kind, clean work, scope closure when the callback throws, and rejection of
+asynchronous callbacks, whose promise is observed before the scopes close).
 The replacement-device regression awaits manual recovery, then disables automatic recovery before
 resolving either device's loss promise. A `finally` block disables recovery even if an assertion
 fails, preventing additional asynchronous recovery from outliving the test's global stubs.
@@ -93,7 +121,7 @@ No test must require an actual GPU to verify callback membership and device-gene
 
 ## File Manifest
 
-- `engine/engine-gpu-events.ts`: subscriptions and capability queries.
+- `engine/engine-gpu-events.ts`: subscriptions, scoped error capture, and capability queries.
 - `engine/engine.ts`: type-only registry and optional attachment seam.
 - `engine/device-lost-recovery-run.ts`: replacement-device attachment.
 - `tests/lite/unit/engine-gpu-events.test.ts`: event/capability coverage.

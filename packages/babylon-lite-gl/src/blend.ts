@@ -88,6 +88,10 @@ export interface GLBlendState {
 const FUNC_ADD = 0x8006;
 /** GL `gl.BLEND`. */
 const BLEND = 0x0be2;
+const SRC_ALPHA: WebGL2RenderingContext["SRC_ALPHA"] = 0x0302;
+const ONE_MINUS_SRC_ALPHA: WebGL2RenderingContext["ONE_MINUS_SRC_ALPHA"] = 0x0303;
+const ONE: WebGL2RenderingContext["ONE"] = 1;
+const ZERO: WebGL2RenderingContext["ZERO"] = 0;
 
 /**
  * Set the GL blend state to match Babylon's `setAlphaMode(mode)` exactly.
@@ -108,19 +112,18 @@ export function setBlendMode(engine: GLEngineContext, mode: GLBlendMode): void {
     if (engine._isLost || engine._disposed) {
         return;
     }
-    const gl = engine.gl;
     switch (mode) {
         case GLBlendMode.DISABLE:
             disableBlend(engine);
             return;
         case GLBlendMode.ADD:
-            applyBlend(engine, gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE, FUNC_ADD, FUNC_ADD);
+            applyBlend(engine, SRC_ALPHA, ONE, ZERO, ONE, FUNC_ADD, FUNC_ADD);
             return;
         case GLBlendMode.ALPHA:
-            applyBlend(engine, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE, FUNC_ADD, FUNC_ADD);
+            applyBlend(engine, SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ONE, FUNC_ADD, FUNC_ADD);
             return;
         case GLBlendMode.PREMULTIPLIED:
-            applyBlend(engine, gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE, FUNC_ADD, FUNC_ADD);
+            applyBlend(engine, ONE, ONE_MINUS_SRC_ALPHA, ONE, ONE, FUNC_ADD, FUNC_ADD);
             return;
     }
 }

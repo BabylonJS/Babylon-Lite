@@ -298,7 +298,8 @@ describe("GPU task timing installer", () => {
         const surface = { _renderingContexts: [{ frameGraph: fg }] };
         Object.assign(engine, { surfaces: [surface], _surfaces: [surface] });
 
-        const timestamps = new BigUint64Array([0n, 4_000_000n, 2_000_000n, 3_000_000n, 4_500_000n, 0n, 4_000_000n]);
+        const start = 0x20_0000_ffff_ffffn;
+        const timestamps = new BigUint64Array([0n, 4_000_000n, 2_000_000n, 3_000_000n, 4_500_001n, 0n, 4_000_000n].map((offset) => start + offset));
         let resolvedQueryCount = 0;
         const readback = {
             mapAsync: () => Promise.resolve(),
@@ -360,17 +361,17 @@ describe("GPU task timing installer", () => {
                 frameIndex: 1,
                 tasks: [
                     { index: 0, name: "task-execute", durationMs: 4 },
-                    { index: 1, name: "pass-execute", durationMs: 2.5 },
+                    { index: 1, name: "pass-execute", durationMs: 2.500001 },
                 ],
                 ...(scopes
                     ? {
                           scopes: [
                               { index: 0, name: "volumetric-fog-volume", durationMs: 4 },
-                              { index: 1, name: "volumetric-fog-composite", durationMs: 0.5 },
+                              { index: 1, name: "volumetric-fog-composite", durationMs: 0.500001 },
                           ],
                       }
                     : {}),
-                totalDurationMs: 4.5,
+                totalDurationMs: 4.500001,
                 droppedTaskCount: 0,
                 error: undefined,
             },

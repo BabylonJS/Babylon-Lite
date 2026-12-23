@@ -30,8 +30,8 @@ export { moveRenderingContext } from "./engine/rendering-context-order.js";
 export { createEngineWithFeatures } from "./compute/compute-engine-features.js";
 export type { EngineFeatureOptions } from "./compute/compute-engine-features.js";
 // Device-level signals and capabilities, so applications never need the GPUDevice itself.
-export { onEngineGpuError, onEngineDeviceLost, getEngineLimits, hasEngineFeature } from "./engine/engine-gpu-events.js";
-export type { EngineGpuErrorCallback, EngineDeviceLostCallback } from "./engine/engine-gpu-events.js";
+export { onEngineGpuError, onEngineDeviceLost, captureEngineGpuErrors, getEngineAdapterInfo, getEngineLimits, hasEngineFeature } from "./engine/engine-gpu-events.js";
+export type { EngineGpuErrorCallback, EngineDeviceLostCallback, EngineGpuErrorCapture } from "./engine/engine-gpu-events.js";
 export { disposeEngine } from "./engine/engine-dispose.js";
 export { waitForGpuResourceRetirements } from "./engine/gpu-resource-retirement.js";
 export { VERSION } from "./engine/version.js";
@@ -460,6 +460,12 @@ export type { ComputeIndirectDispatchOptions } from "./compute/compute-indirect-
 export { createComputePipelineVariant, prepareComputePipelineVariant, createComputeVariantDispatch } from "./compute/compute-pipeline-variant.js";
 export type { ComputePipelineVariant, ComputePipelineConstants, ComputeVariantDispatchOptions } from "./compute/compute-pipeline-variant.js";
 export { createComputeTask, addComputeDispatch, removeComputeDispatch, prepareComputeTask, submitComputeTasks } from "./compute/compute-task.js";
+export { submitComputeTasksWithMappedReadback, submitComputeTasksWithReadback } from "./compute/compute-task-readback.js";
+export type { MappedComputeReadback } from "./compute/compute-task-readback.js";
+export { createStorageBufferClearTask, setStorageBufferClearTaskRanges } from "./compute/storage-buffer-clear-task.js";
+export type { StorageBufferClear } from "./compute/storage-buffer-clear-task.js";
+export { createComputeTimestampQuery, createComputeTimestampTask, readComputeTimestamps, disposeComputeTimestampQuery } from "./compute/compute-timestamp-task.js";
+export type { ComputeTimestamp, ComputeTimestamps, ComputeTimestampQuery } from "./compute/compute-timestamp-task.js";
 export type { ComputeTask } from "./compute/compute-task.js";
 export { createComputeOneShot, armComputeOneShot, disposeComputeOneShot } from "./compute/compute-one-shot.js";
 export type { ComputeOneShot } from "./compute/compute-one-shot.js";
@@ -810,9 +816,13 @@ export { enableMaterialTracking } from "./material/observable-material.js";
 
 // ─── Loaders ─────────────────────────────────────────────────────────
 export { loadGltf } from "./loader-gltf/load-gltf.js";
+export { setGltfNeuralTextureOptions } from "./loader-gltf/gltf-neural-texture-options.js";
+export type { NeuralTextureOptions } from "./loader-gltf/neural-types.js";
 export { loadUsd, disposeUsd } from "./loader-usd/load-usd.js";
 export type { LoadUsdOptions, UsdAssetContainer, UsdBinaryInput, UsdDiagnostics, UsdProgress, UsdStatistics, UsdTimings } from "./loader-usd/usd-types.js";
 export { enableGltfCameras } from "./loader-gltf/gltf-feature-camera.js";
+export { enableGltfSpzCompression } from "./loader-gltf/gltf-feature-spz-compression.js";
+export type { GltfSpzCompressionOptions } from "./loader-gltf/gltf-feature-spz-compression.js";
 export { enableGltfCpuTangents } from "./loader-gltf/gltf-feature-cpu-tangents.js";
 export type { AssetContainer } from "./asset-container.js";
 export { getContainerMeshes } from "./asset-container.js";
@@ -838,6 +848,7 @@ export { setParent } from "./scene/set-parent.js";
 export { createTransformNode, cloneTransformNode } from "./scene/transform-node.js";
 export type { TransformNode } from "./scene/transform-node.js";
 export type { SceneNode } from "./scene/scene-node.js";
+export { createSceneNodeFromMatrix } from "./scene/scene-node.js";
 export { loadBabylon } from "./loader-babylon/load-babylon.js";
 export { loadEnvironment } from "./loader-env/load-env.js";
 export { computeProceduralSkySunColor, loadProceduralSkyEnvironment, updateProceduralSkyEnvironment } from "./loader-env/procedural-sky-environment.js";
@@ -1002,9 +1013,14 @@ export { setMat4Translation } from "./math/set-mat4-translation.js";
 export { createIdentityMat4 } from "./math/create-identity-mat4.js";
 export { createScalingMat4 } from "./math/create-scaling-mat4.js";
 export { composeMat4 } from "./math/compose-mat4.js";
+export { composeMat4IntoBuffer } from "./math/compose-mat4-into-buffer.js";
 export { invertMat4 } from "./math/invert-mat4.js";
+export { tryInvertMat4ToRef } from "./math/invert-mat4-to-ref.js";
 export { multiplyMat4 } from "./math/multiply-mat4.js";
+export { multiplyMat4IntoBuffer } from "./math/multiply-mat4-into-buffer.js";
 export { createLookAtMat4LH } from "./math/create-look-at-mat4-lh.js";
+export { writeLookAtMat4LHIntoBuffer } from "./math/write-look-at-mat4-lh-into-buffer.js";
+export { transformCoordinatesToRef, transformNormalToRef } from "./math/mat4-transform.js";
 export { createPerspectiveMat4LH } from "./math/create-perspective-mat4-lh.js";
 export { createMat4FromQuat, writeMat4FromQuatIntoBuffer } from "./math/create-mat4-from-quat.js";
 export { createQuatFromRotationMat4 } from "./math/create-quat-from-rotation-mat4.js";
@@ -1392,6 +1408,7 @@ export {
     unregisterTextRenderer,
     disposeTextRenderer,
 } from "./text/text-renderer.js";
+export { prepareTextPipeline } from "./text/_gpu/text-pipeline.js";
 export { setFontWeightOffset } from "./text/set-font-weight-offset.js";
 export { loadFontWeightOffset } from "./text/load-font-weight-offset.js";
 
@@ -1424,6 +1441,8 @@ export {
     setPhysicsConstraintEnabled,
     enableHavokFloatingOrigin,
     enableHavokThinInstancePhysics,
+    type HavokThinInstancePhysicsOptions,
+    enableHavokParentedPhysics,
     createPhysicsBody,
     getPhysicsBodyInstanceCount,
     createPhysicsShape,
@@ -1725,3 +1744,6 @@ export { addNavcatConnection, removeNavcatConnection, isNavcatConnectionConnecte
 export { createNavcatDebugGeometry } from "./navigation/navcat-debug.js";
 export { enableGaussianPointSplatting, disableGaussianPointSplatting } from "./gaussian-point-splatting/gaussian-point-splatting.js";
 export type { GaussianPointSplatting, GaussianPointSplattingProgress, GaussianPointSplattingOptions } from "./gaussian-point-splatting/gaussian-point-splatting.js";
+// Opt-in point-light shadows, appended last so existing bundles keep their export order.
+export { createPcfPointLightShadowGenerator } from "./shadow/pcf-point-light-shadow-generator.js";
+export type { PcfPointLightShadowGeneratorConfig } from "./shadow/pcf-point-light-shadow-generator.js";

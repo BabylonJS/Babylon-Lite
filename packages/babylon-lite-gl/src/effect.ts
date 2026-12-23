@@ -3,6 +3,9 @@ import type { GLEffectOptions } from "./family.js";
 import { compileShader, getLinkError, isLinkComplete, linkProgram } from "./shader.js";
 import { bindTextureRaw, type GLTexture } from "./texture.js";
 
+const VERTEX_SHADER: WebGL2RenderingContext["VERTEX_SHADER"] = 0x8b31;
+const FRAGMENT_SHADER: WebGL2RenderingContext["FRAGMENT_SHADER"] = 0x8b30;
+
 /** A compiled + linked shader program with cached uniform, sampler and
  *  attribute locations. Created by `createEffect`; most fields are managed
  *  internally — drive it via `isEffectReady` / `useEffect` / the `setEffect*`
@@ -24,12 +27,6 @@ export interface GLEffect {
     /** Fixed unit assignment for declared samplers, index into
      *  `_state.boundTextures`. */
     samplerUnits: { [name: string]: number };
-    /**
-     * True once `gl.uniform1i(samplerLoc, unit)` has been issued for every
-     * declared sampler. Cleared on context-lost so finalization re-runs.
-     * @internal
-     */
-    _samplersAssigned: boolean;
     /** Resolved attribute locations, keyed by attribute name. */
     attributeLocations: { [name: string]: number };
     /**
@@ -76,7 +73,10 @@ export interface GLEffect {
      * Callbacks fired exactly once on the first transition to ready.
      * @internal
      */
-    readonly _onCompiled: ((effect: GLEffect) => void)[];
+    _onCompiled?: {
+        pending: ((effect: GLEffect) => void)[];
+        fire: (effect: GLEffect) => void;
+    };
     /**
      * Replay closure for context-restore. Re-compiles + relinks into a fresh
      * `program` field. Finalization happens lazily on the next `isEffectReady`
@@ -92,7 +92,6 @@ export interface GLEffect {
  *  recorded during polling and exposed by `getEffectCompilationError`. */
 export function createEffect(engine: GLEngineContext, options: GLEffectOptions): GLEffect {
     const attribs = options.attributeNames ?? ["position"];
-    const gl = engine.gl;
 
     // Per-engine cache keyed by the source descriptor. Identical descriptors
     // share ONE GLEffect (and thus one WebGLProgram), so `useEffect`'s
@@ -108,33 +107,22 @@ export function createEffect(engine: GLEngineContext, options: GLEffectOptions):
         return cached;
     }
 
-    const compiled = compileEffectProgram(gl, options, attribs);
+    const compiled = compileEffectProgram(engine.gl, options, attribs);
     if (typeof compiled === "string") {
         throw new Error(`lite-gl: ${options.name} ${compiled}`);
     }
-    const { vs, fs, program } = compiled;
-
-    const effect: GLEffect = {
+    const effect: GLEffect = Object.assign(compiled, {
         name: options.name,
         options,
-        program,
-        _vs: vs,
-        _fs: fs,
-        uniformLocations: {},
         samplerUnits: {},
-        _samplersAssigned: false,
-        attributeLocations: {},
         _lastF1: {},
         _lastVec: {},
         _lastI1: {},
-        isReady: false,
         _engine: engine,
-        _compileError: null,
         _disposed: false,
         _refCount: 1,
         _cacheKey: cacheKey,
-        _onCompiled: [],
-    };
+    });
 
     if (!engine._noRestore) {
         effect._restore = (target: GLEngineContext): void => {
@@ -143,38 +131,26 @@ export function createEffect(engine: GLEngineContext, options: GLEffectOptions):
                 recordCompilationError(effect, `context-restore: ${restored}`);
                 return;
             }
-            effect.program = restored.program;
-            effect._vs = restored.vs;
-            effect._fs = restored.fs;
-            effect.isReady = false;
-            effect._samplersAssigned = false;
-            effect.uniformLocations = {};
-            effect.attributeLocations = {};
-            effect._compileError = null;
+            Object.assign(effect, restored);
         };
     }
 
-    engine._effects.push(effect);
     engine._effectCache.set(cacheKey, effect);
     return effect;
 }
 
-/** Shader/program handles allocated as one unit on creation and restoration. */
-interface EffectProgram {
-    vs: WebGLShader;
-    fs: WebGLShader;
-    program: WebGLProgram;
-}
+/** Only state tied to the current link attempt is replaced on restore. */
+type EffectProgram = Pick<GLEffect, "program" | "_vs" | "_fs" | "uniformLocations" | "attributeLocations" | "isReady" | "_compileError">;
 
 /** Share allocation and partial-failure cleanup between initial creation and
  *  context restoration. Returns a diagnostic on allocation failure; compile
  *  and link results are deliberately left to readiness polling. */
 function compileEffectProgram(gl: WebGL2RenderingContext, options: GLEffectOptions, attribs: readonly string[]): EffectProgram | string {
-    const vs = compileShader(gl, applyDefines(options.vertexSource, options.defines), gl.VERTEX_SHADER);
+    const vs = compileShader(gl, applyDefines(options.vertexSource, options.defines), VERTEX_SHADER);
     if (vs === null) {
         return "vertex shader allocation failed";
     }
-    const fs = compileShader(gl, applyDefines(options.fragmentSource, options.defines), gl.FRAGMENT_SHADER);
+    const fs = compileShader(gl, applyDefines(options.fragmentSource, options.defines), FRAGMENT_SHADER);
     if (fs === null) {
         gl.deleteShader(vs);
         return "fragment shader allocation failed";
@@ -185,7 +161,7 @@ function compileEffectProgram(gl: WebGL2RenderingContext, options: GLEffectOptio
         gl.deleteShader(fs);
         return "program allocation failed";
     }
-    return { vs, fs, program };
+    return { program, _vs: vs, _fs: fs, uniformLocations: {}, attributeLocations: {}, isReady: false, _compileError: null };
 }
 
 /** Poll the link state and, on first success, run finalization (uniform-
@@ -252,11 +228,14 @@ function finalizeEffect(engine: GLEngineContext, effect: GLEffect): void {
         effect.samplerUnits[name] = unit;
         unit++;
     }
-    effect._samplersAssigned = true;
     effect.isReady = true;
-    // Fire and clear the one-shot ready callbacks.
-    const cbs = effect._onCompiled.slice();
-    effect._onCompiled.length = 0;
+    effect._onCompiled?.fire(effect);
+}
+
+function fireCompiled(effect: GLEffect): void {
+    // Detach before dispatch: a callback can lose the context and queue another listener.
+    const cbs = effect._onCompiled!.pending;
+    effect._onCompiled = undefined;
     for (const cb of cbs) {
         try {
             cb(effect);
@@ -267,18 +246,23 @@ function finalizeEffect(engine: GLEngineContext, effect: GLEffect): void {
 }
 
 /** Fires `cb` synchronously if the effect is already ready; otherwise queues
- *  it for the next finalization. Does not start polling: call `isEffectReady`
- *  from the render loop or opt into `waitForEffect`. */
+ *  it for the next finalization unless the effect or engine was disposed.
+ *  Does not start polling: call `isEffectReady` from the render loop or opt
+ *  into `waitForEffect`. */
 export function executeWhenCompiled(effect: GLEffect, cb: (e: GLEffect) => void): void {
     if (isEffectReady(effect)) {
         cb(effect);
         return;
     }
-    effect._onCompiled.push(cb);
+    // The readiness poll can itself run a listener that disposes the effect or engine.
+    if (effect._disposed || effect._engine._disposed) {
+        return;
+    }
+    (effect._onCompiled ??= { pending: [], fire: fireCompiled }).pending.push(cb);
 }
 
 /** Decrement the share count and, on the last release, delete the effect's
- *  program + shaders, unregister it from the context + cache, and clear the
+ *  program + shaders, evict it from the engine's cache, and clear the
  *  cached current-program if it pointed at this effect. A shared effect (still
  *  referenced by another `createEffect` caller) is kept alive. Call exactly ONCE
  *  per `createEffect` (each call decrements the ref count); safe (no-op) once the
@@ -293,10 +277,6 @@ export function disposeEffect(effect: GLEffect): void {
     }
     effect._disposed = true;
     effect.isReady = false;
-    const i = engine._effects.indexOf(effect);
-    if (i !== -1) {
-        engine._effects.splice(i, 1);
-    }
     engine._effectCache.delete(effect._cacheKey);
     if (!engine._isLost && !engine._disposed) {
         engine.gl.deleteProgram(effect.program);
@@ -306,7 +286,7 @@ export function disposeEffect(effect: GLEffect): void {
     if (engine._state.currentProgram === effect.program) {
         engine._state.currentProgram = null;
     }
-    effect._onCompiled.length = 0;
+    effect._onCompiled = undefined;
 }
 
 /** Cached `gl.useProgram`. Low-level: it does NOT check readiness, so poll

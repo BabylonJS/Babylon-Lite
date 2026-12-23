@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <link rel="icon" href="data:," />
+        <link rel="stylesheet" href="/lite/scene349.css" />
+        <title>Scene 388 — NPE Sun comparison</title>
+    </head>
+    <body>
+        <header class="scene-header scene-title">
+            <h1>NPE Sun</h1>
+            <button disabled>Pause</button>
+            <output style="width: auto">Loading both engines…</output>
+        </header>
+        <main class="comparison">
+            <section>
+                <h2>Babylon.js</h2>
+                <iframe title="Babylon.js Sun" data-sun-frame="0" src="/lite/babylon-ref-scene388.html"></iframe>
+            </section>
+            <section>
+                <h2>Babylon Lite</h2>
+                <iframe title="Babylon Lite Sun" data-sun-frame="0" src="/lite/scene388.html"></iframe>
+            </section>
+        </main>
+        <script type="module">
+            const frames = [...document.querySelectorAll("iframe")];
+            const output = document.querySelector("output");
+            const button = document.querySelector("button");
+            let paused = false;
+            let elapsed = 0;
+            let last;
+            button.onclick = () => {
+                paused = !paused;
+                button.textContent = paused ? "Play" : "Pause";
+            };
+            function tick(now) {
+                const canvases = frames.map((frame) => frame.contentDocument?.querySelector("canvas"));
+                const failed = canvases.find((canvas) => canvas?.dataset.error);
+                if (failed) {
+                    output.textContent = failed.dataset.error;
+                    return;
+                }
+                if (canvases.every((canvas) => canvas?.dataset.ready === "true")) {
+                    button.disabled = false;
+                    if (!paused && last !== undefined) {
+                        elapsed += Math.min(now - last, 100);
+                    }
+                    last = now;
+                    const target = String(Math.floor((elapsed * 60) / 1000));
+                    if (frames[0].dataset.sunFrame !== target) {
+                        for (const frame of frames) {
+                            frame.dataset.sunFrame = target;
+                        }
+                    }
+                    output.textContent = `Frame ${target}`;
+                }
+                requestAnimationFrame(tick);
+            }
+            requestAnimationFrame(tick);
+        </script>
+    </body>
+</html>

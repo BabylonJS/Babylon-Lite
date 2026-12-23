@@ -27,6 +27,23 @@ import { BUILD_LIB_DIR, LIB_ENTRY, cleanupTempDirs, ensureLibBuilt, makeTempEntr
 beforeAll(ensureLibBuilt);
 afterAll(cleanupTempDirs);
 
+async function bundle(source: string): Promise<Rolldown.RolldownOutput["output"]> {
+    const entry = makeTempEntry(source);
+    const result = (await build({
+        configFile: false,
+        logLevel: "silent",
+        root: dirname(entry),
+        build: {
+            write: false,
+            minify: false,
+            target: "esnext",
+            modulePreload: false,
+            rollupOptions: { input: entry },
+        },
+    })) as Rolldown.RolldownOutput | Rolldown.RolldownOutput[];
+    return (Array.isArray(result) ? result[0]! : result).output;
+}
+
 describe("@babylonjs/lite lazy-import cycles", () => {
     it("the guard reports lazy and static paths back to a loader, and accepts an acyclic lazy import", () => {
         const dir = mkdtempSync(join(tmpdir(), "lite-cycle-fixture-"));
@@ -38,6 +55,8 @@ describe("@babylonjs/lite lazy-import cycles", () => {
                 "static-target.js": 'import { shared } from "./static-loader.js";\nexport const value = shared;\n',
                 "acyclic-loader.js": 'export const load = () => import("./acyclic-target.js");\n',
                 "acyclic-target.js": "export const value = 1;\n",
+                "external-url.js": "export const load = (url) => import(/* webpackIgnore: true */ url);\n",
+                "unchecked-url.js": "export const load = (url) => import(url);\n",
             };
             for (const [name, source] of Object.entries(files)) {
                 writeFileSync(join(dir, name), source);
@@ -46,6 +65,7 @@ describe("@babylonjs/lite lazy-import cycles", () => {
                 "lazy-a.js -import()-> lazy-b.js",
                 "lazy-b.js -import()-> lazy-a.js",
                 "static-loader.js -import()-> static-target.js",
+                "unchecked-url.js has an unchecked import(url) (use a string-literal target)",
             ]);
         } finally {
             rmSync(dir, { recursive: true, force: true });
@@ -66,28 +86,23 @@ describe("@babylonjs/lite lazy-import cycles", () => {
     });
 
     it("a Vite 8 (Rolldown) build of an empty scene emits only chunks reachable from the entry", async () => {
-        const entry = makeTempEntry(
+        const output = await bundle(
             `import { createEngine, createSceneContext, registerScene, startEngine } from ${JSON.stringify(LIB_ENTRY)};\n` +
                 `const engine = await createEngine(document.querySelector("canvas"));\n` +
                 `const scene = createSceneContext(engine);\n` +
                 `await registerScene(scene);\n` +
                 `await startEngine(engine);\n`
         );
-        const result = (await build({
-            configFile: false,
-            logLevel: "silent",
-            root: dirname(entry),
-            build: {
-                write: false,
-                minify: false,
-                target: "esnext",
-                modulePreload: false,
-                rollupOptions: { input: entry },
-            },
-        })) as Rolldown.RolldownOutput | Rolldown.RolldownOutput[];
-        const output = (Array.isArray(result) ? result[0]! : result).output;
         const orphans = findOrphanChunks(output);
         const chunkCount = output.filter((o) => o.type === "chunk").length;
         expect(orphans, `Rolldown emitted ${orphans.length} of ${chunkCount} chunks that nothing imports:\n${orphans.join("\n")}`).toEqual([]);
+    }, 180_000);
+
+    it("keeps the parented pose context independent of its Havok loader and thin-instance context", async () => {
+        const parented = join(BUILD_LIB_DIR, "physics", "havok-parented-bodies.js");
+        const output = await bundle(`import { createHavokParentContext } from ${JSON.stringify(parented)};\nconsole.log(createHavokParentContext());\n`);
+        const modules = output.flatMap((o) => (o.type === "chunk" ? Object.keys(o.modules) : []));
+        expect(modules.some((id) => /[\\/]havok\.js$/.test(id))).toBe(false);
+        expect(modules.some((id) => /[\\/]havok-thin-instances\.js$/.test(id))).toBe(false);
     }, 180_000);
 });

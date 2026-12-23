@@ -5,6 +5,9 @@
  * re-compile path.
  */
 
+const LINK_STATUS: WebGL2RenderingContext["LINK_STATUS"] = 0x8b82;
+const COMPILE_STATUS: WebGL2RenderingContext["COMPILE_STATUS"] = 0x8b81;
+
 /** Submit a shader stage without querying compilation results. Returns null
  *  only on allocation failure; shader diagnostics are collected after a
  *  completed program link fails. */
@@ -57,14 +60,14 @@ export function isLinkComplete(gl: WebGL2RenderingContext, program: WebGLProgram
 /** Query a completed link. Only on failure, collect the program log and any
  *  failed shader stages' logs; never query shader status on the success path. */
 export function getLinkError(gl: WebGL2RenderingContext, program: WebGLProgram, vs: WebGLShader, fs: WebGLShader): string | null {
-    if (gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    if (gl.getProgramParameter(program, LINK_STATUS)) {
         return null;
     }
     let error = `link failed: ${gl.getProgramInfoLog(program) || "no program info log"}`;
-    if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
+    if (!gl.getShaderParameter(vs, COMPILE_STATUS)) {
         error += `\nvertex compile failed: ${gl.getShaderInfoLog(vs) || "no shader info log"}`;
     }
-    if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
+    if (!gl.getShaderParameter(fs, COMPILE_STATUS)) {
         error += `\nfragment compile failed: ${gl.getShaderInfoLog(fs) || "no shader info log"}`;
     }
     return error;

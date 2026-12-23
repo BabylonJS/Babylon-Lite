@@ -11,8 +11,27 @@ const DIST_DIR = resolve(PACKAGE_DIR, "dist");
 const LITE_PACKAGE_DIR = resolve(ROOT, "packages/babylon-lite");
 const LITE_BUILD_DIR = resolve(LITE_PACKAGE_DIR, "build");
 const VITE_JS = resolve(ROOT, "node_modules/vite/bin/vite.js");
-const MINIMUM_LITE_VERSION = "1.43.0";
+const MINIMUM_LITE_VERSION = "1.44.0";
 const LITE_PEER_RANGE = `>=${MINIMUM_LITE_VERSION} <2.0.0 || >=2.0.1`;
+// Compat's particle `dispose()` relies on Lite's node-particle registrar releasing a system once it is marked disposed.
+const PARTICLE_DISPOSAL_CHECK = `
+const { NullEngine, Scene, NodeParticleSystemSet } = await import("@babylonjs/lite-compat");
+const { getParticleSystems, getSceneBillboardSystems, runHeadlessSteps } = await import("@babylonjs/lite");
+const engine = new NullEngine();
+const scene = new Scene(engine);
+const set = await NodeParticleSystemSet.Parse({ blocks: [{ customType: "BABYLON.SystemBlock", id: 1 }] }).buildAsync(scene);
+const [system] = set.systems;
+system.particleTexture = { _lite: { width: 1, height: 1 } };
+set.start();
+// Engine startup's steps up to the Lite registration, which a headless scene cannot build.
+scene._flushPendingAdds();
+scene._runLiteRegistrationHooks();
+const registered = getParticleSystems(scene._lite).length;
+system.dispose();
+runHeadlessSteps(engine._lite, scene._lite, 1);
+await Promise.resolve();
+console.log(JSON.stringify({ registered, systems: getParticleSystems(scene._lite).length, billboards: getSceneBillboardSystems(scene._lite).length }));
+`;
 
 function resolveNpmCli(): string {
     const executableDir = dirname(process.execPath);
@@ -52,13 +71,13 @@ beforeAll(() => {
 }, 300_000);
 
 describe("published compat package", () => {
-    it("requires the first Babylon Lite release with quaternion ToRef helpers", () => {
+    it("requires the first Babylon Lite release whose node-particle registrar releases disposed systems", () => {
         const packageJson = JSON.parse(readFileSync(resolve(DIST_DIR, "package.json"), "utf8")) as { peerDependencies?: Record<string, string> };
 
         expect(packageJson.peerDependencies?.["@babylonjs/lite"]).toBe(LITE_PEER_RANGE);
     });
 
-    it("loads the packed root against the declared minimum Lite release candidate", () => {
+    it("loads the packed root against the declared minimum Lite release candidate, whose registrar releases a disposed compat particle system", () => {
         run(process.execPath, [VITE_JS, "build", "--mode", "lib"], LITE_PACKAGE_DIR, { PACKAGE_VERSION: MINIMUM_LITE_VERSION });
 
         const root = mkdtempSync(join(tmpdir(), "lite-compat-published-"));
@@ -85,6 +104,9 @@ describe("published compat package", () => {
             const consumer = resolve(root, "consumer");
             const loaded = run(process.execPath, ["--input-type=module", "--eval", 'await import("@babylonjs/lite-compat");'], consumer);
             expect(loaded).toBe("");
+
+            const disposal = run(process.execPath, ["--input-type=module", "--eval", PARTICLE_DISPOSAL_CHECK], consumer);
+            expect(JSON.parse(disposal)).toEqual({ registered: 1, systems: 0, billboards: 0 });
         } finally {
             rmSync(root, { recursive: true, force: true });
         }

@@ -1,4 +1,4 @@
-import type { GLEngineContext } from "./context.js";
+import { offContextLost, onContextLost, type GLEngineContext } from "./context.js";
 
 /**
  * Running statistics over a stream of samples — the data subset of Babylon's
@@ -91,7 +91,7 @@ export function captureGPUFrameTime(engine: GLEngineContext, enabled: boolean): 
         query = null;
         ext = undefined;
     };
-    engine._onLost.push(onLost);
+    onContextLost(engine, onLost);
     engine._frameHooks = {
         _begin: () => {
             if (query !== null || engine._isLost || engine._disposed) {
@@ -128,10 +128,7 @@ export function captureGPUFrameTime(engine: GLEngineContext, enabled: boolean): 
             query = null;
         },
         _dispose: () => {
-            const i = engine._onLost.indexOf(onLost);
-            if (i !== -1) {
-                engine._onLost.splice(i, 1);
-            }
+            offContextLost(engine, onLost);
             if (query !== null && !engine._isLost) {
                 if (!ended && ext) {
                     gl.endQuery(ext.TIME_ELAPSED_EXT);

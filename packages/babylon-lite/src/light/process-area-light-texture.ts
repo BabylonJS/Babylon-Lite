@@ -6,7 +6,7 @@ import { acquireTexture } from "../resource/texture-acquire.js";
 import { _isTextureReleased } from "../resource/texture-owner-state.js";
 import { getOrCreateSampler, getTextureSamplerDescriptor } from "../resource/texture-sampler-pool.js";
 import { generateMipmaps } from "../texture/generate-mipmaps.js";
-import { readTexturePixels } from "../texture/read-texture-pixels.js";
+import { readSmallTexturePixels } from "../texture/read-texture-pixels.js";
 import { validateAreaLightSource } from "./area-light-image.js";
 import { blurAreaLightPixels } from "./area-light-blur.js";
 import { wgsl } from "../shader/wgsl.js";
@@ -94,7 +94,7 @@ return textureSample(image,imageSampler,(sourceUV - vec2<f32>(0.125))/0.75);
             throw new Error(`RectAreaLight: emission scale/device validation failed: ${error.message}`);
         }
         current();
-        const scaled = await readTexturePixels(device, texture);
+        const scaled = await readSmallTexturePixels(device, texture);
         current();
         const blurred = blurAreaLightPixels(scaled);
         device.pushErrorScope("validation");

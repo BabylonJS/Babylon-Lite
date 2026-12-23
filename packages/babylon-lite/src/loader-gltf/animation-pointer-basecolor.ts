@@ -33,7 +33,9 @@ export function prepareMaterial(mat: GltfMaterialData): Partial<PbrMaterialProps
     if (!targets) {
         return null;
     }
+    const previous = mat._onMaterialCreated;
     mat._onMaterialCreated = (material) => {
+        previous?.(material);
         targets.push(material);
     };
     const f = mat._baseColorFactor;

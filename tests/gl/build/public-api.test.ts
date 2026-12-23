@@ -268,6 +268,7 @@ describe("babylon-lite-gl build output", () => {
             "updateTextureSamplingMode",
             "updateTextureSamplingPreset",
             "updateTextureWrapMode",
+            "setTextureAnisotropy",
             "createTextureFromHandle",
             "getSamplingModeFilters",
             "isTextureReady",
@@ -295,6 +296,7 @@ describe("babylon-lite-gl build output", () => {
             "disableAttributeByIndex",
             "unbindAllAttributes",
             "drawIndexed",
+            "drawTriangles",
             "createMeshVao",
             "bindMeshVao",
             "drawMesh",
@@ -312,6 +314,7 @@ describe("babylon-lite-gl build output", () => {
             "generateRenderTargetStencil",
             "setScissor",
             "disableScissor",
+            "setDepthBias",
             // sprites + html-element textures (barrel-only now the sub-entries are gone)
             "createSpriteRenderer",
             "renderSprites",
@@ -330,6 +333,7 @@ describe("babylon-lite-gl build output", () => {
         expect(typeof mod.GLBlendEquation, "export GLBlendEquation").toBe("object");
         expect(typeof mod.GLSamplingMode, "export GLSamplingMode").toBe("object");
         expect(mod.setBoundTextureParams, "internal texture parameter helper must not be public").toBeUndefined();
+        expect(mod.allocateTexture2D, "internal texture allocator must not be public").toBeUndefined();
 
         // The legacy `unbindRenderTarget` was folded into `restoreDefaultFramebuffer(engine)`
         // and MUST NOT ship — its presence would mean the converge regressed.

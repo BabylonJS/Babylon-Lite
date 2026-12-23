@@ -150,6 +150,15 @@ function recoverCapturedSampler(engine: EngineContext, tex: Texture2D): GPUSampl
 }
 
 async function rebuildFromSource(engine: EngineContext, tex: Texture2D, source: Texture2DRecoverySource): Promise<void> {
+    if (source.kind === "generated") {
+        const rebuilt = await source.rebuild(engine);
+        tex.texture = rebuilt.texture;
+        tex.view = rebuilt.view;
+        tex.sampler = rebuilt.sampler;
+        tex.width = rebuilt.width;
+        tex.height = rebuilt.height;
+        return;
+    }
     if (source.kind === "url") {
         const rebuilt = await rebuildUrlTexture2D(engine, source.url, source.opts);
         tex.texture = rebuilt.texture;

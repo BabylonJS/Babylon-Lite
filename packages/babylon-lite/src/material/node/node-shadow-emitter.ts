@@ -21,7 +21,7 @@ export interface ShadowBinding {
     /** @internal */
     readonly _uboBinding: number;
     /** @internal */
-    readonly _shadowType: "esm" | "pcf";
+    readonly _shadowType: "esm" | "pcf" | "omni";
 }
 
 export interface ShadowEmit {
@@ -50,7 +50,7 @@ export function _installNodeShadowReceiverAlgorithm(resolve: (slot: Parameters<N
 
 /** @internal A synchronous emitter whose sampling algorithms have already been loaded. */
 export type NodeShadowEmitter = (
-    shadowLights: readonly { lightIndex: number; shadowType: "esm" | "pcf"; gen?: ShadowGenerator }[],
+    shadowLights: readonly { lightIndex: number; shadowType: "esm" | "pcf" | "omni"; gen?: ShadowGenerator }[],
     startBinding: number,
     varyings: Varying[]
 ) => ShadowEmit;
@@ -103,7 +103,12 @@ export function emitPreparedShadow(shadowLights: Parameters<NodeShadowEmitter>[0
         );
         dispatchLines.push(algorithm.shadowFragmentLine(sl.lightIndex, suf, "_sf"));
         _bglEntries.push(
-            { binding: _texBinding, visibility: SS.FRAGMENT, texture: { sampleType: algorithm.shadowTexture._sampleType ?? "float", viewDimension: "2d" } },
+            {
+                binding: _texBinding,
+                visibility: SS.FRAGMENT,
+                // An opt-in receiver may sample a non-2D map; without an installed override this folds to "2d".
+                texture: { sampleType: algorithm.shadowTexture._sampleType ?? "float", viewDimension: (receiverAlgorithm && algorithm.viewDimension) || "2d" },
+            },
             { binding: _sampBinding, visibility: SS.FRAGMENT, sampler: { type: algorithm.shadowSampler._samplerType === "sampler_comparison" ? "comparison" : "filtering" } }
         );
         vertLines.push(

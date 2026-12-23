@@ -6,6 +6,7 @@
  * tree-shake it out.
  */
 import type { GLEngineContext } from "./context.js";
+import { CLAMP_TO_EDGE, LINEAR, RGBA, RGBA8, TEXTURE_2D, UNSIGNED_BYTE } from "./gl-constants.js";
 import {
     bindTextureForUpload,
     setTexImageSourceSize,
@@ -35,10 +36,10 @@ export function createHtmlElementTexture(engine: GLEngineContext, element: HTMLC
         throw new Error("lite-gl: gl.createTexture returned null");
     }
     const opts = options ?? {};
-    const minFilter = opts.minFilter ?? gl.LINEAR;
-    const magFilter = opts.magFilter ?? gl.LINEAR;
-    const wrapS = opts.wrapS ?? gl.CLAMP_TO_EDGE;
-    const wrapT = opts.wrapT ?? gl.CLAMP_TO_EDGE;
+    const minFilter = opts.minFilter ?? LINEAR;
+    const magFilter = opts.magFilter ?? LINEAR;
+    const wrapS = opts.wrapS ?? CLAMP_TO_EDGE;
+    const wrapT = opts.wrapT ?? CLAMP_TO_EDGE;
     const invertY = opts.invertY ?? false;
     const premultiplyAlpha = opts.premultiplyAlpha ?? false;
 
@@ -46,7 +47,7 @@ export function createHtmlElementTexture(engine: GLEngineContext, element: HTMLC
         const g = target.gl;
         setUnpackState(target, tex._invertY ?? invertY, tex._premultiplyAlpha ?? premultiplyAlpha);
         bindTextureForUpload(target, tex.handle);
-        g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8, g.RGBA, g.UNSIGNED_BYTE, element);
+        g.texImage2D(TEXTURE_2D, 0, RGBA8, RGBA, UNSIGNED_BYTE, element);
         setTexImageSourceSize(tex, element);
     };
 
@@ -56,7 +57,7 @@ export function createHtmlElementTexture(engine: GLEngineContext, element: HTMLC
 
     const tex: GLTexture = {
         handle,
-        target: gl.TEXTURE_2D,
+        target: TEXTURE_2D,
         width: 1,
         height: 1,
         isReady: true,

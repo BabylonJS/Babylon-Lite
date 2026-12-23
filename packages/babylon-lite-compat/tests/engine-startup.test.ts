@@ -289,7 +289,7 @@ describe("compat engine startup ordering", () => {
             _buildClusteredContainers: () => undefined,
             _enableMaterialPlugins: () => Promise.resolve(),
             _loadPendingEnvironment: () => Promise.resolve(),
-            _hasShadows: () => false,
+            _registerLite: () => Promise.resolve(),
             _lite: { lights: [] },
             _reconcilePendingMaterialPlugins: () => {
                 order.push("plugins");
@@ -320,7 +320,7 @@ describe("compat engine startup ordering", () => {
             _buildClusteredContainers: () => undefined,
             _enableMaterialPlugins: () => Promise.resolve(),
             _loadPendingEnvironment: () => Promise.resolve(),
-            _hasShadows: () => false,
+            _registerLite: () => Promise.resolve(),
             _lite: { lights: [] },
         };
         let sceneADrains = 0;

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Camera } from "../../../packages/babylon-lite/src/camera/camera";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
@@ -34,6 +34,10 @@ function makeBinding(name: string, z: number, drawOrders: Map<string, string[]>,
 }
 
 describe("render-task overdraw probe", () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
     it("rejects unsupported devices and invalid repeat counts before allocating GPU resources", async () => {
         const unsupported = { _device: { features: new Set<GPUFeatureName>() } } as unknown as EngineContext;
         await expect(measureRenderTaskOverdrawCost(unsupported, {} as RenderTask)).rejects.toThrow("timestamp-query");
@@ -71,6 +75,8 @@ describe("render-task overdraw probe", () => {
         const renderPassDescriptors: GPURenderPassDescriptor[] = [];
         const destroyed: string[] = [];
         const timestamps = new BigUint64Array([0n, 5_000_000n, 10_000_000n, 12_000_000n, 20_000_000n, 23_000_000n]);
+        vi.stubGlobal("BigUint64Array", undefined);
+        vi.stubGlobal("BigInt", undefined);
         const resolveBuffer = { destroy: () => destroyed.push("resolve") } as unknown as GPUBuffer;
         const readBuffer = {
             mapAsync: () => Promise.resolve(),

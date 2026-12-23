@@ -135,6 +135,8 @@ describe("NPE build reachability", () => {
     });
 
     it.each([
+        { name: "preserves invertY true when uploading a particle sprite sheet", url: "", sheet: true, invertY: true, expectedUrl: "embedded", expectedFlipY: true },
+        { name: "preserves invertY false when uploading a particle sprite sheet", url: "", sheet: true, invertY: false, expectedUrl: "embedded", expectedFlipY: false },
         { name: "loads an embedded texture with explicit invertY false", url: "", invertY: false, expectedUrl: "embedded", expectedFlipY: true },
         { name: "loads an embedded texture with explicit invertY true", url: "", invertY: true, expectedUrl: "embedded", expectedFlipY: false },
         { name: "treats an omitted invertY as false like Babylon.js deserialization", url: "", invertY: undefined, expectedUrl: "embedded", expectedFlipY: true },
@@ -145,7 +147,7 @@ describe("NPE build reachability", () => {
             expectedUrl: "embedded",
             expectedFlipY: true,
         },
-    ])("$name", async ({ url, invertY, expectedUrl, expectedFlipY }) => {
+    ])("$name", async ({ url, sheet, invertY, expectedUrl, expectedFlipY }) => {
         const textureDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
         const fetchMock = vi.fn(async () => ({ ok: true, blob: async () => ({}) }));
         vi.stubGlobal("fetch", fetchMock);
@@ -167,8 +169,12 @@ describe("NPE build reachability", () => {
                 {
                     customType: "BABYLON.SystemBlock",
                     id: 2,
-                    inputs: [{ name: "texture", targetBlockId: 1, targetConnectionName: "texture" }],
+                    inputs: [
+                        { name: "texture", targetBlockId: 1, targetConnectionName: "texture" },
+                        ...(sheet ? [{ name: "particle", targetBlockId: 3, targetConnectionName: "output" }] : []),
+                    ],
                 },
+                { customType: "BABYLON.SetupSpriteSheetBlock", id: 3, width: 1, height: 1, inputs: [] },
                 {
                     customType: "BABYLON.ParticleTextureSourceBlock",
                     id: 1,

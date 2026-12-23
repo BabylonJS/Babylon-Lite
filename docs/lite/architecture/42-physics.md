@@ -134,7 +134,14 @@ make no native calls and remain safe after constraint/body/world release.
 
 Inspector refreshes world, body and constraint lists, checks both bodies,
 re-reads shapes, reconciles viewer visuals and polls with reusable ToRef storage.
-Only showing a body needs a live native body; viewer updates use JS transforms.
+Each viewer update reads live simulated poses via `HP_Body_GetQTransform`, adding
+the owning region's origin in JS for floating-origin bodies. The update caches
+each read (including a missing pose) by body, so its body mesh and constraint
+markers can share one query. The cache is cleared in `finally` and is inactive
+outside the update. Removed bodies and disposed worlds do not trigger native
+reads: body meshes keep their last pose and ordinary constraint markers fall back
+to the JS node pose. Constraint show/hide does not read native poses; thin-body
+constraint markers use the rigid pose of rendered instance 0.
 There is no scene-level physics-enabled switch (world presence only), native
 constraint pivot readback, material combine-mode API, sleep-state or
 applied-impulse getter, motor/limit editing, shape/aggregate/controller discovery,
@@ -155,7 +162,7 @@ rotation-lock, thin-instance, event and timestep tests.
 
 ### Thin-instance rigid bodies
 
-`enableHavokThinInstancePhysics(world)` lazily installs a per-world Havok facade
+`enableHavokThinInstancePhysics(world, options?: { teleport?: boolean })` lazily installs a per-world Havok facade
 as `world._hknp`. The lazy context retains the raw Havok module and maps each
 thin body's primary handle identity to module-private native handles and reusable
 matrix-decomposition scratch values. This explicit enabler owns all
@@ -173,6 +180,14 @@ Havok body per active matrix while retaining one Lite `PhysicsBody` handle:
 - Getter calls on the primary handle naturally read native instance zero.
   Instance resolution returns stable cloned handle tuples, including for index
   zero, so controller contact impulses affect only the struck instance.
+- Explicit thin-body `setPhysicsBodyTransform` support loads a separate chunk
+  by default. Pass `{ teleport: false }` on the first enable to skip that chunk;
+  the setter then throws on thin bodies without changing native or rendered
+  poses. Ordinary-body teleports, thin-body creation, and per-step
+  synchronization (including the `TELEPORT` prestep mode) are unaffected.
+  The synchronous enabler used by compatibility adapters installs full support.
+  Concurrent async calls share the pending setup and use the first caller's
+  options. A failed setup can be retried.
 - Feature-specific consumers can address one native instance through the lazy
   context's internal `instance(body, index)` seam. The Playroom keeps its
   indexed impulse and velocity helpers in demo code so ordinary physics scenes
@@ -201,7 +216,9 @@ existing matrix slab after every step, then dirty the matrix range once through
 each effective rendered matrix, including a negative determinant. Write-back
 recomposes native translation/rotation with that retained scale in world space,
 then multiplies by the inverse of the carrier's current world matrix to restore
-the carrier-local instance matrix. Consequently
+the carrier-local instance matrix. With `enableHavokParentedPhysics`, write-back
+uses the carrier's hierarchy depth so its dynamic ancestors are synchronized
+first. Consequently
 `mesh.worldMatrix × thinInstanceMatrix` keeps its authored scale, determinant,
 and transformed vertices while native Havok receives only a rigid pose. With
 TELEPORT pre-step enabled, every current effective matrix is decomposed and
@@ -261,8 +278,10 @@ is likewise canonicalized only within one ULP of the matrix storage format;
 this removes norm error from quantized rotation bases without turning
 representable non-unit scale into unit scale.
 TELEPORT is the default. ACTION retains Babylon.js behavior and sends the
-carrier node's single target transform to every instance. Public body transform
-sets fan out through the facade and rewrite/flush every thin matrix. The core
+carrier node's single target transform to every instance. With parented physics
+enabled, parented and raw-matrix carriers use the same signed-Y convention used to
+seed an identity instance. Public body transform sets fan out through the facade
+and rewrite/flush every thin matrix. The core
 step retains only three optional synchronization hooks (TELEPORT, ACTION, and
 dynamic body-to-matrix sync), while their algorithms stay in the lazy module.
 
@@ -331,6 +350,7 @@ specific raycast/collision instance identity.
 | `havok-heightfield.ts`                                 | Heightfield collision shape                                               |
 | `havok-queries.ts`                                     | Raycast, shape-cast, shape-proximity queries                              |
 | `havok-floating-origin.ts`                             | Multi-region simulation for Large World Rendering (loaded on demand)      |
+| `havok-parented-bodies.ts`                             | Opt-in world ⇄ local pose conversion for parented and raw-matrix nodes    |
 | `character-controller.ts`                              | Kinematic character controller (cast-and-slide)                           |
 | `physics-viewer.ts` + `physics-debug-line-material.ts` | Debug wireframe overlay of collider shapes                                |
 
@@ -531,8 +551,18 @@ last axis is unlocked.
 - **Floating origin** (`havok-floating-origin.ts`): `enableHavokFloatingOrigin`
   opts a world into multi-region simulation for Large World Rendering
   (see [35-large-world-rendering.md](35-large-world-rendering.md)).
-  Its `step(world, dt)` receives the same clamped per-step seconds as the single-region path.
-- **Debug viewer** (`physics-viewer.ts`): wireframe overlay of collider shapes.
+  Its `step(world, dt)` receives the same clamped per-step seconds as the single-region path,
+  and `onPhysicsAfterStep` callbacks run after it exactly as after a single-region step.
+  `onPhysicsCollision`, `onPhysicsTrigger` and `onPhysicsTriggerBodies` throw on a
+  floating-origin world, because Havok reports events per region world.
+- **Parented bodies** (`havok-parented-bodies.ts`): `enableHavokParentedPhysics`
+  lets bodies live on parented and raw-matrix nodes; Havok keeps world poses while
+  nodes receive the equivalent local pose
+  (see [physics-parented-bodies.md](physics-parented-bodies.md)).
+- **Debug viewer** (`physics-viewer.ts`): wireframe overlay of collider shapes. Under
+  floating origin, constraint line vertices are relative to their first endpoint.
+  The line material subtracts the camera from the mesh's absolute anchor in high
+  precision before uploading the camera-relative world matrix.
 
 ---
 

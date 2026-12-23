@@ -88,6 +88,11 @@ export interface BillboardSpriteSystem<TOrientation extends BillboardOrientation
     readonly _customShader?: BillboardCustomShader;
     /** @internal Scene renderable builder for feature variants (particle blend passes); absent on plain systems. */
     _sceneBuilder?: BillboardRenderableBuilder;
+    /** @internal Fixed transparent sort depth. Such systems draw sprites in buffer order and need no world center. */
+    _sortDistance?: number;
+    /** @internal Depth test overriding the render target's; particle billboards in a Babylon.js rendering group above 0
+     *  use `"always"`, since Babylon.js clears depth before such a group. Absent on plain systems. */
+    _depthCompare?: GPUCompareFunction;
     /**
      * Per-system custom-shader params (`fx.params`); set via `setBillboardShaderParams`.
      * **Absent** on plain systems (only allocated for custom-shader systems, or lazily by the setter).
