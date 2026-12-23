@@ -37,6 +37,7 @@ const OPTIONAL_FEATURES: ReadonlyArray<{ pattern: RegExp; scenes: readonly numbe
     // The detachable scene source is shared by the camera-reading features; of the canonical scenes only the flow map uses it.
     { pattern: /npe-scene-source/, scenes: [280] },
     { pattern: /update-noise-block/, scenes: [281] },
+    { pattern: /default-point/, scenes: [] },
     { pattern: /npe-texture-content/, scenes: [280, 281] },
     // Scenes 262, 283, and 284 use only converter-default classes, so fetching the extension table is a leak.
     { pattern: /npe-manifest-extra/, scenes: [263, 264, 276, 277, 280, 281] },

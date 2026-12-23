@@ -26,6 +26,6 @@ export const npeBlock: NpeBlockEvaluator = {
             end = edge1(i) as number;
         };
 
-        ctx.setOutput(block.id, "output", (i) => mapComponents(value(i), smoothStep, scratch, readEdges, i), ctx.isInt(block, "value"));
+        ctx.setOutput(block.id, "output", (i) => mapComponents(value(i), smoothStep, scratch, readEdges, i), ctx.inputType(block, "value"));
     },
 };

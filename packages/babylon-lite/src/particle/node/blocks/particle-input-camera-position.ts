@@ -2,10 +2,10 @@ import type { Vec3 } from "../../../math/types.js";
 import type { ParticleSystem } from "../../particle-system.js";
 import type { SceneContext } from "../../../scene/scene.js";
 import { getNpeSceneSource } from "../npe-scene-source.js";
-import type { NpeGetter } from "../npe-value.js";
+import { TYPE_VECTOR3, type NpeGetter } from "../npe-value.js";
 import type { NpeInitializer } from "../npe-build.js";
 
-export const initialize: NpeInitializer = (block, ctx) => ctx.setOutput(block.id, "output", createCameraPositionGetter(ctx.state.system!, ctx.state.scene));
+export const initialize: NpeInitializer = (block, ctx) => ctx.setOutput(block.id, "output", createCameraPositionGetter(ctx.state.system!, ctx.state.scene), TYPE_VECTOR3);
 
 /**
  * Build the `CameraPosition` system-source getter: the active camera's world position, or zero without a camera,

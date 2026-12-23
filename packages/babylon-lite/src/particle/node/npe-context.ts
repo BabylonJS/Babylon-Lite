@@ -5,7 +5,7 @@ import { createTranslationMat4 } from "../../math/create-translation-mat4.js";
 import type { ParsedParticleBlock, ParsedParticleInput } from "./npe-types.js";
 import type { ParticleBuffer } from "../particle-buffer.js";
 import { createParticleSystem, type ParticleEmitterInverse, type ParticleSystem } from "../particle-system.js";
-import { numberOr, parseNpeComponents, type NpeGetter, type NpeTextureValue, type NpeValue } from "./npe-value.js";
+import { literalType, numberOr, parseNpeComponents, TYPE_FLOAT, type NpeGetter, type NpeTextureValue, type NpeValue } from "./npe-value.js";
 
 export function isInputConnected(input: ParsedParticleInput | undefined): input is ParsedParticleInput & { targetBlockId: number; targetConnectionName: string } {
     return input?.targetBlockId != null && input.targetConnectionName != null;
@@ -32,7 +32,7 @@ function parseInputLiteral({ value, valueType }: ParsedParticleInput): NpeValue 
     if (typeof value === "number") {
         return value;
     }
-    return Array.isArray(value) ? parseNpeComponents(valueType, value) : undefined;
+    return Array.isArray(value) ? parseNpeComponents(literalType(valueType), value) : undefined;
 }
 
 /** Build state shared with every block evaluator during the walk. */
@@ -63,13 +63,10 @@ export interface NpeBuildContext {
     /** Per-particle value of an input. Throws when the input is wired to a texture output. */
     input(block: ParsedParticleBlock, name: string, fallback?: NpeGetter): NpeGetter;
     isConnected(block: ParsedParticleBlock, name: string): boolean;
-    /**
-     * Whether a connected input carries Babylon.js `Int` typing. Only Int-typed left operands change math
-     * results (Babylon.js truncates them with `| 0`); value blocks forward the typing of their type-source input.
-     */
-    isInt(block: ParsedParticleBlock, name: string): boolean;
-    /** Publish an output getter; `isInt` marks it as Babylon.js `Int` typed for downstream {@link NpeBuildContext.isInt}. */
-    setOutput(blockId: number, name: string, getter: NpeGetter, isInt?: boolean): void;
+    /** Resolve a socket's effective type without sampling a potentially stateful getter. */
+    inputType(block: ParsedParticleBlock, name: string): number;
+    /** Publish a getter and its Babylon.js connection point type (Float by default). */
+    setOutput(blockId: number, name: string, getter: NpeGetter, type?: number): void;
     /** Texture descriptor of a texture input, or null when it is unconnected. Throws when it is wired to a value output. */
     texture(block: ParsedParticleBlock, name: string): NpeTextureValue | null;
     setTexture(blockId: number, name: string, value: NpeTextureValue): void;
@@ -127,11 +124,20 @@ export function createNpeContext(
     options._setupEmitter?.(state);
 
     // Texture descriptors live apart from per-particle getters, so a cross-kind connection fails here, once, at build.
-    const outputs = new Map<string, NpeGetter>();
+    const outputs = new Map<string, { _getter: NpeGetter; _type: number }>();
     const textures = plan._textures;
-    const intOutputs = new Set<string>();
     const findInput = (block: ParsedParticleBlock, name: string): ParsedParticleInput | undefined => block.inputs.find((input) => input.name === name);
     const connection = (input?: ParsedParticleInput): string | undefined => (isInputConnected(input) ? `${input.targetBlockId}:${input.targetConnectionName}` : undefined);
+    function resolveOutput(block: ParsedParticleBlock, name: string, source: string) {
+        const output = outputs.get(source);
+        if (output) {
+            return output;
+        }
+        if (textures.has(source)) {
+            throw new Error(`NodeParticle: ${block.className}.${name} does not accept a texture`);
+        }
+        throw new Error(`NodeParticle: unresolved connection ${block.className}.${name}`);
+    }
 
     return {
         _plans: plans,
@@ -142,14 +148,7 @@ export function createNpeContext(
             const input = findInput(block, name);
             const source = connection(input);
             if (source) {
-                const getter = outputs.get(source);
-                if (getter) {
-                    return getter;
-                }
-                if (textures.has(source)) {
-                    throw new Error(`NodeParticle: ${block.className}.${name} does not accept a texture`);
-                }
-                throw new Error(`NodeParticle: unresolved connection ${block.className}.${name}`);
+                return resolveOutput(block, name, source)._getter;
             }
             if (input) {
                 const literal = parseInputLiteral(input);
@@ -162,15 +161,16 @@ export function createNpeContext(
         isConnected(block, name) {
             return isInputConnected(findInput(block, name));
         },
-        isInt(block, name) {
-            const source = connection(findInput(block, name));
-            return !!source && intOutputs.has(source);
-        },
-        setOutput(blockId, name, getter, isInt) {
-            outputs.set(`${blockId}:${name}`, getter);
-            if (isInt) {
-                intOutputs.add(`${blockId}:${name}`);
+        inputType(block, name) {
+            const input = findInput(block, name);
+            const source = connection(input);
+            if (source) {
+                return resolveOutput(block, name, source)._type;
             }
+            return Array.isArray(input?.value) ? literalType(input.valueType) : TYPE_FLOAT;
+        },
+        setOutput(blockId, name, getter, type = TYPE_FLOAT) {
+            outputs.set(`${blockId}:${name}`, { _getter: getter, _type: type });
         },
         texture(block, name) {
             const source = connection(findInput(block, name));

@@ -25,6 +25,7 @@ import { startParticleSystem, stopParticleSystem, animateParticleSystem } from "
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene";
 import type { Mat4 } from "../../../packages/babylon-lite/src/math/types";
+import { composeMat4 } from "../../../packages/babylon-lite/src/math/compose-mat4";
 import { transformCoordinatesToRef, transformNormalToRef } from "../../../packages/babylon-lite/src/math/mat4-transform";
 import { buildNodeParticleGraph, simulateNodeParticleGraph, snapshotParticles } from "./particle-test-utils";
 
@@ -163,6 +164,26 @@ async function expectTransformedLocalMatchesIdentity(source: unknown, steps: num
 }
 
 describe("NPE emitter shapes — deterministic parity with Babylon.js", () => {
+    it.each([false, true])("uses a point emitter when no shape installs creation slots (local: %s)", async (isLocal) => {
+        const blocks = [
+            { id: 1, customType: "BABYLON.CreateParticleBlock", inputs: [{ name: "emitPower", value: 2 }] },
+            { id: 2, customType: "BABYLON.MeshShapeBlock", inputs: [{ name: "particle", targetBlockId: 1, targetConnectionName: "particle" }] },
+            {
+                id: 3,
+                customType: "BABYLON.SystemBlock",
+                isLocal,
+                manualEmitCount: 1,
+                inputs: [{ name: "particle", targetBlockId: isLocal ? 2 : 1, targetConnectionName: isLocal ? "output" : "particle" }],
+            },
+        ];
+        const emitterWorldMatrix = composeMat4(4, 3, 2, 1, 0, 0, 0, 1, 1, 1);
+        const system = await simulateNodeParticleGraph({ blocks }, 1, { emitterWorldMatrix });
+        expect(snapshotParticles(system)[0]).toMatchObject({
+            position: { x: 4, y: 3, z: 2 },
+            direction: { x: 0, y: isLocal ? 2 : -2, z: 0 },
+        });
+    });
+
     for (const testCase of CASES) {
         it(`${testCase.name} reproduces Babylon.js states after ${testCase.truth.N} steps`, async () => {
             const graph = parseNodeParticleSource(testCase.graph);

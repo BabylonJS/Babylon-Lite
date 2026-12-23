@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createOnceRandomGetter } from "../../../packages/babylon-lite/src/particle/node/blocks/particle-random-once";
 import { createTypedOnceRandomGetter } from "../../../packages/babylon-lite/src/particle/node/blocks/particle-random-once-typed";
 import { createParticleBuffer } from "../../../packages/babylon-lite/src/particle/particle-buffer";
+import { TYPE_COLOR4, TYPE_VECTOR2, TYPE_VECTOR3 } from "../../../packages/babylon-lite/src/particle/node/npe-value";
 
 describe("OncePerParticle random cache", () => {
     it("caches id 0xffffffff and redraws exactly once when a slot receives a new id", () => {
@@ -21,9 +22,9 @@ describe("OncePerParticle random cache", () => {
     });
 
     it.each([
-        ["BABYLON.Vector2", { x: 1, y: 2 }],
-        ["BABYLON.Vector3", { x: 1, y: 2, z: 3 }],
-        ["BABYLON.Color4", { r: 1, g: 2, b: 3, a: 4 }],
+        [TYPE_VECTOR2, { x: 1, y: 2 }],
+        [TYPE_VECTOR3, { x: 1, y: 2, z: 3 }],
+        [TYPE_COLOR4, { r: 1, g: 2, b: 3, a: 4 }],
     ])("caches %s values by component", (valueType, expected) => {
         const buffer = createParticleBuffer(1);
         let draws = 0;

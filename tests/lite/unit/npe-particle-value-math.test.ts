@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { buildNodeParticleGraph } from "./particle-test-utils";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scene";
 import { buildNodeParticleSet, type NpeBlockEvaluator, type NpeBuildContext } from "../../../packages/babylon-lite/src/particle/node/npe-build";
@@ -32,10 +33,10 @@ function buildWithMock(evaluator: NpeBlockEvaluator, serialized: Record<string, 
     const ctx = {
         input: (_block: ParsedParticleBlock, name: string, fallback?: NpeGetter): NpeGetter => inputs[name] ?? fallback ?? (() => null as unknown as NpeValue),
         isConnected: (_block: ParsedParticleBlock, name: string): boolean => name in inputs,
-        isInt: (_block: ParsedParticleBlock, name: string): boolean => intInputs.includes(name),
-        setOutput: (_blockId: number, _name: string, getter: NpeGetter, isInt?: boolean): void => {
+        inputType: (_block: ParsedParticleBlock, name: string): number => (intInputs.includes(name) ? TYPE_INT : TYPE_FLOAT),
+        setOutput: (_blockId: number, _name: string, getter: NpeGetter, type?: number): void => {
             built.output = getter;
-            built.isInt = isInt === true;
+            built.isInt = type === TYPE_INT;
         },
     } as unknown as NpeBuildContext;
     void evaluator.build(block, ctx);
@@ -63,6 +64,29 @@ async function evaluateScalar(blocks: GraphBlock[], sourceId: number): Promise<n
 }
 
 describe("NPE value and math blocks", () => {
+    it.each([
+        { operation: 5, expected: { x: 0.25, y: 0.5 } },
+        { operation: 4, expected: { x: 0.5, y: 0.75 } },
+        { operation: 1, expected: { x: -0.5, y: -0.25 } },
+    ])("preserves Babylon.js draw order for scalar-left operation $operation", async ({ operation, expected }) => {
+        const blocks = [
+            input(1, 4, [0, 0]),
+            input(2, 4, [1, 1]),
+            { id: 3, customType: "BABYLON.ParticleRandomBlock", lockMode: 0, inputs: [] },
+            { id: 4, customType: "BABYLON.ParticleRandomBlock", lockMode: 0, inputs: [connect("min", 1), connect("max", 2)] },
+            { id: 5, customType: "BABYLON.ParticleMathBlock", operation, inputs: [connect("left", 3), connect("right", 4)] },
+            { id: 6, customType: "BABYLON.SystemBlock", inputs: [connect("translationPivot", 5)] },
+        ];
+        const draw = vi.spyOn(Math, "random").mockReturnValueOnce(0.25).mockReturnValueOnce(0.75).mockReturnValueOnce(0.5);
+        try {
+            const system = await buildNodeParticleGraph({ blocks });
+            expect(system._translationPivot).toEqual(expected);
+            expect(draw).toHaveBeenCalledTimes(3);
+        } finally {
+            draw.mockRestore();
+        }
+    });
+
     describe("per-component Clamp, Step and SmoothStep", () => {
         it.each<{ name: string; evaluator: NpeBlockEvaluator; inputs: Record<string, NpeGetter>; expected: NpeValue }>([
             { name: "Clamp scalar above the default max", evaluator: clampBlock, inputs: { value: constant(1.5) }, expected: 1 },

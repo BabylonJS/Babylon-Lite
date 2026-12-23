@@ -1,5 +1,5 @@
 import type { NpeBlockEvaluator } from "../npe-build.js";
-import type { ScalarGetter } from "../npe-value.js";
+import { TYPE_INT, type ScalarGetter } from "../npe-value.js";
 
 const OP_ROUND = 0;
 const OP_CEIL = 1;
@@ -24,6 +24,6 @@ export const npeBlock: NpeBlockEvaluator = {
                     return Math.round(value);
             }
         };
-        ctx.setOutput(block.id, "output", getter, true);
+        ctx.setOutput(block.id, "output", getter, TYPE_INT);
     },
 };

@@ -89,6 +89,6 @@ export const npeBlock: NpeBlockEvaluator = {
             return v2;
         };
 
-        ctx.setOutput(block.id, "output", getter, ctx.isInt(block, "left"));
+        ctx.setOutput(block.id, "output", getter, ctx.inputType(block, "left"));
     },
 };

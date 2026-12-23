@@ -355,7 +355,7 @@ interface ParticleBuffer {
 }
 ```
 
-Live particles occupy the dense interval `[0, buffer.alive)`. `_all` starts with all 21 built-in arrays and receives every optional feature array.
+Live particles occupy the dense interval `[0, buffer.alive)`. The buffer factory registers each built-in array in `_all` as it allocates it, in the field order above. This keeps the 21 built-in columns and the swap-remove list in sync without a second field list. Optional feature arrays append to the same list.
 
 `spawnParticle` returns `-1` when `alive >= capacity`. On success it reserves `i = alive`, increments `alive`, writes `id[i] = _nextId++`, writes `age[i] = 0`, and returns `i`. It does not clear any other base or feature slot; creation steps must write every field they own.
 
@@ -761,7 +761,9 @@ Literal parsing is:
 
 `ctx.isConnected(block, name)` applies the two-field connection rule without resolving a getter. Blocks that Babylon.js leaves without output when a required input is unconnected use it to skip `setOutput`, so a consuming connection fails with the unresolved-connection error.
 
-Babylon.js `Int` typing is build-time metadata. `ctx.setOutput(blockId, name, getter, isInt)` records an output as `Int` when `isInt` is true, and `ctx.isInt(block, name)` is true only for a connected input whose exact source output was recorded as `Int`. Unconnected inputs and literals are never `Int`. Typing changes values only where Babylon.js does: `ParticleMathBlock` and `ParticleNumberMathBlock` truncate with `| 0` when their `left` input is `Int`. The `Int` sources are `Int` typed `ParticleInputBlock` constants, the three sprite-cell contextual sources, and `ParticleFloatToIntBlock`. Other value outputs take their typing from inputs, mirroring Babylon.js `_typeConnectionSource` and `_linkConnectionTypes`:
+Value types are build-time metadata. `ctx.setOutput(blockId, name, getter, type)` records the getter and its Babylon.js type together: Int (1), Float (2, default), Vector2 (4), Vector3 (8), or Color4 (128). `ctx.inputType(block, name)` resolves the exact connected output without invoking its getter. Only unconnected sockets use literal tags; numeric literals are Float, never Int. Input sources and converter projections publish their own types. Math promotes scalar pairs to Float unless both are Int, and a vector or color determines the result shape in mixed arithmetic. The other type-preserving blocks forward the type of the input listed below.
+
+`ParticleMathBlock` and `ParticleNumberMathBlock` truncate with `| 0` when their `left` input is `Int`. The `Int` sources are `Int` typed `ParticleInputBlock` constants, the three sprite-cell contextual sources, and `ParticleFloatToIntBlock`. Other value outputs take their typing from inputs, mirroring Babylon.js `_typeConnectionSource` and `_linkConnectionTypes`:
 
 | Block                                                                | Output is `Int` when         |
 | -------------------------------------------------------------------- | ---------------------------- |
@@ -782,7 +784,7 @@ The block manifest maps every supported serialized Babylon.js class name to one 
 
 - Each table is one object literal with a `null` prototype. Each entry is `ClassName: () => import("./blocks/<file>.js")`, where every block module has the uniform export `npeBlock: NpeBlockEvaluator`. The null prototype keeps serialized class names such as `constructor` or `toString` from resolving to inherited `Object.prototype` members.
 - The base table in `npe-manifest.ts` lists exactly the 11 classes that Babylon.js `ConvertToNodeParticleSystemSetAsync` emits for a default box-emitter `ParticleSystem` without gradients: `SystemBlock`, `CreateParticleBlock`, `BoxShapeBlock`, `UpdatePositionBlock`, `UpdateColorBlock`, `ParticleTextureSourceBlock`, `ParticleInputBlock`, `ParticleMathBlock`, `ParticleLerpBlock`, `ParticleConverterBlock`, and `ParticleRandomBlock`. The set also covers the editor's default graph (`NodeParticleSystemSet.setToDefault`). `npe-particle-build.test.ts` checks the table against the converted scene 262 graph.
-- The extension table `NPE_EXTRA_BLOCKS` in `npe-manifest-extra.ts` lists the other 32 classes, including `ParticleLocalVariableBlock`. Every newly supported class is added there. Table membership follows this rule, never a per-class size measurement.
+- The extension table `NPE_EXTRA_BLOCKS` in `npe-manifest-extra.ts` lists the other 33 classes, including `ParticleLocalVariableBlock` and `ParticleTriggerBlock`. Every newly supported class is added there. Table membership follows this rule, never a per-class size measurement.
 - `loadNpeBlock` reads the base table first and imports the extension table only on a miss. A graph whose reachable classes are all in the base table never fetches the extension chunk. Any other graph fetches it once, then fetches its extension block chunks. The `OPTIONAL_FEATURES` table of `npe-particle-bundle-content.test.ts` lists the canonical scenes allowed to fetch it.
 - `ParticleTeleportInBlock`, `ParticleTeleportOutBlock`, `ParticleElbowBlock`, and `ParticleDebugBlock` have no entry in either table, because `normalizeNodeParticleGraph` removes them before a builder runs (section 9.31).
 - Every class name without an entry in either table throws `NodeParticle: unsupported block "<ClassName>"`. `loadReachableBlocks` calls the loader for every reachable class before the first root is built (section 7.1), so an unsupported class fails the build before any system is created.
@@ -796,10 +798,12 @@ The block-local lazy paths are:
 | `particle-input-block.ts`     | Contextual source `0x0018` (LocalPositionUpdated)                                  | `blocks/particle-input-local-position.ts`                                                                  |
 | `particle-input-block.ts`     | Any other nonzero contextual source that `npe-contextual.ts` does not build inline | `npe-contextual-extra.ts`                                                                                  |
 | `particle-input-block.ts`     | System source `4` (CameraPosition)                                                 | `blocks/particle-input-camera-position.ts`                                                                 |
-| `particle-random-block.ts`    | Lock mode `3` (OncePerParticle)                                                    | `blocks/particle-random-once.ts` for value type `number`; otherwise `blocks/particle-random-once-typed.ts` |
+| `particle-random-block.ts`    | Lock mode `3` (OncePerParticle)                                                    | `blocks/particle-random-once.ts` for scalars; otherwise `blocks/particle-random-once-typed.ts`               |
+| `system-block.ts`             | Creation installed but no position slot                                            | `blocks/default-point.ts`, then the world or local Point initializer                                        |
+| `system-block.ts`             | `onStart` or `onEnd` reference                                                     | `blocks/system-triggers.ts` (may compose with the implicit Point initializer)                               |
 | `setup-sprite-sheet-block.ts` | `randomStartCell === true`                                                         | `particle/sprite-columns-random.ts`                                                                        |
 
-Inline contextual sources are Position, Age, Lifetime, Color, ScaledDirection, and ScaledColorStep. The OncePerParticle value type is the `valueType` of the first available `min` or `max` input, defaulting to `number`.
+Inline contextual sources are Position, Age, Lifetime, Color, ScaledDirection, and ScaledColorStep. OncePerParticle uses the resolved type of `min`, just like the draw function.
 
 Shared helpers that several blocks need, such as `npe-texture-content.ts` for `UpdateFlowMapBlock` and `UpdateNoiseBlock` or `npe-scene-source.ts` for `UpdateFlowMapBlock`, `AlignAngleBlock`, and the CameraPosition source, are ordinary static imports of those modules. The bundler emits them as shared chunks fetched only by scenes that reach one of those classes.
 
@@ -924,7 +928,7 @@ Contextual source has precedence over system source, and system source has prece
 
 ## 9. Supported blocks
 
-Builders support exactly 47 block class names after graph normalization. The 42 ordinary classes work on a directly parsed graph; `ParticleTeleportInBlock`, `ParticleTeleportOutBlock`, `ParticleLocalVariableBlock`, `ParticleElbowBlock`, and `ParticleDebugBlock` are supported only at the normalized boundary. The parser itself can represent arbitrary serialized class names.
+Builders support 48 block class names after graph normalization. The 43 ordinary classes work on a directly parsed graph; `ParticleTeleportInBlock`, `ParticleTeleportOutBlock`, `ParticleLocalVariableBlock`, `ParticleElbowBlock`, and `ParticleDebugBlock` require the normalized boundary. The parser itself can represent arbitrary serialized class names.
 
 ```text
 SystemBlock                         CreateParticleBlock
@@ -950,10 +954,10 @@ UpdateScaleBlock                    BasicPositionUpdateBlock
 BasicColorUpdateBlock               ParticleTeleportInBlock
 ParticleTeleportOutBlock            ParticleLocalVariableBlock
 ParticleElbowBlock                   ParticleDebugBlock
-AlignAngleBlock
+AlignAngleBlock                     ParticleTriggerBlock
 ```
 
-Each class has exactly one manifest entry (section 7.4). Local shape modules and the other block-local lazy paths are implementation paths of their class's block module and retain that class name.
+Each class remaining after normalization has exactly one manifest entry (section 7.4). Local shape modules and the other block-local lazy paths are implementation paths of their class's block module and retain that class name. See [Particle triggers](42a-particle-triggers.md) for particle and system lifecycle triggers.
 
 ### 9.1 SystemBlock
 
@@ -972,7 +976,7 @@ The builder has created the system before this evaluator runs. The evaluator:
 
 ### 9.2 CreateParticleBlock
 
-This block captures the twelve standard buffer fields and installs six creation slots. Shape blocks install position and direction.
+This block captures the twelve standard buffer fields and installs six creation slots. Shape blocks install position and direction. If the particle chain reaches `SystemBlock` with creation slots but no position slot (no shape, or a mesh without cached geometry), use the default point emitter from section 9.5. Resolve the world or local initializer during preparation so a triggered clone can replay it synchronously against its own emitter. An explicit working shape always wins.
 
 Input defaults are:
 
@@ -1107,7 +1111,7 @@ At randomizer zero, the y draw short-circuits because its bounds are equal, whil
 
 ### 9.9 MeshShapeBlock
 
-The block reads `serialized.cachedVertexData.positions`, `.indices`, optional `.normals`, and optional `.colors`. Missing positions or indices cause the evaluator to return without installing position or direction. Arrays are not checked for nonzero length, valid triangle counts, valid indices, or matching attribute lengths.
+The block reads `serialized.cachedVertexData.positions`, `.indices`, optional `.normals`, and optional `.colors`. Missing positions or indices leave any earlier shape in place, or allow the implicit point emitter in section 9.2. Arrays are not checked for nonzero length, valid triangle counts, valid indices, or matching attribute lengths.
 
 Each position creation consumes three raw `Math.random()` calls:
 
@@ -1145,7 +1149,7 @@ Lock modes are:
 | `2` PerSystem       | use lock id `0`; the first getter call draws and all calls share that value                                                                                                                                                    |
 | `3` OncePerParticle | use per-block typed-array id, valid, and Float64 component caches at particle slots; draw once for each particle id, including id zero and slot reuse                                                                          |
 
-Mode 3 lazy-loads its per-particle cache. When the `valueType` of the first available `min` or `max` input is `number` (also the default), it loads `blocks/particle-random-once.ts` and results use `value0`. Otherwise it loads `blocks/particle-random-once-typed.ts`, which uses two, three, or four value columns according to the serialized value type and returns a reused Vector2, Vector3, or Color4 scratch value. Numeric modes outside 0 through 3 reach the ordinary getter but never satisfy its draw condition, so the initialized stored scalar `0` is returned. The block installs `output`.
+Mode 3 lazy-loads its per-particle cache. A connected `min` can retain `valueType: "number"` for its unused fallback even when its producer returns a vector or color. Resolve the producer's type through the graph (section 7.3), never by sampling the getter. Int and Float load `blocks/particle-random-once.ts` and use `value0`. Vector2, Vector3, and Color4 load `blocks/particle-random-once-typed.ts`, which uses two, three, or four value columns respectively and returns a reused scratch value. Numeric modes outside 0 through 3 reach the ordinary getter but never satisfy its draw condition, so the initialized stored scalar `0` is returned. The block installs `output`.
 
 ### 9.12 ParticleMathBlock
 
@@ -1153,7 +1157,7 @@ Operations are `0 Add`, `1 Subtract`, `2 Multiply`, `3 Divide`, `4 Max`, and `5 
 
 Two scalars produce a scalar. A scalar and Vector2, Vector3, or Color4 splat the scalar across the other shape. Two non-scalars use the left shape and operate component-wise.
 
-The one evaluator is alias-safe for every graph. Left and right may both read a getter that rewrites one shared scratch value on every call, such as a lock-mode-0 `ParticleRandomBlock`, without a separate variant. It evaluates left first. A scalar left selects the result shape from right: Color4 when it has `r`, Vector3 when it has `z`, otherwise Vector2. A non-scalar left copies all its components into the result scratch before right is evaluated. For a non-scalar left, a scalar right is splatted, a matching right supplies components, and an incompatible right supplies zero. Results use one reused scratch value per shape. The block installs `output`.
+The evaluator reads left first except for Min and Max with a scalar left and a vector or color right. For those two commutative operations, order the getters at build time so the non-scalar is read first, matching Babylon.js random consumption. Copy the first operand's components before reading the second: both may rewrite one shared scratch value, such as a lock-mode-0 `ParticleRandomBlock`. A scalar is splatted, a matching non-scalar supplies components, and an incompatible right supplies zero. Results use one reused scratch value per shape. The block installs `output`.
 
 When `left` is `Int` (section 7.3), a scalar result is truncated with `| 0`, and the output is `Int` only when `right` is also `Int`. Babylon.js applies `| 0` to an `Int` left with a vector or color right as well, which collapses that result to the number `0`; Lite leaves such non-scalar results untruncated.
 
@@ -2065,7 +2069,7 @@ Additional behavior is observable:
 
 ## 12. Current limitations
 
-- The parser represents arbitrary serialized class names. Builders support the 42 ordinary classes directly and five Phase 3 classes at the required normalized boundary, for 47 supported classes after normalization. Other reachable NPE classes fail with the manifest error in section 11.
+- The parser represents arbitrary serialized class names. Builders support the classes in section 9. Other reachable NPE classes fail with the manifest error in section 11.
 - `Int` typing truncates only scalar `ParticleMathBlock` results. Babylon.js also applies `| 0` to an `Int` left with a vector or color right, which collapses the result to `0`; Lite keeps the untruncated vector.
 - Sprite cells are stored as Int32, so an `UpdateSpriteCellIndexBlock` value outside the signed 32-bit range wraps instead of keeping Babylon.js's unbounded number.
 - Simulation is CPU-only.
@@ -2075,7 +2079,7 @@ Additional behavior is observable:
 - Exact particle blend factors and specialized Multiply/MultiplyAdd output are explicit per render target. Billboards require `buildNodeParticleSetWithBlendModes` or `enableNodeParticleBlendModes`; Sprite2D requires `createParticleSprite2DBridgeWithBlendModes` or `registerNodeParticleSet2DWithBlendModes` and works with a set from any builder.
 - The plain billboard path maps mode `0` to OneOne, mode `1` to alpha, and modes `2`, `3`, `4`, and unknown values to Add. The baseline Sprite2D bridge independently maps mode `0` to `spriteBlendOneOne`, mode `1` to `spriteBlendAlpha`, and every other value to `spriteBlendAdditive`. These fallback contracts remain intentionally unchanged for callers that do not opt in.
 - Every system source outside 1 through 4 is unsupported.
-- Custom emitter functions, sub-emitter triggers, and inherited emitter velocity have no supported block evaluator.
+- Custom emitter functions and inherited emitter velocity have no supported block evaluator.
 - ParticleTextureSource supports serialized static URL/data-URL pixels. Babylon's live `sourceTexture`, including `NoiseProceduralTexture` refresh, is not reconstructed because it is an in-memory object and is not serialized into NPE graph JSON.
 - Emit power scales the created direction; exactly zero clears it. No inherited velocity term is added.
 - Mesh emission reads only `cachedVertexData`; mesh `worldSpace` is ignored, and mesh data is not structurally validated.
@@ -2401,9 +2405,9 @@ packages/babylon-lite/src/particle/node/npe-value.ts
 
 The block manifest replaced the eight `npe-registry*.ts` tiers and the flow-map, noise, and texture-update runtime modules with `npe-manifest.ts` and its single extension table `npe-manifest-extra.ts`. `npe-flow-map.ts`, `npe-noise.ts`, and `npe-texture-updates.ts` remain only as `@deprecated` builder aliases.
 
-### 14.3 Block evaluators and helpers: 54 files
+### 14.3 Block evaluators and helpers: 58 files
 
-Forty-three files are manifest block modules that export `npeBlock`. The other eleven are block-local helpers and lazy paths: `particle-component-map.ts`, the shared per-component scratch helper statically imported by the Clamp, Step, SmoothStep, and Trigonometry blocks; six `*-shape-local.ts` bodies; `particle-input-local-position.ts`; `particle-input-camera-position.ts`; `particle-random-once.ts`; and `particle-random-once-typed.ts`. The block manifest removed the old variant and wrapper modules: compact math, CPU and embedded texture sources, dynamic emit rate, the extra and local input variants, random-sprite setup, the once-random wrapper blocks, and the `*-shape-local-block.ts` wrappers.
+Forty-four files are manifest block modules that export `npeBlock`. The other fourteen are block-local helpers and lazy paths: `particle-component-map.ts`, six `*-shape-local.ts` bodies, `default-point.ts`, `particle-input-local-position.ts`, `particle-input-camera-position.ts`, `particle-random-draw.ts`, `particle-random-once.ts`, `particle-random-once-typed.ts`, and `system-triggers.ts`.
 
 ```text
 packages/babylon-lite/src/particle/node/blocks/align-angle-block.ts
@@ -2417,6 +2421,7 @@ packages/babylon-lite/src/particle/node/blocks/cone-shape-local.ts
 packages/babylon-lite/src/particle/node/blocks/create-particle-block.ts
 packages/babylon-lite/src/particle/node/blocks/cylinder-shape-block.ts
 packages/babylon-lite/src/particle/node/blocks/cylinder-shape-local.ts
+packages/babylon-lite/src/particle/node/blocks/default-point.ts
 packages/babylon-lite/src/particle/node/blocks/mesh-shape-block.ts
 packages/babylon-lite/src/particle/node/blocks/mesh-shape-local.ts
 packages/babylon-lite/src/particle/node/blocks/particle-clamp-block.ts
@@ -2435,11 +2440,13 @@ packages/babylon-lite/src/particle/node/blocks/particle-math-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-nlerp-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-number-math-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-random-block.ts
+packages/babylon-lite/src/particle/node/blocks/particle-random-draw.ts
 packages/babylon-lite/src/particle/node/blocks/particle-random-once-typed.ts
 packages/babylon-lite/src/particle/node/blocks/particle-random-once.ts
 packages/babylon-lite/src/particle/node/blocks/particle-smooth-step-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-step-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-trigonometry-block.ts
+packages/babylon-lite/src/particle/node/blocks/particle-trigger-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-vector-length-block.ts
 packages/babylon-lite/src/particle/node/blocks/particle-vector-math-block.ts
 packages/babylon-lite/src/particle/node/blocks/point-shape-block.ts
@@ -2448,6 +2455,7 @@ packages/babylon-lite/src/particle/node/blocks/setup-sprite-sheet-block.ts
 packages/babylon-lite/src/particle/node/blocks/sphere-shape-block.ts
 packages/babylon-lite/src/particle/node/blocks/sphere-shape-local.ts
 packages/babylon-lite/src/particle/node/blocks/system-block.ts
+packages/babylon-lite/src/particle/node/blocks/system-triggers.ts
 packages/babylon-lite/src/particle/node/blocks/texture-source-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-age-block.ts
 packages/babylon-lite/src/particle/node/blocks/update-angle-block.ts

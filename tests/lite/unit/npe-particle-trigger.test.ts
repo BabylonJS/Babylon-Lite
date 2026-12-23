@@ -91,6 +91,21 @@ afterEach(() => {
 });
 
 describe("SystemBlock lifecycle triggers", () => {
+    it("replays implicit point emitters for a shape-less parent and its local burst", async () => {
+        const blocks = lifecycleBlocks(["onStart"]);
+        blocks.find((block) => block.id === 4)!.inputs = [link("particle", 2, "particle")];
+        blocks.find((block) => block.id === 10)!.inputs = [link("particle", 11, "particle")];
+        const { scene, parent } = await fixture(blocks);
+        startParticleSystem(parent);
+        const child = getParticleSystems(scene)[0]!;
+        for (const system of [parent, child]) {
+            animateParticleSystem(system, 1);
+            expect(system.buffer.posY[0]).toBe(3);
+            expect(system.buffer.dirY[0]).toBe(1);
+        }
+        disposeScene(scene);
+    });
+
     it("fires once per effective start and consumes all armed end triggers on the first stop", async () => {
         const { scene, parent, template } = await fixture(lifecycleBlocks(["onStart", "onEnd"]).reverse());
         startParticleSystem(template);

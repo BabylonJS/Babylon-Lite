@@ -38,6 +38,6 @@ export const npeBlock: NpeBlockEvaluator = {
         }
         const input = ctx.input(block, "input");
         const scratch = createComponentScratch();
-        ctx.setOutput(block.id, "output", (i) => mapComponents(input(i), operation, scratch), ctx.isInt(block, "input"));
+        ctx.setOutput(block.id, "output", (i) => mapComponents(input(i), operation, scratch), ctx.inputType(block, "input"));
     },
 };
