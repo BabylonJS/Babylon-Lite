@@ -54,7 +54,7 @@ describe("lite-gl: host-owned recovery", () => {
         expect(vb._restore).toBeUndefined();
         expect(ib._data).toBeUndefined();
         expect(ib._restore).toBeUndefined();
-        expect(engine._buffers).toEqual([]);
+        expect(engine._buffers?.size).toBe(0);
         expect(mock.log).toEqual([
             { name: "createBuffer", args: [] },
             { name: "bindBuffer", args: [engine.gl.ARRAY_BUFFER, vb.handle] },
@@ -93,6 +93,30 @@ describe("lite-gl: host-owned recovery", () => {
             { name: "bindVertexArray", args: [null] },
             { name: "bindBuffer", args: [engine.gl.ELEMENT_ARRAY_BUFFER, ib.handle] },
             { name: "bufferData", args: [engine.gl.ELEMENT_ARRAY_BUFFER, ib._data, engine.gl.STATIC_DRAW] },
+        ]);
+    });
+
+    it("replays each surviving buffer in order when an upload disposes earlier and pending buffers", () => {
+        const { mock, canvas, engine } = setup();
+        const first = createVertexBuffer(engine, new Float32Array(2));
+        const indices = createIndexBuffer(engine, new Uint16Array([0, 1]));
+        const dynamic = createVertexBuffer(engine, new Float32Array(4), true);
+        const removed = createIndexBuffer(engine, new Uint32Array([1, 0]));
+        const next = new Float32Array([1, 2, 3, 4]);
+        updateVertexBuffer(dynamic, next);
+        const replay = indices._restore!;
+        indices._restore = (target) => {
+            replay(target);
+            disposeBuffer(first);
+            disposeBuffer(removed);
+        };
+        fireLost(canvas);
+        mock.clear();
+        fireRestored(canvas);
+        expect(mock.log.filter((call) => call.name === "bufferData").map((call) => call.args)).toEqual([
+            [engine.gl.ARRAY_BUFFER, new Float32Array(2), engine.gl.STATIC_DRAW],
+            [engine.gl.ELEMENT_ARRAY_BUFFER, indices._data, engine.gl.STATIC_DRAW],
+            [engine.gl.ARRAY_BUFFER, next, engine.gl.DYNAMIC_DRAW],
         ]);
     });
 
@@ -159,6 +183,17 @@ describe("lite-gl: host-owned recovery", () => {
             expect(buffer._data).toBeUndefined();
             expect(buffer._restore).toBeUndefined();
         }
+    });
+
+    it("deletes both handles if deleting the first buffer disposes the second", () => {
+        const { engine } = setup();
+        const first = createVertexBuffer(engine, new Float32Array(2));
+        const second = createIndexBuffer(engine, new Uint16Array([0]));
+        const deletion = vi.spyOn(engine.gl, "deleteBuffer").mockImplementationOnce(() => disposeBuffer(second));
+        disposeGLEngine(engine);
+        expect(deletion).toHaveBeenCalledTimes(2);
+        expect(deletion.mock.calls[0]?.[0]).toBe(first.handle);
+        expect(deletion.mock.calls[1]?.[0]).toBe(second.handle);
     });
 
     it("does not keep replay-only program/RT/VAO/sprite hooks; recorded VAOs still draw", () => {

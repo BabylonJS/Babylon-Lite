@@ -549,9 +549,18 @@ An opted-out old engine never resumes, even if a host restores its raw context.
 Vertex/index buffers retain no upload source (`_data` is undefined) and allocate
 no per-buffer restore callback in this mode. Full vertex updates preserve size
 metadata but do not retain their input; all GL uploads/binds/deletes are unchanged.
-Default buffers keep their existing by-reference source and restore callback.
-Final buffer/engine disposal clears both source and restore references in both
-modes, without extra GL calls; deletion ownership/registries remain active.
+Default buffers retain their source by reference. Vertex replay uses the
+original dynamic/static hint and the latest full upload. Index creation,
+replay, binding and indexed draws all select the default VAO before checking
+the element binding cache. Named VAO recording binds its own index directly.
+
+The first vertex or index buffer creates `engine._buffers`, an insertion-ordered
+`Set` of live buffers. Removing a buffer during replay cannot shift a later
+buffer past the iterator. Individual disposal unregisters the buffer; engine
+teardown detaches the set before callbacks can mutate it and deletes every
+handle in that set once, even if a callback disposes another buffer. Neither
+mode needs per-buffer deletion callbacks. Both clear retained data and replay
+callbacks on disposal.
 
 Other resources follow the same policy: replay-only program/RT/mesh-VAO/sprite
 hooks are omitted; raw 2D/3D and decoded-source textures release replay-only pixel
