@@ -22,12 +22,7 @@ import type { GLEngineContext } from "./context.js";
 import { onContextRestored, offContextRestored } from "./context.js";
 import { getEffectAttributeLocation, type GLEffect } from "./effect.js";
 import { applyGLStates } from "./apply-states.js";
-import { ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, FLOAT, STATIC_DRAW, TRIANGLES, UNSIGNED_SHORT } from "./gl-constants.js";
-
-/** GL `gl.DYNAMIC_DRAW`. */
-const DYNAMIC_DRAW = 0x88e8;
-/** GL `gl.UNSIGNED_INT`. */
-const UNSIGNED_INT = 0x1405;
+import { ARRAY_BUFFER, DYNAMIC_DRAW, ELEMENT_ARRAY_BUFFER, FLOAT, STATIC_DRAW, TRIANGLES, UNSIGNED_INT, UNSIGNED_SHORT } from "./gl-constants.js";
 
 /** A GPU vertex buffer holding interleaved float vertex data. The lite-gl
  *  counterpart of Babylon's `DataBuffer` for vertex data. */
@@ -41,15 +36,11 @@ export interface GLVertexBuffer {
     _engine: GLEngineContext;
     /** @internal */
     _disposed: boolean;
-    /** @internal Delete the underlying GL buffer. */
-    _deleteGpu: (gl: WebGL2RenderingContext) => void;
     /** @internal Re-create + re-upload the retained CPU data into a fresh handle. */
     _restore?: (engine: GLEngineContext) => void;
     /** @internal Retained CPU data for context-restore replay (the creation /
      *  last full-buffer upload). */
     _data?: Float32Array;
-    /** @internal `true` for `DYNAMIC_DRAW` (updated via `updateVertexBuffer`). */
-    _dynamic: boolean;
 }
 
 /** A GPU index buffer. The lite-gl counterpart of Babylon's `DataBuffer` for
@@ -66,8 +57,6 @@ export interface GLIndexBuffer {
     _engine: GLEngineContext;
     /** @internal */
     _disposed: boolean;
-    /** @internal Delete the underlying GL buffer. */
-    _deleteGpu: (gl: WebGL2RenderingContext) => void;
     /** @internal Re-create + re-upload the retained CPU data into a fresh handle. */
     _restore?: (engine: GLEngineContext) => void;
     /** @internal Retained CPU data for context-restore replay. */
@@ -114,37 +103,31 @@ export interface GLAttributeDescriptor {
  * @returns The new {@link GLVertexBuffer}.
  */
 export function createVertexBuffer(engine: GLEngineContext, data: Float32Array, dynamic = false): GLVertexBuffer {
-    const gl = engine.gl;
-    const handle = gl.createBuffer();
+    const handle = engine.gl.createBuffer();
     if (handle === null) {
         throw new Error("lite-gl: gl.createBuffer returned null (vertex buffer)");
     }
     const vb: GLVertexBuffer = {
         handle,
         byteLength: data.byteLength,
-        _dynamic: dynamic,
         _engine: engine,
         _disposed: false,
-        _deleteGpu: (g: WebGL2RenderingContext): void => {
-            g.deleteBuffer(vb.handle);
-        },
     };
     if (!engine._noRestore) {
         vb._data = data;
         vb._restore = (target: GLEngineContext): void => {
-            const g = target.gl;
-            const fresh = g.createBuffer();
+            const fresh = target.gl.createBuffer();
             if (fresh === null) {
                 return;
             }
             vb.handle = fresh;
             bindArrayBufferRaw(target, fresh);
-            g.bufferData(ARRAY_BUFFER, vb._data!, vb._dynamic ? DYNAMIC_DRAW : STATIC_DRAW);
+            target.gl.bufferData(ARRAY_BUFFER, vb._data!, dynamic ? DYNAMIC_DRAW : STATIC_DRAW);
         };
     }
     bindArrayBufferRaw(engine, handle);
-    gl.bufferData(ARRAY_BUFFER, data, dynamic ? DYNAMIC_DRAW : STATIC_DRAW);
-    engine._buffers.push(vb);
+    engine.gl.bufferData(ARRAY_BUFFER, data, dynamic ? DYNAMIC_DRAW : STATIC_DRAW);
+    (engine._buffers ??= new Set()).add(vb);
     return vb;
 }
 
@@ -182,8 +165,7 @@ export function updateVertexBuffer(vb: GLVertexBuffer, data: Float32Array, dstBy
  * @returns The new {@link GLIndexBuffer}.
  */
 export function createIndexBuffer(engine: GLEngineContext, data: Uint16Array | Uint32Array): GLIndexBuffer {
-    const gl = engine.gl;
-    const handle = gl.createBuffer();
+    const handle = engine.gl.createBuffer();
     if (handle === null) {
         throw new Error("lite-gl: gl.createBuffer returned null (index buffer)");
     }
@@ -194,30 +176,22 @@ export function createIndexBuffer(engine: GLEngineContext, data: Uint16Array | U
         is32Bits: is32,
         _engine: engine,
         _disposed: false,
-        _deleteGpu: (g: WebGL2RenderingContext): void => {
-            g.deleteBuffer(ib.handle);
-        },
     };
     if (!engine._noRestore) {
         ib._data = data;
         ib._restore = (target: GLEngineContext): void => {
-            const g = target.gl;
-            const fresh = g.createBuffer();
+            const fresh = target.gl.createBuffer();
             if (fresh === null) {
                 return;
             }
             ib.handle = fresh;
-            bindDefaultVao(target);
-            g.bindBuffer(ELEMENT_ARRAY_BUFFER, fresh);
-            target._state.boundElementBuffer = fresh;
-            g.bufferData(ELEMENT_ARRAY_BUFFER, ib._data!, STATIC_DRAW);
+            bindElementBufferRaw(target, fresh);
+            target.gl.bufferData(ELEMENT_ARRAY_BUFFER, ib._data!, STATIC_DRAW);
         };
     }
-    bindDefaultVao(engine);
-    gl.bindBuffer(ELEMENT_ARRAY_BUFFER, handle);
-    engine._state.boundElementBuffer = handle;
-    gl.bufferData(ELEMENT_ARRAY_BUFFER, data, STATIC_DRAW);
-    engine._buffers.push(ib);
+    bindElementBufferRaw(engine, handle);
+    engine.gl.bufferData(ELEMENT_ARRAY_BUFFER, data, STATIC_DRAW);
+    (engine._buffers ??= new Set()).add(ib);
     return ib;
 }
 
@@ -231,23 +205,22 @@ export function disposeBuffer(buffer: GLVertexBuffer | GLIndexBuffer): void {
     }
     buffer._disposed = true;
     buffer._data = buffer._restore = undefined;
-    const i = engine._buffers.indexOf(buffer);
-    if (i !== -1) {
-        engine._buffers.splice(i, 1);
-    }
+    engine._buffers?.delete(buffer);
     const s = engine._state;
+    const handle = buffer.handle;
+    const enabledAttribs = s.enabledAttribs;
     if (!engine._isLost && !engine._disposed) {
-        engine.gl.deleteBuffer(buffer.handle);
+        engine.gl.deleteBuffer(handle);
     }
-    if (s.boundArrayBuffer === buffer.handle) {
+    if (s.boundArrayBuffer === handle) {
         s.boundArrayBuffer = null;
     }
-    if (s.boundElementBuffer === buffer.handle) {
+    if (s.boundElementBuffer === handle) {
         s.boundElementBuffer = null;
     }
-    for (let location = 0; location < s.enabledAttribs.length; location++) {
-        if (s.enabledAttribs[location] === buffer.handle) {
-            s.enabledAttribs[location] = true;
+    for (let location = 0; location < enabledAttribs.length; location++) {
+        if (enabledAttribs[location] === handle) {
+            enabledAttribs[location] = true;
         }
     }
 }
@@ -265,13 +238,7 @@ export function bindIndexBuffer(ib: GLIndexBuffer): void {
     if (engine._isLost || engine._disposed || ib._disposed) {
         return;
     }
-    bindDefaultVao(engine);
-    const s = engine._state;
-    if (s.boundElementBuffer === ib.handle) {
-        return;
-    }
-    engine.gl.bindBuffer(ELEMENT_ARRAY_BUFFER, ib.handle);
-    s.boundElementBuffer = ib.handle;
+    bindElementBufferRaw(engine, ib.handle);
 }
 
 /**
@@ -308,6 +275,7 @@ export function bindAttributes(vb: GLVertexBuffer, descriptors: readonly GLAttri
     }
     const gl = engine.gl;
     const s = engine._state;
+    const enabledAttribs = s.enabledAttribs;
     bindDefaultVao(engine);
     bindArrayBufferRaw(engine, vb.handle);
 
@@ -320,15 +288,15 @@ export function bindAttributes(vb: GLVertexBuffer, descriptors: readonly GLAttri
 
     for (let i = 0; i < descriptors.length; i++) {
         const d = descriptors[i] as GLAttributeDescriptor;
-        const loc = d.index !== undefined ? d.index : d.name !== undefined ? getEffectAttributeLocation(effect, d.name) : -1;
+        const loc = d.index ?? getEffectAttributeLocation(effect, d.name);
         if (loc < 0) {
             continue;
         }
-        if (!s.enabledAttribs[loc]) {
+        if (!enabledAttribs[loc]) {
             gl.enableVertexAttribArray(loc);
         }
         // Enabled, but with a pointer bindAttributesCached must not trust.
-        s.enabledAttribs[loc] = true;
+        enabledAttribs[loc] = true;
         gl.vertexAttribPointer(loc, d.size, d.type ?? FLOAT, d.normalized ?? false, stride, d.offset ?? 0);
         const divisor = d.divisor ?? 1;
         gl.vertexAttribDivisor(loc, divisor);
@@ -366,6 +334,7 @@ export function bindAttributesCached(vb: GLVertexBuffer, descriptors: readonly G
     }
     const gl = engine.gl;
     const s = engine._state;
+    const enabledAttribs = s.enabledAttribs;
     bindDefaultVao(engine);
     bindArrayBufferRaw(engine, vb.handle);
     const values = (s._attributePointers ??= new Float64Array((gl.getParameter(gl.MAX_VERTEX_ATTRIBS) as number) * 4));
@@ -379,11 +348,11 @@ export function bindAttributesCached(vb: GLVertexBuffer, descriptors: readonly G
 
     for (let i = 0; i < descriptors.length; i++) {
         const d = descriptors[i] as GLAttributeDescriptor;
-        const loc = d.index !== undefined ? d.index : d.name !== undefined ? getEffectAttributeLocation(effect, d.name) : -1;
+        const loc = d.index ?? getEffectAttributeLocation(effect, d.name);
         if (loc < 0) {
             continue;
         }
-        const enabled = s.enabledAttribs[loc];
+        const enabled = enabledAttribs[loc];
         if (!enabled) {
             gl.enableVertexAttribArray(loc);
         }
@@ -414,7 +383,7 @@ export function bindAttributesCached(vb: GLVertexBuffer, descriptors: readonly G
                 s.instanceLocations.push(loc);
             }
         }
-        s.enabledAttribs[loc] = vb.handle;
+        enabledAttribs[loc] = vb.handle;
     }
 }
 
@@ -506,13 +475,10 @@ export function unbindInstanceAttributes(engine: GLEngineContext): void {
  */
 export function drawIndexed(ib: GLIndexBuffer, indexCount: number, indexStart = 0, instanceCount = 0): void {
     const engine = ib._engine;
-    if (engine._isLost || engine._disposed || ib._disposed) {
+    if (engine._isLost || engine._disposed || ib._disposed || engine._state.currentProgram === null) {
         return;
     }
-    if (engine._state.currentProgram === null) {
-        return;
-    }
-    bindIndexBuffer(ib);
+    bindElementBufferRaw(engine, ib.handle);
     const gl = engine.gl;
     const type = ib.is32Bits ? UNSIGNED_INT : UNSIGNED_SHORT;
     const byteOffset = indexStart * (ib.is32Bits ? 4 : 2);
@@ -640,7 +606,7 @@ export function createMeshVao(engine: GLEngineContext, vertexBuffers: readonly G
         const attrs: _ResolvedAttr[] = [];
         for (let i = 0; i < vbb.attributes.length; i++) {
             const d = vbb.attributes[i] as GLAttributeDescriptor;
-            const loc = d.index !== undefined ? d.index : d.name !== undefined ? getEffectAttributeLocation(effect, d.name) : -1;
+            const loc = d.index ?? getEffectAttributeLocation(effect, d.name);
             if (loc < 0) {
                 continue;
             }
@@ -806,4 +772,13 @@ function bindArrayBufferRaw(engine: GLEngineContext, handle: WebGLBuffer): void 
     }
     engine.gl.bindBuffer(ARRAY_BUFFER, handle);
     s.boundArrayBuffer = handle;
+}
+
+function bindElementBufferRaw(engine: GLEngineContext, handle: WebGLBuffer): void {
+    bindDefaultVao(engine);
+    const s = engine._state;
+    if (s.boundElementBuffer !== handle) {
+        engine.gl.bindBuffer(ELEMENT_ARRAY_BUFFER, handle);
+        s.boundElementBuffer = handle;
+    }
 }

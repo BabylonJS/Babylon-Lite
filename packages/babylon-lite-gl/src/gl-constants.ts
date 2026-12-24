@@ -3,9 +3,11 @@
 export const ARRAY_BUFFER: WebGL2RenderingContext["ARRAY_BUFFER"] = 0x8892;
 export const ELEMENT_ARRAY_BUFFER: WebGL2RenderingContext["ELEMENT_ARRAY_BUFFER"] = 0x8893;
 export const STATIC_DRAW: WebGL2RenderingContext["STATIC_DRAW"] = 0x88e4;
+export const DYNAMIC_DRAW: WebGL2RenderingContext["DYNAMIC_DRAW"] = 0x88e8;
 export const FLOAT: WebGL2RenderingContext["FLOAT"] = 0x1406;
 export const TRIANGLES: WebGL2RenderingContext["TRIANGLES"] = 0x0004;
 export const UNSIGNED_SHORT: WebGL2RenderingContext["UNSIGNED_SHORT"] = 0x1403;
+export const UNSIGNED_INT: WebGL2RenderingContext["UNSIGNED_INT"] = 0x1405;
 
 export const COLOR_BUFFER_BIT: WebGL2RenderingContext["COLOR_BUFFER_BIT"] = 0x4000;
 export const DEPTH_BUFFER_BIT: WebGL2RenderingContext["DEPTH_BUFFER_BIT"] = 0x0100;

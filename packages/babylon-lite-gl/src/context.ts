@@ -24,8 +24,6 @@ export interface GLManagedBuffer {
     /** @internal */
     _disposed: boolean;
     /** @internal */
-    _deleteGpu: (gl: WebGL2RenderingContext) => void;
-    /** @internal */
     _restore?: (engine: GLEngineContext) => void;
     /** Retained upload source, absent when replay is disabled or disposed. @internal */
     _data?: ArrayBufferView;
@@ -179,11 +177,10 @@ export interface GLEngineContext {
     /**
      * Live vertex / index buffer registry — populated by `createVertexBuffer` /
      * `createIndexBuffer`. Used by the context-restored protocol to re-upload
-     * the retained CPU data into fresh GL buffers. Empty (and tree-shaken) when
-     * the mesh module is unused.
+     * the retained CPU data into fresh GL buffers. Created on first use.
      * @internal
      */
-    _buffers: GLManagedBuffer[];
+    _buffers?: Set<GLManagedBuffer>;
     /** @internal */
     _onLost?: ContextListeners;
     /** @internal */
@@ -281,7 +278,6 @@ export function createGLEngine(canvas: HTMLCanvasElement | OffscreenCanvas, opti
         _textures: new Set(),
         _renderTargets: [],
         _currentRenderTarget: null,
-        _buffers: [],
         _isLost: false,
         _disposed: false,
         _lostHandler: (e: Event) => handleContextLost(engine, e),
@@ -339,6 +335,9 @@ export function disposeGLEngine(engine: GLEngineContext): void {
         return;
     }
     engine._disposed = true;
+    // Detach before any teardown callback can unregister a still-live handle.
+    const buffers = engine._buffers;
+    engine._buffers = undefined;
     cancelFrame(engine);
     engine._loops.length = 0;
     engine._frameHooks?._dispose();
@@ -379,16 +378,11 @@ export function disposeGLEngine(engine: GLEngineContext): void {
     }
     engine._renderTargets.length = 0;
 
-    // Mesh vertex/index buffers own a single GL buffer each; free via closure.
-    const buffers = engine._buffers.slice();
-    for (const buf of buffers) {
-        if (!buf._disposed) {
-            buf._disposed = true;
-            buf._deleteGpu(gl);
-            buf._data = buf._restore = undefined;
-        }
+    for (const buf of buffers ?? []) {
+        buf._disposed = true;
+        gl.deleteBuffer(buf.handle);
+        buf._data = buf._restore = undefined;
     }
-    engine._buffers.length = 0;
 
     resetGLState(engine._state);
     engine._currentRenderTarget = null;
@@ -686,7 +680,7 @@ function handleContextRestored(engine: GLEngineContext): void {
     // RT, not the `_textures` registry).
     restoreResources(engine, engine._renderTargets);
     // Mesh buffers re-upload their retained CPU data into fresh GL buffers.
-    restoreResources(engine, engine._buffers);
+    restoreResources(engine, engine._buffers ?? []);
     if (engine._wasLoopActive && engine._loops.length > 0) {
         engine._scheduleFrame?.(engine);
     }

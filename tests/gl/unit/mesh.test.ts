@@ -99,7 +99,7 @@ describe("lite-gl mesh: buffer creation", () => {
         expect(bd).toHaveLength(1);
         expect(bd[0]?.args[0]).toBe(engine.gl.ARRAY_BUFFER);
         expect(bd[0]?.args[2]).toBe(engine.gl.STATIC_DRAW);
-        expect(engine._buffers).toHaveLength(1);
+        expect(engine._buffers?.has(vb)).toBe(true);
     });
 
     it("createVertexBuffer(dynamic) uses DYNAMIC_DRAW", () => {
@@ -916,7 +916,7 @@ describe("lite-gl mesh: lifecycle", () => {
         expect(engine._state.boundArrayBuffer).toBe(vb.handle);
         disposeBuffer(vb);
         expect(callsNamed(mock, "deleteBuffer")).toHaveLength(1);
-        expect(engine._buffers).toHaveLength(0);
+        expect(engine._buffers?.size).toBe(0);
         expect(engine._state.boundArrayBuffer).toBeNull();
     });
 
@@ -950,7 +950,7 @@ describe("lite-gl mesh: lifecycle", () => {
         mock.clear();
         disposeGLEngine(engine);
         expect(callsNamed(mock, "deleteBuffer")).toHaveLength(2);
-        expect(engine._buffers).toHaveLength(0);
+        expect(engine._buffers).toBeUndefined();
     });
 });
 
