@@ -18,8 +18,10 @@ export const initialize: NpeInitializer = (block, ctx) => {
     const system = state.system!;
     const buffer = state.buffer!;
     const emitterWorldMatrix = state.emitterWorldMatrix;
-    const direction1Getter = ctx.input(block, "direction1", () => ({ x: 0, y: 1, z: 0 }));
-    const direction2Getter = ctx.input(block, "direction2", () => ({ x: 0, y: 1, z: 0 }));
+    const defaultDirection: Vec3 = { x: 0, y: 1, z: 0 };
+    const getDefaultDirection = () => defaultDirection;
+    const direction1Getter = ctx.input(block, "direction1", getDefaultDirection);
+    const direction2Getter = ctx.input(block, "direction2", getDefaultDirection);
     const scratch: Vec3 = { x: 0, y: 0, z: 0 };
     system.createPosition = (i) => {
         transformCoordinatesToRef(0, 0, 0, emitterWorldMatrix, scratch);

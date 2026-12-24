@@ -1037,7 +1037,7 @@ Position evaluates and copies all minimum components before evaluating the maxim
 
 ### 9.5 PointShapeBlock
 
-Defaults are `direction1 = direction2 = (0,1,0)`. Position is local `(0,0,0)`; the world module transforms it and the local module passes it through `finishLocalPosition`. Direction copies direction1 components, evaluates direction2, draws each component with `randomRange`, and transforms only in the world module. Both modules install `createPosition` and `createDirection` and no output getter.
+Defaults are `direction1 = direction2 = (0,1,0)`. Both inputs share one fallback getter over a vector allocated during initialization, not at particle birth. Position is local `(0,0,0)`; the world module transforms it and the local module passes it through `finishLocalPosition`. Direction copies direction1 components, evaluates direction2, draws each component with `randomRange`, and transforms only in the world module. Both modules install `createPosition` and `createDirection` and no output getter.
 
 ### 9.6 SphereShapeBlock
 
