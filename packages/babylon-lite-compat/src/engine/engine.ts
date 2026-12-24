@@ -226,7 +226,12 @@ export abstract class AbstractEngine {
     protected readonly _loopCallbacks: Array<() => void> = [];
     protected _initialized = false;
     private _disposed = false;
-    private _startupComplete = false;
+    /** @internal Whether startup registration and the first frame have completed. */
+    public _startupComplete = false;
+    /** @internal Whether startup work can still join the pre-registration drain. */
+    private _acceptingStartupWork = true;
+    /** @internal Whether work can still join the post-registration, pre-first-frame drain. */
+    private _acceptingPostRegistrationWork = true;
     private _startPromise: Promise<void> | null = null;
 
     /** @internal Whether scene registration and the first engine start have completed. */
@@ -278,6 +283,9 @@ export abstract class AbstractEngine {
 
     /** @internal Deferred startup work (thunks) awaited before the engine starts — e.g. sprite-atlas loads. */
     private readonly _startupWork: Array<() => Promise<void>> = [];
+
+    /** @internal Best-effort work run after scene registration but before the first frame. */
+    private readonly _postRegistrationWork: Array<() => Promise<void>> = [];
 
     /**
      * @internal Deferred work awaited after the main engine renders its first frame
@@ -478,7 +486,20 @@ export abstract class AbstractEngine {
 
     /** @internal Register deferred startup work (a thunk) awaited before the engine starts. */
     public _registerStartupWork(work: () => Promise<void>): void {
+        if (!this._acceptingStartupWork) {
+            this._registerLateWork(work);
+            return;
+        }
         this._startupWork.push(work);
+    }
+
+    /** @internal Register best-effort work that needs the registered scene graph before the first frame. */
+    public _registerPostRegistrationWork(work: () => Promise<void>): void {
+        if (!this._acceptingPostRegistrationWork) {
+            this._registerLateWork(work);
+            return;
+        }
+        this._postRegistrationWork.push(work);
     }
 
     /** @internal Register work that must run after the main scene is rendering. */
@@ -546,7 +567,7 @@ export abstract class AbstractEngine {
             // animation that mutates `cellIndex` each tick) actually advances.
             // Babylon Lite's own render loop draws the registered sprite renderer;
             // we just need to push the updated sprite data before each frame.
-            if (this._scenes.length === 0 && this._rafId === null && typeof requestAnimationFrame === "function") {
+            if (!this._disposed && this._scenes.length === 0 && this._rafId === null && typeof requestAnimationFrame === "function") {
                 const tick = (): void => {
                     for (const cb of this._loopCallbacks) {
                         cb();
@@ -673,10 +694,11 @@ export abstract class AbstractEngine {
     private async _startCore(): Promise<void> {
         // Run deferred startup work (e.g. sprite-atlas loads) first, so any
         // resources a render context needs exist before the first frame.
-        if (this._startupWork.length > 0) {
-            await Promise.all(this._startupWork.map((w) => w()));
-            this._startupWork.length = 0;
+        while (this._startupWork.length > 0) {
+            const work = this._startupWork.splice(0);
+            await Promise.all(work.map((run) => run()));
         }
+        this._acceptingStartupWork = false;
         for (const scene of this._scenes) {
             // Build shadow generators first so NME materials can sample them at parse
             // time (Babylon Lite wires shadow receivers into the NME graph on parse).
@@ -700,6 +722,14 @@ export abstract class AbstractEngine {
             // unaffected, and the glTF loader's own load-time winding handling is not double-flipped.
             await enableMirroredMeshes(scene._lite);
             await scene._registerLite();
+        }
+        while (this._postRegistrationWork.length > 0) {
+            const work = this._postRegistrationWork.splice(0);
+            await Promise.all(work.map(runLateWork));
+        }
+        this._acceptingPostRegistrationWork = false;
+        if (this._disposed) {
+            return;
         }
         // Start the main render loop before utility-layer registration. Utility
         // layers are overlays and can join on a subsequent frame; awaiting them

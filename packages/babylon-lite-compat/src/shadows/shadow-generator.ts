@@ -19,7 +19,9 @@ import {
     createEsmDirectionalShadowGenerator,
     createPcfDirectionalShadowGenerator,
     createPcfSpotlightShadowGenerator,
+    isShadowGeneratorReady,
     setShadowTaskCasterMeshes,
+    whenShadowGeneratorReady,
 } from "babylon-lite";
 import type { EngineContext, Mesh as LiteMesh } from "babylon-lite";
 
@@ -198,6 +200,22 @@ export class ShadowGenerator {
 
     public getLight(): Light {
         return this._light;
+    }
+
+    /** Babylon.js readiness check, widened to Lite's whole prepared caster set. */
+    public isReady(_subMesh?: unknown, _useInstances?: boolean, _isTransparent?: boolean): boolean {
+        return this._liteGen !== undefined && !this._casterSyncDirty && isShadowGeneratorReady(this._liteGen);
+    }
+
+    /** Await preparation of the latest runtime caster set. */
+    public async forceCompilationAsync(_options?: Partial<{ useInstances: boolean }>): Promise<void> {
+        if (!this._liteGen) {
+            throw new Error(
+                "ShadowGenerator.forceCompilationAsync requires a generator built during engine startup; calling it before startup or on a generator added after startup is unsupported."
+            );
+        }
+        this._flushCasterSync();
+        await whenShadowGeneratorReady(this._liteGen);
     }
 
     public dispose(): void {

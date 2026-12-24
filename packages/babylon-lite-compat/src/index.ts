@@ -533,6 +533,7 @@ export {
     SceneOptimizer,
 } from "./unsupported/unsupported-extended.js";
 export { SSAO2RenderingPipeline } from "./post-processes/ssao2-rendering-pipeline.js";
+export { SSRRenderingPipeline, SSRRenderingPipelineParse, RegisterSsrRenderingPipeline } from "./post-processes/ssr-rendering-pipeline.js";
 export { GlowLayer } from "./layers/glow-layer.js";
 export type { IGlowLayerOptions, GlowLayerMaterial, GlowLayerColorSelector, GlowLayerTextureSelector } from "./layers/glow-layer.js";
 export { PostProcessRenderPipelineManager } from "./post-processes/post-process-render-pipeline-manager.js";

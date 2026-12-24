@@ -81,7 +81,17 @@ export class SSAO2RenderingPipeline {
         if (cameras?.length) {
             this._attachCameras(cameras);
         }
-        scene.postProcessRenderPipelineManager.addPipeline(this);
+        try {
+            scene.postProcessRenderPipelineManager.addPipeline(this);
+        } catch (error) {
+            if (this._native) {
+                disposeSceneSsaoPipeline(this._native);
+                this._native = null;
+            }
+            this._camera = null;
+            this.cameras.length = 0;
+            throw error;
+        }
     }
 
     public get radius(): number {
