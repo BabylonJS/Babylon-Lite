@@ -22,6 +22,6 @@ export const npeBlock: NpeBlockEvaluator = {
             upper = max(i) as number;
         };
 
-        ctx.setOutput(block.id, "output", (i) => mapComponents(value(i), clamp, scratch, readBounds, i), ctx.isInt(block, "value"));
+        ctx.setOutput(block.id, "output", (i) => mapComponents(value(i), clamp, scratch, readBounds, i), ctx.inputType(block, "value"));
     },
 };

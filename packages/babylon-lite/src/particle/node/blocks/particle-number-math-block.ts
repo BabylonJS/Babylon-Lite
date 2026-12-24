@@ -1,5 +1,5 @@
 import type { NpeBlockEvaluator } from "../npe-build.js";
-import type { ScalarGetter } from "../npe-value.js";
+import { TYPE_INT, type ScalarGetter } from "../npe-value.js";
 
 const OP_MODULO = 0;
 const OP_POW = 1;
@@ -18,7 +18,7 @@ export const npeBlock: NpeBlockEvaluator = {
         const left = ctx.input(block, "left") as ScalarGetter;
         const right = ctx.input(block, "right") as ScalarGetter;
         const getter: ScalarGetter = operation === OP_POW ? (i) => Math.pow(left(i), right(i)) : (i) => left(i) % right(i);
-        const isInt = ctx.isInt(block, "left");
-        ctx.setOutput(block.id, "output", isInt ? (i) => getter(i) | 0 : getter, isInt);
+        const type = ctx.inputType(block, "left");
+        ctx.setOutput(block.id, "output", type === TYPE_INT ? (i) => getter(i) | 0 : getter, type);
     },
 };

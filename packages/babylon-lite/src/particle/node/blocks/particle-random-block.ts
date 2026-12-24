@@ -1,5 +1,5 @@
 import type { NpeBlockEvaluator } from "../npe-build.js";
-import type { NpeGetter, NpeValue } from "../npe-value.js";
+import { TYPE_FLOAT, type NpeGetter, type NpeValue } from "../npe-value.js";
 import { createBlockDraw } from "./particle-random-draw.js";
 
 const LOCK_NONE = 0;
@@ -16,13 +16,10 @@ const LOCK_ONCE_PER_PARTICLE = 3;
 export const npeBlock: NpeBlockEvaluator = {
     build(block, ctx) {
         const lockMode = typeof block.serialized.lockMode === "number" ? block.serialized.lockMode : LOCK_PER_PARTICLE;
+        const type = ctx.inputType(block, "min");
         if (lockMode === LOCK_ONCE_PER_PARTICLE) {
-            const valueType = block.inputs.find((input) => input.name === "min")?.valueType ?? block.inputs.find((input) => input.name === "max")?.valueType ?? "number";
-            return valueType === "number"
-                ? import("./particle-random-once.js").then((m) => m.initialize)
-                : import("./particle-random-once-typed.js").then((m) => m.initializeTyped(valueType));
+            return type <= TYPE_FLOAT ? import("./particle-random-once.js").then((m) => m.initialize) : import("./particle-random-once-typed.js").then((m) => m.initialize);
         }
-        const isInt = ctx.isInt(block, "min");
 
         const buffer = ctx.state.buffer!;
         const draw = createBlockDraw(block, ctx);
@@ -45,6 +42,6 @@ export const npeBlock: NpeBlockEvaluator = {
             return stored;
         };
 
-        ctx.setOutput(block.id, "output", getter, isInt);
+        ctx.setOutput(block.id, "output", getter, type);
     },
 };

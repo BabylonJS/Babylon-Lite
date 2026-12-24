@@ -1,6 +1,6 @@
 import type { Vec2, Vec3, Color4 } from "../../../math/types.js";
 import type { NpeBlockEvaluator } from "../npe-build.js";
-import type { NpeGetter } from "../npe-value.js";
+import { TYPE_FLOAT, TYPE_INT, type NpeGetter } from "../npe-value.js";
 
 const OP_ADD = 0;
 const OP_SUBTRACT = 1;
@@ -36,8 +36,12 @@ function applyScalar(op: number, a: number, b: number): number {
 export const npeBlock: NpeBlockEvaluator = {
     build(block, ctx) {
         const op = typeof block.serialized.operation === "number" ? block.serialized.operation : OP_ADD;
-        const left = ctx.input(block, "left");
-        const right = ctx.input(block, "right");
+        const leftType = ctx.inputType(block, "left");
+        const rightType = ctx.inputType(block, "right");
+        // Babylon.js samples the vector first for mixed Min/Max, even when the scalar is wired on the left.
+        const swap = (op === OP_MIN || op === OP_MAX) && leftType <= TYPE_FLOAT && rightType > TYPE_FLOAT;
+        const left = ctx.input(block, swap ? "right" : "left");
+        const right = ctx.input(block, swap ? "left" : "right");
         const v3: Vec3 = { x: 0, y: 0, z: 0 };
         const c4: Color4 = { r: 0, g: 0, b: 0, a: 0 };
         const v2: Vec2 = { x: 0, y: 0 };
@@ -100,18 +104,17 @@ export const npeBlock: NpeBlockEvaluator = {
             return v2;
         };
 
-        const leftIsInt = ctx.isInt(block, "left");
         // Babylon.js also applies `| 0` to an Int-left vector result, collapsing it to 0; only scalars are truncated here.
         ctx.setOutput(
             block.id,
             "output",
-            leftIsInt
+            leftType === TYPE_INT
                 ? (i) => {
                       const value = getter(i);
                       return typeof value === "number" ? value | 0 : value;
                   }
                 : getter,
-            leftIsInt && ctx.isInt(block, "right")
+            leftType > TYPE_FLOAT ? leftType : Math.max(leftType, rightType)
         );
     },
 };

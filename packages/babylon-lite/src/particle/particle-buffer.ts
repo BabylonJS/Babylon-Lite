@@ -64,53 +64,39 @@ export interface ParticleBuffer {
 
 /** Create a particle buffer with all built-in columns sized to `capacity`. */
 export function createParticleBuffer(capacity: number): ParticleBuffer {
-    const posX = new Float32Array(capacity);
-    const posY = new Float32Array(capacity);
-    const posZ = new Float32Array(capacity);
-    const dirX = new Float32Array(capacity);
-    const dirY = new Float32Array(capacity);
-    const dirZ = new Float32Array(capacity);
-    const age = new Float64Array(capacity);
-    const lifeTime = new Float64Array(capacity);
-    const id = new Uint32Array(capacity);
-    const size = new Float32Array(capacity);
-    const angle = new Float32Array(capacity);
-    const scaleX = new Float32Array(capacity);
-    const scaleY = new Float32Array(capacity);
-    const colorR = new Float32Array(capacity);
-    const colorG = new Float32Array(capacity);
-    const colorB = new Float32Array(capacity);
-    const colorA = new Float32Array(capacity);
-    const colorStepR = new Float32Array(capacity);
-    const colorStepG = new Float32Array(capacity);
-    const colorStepB = new Float32Array(capacity);
-    const colorStepA = new Float32Array(capacity);
+    const all: ParticleColumn[] = [];
+    function allocate<T extends ParticleColumn>(ctor: new (length: number) => T): T {
+        const values = new ctor(capacity);
+        all.push(values);
+        return values;
+    }
+    const floatColumn = () => allocate(Float32Array);
     return {
         capacity,
         alive: 0,
-        posX,
-        posY,
-        posZ,
-        dirX,
-        dirY,
-        dirZ,
-        age,
-        lifeTime,
-        id,
-        size,
-        angle,
-        scaleX,
-        scaleY,
-        colorR,
-        colorG,
-        colorB,
-        colorA,
-        colorStepR,
-        colorStepG,
-        colorStepB,
-        colorStepA,
+        posX: floatColumn(),
+        posY: floatColumn(),
+        posZ: floatColumn(),
+        dirX: floatColumn(),
+        dirY: floatColumn(),
+        dirZ: floatColumn(),
+        age: allocate(Float64Array),
+        lifeTime: allocate(Float64Array),
+        id: allocate(Uint32Array),
+        size: floatColumn(),
+        angle: floatColumn(),
+        scaleX: floatColumn(),
+        scaleY: floatColumn(),
+        colorR: floatColumn(),
+        colorG: floatColumn(),
+        colorB: floatColumn(),
+        colorA: floatColumn(),
+        colorStepR: floatColumn(),
+        colorStepG: floatColumn(),
+        colorStepB: floatColumn(),
+        colorStepA: floatColumn(),
         _columns: new Map(),
-        _all: [posX, posY, posZ, dirX, dirY, dirZ, age, lifeTime, id, size, angle, scaleX, scaleY, colorR, colorG, colorB, colorA, colorStepR, colorStepG, colorStepB, colorStepA],
+        _all: all,
         _nextId: 0,
     };
 }

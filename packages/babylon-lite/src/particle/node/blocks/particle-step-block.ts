@@ -19,6 +19,6 @@ export const npeBlock: NpeBlockEvaluator = {
             threshold = edge(i) as number;
         };
 
-        ctx.setOutput(block.id, "output", (i) => mapComponents(value(i), step, scratch, readEdge, i), ctx.isInt(block, "value"));
+        ctx.setOutput(block.id, "output", (i) => mapComponents(value(i), step, scratch, readEdge, i), ctx.inputType(block, "value"));
     },
 };

@@ -14,9 +14,16 @@ import { numberOr } from "../npe-value.js";
  */
 export const npeBlock: NpeBlockEvaluator = {
     build(block, ctx) {
+        const system = ctx.state.system!;
         // A partial reference must reach validation too; editor-exported empty sockets have only a name.
-        if (block.inputs.some((input) => (input.name === "onStart" || input.name === "onEnd") && (input.targetBlockId != null || input.targetConnectionName != null))) {
-            return import("./system-triggers.js").then((m) => m.withTriggers(block, ctx._plans!, initialize));
+        const triggers = block.inputs.some((input) => (input.name === "onStart" || input.name === "onEnd") && (input.targetBlockId != null || input.targetConnectionName != null))
+            ? import("./system-triggers.js").then((m) => m.withTriggers(block, ctx._plans!, initialize))
+            : undefined;
+        if (system.createLifeTime && !system.createPosition) {
+            return Promise.all([import("./default-point.js"), triggers]).then(([m, apply]) => m.withDefaultPoint(ctx.state.isLocal, apply ?? initialize));
+        }
+        if (triggers) {
+            return triggers;
         }
         initialize(block, ctx);
     },

@@ -7,7 +7,7 @@
  */
 import type { ParticleBuffer } from "../particle-buffer.js";
 import type { ParticleSystem } from "../particle-system.js";
-import type { NpeGetter } from "./npe-value.js";
+import { TYPE_COLOR4, TYPE_FLOAT, TYPE_VECTOR3, type NpeGetter } from "./npe-value.js";
 import type { Vec3, Color4 } from "../../math/types.js";
 
 // Contextual source ids (Babylon.js `NodeParticleContextualSources`).
@@ -17,6 +17,14 @@ const CTX_LIFETIME = 0x0004;
 const CTX_COLOR = 0x0005;
 const CTX_SCALED_DIRECTION = 0x0006;
 const CTX_SCALED_COLOR_STEP = 0x0017;
+
+/** Type of a source handled by makeContextualGetter. */
+export function commonContextualType(source: number): number {
+    if (source === CTX_AGE || source === CTX_LIFETIME) {
+        return TYPE_FLOAT;
+    }
+    return source === CTX_COLOR || source === CTX_SCALED_COLOR_STEP ? TYPE_COLOR4 : TYPE_VECTOR3;
+}
 
 /** Build a scratch-backed Color4 getter for four component columns. */
 export function color4Getter(r: Float32Array, g: Float32Array, b: Float32Array, a: Float32Array): NpeGetter {

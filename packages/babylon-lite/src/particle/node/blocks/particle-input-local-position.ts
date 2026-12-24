@@ -2,9 +2,9 @@ import { transformCoordinatesToRef } from "../../../math/mat4-transform.js";
 import { column } from "../../particle-buffer.js";
 import type { Vec3 } from "../../../math/types.js";
 import type { NpeBuildState, NpeInitializer } from "../npe-build.js";
-import type { NpeGetter } from "../npe-value.js";
+import { TYPE_VECTOR3, type NpeGetter } from "../npe-value.js";
 
-export const initialize: NpeInitializer = (block, ctx) => ctx.setOutput(block.id, "output", createLocalPositionUpdatedGetter(ctx.state));
+export const initialize: NpeInitializer = (block, ctx) => ctx.setOutput(block.id, "output", createLocalPositionUpdatedGetter(ctx.state), TYPE_VECTOR3);
 
 /**
  * Build the `LocalPositionUpdated` contextual getter for an emitter-local particle system. Loaded lazily by

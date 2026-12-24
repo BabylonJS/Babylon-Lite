@@ -1,20 +1,19 @@
 import { column, type ParticleBuffer } from "../../particle-buffer.js";
 import type { Vec2, Vec3, Color4 } from "../../../math/types.js";
-import type { NpeGetter } from "../npe-value.js";
+import { TYPE_COLOR4, TYPE_VECTOR3, type NpeGetter } from "../npe-value.js";
 import type { NpeInitializer } from "../npe-build.js";
 import { createBlockDraw } from "./particle-random-draw.js";
 
-export function initializeTyped(valueType: string): NpeInitializer {
-    return (block, ctx) => {
-        ctx.setOutput(block.id, "output", createTypedOnceRandomGetter(ctx.state.buffer!, block.id, createBlockDraw(block, ctx), valueType), ctx.isInt(block, "min"));
-    };
-}
+export const initialize: NpeInitializer = (block, ctx) => {
+    const type = ctx.inputType(block, "min");
+    ctx.setOutput(block.id, "output", createTypedOnceRandomGetter(ctx.state.buffer!, block.id, createBlockDraw(block, ctx), type), type);
+};
 
 /** Typed OncePerParticle component cache. Loaded only by graphs with vector/color once-random values. */
-export function createTypedOnceRandomGetter(buffer: ParticleBuffer, blockId: number, draw: NpeGetter, valueType: string): NpeGetter {
+export function createTypedOnceRandomGetter(buffer: ParticleBuffer, blockId: number, draw: NpeGetter, valueType: number): NpeGetter {
     const cachedId = column(buffer, `random.${blockId}.id`, Uint32Array);
     const cachedValid = column(buffer, `random.${blockId}.valid`, Uint8Array);
-    const components = valueType === "BABYLON.Color4" ? 4 : valueType === "BABYLON.Vector3" ? 3 : 2;
+    const components = valueType === TYPE_COLOR4 ? 4 : valueType === TYPE_VECTOR3 ? 3 : 2;
     const values = Array.from({ length: components }, (_, component) => column(buffer, `random.${blockId}.value${component}`, Float64Array));
     const vector2: Vec2 = { x: 0, y: 0 };
     const vector3: Vec3 = { x: 0, y: 0, z: 0 };

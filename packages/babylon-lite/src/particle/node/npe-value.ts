@@ -31,21 +31,33 @@ export function numberOr(value: unknown, fallback: number): number {
     return typeof value === "number" ? value : fallback;
 }
 
-const TYPE_VECTOR2 = 0x0004;
-const TYPE_VECTOR3 = 0x0008;
-const TYPE_COLOR4 = 0x0080;
+export const TYPE_INT = 0x0001;
+export const TYPE_FLOAT = 0x0002;
+export const TYPE_VECTOR2 = 0x0004;
+export const TYPE_VECTOR3 = 0x0008;
+export const TYPE_COLOR4 = 0x0080;
 
 /** Input blocks use numeric type tags; unconnected sockets use Babylon.js class names. */
-export function parseNpeComponents(type: number | string | undefined, values: readonly number[]): Vec2 | Vec3 | Color4 | undefined {
+export function literalType(tag: string | undefined): number {
+    switch (tag) {
+        case "BABYLON.Vector2":
+            return TYPE_VECTOR2;
+        case "BABYLON.Vector3":
+            return TYPE_VECTOR3;
+        case "BABYLON.Color4":
+            return TYPE_COLOR4;
+        default:
+            return TYPE_FLOAT;
+    }
+}
+
+export function parseNpeComponents(type: number, values: readonly number[]): Vec2 | Vec3 | Color4 | undefined {
     switch (type) {
         case TYPE_VECTOR2:
-        case "BABYLON.Vector2":
             return { x: values[0] ?? 0, y: values[1] ?? 0 };
         case TYPE_VECTOR3:
-        case "BABYLON.Vector3":
             return { x: values[0] ?? 0, y: values[1] ?? 0, z: values[2] ?? 0 };
         case TYPE_COLOR4:
-        case "BABYLON.Color4":
             return { r: values[0] ?? 0, g: values[1] ?? 0, b: values[2] ?? 0, a: values[3] ?? 1 };
     }
 }

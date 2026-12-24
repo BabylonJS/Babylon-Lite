@@ -344,29 +344,13 @@ function createNew(system: ParticleSystem, count: number): void {
         system._resetParticle?.(i);
         // Fixed Babylon.js creation-slot order (not graph order) — this is what keeps the per-particle
         // `Math.random()` sequence aligned with Babylon.js.
-        if (system.createLifeTime) {
-            system.createLifeTime(i);
-        }
-        if (system.createPosition) {
-            system.createPosition(i);
-        }
-        if (system.createDirection) {
-            system.createDirection(i);
-        }
-        if (system.createEmitPower) {
-            system.createEmitPower(i);
-        }
-        if (system.createSize) {
-            system.createSize(i);
-        }
-        if (system.createAngle) {
-            system.createAngle(i);
-        }
-        if (system.createColor) {
-            system.createColor(i);
-        }
-        if (system.createColorDead) {
-            system.createColorDead(i);
-        }
+        system.createLifeTime?.(i);
+        system.createPosition?.(i);
+        system.createDirection?.(i);
+        system.createEmitPower?.(i);
+        system.createSize?.(i);
+        system.createAngle?.(i);
+        system.createColor?.(i);
+        system.createColorDead?.(i);
     }
 }

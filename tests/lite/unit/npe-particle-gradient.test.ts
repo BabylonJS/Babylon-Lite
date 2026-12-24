@@ -40,7 +40,7 @@ describe("NPE particle gradients", () => {
             setOutput(_blockId: number, _name: string, getter: NpeGetter): void {
                 output = getter;
             },
-            isInt: () => false,
+            inputType: () => 2,
         } as unknown as NpeBuildContext;
 
         particleGradientBlock.build(block, ctx);

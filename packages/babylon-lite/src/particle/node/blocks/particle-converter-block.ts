@@ -1,5 +1,6 @@
 import type { Vec2, Vec3, Color4 } from "../../../math/types.js";
 import type { NpeBlockEvaluator } from "../npe-build.js";
+import { TYPE_COLOR4, TYPE_VECTOR2, TYPE_VECTOR3 } from "../npe-value.js";
 
 /**
  * `ParticleConverterBlock` — composes a Color4 from component inputs and exposes every projection
@@ -82,29 +83,49 @@ export const npeBlock: NpeBlockEvaluator = {
         const v3: Vec3 = { x: 0, y: 0, z: 0 };
         const v2a: Vec2 = { x: 0, y: 0 };
         const v2b: Vec2 = { x: 0, y: 0 };
-        ctx.setOutput(block.id, "color", (i) => {
-            fill(i);
-            return data;
-        });
-        ctx.setOutput(block.id, "xyz", (i) => {
-            fill(i);
-            v3.x = data.r;
-            v3.y = data.g;
-            v3.z = data.b;
-            return v3;
-        });
-        ctx.setOutput(block.id, "xy", (i) => {
-            fill(i);
-            v2a.x = data.r;
-            v2a.y = data.g;
-            return v2a;
-        });
-        ctx.setOutput(block.id, "zw", (i) => {
-            fill(i);
-            v2b.x = data.b;
-            v2b.y = data.a;
-            return v2b;
-        });
+        ctx.setOutput(
+            block.id,
+            "color",
+            (i) => {
+                fill(i);
+                return data;
+            },
+            TYPE_COLOR4
+        );
+        ctx.setOutput(
+            block.id,
+            "xyz",
+            (i) => {
+                fill(i);
+                v3.x = data.r;
+                v3.y = data.g;
+                v3.z = data.b;
+                return v3;
+            },
+            TYPE_VECTOR3
+        );
+        ctx.setOutput(
+            block.id,
+            "xy",
+            (i) => {
+                fill(i);
+                v2a.x = data.r;
+                v2a.y = data.g;
+                return v2a;
+            },
+            TYPE_VECTOR2
+        );
+        ctx.setOutput(
+            block.id,
+            "zw",
+            (i) => {
+                fill(i);
+                v2b.x = data.b;
+                v2b.y = data.a;
+                return v2b;
+            },
+            TYPE_VECTOR2
+        );
         ctx.setOutput(block.id, "x", (i) => {
             fill(i);
             return data.r;
