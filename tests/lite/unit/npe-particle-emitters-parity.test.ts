@@ -405,6 +405,18 @@ describe("NPE emitter shapes — deterministic parity with Babylon.js", () => {
         );
     });
 
+    it.each([false, true])("uses the direction range when the mesh normal flag is omitted (isLocal=%s)", async (isLocal) => {
+        const source: RawGraph = structuredClone(meshGraph);
+        source.blocks.find((block) => block.customType === "BABYLON.SystemBlock")!.isLocal = isLocal;
+        const shape = source.blocks.find((block) => block.customType === "BABYLON.MeshShapeBlock")!;
+        delete shape.useMeshNormalsForDirection;
+        const omitted = await simulateNodeParticleGraph(source, 10);
+        shape.useMeshNormalsForDirection = false;
+        const disabled = await simulateNodeParticleGraph(source, 10);
+        expect(omitted.buffer.dirY[0]).toBeCloseTo(2.9485365);
+        expect(snapshotParticles(omitted)).toEqual(snapshotParticles(disabled));
+    });
+
     it("leaves InitialDirection at zero for mesh-normal emission", async () => {
         const source = structuredClone(meshGraph) as RawGraph;
         const systemBlock = source.blocks.find((block) => block.customType === "BABYLON.SystemBlock")!;

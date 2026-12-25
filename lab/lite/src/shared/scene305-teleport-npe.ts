@@ -34,7 +34,7 @@ function addPhase3CValueRoute(graph: Scene305Graph, nextId: { value: number }): 
             customType: "BABYLON.ParticleElbowBlock",
             id: elbowId,
             name: "Size elbow",
-            inputs: [{ name: "input", targetBlockId: 11, targetConnectionName: "output" }],
+            inputs: [{ name: "input", inputName: "input", targetBlockId: 11, targetConnectionName: "output" }],
             outputs: [{ name: "output" }],
         },
         {
@@ -42,7 +42,7 @@ function addPhase3CValueRoute(graph: Scene305Graph, nextId: { value: number }): 
             id: debugId,
             name: "Size debug",
             stackSize: 37,
-            inputs: [{ name: "input", targetBlockId: elbowId, targetConnectionName: "output" }],
+            inputs: [{ name: "input", inputName: "input", targetBlockId: elbowId, targetConnectionName: "output" }],
             outputs: [{ name: "output" }],
         },
         {
@@ -50,7 +50,7 @@ function addPhase3CValueRoute(graph: Scene305Graph, nextId: { value: number }): 
             id: localId,
             name: "Particle size snapshot",
             scope: 0,
-            inputs: [{ name: "input", targetBlockId: debugId, targetConnectionName: "output" }],
+            inputs: [{ name: "input", inputName: "input", targetBlockId: debugId, targetConnectionName: "output" }],
             outputs: [{ name: "output" }],
         }
     );

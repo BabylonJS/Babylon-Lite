@@ -23,8 +23,8 @@ export const npeBlock: NpeBlockEvaluator = {
         };
         const previous = system._prepareFrame;
         system._prepareFrame = previous
-            ? () => {
-                  previous();
+            ? (preWarmCycle) => {
+                  previous(preWarmCycle);
                   prepareView();
               }
             : prepareView;

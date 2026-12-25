@@ -59,7 +59,7 @@ export function withNodeParticleEmitterProvider<T extends object = BuildNodePart
             const nextMatrix = allocateMat4();
             let inverseScratch: Mat4 | undefined;
             const prepareFrame = system._prepareFrame;
-            system._prepareFrame = () => {
+            system._prepareFrame = (preWarmCycle) => {
                 copyMatrix(readMatrix(), nextMatrix);
                 if (emitterInverseWorldMatrices.length) {
                     inverseScratch ??= allocateMat4();
@@ -72,7 +72,7 @@ export function withNodeParticleEmitterProvider<T extends object = BuildNodePart
                         copyMatrix(inverseScratch, inverse.inverse);
                     }
                 }
-                prepareFrame?.();
+                prepareFrame?.(preWarmCycle);
             };
         },
     } as T & BuildNodeParticleOptions;

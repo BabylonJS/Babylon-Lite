@@ -74,7 +74,7 @@ function readSnapshot(shape: number, value0: number, value1: number, value2: num
     return scratch;
 }
 
-/** `ParticleLocalVariableBlock` snapshots one value per particle id or started animation-call epoch. */
+/** `ParticleLocalVariableBlock` snapshots one value per particle id or Loop epoch. */
 export const npeBlock: NpeBlockEvaluator = {
     build(block, ctx) {
         const input = ctx.input(block, "input");
@@ -114,14 +114,13 @@ export const npeBlock: NpeBlockEvaluator = {
                 epoch = { value: 0 };
                 ctx.state._localVariableLoopEpoch = epoch;
                 const previous = system._prepareFrame;
-                system._prepareFrame = previous
-                    ? () => {
-                          previous();
-                          epoch!.value++;
-                      }
-                    : () => {
-                          epoch!.value++;
-                      };
+                system._prepareFrame = (preWarmCycle) => {
+                    previous?.(preWarmCycle);
+                    // Babylon.js sees one scene frame for all cycles of a synchronous start.
+                    if (!preWarmCycle) {
+                        epoch!.value++;
+                    }
+                };
             }
             let lastEpoch = -1;
             let valid = false;

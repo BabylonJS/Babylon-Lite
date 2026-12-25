@@ -26,7 +26,7 @@ function setupSheet(create: typeof useSpriteSheet): NpeInitializer {
         const config: SpriteSheetConfig = {
             startCellID: typeof s.start === "number" ? s.start : 0,
             endCellID: typeof s.end === "number" ? s.end : 0,
-            loop: typeof s.loop === "boolean" ? s.loop : true,
+            loop: !!s.loop,
             changeSpeed: typeof s.spriteCellChangeSpeed === "number" ? s.spriteCellChangeSpeed : 1,
         };
         const sheet = create(buffer, config);

@@ -78,8 +78,8 @@ export interface ParticleSystem {
     _actualFrame: number;
     /** @internal Optional system-level emit-rate getter, installed only for a connected emit-rate graph. */
     _emitRateGetter?: () => number;
-    /** @internal Optional feature preparation, run before every started simulation call. */
-    _prepareFrame?: () => void;
+    /** @internal Runs before each started step, with a zero-based cycle only during synchronous pre-warm. */
+    _prepareFrame?: (preWarmCycle?: number) => void;
     /** @internal Sprite-sheet feature handle, present only for sprite systems. */
     _spriteSheet?: ParticleSpriteHandle;
     /**
@@ -223,7 +223,7 @@ function beginParticleSystem(system: ParticleSystem): void {
     system._stopped = false;
     system._actualFrame = 0;
     for (let cycle = 0; cycle < system._preWarmCycles; cycle++) {
-        animateParticleSystem(system, system._preWarmStepOffset);
+        stepParticleSystem(system, system._preWarmStepOffset, cycle);
     }
     system._onLifecycle?.(true, system._preWarmCycles > 0);
 }
@@ -250,11 +250,15 @@ export function isParticleSystemStarted(system: ParticleSystem): boolean {
  * (scene animation ratio for a live frame, or the pre-warm step offset).
  */
 export function animateParticleSystem(system: ParticleSystem, scaledRatio: number): void {
+    stepParticleSystem(system, scaledRatio);
+}
+
+function stepParticleSystem(system: ParticleSystem, scaledRatio: number, preWarmCycle?: number): void {
     if (isDisposed(system) || !system._started) {
         return;
     }
 
-    system._prepareFrame?.();
+    system._prepareFrame?.(preWarmCycle);
 
     const scaledUpdateSpeed = system.updateSpeed * scaledRatio;
     system._scaledUpdateSpeed = scaledUpdateSpeed;

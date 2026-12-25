@@ -75,6 +75,21 @@ function recordSpriteFrames(system: ParticleSystem, random: MockInstance, count:
 
 describe("NPE sprite-cell values", () => {
     it.each([
+        { settings: {}, expected: 6 },
+        { settings: { loop: false }, expected: 6 },
+        { settings: { loop: true }, expected: 2 },
+    ])("wraps past the end cell only when enabled: $settings", async ({ settings, expected }) => {
+        const setup = { ...setupSheet(3, 1), spriteCellChangeSpeed: 2, ...settings };
+        const system = await build([floatInput(10, 1), createLived, setup, spriteUpdate(4, 3)], 4);
+        system.emitRate = 2;
+        system.updateSpeed = 0.5;
+        startParticleSystem(system);
+        animateParticleSystem(system, 1);
+        animateParticleSystem(system, 1);
+        expect(system._spriteSheet!.cellIndex[0]).toBe(expected);
+    });
+
+    it.each([
         { name: "without a sprite sheet", blocks: [...sizedByCellInputs, createSizedByCell, updateCellIndex(3, 1)], start: 0 },
         { name: "with a sprite sheet built after the update", blocks: [...sizedByCellInputs, createSizedByCell, updateCellIndex(3, 1), setupSheet(4, 3)], start: 2 },
         { name: "with a sprite sheet built before the update", blocks: [...sizedByCellInputs, createSizedByCell, setupSheet(3, 1), updateCellIndex(4, 3)], start: 2 },
