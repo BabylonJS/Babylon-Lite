@@ -63,8 +63,8 @@ export const npeBlock: NpeBlockEvaluator = {
                 flowMap = content;
                 const previous = system._prepareFrame;
                 system._prepareFrame = previous
-                    ? () => {
-                          previous();
+                    ? (preWarmCycle) => {
+                          previous(preWarmCycle);
                           prepareMatrix();
                       }
                     : prepareMatrix;

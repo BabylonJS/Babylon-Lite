@@ -58,7 +58,8 @@ const initialize: NpeInitializer = (block, ctx) => {
     if (ctx.isConnected(block, "emitRate")) {
         system._emitRateGetter = () => numberOr(emitRate(0), system.emitRate);
     } else {
-        system.emitRate = numberOr(emitRate(0), system.emitRate);
+        // Babylon.js migrates the legacy field onto the socket after restoring its literal.
+        system.emitRate = numberOr(serialized.emitRate, numberOr(emitRate(0), system.emitRate));
     }
     system.targetStopDuration = numberOr(ctx.input(block, "targetStopDuration")(0), system.targetStopDuration);
 

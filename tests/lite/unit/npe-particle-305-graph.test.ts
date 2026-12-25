@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SCENE262_NPE_JSON } from "../../../lab/lite/src/shared/scene262-npe";
 import { createScene305NpeGraph } from "../../../lab/lite/src/shared/scene305-teleport-npe";
+import movingLocalGraph from "./fixtures/emitter-moving-local-npe.json";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
 import { buildNodeParticleSet } from "../../../packages/babylon-lite/src/particle/node/npe-build";
 import { normalizeNodeParticleGraph } from "../../../packages/babylon-lite/src/particle/node/npe-graph-plumbing";
@@ -10,6 +11,7 @@ import type { SceneContext } from "../../../packages/babylon-lite/src/scene/scen
 
 interface MutableInput {
     name?: string;
+    inputName?: string;
     targetBlockId?: number;
     targetConnectionName?: string;
 }
@@ -74,6 +76,21 @@ function runDeterministic(system: ParticleSystem): Array<{ id: number } & Record
     }
     return particles.sort((left, right) => left.id - right.id);
 }
+
+describe("Babylon.js graph connections", () => {
+    it.each([
+        { name: "Scene 305", graph: createScene305NpeGraph() },
+        { name: "moving local emitter", graph: movingLocalGraph },
+    ])("names every connected input for Babylon.js deserialization in $name", ({ graph }) => {
+        for (const block of (graph as MutableGraph).blocks) {
+            for (const input of block.inputs) {
+                if (input.targetBlockId != null) {
+                    expect(input.inputName, `${block.customType}.${input.name}`).toBe(input.name);
+                }
+            }
+        }
+    });
+});
 
 describe("Scene 305 Phase 3C graph", () => {
     it("threads Elbow and Debug into a Particle LocalVariable without changing deterministic state", async () => {

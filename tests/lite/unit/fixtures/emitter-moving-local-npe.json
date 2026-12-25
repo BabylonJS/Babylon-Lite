@@ -10,7 +10,8 @@
             "updateSpeed": 0.1,
             "isLocal": true,
             "inputs": [
-                { "name": "particle", "targetBlockId": 4, "targetConnectionName": "output" },
+                { "name": "particle", "inputName": "particle", "targetBlockId": 4, "targetConnectionName": "output" },
+                { "name": "texture", "inputName": "texture", "targetBlockId": 6, "targetConnectionName": "texture" },
                 { "name": "emitRate", "valueType": "number", "value": 10 },
                 { "name": "targetStopDuration", "valueType": "number", "value": 0 }
             ]
@@ -34,7 +35,7 @@
             "id": 3,
             "name": "Sphere",
             "inputs": [
-                { "name": "particle", "targetBlockId": 2, "targetConnectionName": "particle" },
+                { "name": "particle", "inputName": "particle", "targetBlockId": 2, "targetConnectionName": "particle" },
                 { "name": "radius", "valueType": "number", "value": 1 },
                 { "name": "radiusRange", "valueType": "number", "value": 1 },
                 { "name": "directionRandomizer", "valueType": "number", "value": 0 },
@@ -47,8 +48,8 @@
             "id": 4,
             "name": "Update Position",
             "inputs": [
-                { "name": "particle", "targetBlockId": 3, "targetConnectionName": "output" },
-                { "name": "position", "targetBlockId": 5, "targetConnectionName": "output" }
+                { "name": "particle", "inputName": "particle", "targetBlockId": 3, "targetConnectionName": "output" },
+                { "name": "position", "inputName": "position", "targetBlockId": 5, "targetConnectionName": "output" }
             ]
         },
         {
@@ -58,7 +59,13 @@
             "type": 8,
             "contextualValue": 24,
             "systemSource": 0,
-            "valueType": "BABYLON.Vector3",
+            "inputs": []
+        },
+        {
+            "customType": "BABYLON.ParticleTextureSourceBlock",
+            "id": 6,
+            "name": "Texture",
+            "url": "",
             "inputs": []
         }
     ]

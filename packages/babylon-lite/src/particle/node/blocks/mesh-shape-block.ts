@@ -29,7 +29,7 @@ export const npeBlock: NpeBlockEvaluator = {
         const emitterWorldMatrix = state.emitterWorldMatrix;
         const normals = cached.normals;
         const colors = cached.colors;
-        const useNormals = block.serialized.useMeshNormalsForDirection !== false && !!normals;
+        const useNormals = !!block.serialized.useMeshNormalsForDirection && !!normals;
         const useColors = block.serialized.useMeshColorForColor === true && !!colors;
         if (useNormals) {
             system._suppressInitialDirectionCapture = true;

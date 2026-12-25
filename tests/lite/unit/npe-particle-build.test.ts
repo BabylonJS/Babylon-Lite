@@ -303,6 +303,26 @@ describe("NPE build reachability", () => {
         expect(system._emitRateGetter).toBeUndefined();
     });
 
+    it.each([
+        { legacy: 17, inputs: [], expected: 17 },
+        { legacy: 0, inputs: [{ name: "emitRate", valueType: "number", value: 100 }], expected: 0 },
+        { legacy: 17, inputs: [{ name: "emitRate", valueType: "number", value: 100 }], expected: 17 },
+        { legacy: 17, inputs: [{ name: "emitRate", valueType: "number", value: 100, inputName: "emitRate", targetBlockId: 2, targetConnectionName: "output" }], expected: 35 },
+    ])("resolves legacy emitRate $legacy with inputs $inputs", async ({ legacy, inputs, expected }) => {
+        const graph = parseNodeParticleSource({
+            blocks: [
+                { customType: "BABYLON.SystemBlock", id: 1, capacity: 100, updateSpeed: 1, emitRate: legacy, targetStopDuration: 2, inputs },
+                { customType: "BABYLON.ParticleInputBlock", id: 2, type: 1, contextualValue: 0, systemSource: 0, valueType: "number", value: 35, inputs: [] },
+            ],
+        });
+        const set = await buildNodeParticleSet({} as EngineContext, {} as SceneContext, graph);
+        const system = set.systems[0]!;
+        expect(system.targetStopDuration).toBe(0);
+        startParticleSystem(system);
+        animateParticleSystem(system, 1);
+        expect(system.buffer.alive).toBe(expected);
+    });
+
     it("does not evaluate a connected emit-rate graph during build", async () => {
         const source = structuredClone(changeEmitRateGraph) as MutableGraphSource;
         const emitRate = systemEmitRateInput(source);

@@ -430,7 +430,7 @@ interface ParticleSystem {
     _stopped: boolean;
     _actualFrame: number;
     _emitRateGetter?: () => number;
-    _prepareFrame?: () => void;
+    _prepareFrame?: (preWarmCycle?: number) => void;
     _spriteSheet?: ParticleSpriteHandle;
     _resetParticle?: ParticleStep;
     _writeColorDead?: (i: number, color: Color4) => void;
@@ -475,7 +475,7 @@ The six lifecycle fields are the Babylon.js defaults; a SystemBlock copies its s
 
 ### 5.2 Start and stop
 
-`startParticleSystem(system)` returns without effect when `_doNoStart` is true. When `_startDelay` is nonzero, it schedules one `setTimeout` of `_startDelay` milliseconds that begins the system and changes nothing else now; every start is deferred, including a restart. Otherwise it begins the system at once. Beginning does nothing for a `_disposed` system, which covers a delayed start whose system was disposed while it waited. Otherwise beginning sets `_started = true`, `_stopped = false`, and `_actualFrame = 0`, then runs `_preWarmCycles` calls of `animateParticleSystem(system, _preWarmStepOffset)`. It does not clear live particles, ids, columns, creation/update steps, `_newPartsExcess`, texture, or feature handles.
+`startParticleSystem(system)` returns without effect when `_doNoStart` is true. When `_startDelay` is nonzero, it schedules one `setTimeout` of `_startDelay` milliseconds that begins the system and changes nothing else now; every start is deferred, including a restart. Otherwise it begins the system at once. Beginning does nothing for a `_disposed` system, which covers a delayed start whose system was disposed while it waited. Otherwise beginning sets `_started = true`, `_stopped = false`, and `_actualFrame = 0`, then runs `_preWarmCycles` simulation steps at `_preWarmStepOffset`. It does not clear live particles, ids, columns, creation/update steps, `_newPartsExcess`, texture, or feature handles.
 
 `stopParticleSystem(system)` sets `_stopped = true`. It does not set `_started = false` and does not clear live particles. Calls to `animateParticleSystem` continue to update and expire live particles while suppressing creation, until the end check of a later call sets `_started = false` (section 5.4, step 12).
 
@@ -483,7 +483,7 @@ Starting a stopped system resets simulated time and permits emission while retai
 
 ### 5.3 Feature-owned frame preparation
 
-`_prepareFrame` is one optional zero-argument callback. A normal static system leaves it absent. `animateParticleSystem` invokes it after the `_started` guard and before scaled-speed, dynamic emit-rate, existing-particle, or birth work. The public animation signature remains exactly `(system, scaledRatio)`; camera and target dimensions are not simulation inputs.
+`_prepareFrame` is one optional callback. A normal static system leaves it absent. The private simulation step invokes it after the `_started` guard and before scaled-speed, dynamic emit-rate, existing-particle, or birth work. It passes the zero-based cycle during pre-warm and `undefined` otherwise. Each wrapper forwards that argument to the previous callback. The public animation signature remains exactly `(system, scaledRatio)`; camera and target dimensions are not simulation inputs.
 
 The base particle system has no camera or target-size preparation API. Camera-dependent optional features own their preparation behind their enabler. Once its flow map decodes, UpdateFlowMap composes a callback into `_prepareFrame`, with the same previous-then-new ordering, and that callback snapshots the current view-projection matrix at the start of every simulation call. Because the system owns the callback, a failed decode or a discarded or rejected build leaves no frame work behind, and manual `animateParticleSystem` calls re-snapshot after the camera or target size changes. The callback reaches the scene only through the shared per-scene source that scene disposal detaches (section 9.24), so a system stepped after its scene is disposed keeps its last snapshot and retains no scene. AlignAngle (section 9.44) and the CameraPosition source (section 8.4) compose their own callbacks at build time, with the same ordering: AlignAngle resolves the camera view matrix and CameraPosition copies the camera world position, so a simulation call resolves the camera once rather than once per particle.
 
@@ -504,7 +504,7 @@ One wrapped options object may be reused across builds without coupling them. It
 `animateParticleSystem(system, scaledRatio)` performs these operations in this exact order:
 
 1. Return when `_started` is false.
-2. Invoke `_prepareFrame?.()` when present.
+2. Invoke `_prepareFrame?.(preWarmCycle)` when present.
 3. Compute `scaledUpdateSpeed = updateSpeed * scaledRatio` and assign it to `_scaledUpdateSpeed`.
 4. When `_manualEmitCount > -1`, it is this call's emission count: set `_manualEmitCount = 0` and `_newPartsExcess = 0`, and skip steps 5 and 6, so neither the rate getter nor the fractional carry runs. Otherwise take the emit-rate path.
 5. Evaluate `_emitRateGetter()` when present; otherwise read `emitRate`. A connected getter observes the current `_actualFrame` before this call advances it. Compute `emission = emitRate * scaledUpdateSpeed` and `newParticles = emission >> 0`.
@@ -608,7 +608,7 @@ The SystemBlock evaluator copies each numeric `manualEmitCount`, `preWarmCycles`
 The fields implement these Babylon.js semantics:
 
 - **Start.** A `doNoStart` system ignores every start. With `startDelay`, every start, including a restart, is deferred by one `setTimeout`, as Babylon.js `start(delay = startDelay)` does (section 5.2). Disposal is terminal: beginning a `_disposed` system does nothing, so a delayed start that fires after disposal neither starts nor pre-warms it.
-- **Pre-warm.** Beginning a system runs `preWarmCycles` calls of `animateParticleSystem(system, preWarmStepOffset)`, so each cycle advances `updateSpeed * preWarmStepOffset`, as Babylon.js `animate(true)` does. Each cycle is a whole animation call, including frame preparation, emission, and the end check.
+- **Pre-warm.** Beginning a system runs `preWarmCycles` synchronous simulation steps. Each advances `updateSpeed * preWarmStepOffset`, as Babylon.js `animate(true)` does, including frame preparation, emission, and the end check. The steps share a single Loop snapshot per block (section 9.31.7).
 - **Emission.** A non-negative manual count is emitted by the next started animation call, which sets the count to `0` and zeroes `_newPartsExcess`, so later calls emit nothing (section 5.4, step 4). This path never evaluates the emit-rate graph and consumes no random draw for it.
 - **End.** Every stopped system ends on the call after its last particle dies (section 5.4, step 12), with or without lifecycle settings. A dispose-on-stop system is also marked `_disposed`. When the manual count has been consumed and `disposeOnStop` is set, the call then stops the system. A dispose-on-stop burst therefore stops on its first frame, drains, ends, and is released.
 - **Visibility.** Babylon.js neither animates nor renders a system that is not started ([`scene.pure.ts`](https://github.com/BabylonJS/Babylon.js/blob/087c79263b3709f0eb2c23ea0232345accbf370f/packages/dev/core/src/scene.pure.ts#L5049), [render](https://github.com/BabylonJS/Babylon.js/blob/087c79263b3709f0eb2c23ea0232345accbf370f/packages/dev/core/src/scene.pure.ts#L5639)). A stopped system ends when nothing was alive before the frame's update, even when that update creates a final cohort ([`thinParticleSystem.pure.ts`](https://github.com/BabylonJS/Babylon.js/blob/087c79263b3709f0eb2c23ea0232345accbf370f/packages/dev/core/src/Particles/thinParticleSystem.pure.ts#L2147), [end](https://github.com/BabylonJS/Babylon.js/blob/087c79263b3709f0eb2c23ea0232345accbf370f/packages/dev/core/src/Particles/thinParticleSystem.pure.ts#L2161)). The `registerNodeParticleSet` frame callback therefore syncs the billboard only while `_started` is true and `_disposed` is unset, and otherwise clears its sprites, so an ended system draws nothing even when its buffer still holds that cohort. A system that was never started holds no particles, so hiding it changes nothing.
@@ -965,9 +965,9 @@ The builder has created the system before this evaluator runs. The evaluator:
 
 - Assigns `serialized.updateSpeed` only when it is a number.
 - Assigns `serialized.blendMode` only when it is a number.
-- For an unconnected `emitRate`, evaluates the input once at build with fallback `10` and assigns a numeric result.
-- For a connected `emitRate`, installs `_emitRateGetter`. Each call evaluates the graph at particle index `0` and returns its number result, or the system's constant `emitRate` when the result is not numeric. It is not evaluated during build.
-- Evaluates `targetStopDuration` once at build with fallback `0` and assigns a numeric result.
+- For an unconnected `emitRate`, a numeric legacy `SystemBlock.emitRate` (including zero) overrides the socket literal, even if the socket is missing. Otherwise use the numeric literal or `10`. This mirrors Babylon.js deserialization without modifying the source.
+- A connected `emitRate` takes precedence over both serialized constants. Install `_emitRateGetter` to evaluate the graph at particle index `0` and return its numeric result or the system's constant `emitRate` for a non-number. Lite deliberately skips Babylon.js's initial read without a simulation context: it leaves the public constant at its default and does not consume randomness during build. A random rate can therefore shift the draw sequence if seeding before build.
+- Evaluates the `targetStopDuration` socket once at build with fallback `0`. Babylon.js does not migrate a block-level duration.
 - Copies the six lifecycle settings onto the system, keeping the Babylon.js default for each missing numeric setting (section 5.9). They schedule no build promise.
 - Copies the render settings onto the system: a numeric `billBoardMode` and `renderingGroupId`, `isBillboardBased === false`, and `translationPivot` and `textureMask`, each evaluated once at build like Babylon.js and copied, as a connected getter may reuse its result object. A missing setting keeps the `createParticleSystem` default, which is Babylon.js's (`7`, billboard-based, `(0, 0)`, white). A non-billboard system keeps its billboard mode, which the shader ignores as Babylon.js does, and records each particle's birth direction (section 10.1). The particle shader draws them.
 - For a connected `texture`, reads the `NpeTextureValue` descriptor once at build. A nonempty URL adds a build promise that dynamically imports `loadTexture2D`, calls `loadTexture2D(engine, url, { invertY: system._spriteSheet ? descriptor.invertY : !descriptor.invertY })`, and assigns the result to `system.texture`. Babylon.js uses `offset.y` for ordinary particle textures but `1 - offset.y` for sprite sheets. Lite's top-down billboard UVs already match the sprite-sheet convention, so sheets preserve the source upload flip while ordinary textures negate it. The loader import lives inside that promise, so the block chunk holds no static cross-chunk import and a graph without a texture never requests the loader. A failed loader-module import rejects the build like any other block-local lazy import (section 11). Every rejection from `loadTexture2D` itself is caught and leaves `system.texture` unchanged: image fetch, decode, and upload failures, and also a failure of its own lazy mipmap-generator import, which cannot be reliably told apart from a fetch failure. An empty URL schedules nothing.
@@ -1124,7 +1124,7 @@ w = 1 - u - v
 
 The selected triangle's position is `u*A + v*B + w*C`. World mode transforms the point. Local mode writes it and calls `finishLocalPosition`.
 
-Mesh normals control direction when `useMeshNormalsForDirection !== false` and a truthy normals array exists. The block interpolates xyz with the same weights without normalization. World mode transforms that normal; local mode writes it directly. It also sets `_suppressInitialDirectionCapture`, so InitialDirection reads zero. Without mesh-normal direction, direction1 and direction2 default to `(0,1,0)`, are always evaluated as component ranges, and are transformed only in world mode.
+Mesh normals control direction when both `useMeshNormalsForDirection` and the normals array are truthy. Babylon.js deserializes an omitted flag as false even though a newly created editor block defaults to true. The block interpolates xyz with the same weights without normalization. World mode transforms that normal; local mode writes it directly. It also sets `_suppressInitialDirectionCapture`, so InitialDirection reads zero. Without mesh-normal direction, direction1 and direction2 default to `(0,1,0)`, are always evaluated as component ranges, and are transformed only in world mode.
 
 Mesh colors control birth color when `useMeshColorForColor === true` and a truthy colors array exists. The block requests the standard RGBA columns, sets `createColor = null`, and writes weighted four-component vertex color during `createPosition`. Color-dead creation then derives color steps from this color.
 
@@ -1238,7 +1238,7 @@ Configuration defaults are:
 | ----------------------- | -------------------------------- |
 | `start`                 | `0`                              |
 | `end`                   | `0`                              |
-| `loop`                  | `true`                           |
+| `loop`                  | `false`                          |
 | `spriteCellChangeSpeed` | `1`                              |
 | `width`, `height`       | `0`                              |
 | `randomStartCell`       | non-random unless exactly `true` |
@@ -1375,7 +1375,7 @@ This section began as the Phase 3A contract for five serialized class names: `Pa
 | Elbow                  | Copy-on-write source rewrite for every connection role; no evaluator and no runtime call.                                                                                   |
 | Debug                  | Copy-on-write `NpeValue` pass-through; `stackSize`, logs, and observables remain editor-only and add no simulation state.                                                   |
 | Particle local         | Float64 component snapshot per particle id, stored in swap-remove-aware optional columns.                                                                                   |
-| Loop local             | Snapshot per started `animateParticleSystem` call and system, shared by updates and births in that call.                                                                    |
+| Loop local             | Snapshot per system and started animation call or synchronous pre-warm batch, shared by updates and births.                                                                 |
 | Detached candidate     | A helper hit fetches the runtime, whose root-only walk returns a marked graph sharing parsed storage with no diagnostic or feature storage.                                 |
 | Repeated normalization | A normalized candidate graph carries an internal marker, so a second helper call returns the exact graph without rescanning or refetching.                                  |
 | Candidate-free helper  | The thin helper scans once, returns the exact graph reference, and never executes the dynamic import.                                                                       |
@@ -1389,7 +1389,7 @@ The requirements are:
 - **GP-REQ-05 — source immutability and idempotence:** normalization never mutates caller JSON, `ParsedParticleBlock`, `ParsedParticleInput`, or the original `ParticleGraph`. A candidate graph uses copy-on-write blocks only when a route changes and returns an internally marked graph; a repeated helper call returns that exact graph. A graph with no candidate is returned exactly and receives no marker.
 - **GP-REQ-06 — zero proxy runtime:** TeleportIn, TeleportOut, Elbow, and Debug install no getter, step, column, frame callback, or evaluator module. Normalized consumer edges point directly to the terminal non-proxy source. Debug nevertheless validates its Babylon-compatible `NpeValue`-only connection restriction before it compiles away.
 - **GP-REQ-07 — particle snapshot:** Particle scope evaluates the input at most once for each particle id, copies every component immediately, survives swap-remove, and invalidates a reused slot by id rather than a reset callback.
-- **GP-REQ-08 — loop snapshot:** Loop scope evaluates the input at most once per started animation call for one system. Existing-particle updates, system getters, and births in that call observe the same snapshot.
+- **GP-REQ-08 — loop snapshot:** Loop scope evaluates the input at most once per started animation call or synchronous pre-warm batch for one system. Existing-particle updates, system getters, and births in that epoch observe the same snapshot.
 - **GP-REQ-09 — scratch safety and precision:** scalar and component snapshots use Float64 storage. Vector and color outputs use block-owned reused scratch values and therefore retain the existing copy-on-read consumer rule.
 - **GP-REQ-10 — deterministic merge remapping:** a future graph-merge operation must remap ordinary connection ids and TeleportOut `entryPoint` ids through the same source-local id map before normalization. Raw id collisions never create cross-source teleport pairs.
 - **GP-REQ-11 — builder parity:** one explicitly normalized graph composes with the default, blend-mode, and provider-backed builders, including the deprecated texture-update aliases of the default builder. Inline and fetched snippet builds normalize automatically before their default root walk.
@@ -1564,16 +1564,16 @@ This id-plus-valid design intentionally avoids Babylon's reset callback coupling
 
 #### 9.31.7 Loop-scope epoch and frame preparation
 
-Loop intentionally means one started `animateParticleSystem` call for one built system. This is a Lite-defined simulation boundary, not a claim that manual calls reproduce Babylon's scene-frame-id cache. It gives deterministic semantics to manual simulation, fixed-step replay, and renderer-managed simulation without making a particle system depend on a Scene frame counter.
+Loop means one started `animateParticleSystem` call or one synchronous pre-warm batch for one built system. Babylon.js keys Loop snapshots by scene frame id, which stays constant throughout pre-warm. With Time feeding a Loop local used for birth size, rate `10`, update speed `0.1` and three pre-warm cycles, sizes are `[0.1, 0.1, 0.1]`, not the direct Time values `[0.1, 0.2, 0.3]`. The next ordinary step samples `0.4`. A restart begins its own batch.
 
 The first Loop-scope LocalVariable in one system creates one build-local epoch object and appends one epoch increment to the system's optional frame-preparation chain. Additional Loop blocks in that system share the epoch and add no frame callback. Each block stores its last observed epoch, valid flag, runtime shape, and four Float64 JavaScript number fields plus one reused output scratch value. Loop scope allocates no capacity-sized columns.
 
-`_prepareFrame` uses ordered feature-local composition. Provider setup installs its callback before evaluator traversal. During traversal, the first Loop local captures that callback and replaces it with one wrapper that invokes the captured callback first and then increments the shared Loop epoch. Additional Loop blocks reuse the epoch and install nothing.
+`_prepareFrame` uses ordered feature-local composition. Provider setup installs its callback before evaluator traversal. During traversal, the first Loop local captures that callback and replaces it with one wrapper that invokes the captured callback on every step, then increments the shared Loop epoch only for ordinary steps and cycle zero. Additional Loop blocks reuse the epoch and install nothing. The cycle is a call argument, not mutable state that a failed or nested start could leave behind.
 
 ```text
 started animate call
     -> provider preparation, when present (installed before evaluator traversal)
-    -> one local-variable epoch increment, when any Loop block is reachable
+    -> one Loop epoch increment if enabled, except on continuation cycles
     -> dynamic emit-rate evaluation
     -> existing-particle updates
     -> particle births
@@ -1581,13 +1581,13 @@ started animate call
 
 The provider callback and Loop wrapper capture no system and create no self-cycle. A provider exception prevents the epoch increment and simulation, preserving error atomicity. Systems without Loop retain their exact Phase 2 provider hook or no `_prepareFrame` field at all, while the existing optional call in `animateParticleSystem` remains the only common simulation cost.
 
-The first Loop read in an epoch evaluates and snapshots its input with the discriminator in section 9.31.6. Every subsequent read in that same call returns the snapshot, including reads from a system getter, multiple existing particles, and newly created particles. An unstarted call returns before the epoch advances. A stopped-but-started drain call advances it. Zero scaled ratio still advances it because one explicit animation call is one Loop.
+The first Loop read in an epoch evaluates and snapshots its input with the discriminator in section 9.31.6. Every subsequent read in that epoch returns the snapshot, including reads from a system getter, multiple existing particles, and newly created particles. An unstarted call returns before the epoch advances. A stopped-but-started drain call advances it. Zero scaled ratio still advances it because one explicit animation call is one Loop.
 
 Each System root receives fresh evaluators, epoch state, and snapshots. Separate systems and separate builds are therefore independent even when they came from one parsed graph and are animated in the same call sequence. This intentionally differs from Babylon, where one LocalVariable block instance shares its Loop map across systems that observe the same scene frame id. Lite keeps state owned by the pure-state system, avoids a cross-system hidden registry, and makes manual simulation deterministic. Tests must expect independent systems.
 
 Particle-scope LocalVariable is rejected on any path whose accumulated mask contains the system bit, including a shared block whose mask is particle plus system. Loop scope is valid on either or both domains and snapshots whichever path reads it first in that started call. This is an intentional safety deviation from Babylon: Babylon permits Particle scope on system-domain paths, buckets a missing particle context under `-1`, and also maps particle id `0` to `-1` through `id || -1`. Lite refuses the ambiguous system path, while its independent `valid` and Uint32 `id` columns preserve id `0` correctly.
 
-There is no direct Babylon oracle for Lite's Loop boundary. Babylon requires a non-null scene to read a Loop local, while the null-scene manual procedure in section 13.2 throws; retaining a scene and repeatedly calling particle animation without rendering does not advance its frame id. Deterministic Lite tests therefore own started-call semantics. No Babylon fixture is claimed as proof of that boundary. A future limited fixture may call `scene.render()` once per observed step with a real advancing frame id and exactly one relevant first read per render; it would cover only that compatible case.
+Babylon.js with a NullEngine scene is a direct oracle for synchronous pre-warm, but not for Lite's ordinary manual-call boundary. Babylon requires a non-null scene to read a Loop local, while the null-scene manual procedure in section 13.2 throws; repeatedly calling particle animation without rendering does not advance the scene frame id. Deterministic Lite tests therefore own manual-call semantics.
 
 #### 9.31.8 Elbow and Debug behavior
 
@@ -1620,7 +1620,7 @@ All implemented graph-plumbing and LocalVariable diagnostics are listed once in 
 | Alternative                                                    | Decision                                                                                                                                                          |
 | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Reproduce Babylon object maps and particle reset callbacks     | Rejected. Lite particles are dense slots, not objects; id-validated columns preserve lifetime through swap-remove without callbacks or per-particle allocation.   |
-| Use `scene` frame id for Loop                                  | Rejected. Manual simulation and pure Sprite2D use must remain scene-frame independent. One started animation call is the deterministic Lite loop boundary.        |
+| Use `scene` frame id for Loop                                  | Rejected. Manual simulation and pure Sprite2D use must remain scene-frame independent. Pre-warm cycles share a snapshot without a scene counter.                    |
 | Share one Loop map across systems as Babylon does              | Rejected. Per-root evaluators preserve system ownership, avoid a hidden cross-system registry, and make manual simulation deterministic.                          |
 | Runtime pass-through evaluators for Teleport, Elbow, and Debug | Rejected. They add getter calls and module bytes for topology that can be removed before traversal.                                                               |
 | Automatic parser flag plus three builder seams                 | Rejected after measurement. Even though ordinary scenes did not fetch the normalizer, scenes 262/280/281/302 grew by 175–193 raw bytes. Direct users require 0 B. |
@@ -2188,6 +2188,8 @@ Each camera uses near plane `0.1` and far plane `100`. The twenty always-frozen 
 Each parity specification waits for its deterministic ready/frozen flag, allows a short GPU settle, screenshots the canvas, and compares full-image MAD against `reference/lite/<scene-slug>/babylon-ref-golden.png`. Specifications 262, 263, 264, 277, 280, 281, 283, 284, and 305 invoke the shared golden-capture helper before opening the Lite page; specifications 276, 302, 359, 372, 377, 378, 379, 380, 383, 384, 385, and 386 open only the Lite page and compare against committed goldens directly. Scene 302's parity test must never navigate to its Babylon.js page at runtime. The pass criterion comes from `scene-config.json` and is `MAD <= 0.01` for twelve scenes and `MAD <= 0.02` for scenes 372, 377, 378, 379, 380, 383, 384, 385, and 386.
 
 Scene 305 follows the runtime-capture group, not Scene 302's manual committed-only convention. It is a frozen, non-interactive fixture: its Lite camera intentionally has no controls import or attachment because the Babylon.js oracle also leaves its camera unattached. This does not establish a camera policy for other NPE scenes. Its shared graph retains Teleport fan-out and adds Elbow, Debug, and a Particle LocalVariable on the creation-only random-size path. The wrapped value, random consumption, and 200-step state are unchanged; a focused nonvisual test compares that full state to Scene 262 exactly. No Loop block is used. The existing golden and thumbnail are not modified locally; CI owns visual parity.
+
+Both Scene 305 and the moving-local emitter unit fixture serialize `inputName` equal to `name` on connected sockets. Babylon.js reconnects by `inputName`, not `name` alone. The headless moving-local graph also connects a texture source with an empty URL and declares the contextual local position by type and source, without a `valueType` that would require a literal vector.
 
 Scene 359 (`scene359-npe-values-math`) is the values/math oracle. It is a frozen, non-interactive fixture whose specification compares against the committed golden and never captures one at runtime. Both engines parse the same data-only graph from `scene359-values-math-npe.ts`: a Point-shape sprite-sheet fountain (`player.png`, 64 by 64 cells, cells 0 through 9) whose four update blocks are driven entirely by value/math blocks:
 

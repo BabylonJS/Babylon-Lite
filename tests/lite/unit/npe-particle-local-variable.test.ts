@@ -53,7 +53,7 @@ async function buildLocalGetter(state: NpeBuildState, blockId: number, scope: un
     return output!;
 }
 
-function loopLifecycleGraph(systemCount = 1): object {
+function loopLifecycleGraph(systemCount = 1, preWarmCycles = 0): object {
     const blocks: Array<Record<string, unknown>> = [
         { customType: "BABYLON.ParticleInputBlock", id: 1, systemSource: 3, inputs: [] },
         {
@@ -91,6 +91,7 @@ function loopLifecycleGraph(systemCount = 1): object {
             id: 10 + index,
             capacity: 32,
             updateSpeed: 1,
+            preWarmCycles,
             inputs: [
                 { name: "particle", targetBlockId: 6, targetConnectionName: "output" },
                 { name: "emitRate", targetBlockId: 3, targetConnectionName: "output" },
@@ -405,6 +406,53 @@ describe("ParticleLocalVariableBlock", () => {
         expect(system.buffer.alive).toBe(5);
         expect(Array.from(system.buffer.size.subarray(0, 5))).toEqual([3, 3, 3, 3, 3]);
         expect(system.buffer._columns.size).toBe(0);
+    });
+
+    it("shares birth size from Loop during pre-warm even when a later camera block wraps frame preparation", async () => {
+        const graph = await normalizeNodeParticleGraph(
+            parseNodeParticleSource({
+                blocks: [
+                    { customType: "BABYLON.ParticleInputBlock", id: 1, type: 2, contextualValue: 0, systemSource: 1, inputs: [] },
+                    { customType: "BABYLON.ParticleLocalVariableBlock", id: 2, scope: 1, inputs: [{ name: "input", targetBlockId: 1, targetConnectionName: "output" }] },
+                    { customType: "BABYLON.CreateParticleBlock", id: 3, inputs: [{ name: "size", targetBlockId: 2, targetConnectionName: "output" }] },
+                    { customType: "BABYLON.AlignAngleBlock", id: 4, inputs: [{ name: "particle", targetBlockId: 3, targetConnectionName: "particle" }] },
+                    {
+                        customType: "BABYLON.SystemBlock",
+                        id: 5,
+                        capacity: 4,
+                        updateSpeed: 0.1,
+                        preWarmCycles: 3,
+                        inputs: [{ name: "particle", targetBlockId: 4, targetConnectionName: "output" }],
+                    },
+                ],
+            })
+        );
+        const set = await buildNodeParticleSet({} as EngineContext, {} as SceneContext, graph);
+        const system = set.systems[0]!;
+        startParticleSystem(system);
+        animateParticleSystem(system, 1);
+        expect(system.buffer.size).toEqual(new Float32Array([0.1, 0.1, 0.1, 0.4]));
+    });
+
+    it("shares a Loop snapshot across pre-warm steps but still samples the provider on every step", async () => {
+        let providerCalls = 0;
+        const graph = await normalizeNodeParticleGraph(parseNodeParticleSource(loopLifecycleGraph(1, 3)));
+        const set = await buildNodeParticleSet(
+            {} as EngineContext,
+            {} as SceneContext,
+            graph,
+            withNodeParticleEmitterProvider(() => createTranslationMat4(++providerCalls, 0, 0))
+        );
+        const system = set.systems[0]!;
+        const sizes = () => Array.from(system.buffer.size.subarray(0, system.buffer.alive));
+        startParticleSystem(system);
+        expect(providerCalls).toBe(4);
+        expect(sizes()).toEqual(Array(6).fill(2));
+        animateParticleSystem(system, 1);
+        expect(sizes()).toEqual(Array(11).fill(5));
+        startParticleSystem(system);
+        expect(providerCalls).toBe(8);
+        expect(sizes()).toEqual(Array(29).fill(6));
     });
 
     it("keeps Loop snapshots independent across systems and builds", async () => {
