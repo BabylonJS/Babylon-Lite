@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 import type { Texture2D } from "../../../packages/babylon-lite/src/texture/texture-2d";
 import type { PbrMaterialProps } from "../../../packages/babylon-lite/src/material/pbr/pbr-material";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
-import type { _PbrBindCtx } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags";
+import { _registerPbrExt, type _PbrBindCtx } from "../../../packages/babylon-lite/src/material/pbr/pbr-flags";
 import { _computePbrMaterialFeatures } from "../../../packages/babylon-lite/src/material/pbr/pbr-material";
 import { setPbrAlphaCutoff } from "../../../packages/babylon-lite/src/material/pbr/set-alpha-cutoff";
-import { PBR_HAS_ALPHA_BLEND, PBR_HAS_ALPHA_TEST, PBR2_HAS_REFRACTION } from "../../../packages/babylon-lite/src/material/pbr/pbr-flag-bits";
+import { setPbrTransmission } from "../../../packages/babylon-lite/src/material/pbr/set-transmission";
+import { createPbrComposer } from "../../../packages/babylon-lite/src/material/pbr/pbr-compose";
+import { pbrExt as iblExt } from "../../../packages/babylon-lite/src/material/pbr/fragments/ibl-fragment";
+import { DISPERSION_SAMPLE_WGSL } from "../../../packages/babylon-lite/src/material/pbr/fragments/refraction-dispersion-wgsl";
+import { PBR_HAS_ALPHA_BLEND, PBR_HAS_ALPHA_TEST, PBR_HAS_ENV, PBR2_HAS_REFRACTION } from "../../../packages/babylon-lite/src/material/pbr/pbr-flag-bits";
 import { makeRefractionRttExt, PBR2_HAS_REFRACTION_MAP, PBR2_HAS_VOLUME } from "../../../packages/babylon-lite/src/material/pbr/fragments/refraction-rtt-fragment";
 
 const refractionRttExt = makeRefractionRttExt();
@@ -95,5 +99,58 @@ describe("PBR transmission and alpha feature detection", () => {
             maxAnisotropy: 4,
         });
         expect(samplers).toHaveLength(1);
+    });
+
+    describe("scene environment", () => {
+        const compose = (subsurface: PbrMaterialProps["_subsurface"], sceneFeatures: number) => {
+            const material = { _subsurface: { ...subsurface } } as PbrMaterialProps;
+            setPbrTransmission(material, { intensity: 1, ...subsurface?.refraction });
+            _registerPbrExt(iblExt);
+            _registerPbrExt(makeRefractionRttExt(DISPERSION_SAMPLE_WGSL));
+            const { features, features2 } = _computePbrMaterialFeatures(material);
+            const composePbr = createPbrComposer({
+                _singleLightWGSL: "",
+                _getSingleLightBlock: null,
+                _multiLightWGSL: "",
+                _multiLightLoop: "",
+                _tm: undefined,
+                _fogHelper: "",
+                _fogBlock: "",
+                _createPbrTemplateExt: null,
+                _flatNormalWgsl: "",
+                _createPbrShadowFragment: null,
+                _shadowLights: [],
+                _createThinInstanceFragment: null,
+            });
+            return composePbr(features, features2, 0, sceneFeatures, 0, "", "", undefined, "", 0);
+        };
+        const variants: [string, PbrMaterialProps["_subsurface"]][] = [
+            ["plain", {}],
+            ["map and thickness map", { refraction: { intensity: 1, texture: dummyTexture }, thickness: { texture: dummyTexture } }],
+            ["volume with dispersion", { refraction: { intensity: 1, dispersion: 1 }, tint: { color: [1, 0, 0], atDistance: 1 } }],
+        ];
+
+        it.each(variants)("composes transmission without an environment (%s)", (_name, subsurface) => {
+            const shader = compose(subsurface, 0);
+            const code = shader._fragmentWGSL;
+
+            expect(shader._fragmentKey).toBe("refraction");
+            expect(code).toContain("color=directSpecular+directDiffuse*ro+fr+emissive;");
+
+            // Everything the IBL fragment declares is missing here, so the refraction code must not read it.
+            const ibl = iblExt.frag!({ _features: 0, _features2: 0, _meshFeatures: 0, _hasIbl: true, _hasAnyNormal: false, _hasSpecularAA: false })!;
+            const iblNames = [...ibl._fragmentSlots!.AI!.matchAll(/\b(?:let|var)\s+(\w+)/g)].map((match) => match[1]!).concat(ibl._bindings!.map((binding) => binding._name));
+            expect(iblNames).toContain("finalIrradiance");
+            const undeclared = iblNames.filter((name) => new RegExp(`\\b${name}\\b`).test(code) && !new RegExp(`\\b(?:let|var)\\s+${name}\\b`).test(code));
+            expect(undeclared).toEqual([]);
+        });
+
+        it.each(variants)("recomposes from the IBL terms with an environment (%s)", (_name, subsurface) => {
+            const shader = compose(subsurface, PBR_HAS_ENV);
+
+            expect(shader._fragmentKey).toBe("ibl|refraction");
+            expect(shader._fragmentWGSL).toContain("color=finalIrradiance*ro+finalRadianceScaled+finalSpecularScaled+directDiffuse*ro+fr+emissive;");
+            expect(shader._fragmentWGSL.match(/let colorSpecularEnvReflectance/g)).toHaveLength(1);
+        });
     });
 });

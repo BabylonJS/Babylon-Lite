@@ -791,6 +791,8 @@ This implementation does not ship the reference Area/Search lookup textures. It 
 
 This keeps the refraction texture and all bind groups stable between graph rebuilds. `copyCount: 0` refreshes before every transmissive draw; finite values stop refreshing after the cap and draw the rest of the sorted transparent/transmissive list against the last snapshot.
 
+Transmission does not need a scene environment. With one, the refraction fragment depends on `ibl` and recomposes the final color from the IBL terms in `AI`. Without one, it runs in `NI`, keeps only the direct terms, and uses the analytical Schlick reflectance that Babylon.js falls back to when there is no BRDF LUT.
+
 ### Default Scene Pass
 
 `createSceneContext(engine)` creates this task by default; `createSceneContext(engine, { defaultRenderTask: false })` skips it for scenes that provide their own final swapchain task:

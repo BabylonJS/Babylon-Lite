@@ -14,6 +14,7 @@ const PBR2_HAS_DISPERSION = 1 << 20;
 const LINEAR_IMAGE_PROCESSING_SLOTS = { IP_BEGIN: wgsl`if(scene.vImageInfos.w>=0.0){`, IP_END: wgsl`}` };
 
 function makeRefractionMod(
+    hasIbl: boolean,
     hasVolume: boolean,
     hasMap: boolean,
     hasThicknessMap: boolean,
@@ -42,6 +43,11 @@ let th=(material.thicknessParams.x+ths*material.thicknessParams.y)*ts;`
         ? wgsl`let fr=er*surfaceAlbedo*(ri*ab)*(vec3<f32>(1.0)-colorSpecularEnvReflectance.rgb);`
         : wgsl`let fr=er*surfaceAlbedo*ri*(vec3<f32>(1.0)-colorSpecularEnvReflectance.rgb);`;
 
+    // Without IBL there is no BRDF LUT and no environment lighting: use the analytical reflectance BJS
+    // falls back to without a LUT, and recompose from the direct terms only.
+    const reflectanceLine = hasIbl ? wgsl`` : wgsl`let colorSpecularEnvReflectance=mix(colorF0,fresnelSchlick(NdotV,colorF0,colorF90),mix(0.25,1.0,sqrt(1.0-roughness)));`;
+    const litColor = hasIbl ? wgsl`finalIrradiance*ro+finalRadianceScaled+finalSpecularScaled` : wgsl`directSpecular`;
+
     // Refracted environment sample. Dispersion splits the refracted ray into
     // per-RGB index-of-refraction offsets (chromatic aberration); that 3-ray WGSL
     // is supplied by `setPbrDispersion` (see refraction-dispersion-wgsl.ts)
@@ -63,12 +69,14 @@ let ra=mix(alphaG,0.0,clamp(material.refractionParams.w*3.0-2.0,0.0,1.0));
 let lv=clamp(log2(f32(textureDimensions(refractionTexture).x)*ra)-4.0,0.0,f32(textureNumLevels(refractionTexture)-1));
 ${sampleLines}
 ${absorptionLine}
+${reflectanceLine}
 ${refractionLine}
-color=finalIrradiance*ro+finalRadianceScaled+finalSpecularScaled+directDiffuse*ro+fr+emissive;
+color=${litColor}+directDiffuse*ro+fr+emissive;
 }`;
 }
 
 function createRefractionRttFragment(
+    hasIbl: boolean,
     hasVolume: boolean,
     hasMap: boolean,
     hasThicknessMap: boolean,
@@ -109,14 +117,13 @@ function createRefractionRttFragment(
             { _name: "thicknessSampler_", _type: { _kind: "sampler", _samplerType: "sampler" } as const, _visibility: 2 }
         );
     }
+    const mod = makeRefractionMod(hasIbl, hasVolume, hasMap, hasThicknessMap, useGltfThicknessChannel, hasDispersion, dispersionSampleWgsl);
     return {
         _id: "refraction",
-        _dependencies: ["ibl"],
+        _dependencies: hasIbl ? ["ibl"] : undefined,
         _uboFields: uboFields,
         _bindings: bindings,
-        _fragmentSlots: linearImageProcessing
-            ? { AI: makeRefractionMod(hasVolume, hasMap, hasThicknessMap, useGltfThicknessChannel, hasDispersion, dispersionSampleWgsl), ...LINEAR_IMAGE_PROCESSING_SLOTS }
-            : { AI: makeRefractionMod(hasVolume, hasMap, hasThicknessMap, useGltfThicknessChannel, hasDispersion, dispersionSampleWgsl) },
+        _fragmentSlots: { [hasIbl ? "AI" : "NI"]: mod, ...(linearImageProcessing && LINEAR_IMAGE_PROCESSING_SLOTS) },
     };
 }
 
@@ -241,6 +248,7 @@ export function makeRefractionRttExt(dispersionSampleWgsl?: WgslSource): PbrExt 
                 return linearImageProcessing ? { _id: "linear", _fragmentSlots: LINEAR_IMAGE_PROCESSING_SLOTS } : null;
             }
             return createRefractionRttFragment(
+                ctx._hasIbl,
                 (ctx._features2 & PBR2_HAS_VOLUME) !== 0,
                 (ctx._features2 & PBR2_HAS_REFRACTION_MAP) !== 0,
                 (ctx._features & PBR_HAS_THICKNESS_MAP) !== 0,
